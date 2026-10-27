@@ -631,7 +631,13 @@ def request_relevance(
     try:
         from scripts.ci_pr_relevance import checkpoint
 
-        since = checkpoint(gh, pull)
+        # One read of the head's review runs serves the checkpoint, the filter and the re-run.
+        runs = [
+            r
+            for r in gh.review_runs(sha)
+            if r.get("event") == "pull_request_target" and r.get("head_sha") == sha
+        ]
+        since = checkpoint(gh, pull, runs=runs)
         if not since:
             return ""
         requests: list[tuple[str, str]] = []
@@ -641,15 +647,19 @@ def request_relevance(
             found = RELEVANCE_REQUEST.search(str(comment.get("body") or ""))
             if found and found.group(1) == sha:
                 requests.append((found.group(2), str(comment.get("created_at") or "")))
-        # A request counts only once a review run for this head started after it: one whose
-        # re-run never started (and whose cleanup failed) neither blocks a retry nor spends one.
-        started = [
-            str(r.get("run_started_at") or "")
-            for r in gh.review_runs(sha)
-            if r.get("event") == "pull_request_target" and r.get("head_sha") == sha
-        ]
-        latest = max(started, default="")
-        requests = [r for r in requests if latest >= r[1]]
+        if requests:
+            # A request counts only once a review run for this head that could review it started
+            # after it: one whose re-run never started (and whose cleanup failed), or was skipped
+            # or cancelled, neither blocks a retry nor spends one (#1423).
+            latest = max(
+                (
+                    str(r.get("run_started_at") or "")
+                    for r in runs
+                    if r.get("conclusion") not in ("skipped", "cancelled")
+                ),
+                default="",
+            )
+            requests = [r for r in requests if latest >= r[1]]
         current = time.time() if now is None else now
         if any(
             marked >= since
@@ -663,17 +673,14 @@ def request_relevance(
         episode = [r for r in requests if r[0] >= since]
         if len(episode) >= RELEVANCE_REQUESTS:
             return f"{RELEVANCE_EXHAUSTED} ({len(episode)} requests)"
-        runs = [
+        done = [
             run
-            for run in gh.review_runs(sha)
-            if run.get("event") == "pull_request_target"
-            and run.get("head_sha") == sha
-            and run.get("status") == "completed"
-            and run.get("conclusion") != "skipped"
+            for run in runs
+            if run.get("status") == "completed" and run.get("conclusion") != "skipped"
         ]
-        if not runs:
+        if not done:
             return ""
-        run = max(runs, key=lambda r: str(r.get("run_started_at") or r.get("created_at") or ""))
+        run = max(done, key=lambda r: str(r.get("run_started_at") or r.get("created_at") or ""))
         step = "request comment"
         # The comment goes first, since the re-run reads it when it starts; a failed re-run
         # deletes it again, so it neither blocks the next sweep's retry nor spends the budget.

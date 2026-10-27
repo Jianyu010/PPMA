@@ -16,10 +16,21 @@ from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 _NEGATIONS = ("not applicable", "nothing", "none", "null", "nil", "n a", "na", "no")
 """How a model says "no" in ``unplaced``, as normalised words (``N/A`` reads ``n a``)."""
 _LEADS = (
-    "there is ", "there are ", "there was ", "there were ", "there s ", "it is ", "it s ",
-    "that is ", "that s ", "this is ", "i found ", "i see ", "found ",
+    *(
+        f"{subject} {verb} "
+        for subject in ("there", "it", "that", "this")
+        for verb in ("is", "are", "was", "were", "s")
+    ),
+    "i found ", "i see ", "found ",
 )  # fmt: skip
-"""Words a "no" may come after: "There's nothing unplaced", "I found nothing", "It's nothing"."""
+"""Words a "no" may come after: "There's nothing unplaced", "I found nothing", "It was nothing".
+The same leads ``_REASONED`` accepts (#1326 F3)."""
+_UNKNOWN = re.compile(
+    r"(?:(?:i|we|it)(?: am| m| are| re| is)? )?"
+    r"(?:cannot|can not|can t|cant|unable to|not able to) (?:determine|tell|say)\b"
+)
+"""How a model says it does not know, which names nothing: "cannot determine whether PPMA sent
+it", "I'm unable to tell" (#1326 F7, #1647 review F1). Matched on normalised words."""
 _FILLER = frozenset(
     {
         "a", "above", "all", "any", "applicable", "applies", "apply", "are", "at", "be", "change",
@@ -32,8 +43,9 @@ _FILLER = frozenset(
 )  # fmt: skip
 """Words that, after a "no", still say nothing: "None detected", "nothing was found"."""
 _EXCEPT = frozenset({"beyond", "but", "except", "besides", "other", "else"})
-"""A "nothing" or "none" these follow points at what is already on record: "nothing beyond the
-recorded status" (#1278). "none other than" is the idiom that names someone (#1313 F7)."""
+"""Words after a "nothing" or "none" that point past it: "nothing beyond the recorded status"
+(#1278) points at what is on record, "none other than Alex accepted PPMA's invitation" names
+what PPMA did (#1313 F7, #1326 F4). What follows them is a finding when it names PPMA."""
 _REASONED = re.compile(
     r"\s*(?:(?:(?:there|it|that|this)\s*(?:is|are|was|were|'s|\u2019s)|i\s+(?:found|see)|found)\s+)?"
     r"(?:not\s+applicable|nothing|none|null|nil|n/a|n\.a\.?|na|no)"
@@ -42,21 +54,25 @@ _REASONED = re.compile(
 )
 """A "no" followed by its reason after a separator: "nothing — the user opened the PR
 himself", "nil: nothing to place" (#1278, #1305 review F3). What follows is not read: no word
-rule tells a reason from a finding such as "no, Alex never received PPMA's invitation" (#1326)."""
+rule tells a reason from a finding such as "no, Alex never received PPMA's invitation", so a
+finding written after "It's nothing —" against the prompt is dropped with it (#1326 F2)."""
 
 
 def presupposes(text: str) -> bool:
     """Whether an ``unplaced`` item names something PPMA has no record of (#1278, #1282).
 
     It names nothing when it has no letter or digit; when a "no" (after an optional "There is",
-    "I found", "It's") is followed by its reason after a separator; or when the "no" is followed
-    only by filler words or by "beyond"/"but"/"except". A "no" that goes on to name what PPMA did
-    ("no invitation from PPMA was sent", "nothing PPMA sent reached Alex", "none other than Alex
+    "I found", "It was") is followed by its reason after a separator; when the "no" is followed
+    only by filler words, or by an except-word ("beyond", "but", "other than") and words that
+    name no PPMA; or when it says it cannot tell. A "no" that goes on to name what PPMA did ("no
+    invitation from PPMA was sent", "nothing PPMA sent reached Alex", "nothing other than Alex
     accepted PPMA's invitation") is a finding, kept.
     """
     if not any(char.isalnum() for char in text) or _REASONED.match(text):
         return False
     words = " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
+    if _UNKNOWN.match(words):
+        return False
     for lead in _LEADS:
         if words.startswith(lead):
             words = words[len(lead) :]
@@ -64,9 +80,9 @@ def presupposes(text: str) -> bool:
     for negation in _NEGATIONS:
         if words == negation or words.startswith(f"{negation} "):
             rest = words[len(negation) :].split()
-            if negation == "none" and rest[:2] == ["other", "than"]:
-                return True
-            return not (all(word in _FILLER for word in rest) or rest[0] in _EXCEPT)
+            if rest and rest[0] in _EXCEPT:
+                return "ppma" in rest
+            return not all(word in _FILLER for word in rest)
     return True
 
 

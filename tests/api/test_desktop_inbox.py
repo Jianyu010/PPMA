@@ -693,3 +693,64 @@ def test_ask_me_later_survives_a_held_read_and_opens_when_released(tmp_path: Pat
         [0, 0, later + 1000, later + 2000, later + 3000],
     )
     assert [entry[0] for entry in log] == ["notice", "open", "open"]
+
+
+def _replies(seen: Path, feeds: list[list[dict[str, Any]]], focus: list[bool], now: str) -> Any:
+    """Tick once per feed with the window focused as ``focus`` says; the shown notices."""
+    return _node(
+        f"""
+        const feeds = {json.dumps(feeds)};
+        const focus = {json.dumps(focus)};
+        const shown = [];
+        (async () => {{
+          let k = 0;
+          const w = i.watchInbox({{
+            read: async () => feeds[k],
+            announce: (notice) => shown.push(notice),
+            focused: () => focus[k],
+            now: () => Date.parse({json.dumps(now)}),
+            seen: {json.dumps(str(seen))},
+            timers: false,
+          }});
+          for (; k < feeds.length; k += 1) await w.tick();
+          console.log(JSON.stringify(shown));
+        }})();
+        """
+    )
+
+
+def _reply(n: int, **fields: Any) -> dict[str, Any]:
+    return _item(n, kind="answer", title="PPMA", body=f"reply {n}", interruption="ready") | fields
+
+
+def test_a_reply_to_the_owners_request_is_announced_while_the_window_is_not_focused(
+    tmp_path: Path,
+) -> None:
+    """#919: the request box's answer is announced once, when PPMA's window is not focused."""
+    seen = tmp_path / "seen.json"
+    now = "2026-10-18T10:05:00+00:00"
+    shown = _replies(seen, [[], [_reply(1)], [_reply(1)]], [False, False, False], now)
+    assert [(n["title"], n["body"], n["itemId"]) for n in shown] == [
+        ("PPMA replied to your request", "reply 1", _reply(1)["id"])
+    ]
+    # a restart announces it no second time
+    assert _replies(seen, [[_reply(1)]], [False], now) == []
+
+
+def test_a_reply_arriving_while_the_window_is_focused_is_never_announced(tmp_path: Path) -> None:
+    seen = tmp_path / "seen.json"
+    now = "2026-10-18T10:05:00+00:00"
+    # seen while focused: the owner saw it in the window, so leaving the window later is no news
+    assert _replies(seen, [[], [_reply(1)], [_reply(1)]], [False, True, False], now) == []
+
+
+def test_an_old_reply_seen_for_the_first_time_is_no_arrival(tmp_path: Path) -> None:
+    """A reply restored after a restart (or an upgrade that starts listing replies) is not news."""
+    seen = tmp_path / "seen.json"
+    much_later = "2026-10-18T11:00:00+00:00"
+    assert _replies(seen, [[], [_reply(1)]], [False, False], much_later) == []
+
+
+def test_main_announces_replies_only_while_its_window_is_unfocused() -> None:
+    main = (DESKTOP / "main.js").read_text()
+    assert "focused: () => Boolean(win && !win.isDestroyed() && win.isFocused())" in main

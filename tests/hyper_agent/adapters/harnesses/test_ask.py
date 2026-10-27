@@ -90,6 +90,23 @@ def test_mission_answer_becomes_a_proposal(tmp_path: Path) -> None:
     assert request.budget.max_tokens == 5000
 
 
+def test_stop_conditions_reach_the_request_as_advice(tmp_path: Path) -> None:
+    """#763: a non-empty stop condition is rendered, not silently dropped.
+
+    It is advisory text: the deadline and the budget remain the enforced controls.
+    """
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    envelope = replace(_envelope(tmp_path), stop_conditions=("the sensor is unreachable",))
+    asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+
+    request = agent.requests[-1]
+    labels = [block.label for block in request.context]
+    assert labels.index("STOP") == labels.index("COMPLETION") + 1
+    stop = next(block for block in request.context if block.label == "STOP")
+    assert json.loads(stop.content) == ["the sensor is unreachable"]
+    assert request.deadline is not None
+
+
 def test_app_tools_are_effects_to_propose_never_callable_tools(tmp_path: Path) -> None:
     """#693: a mission cannot call an app's tools (invariant 4); it proposes them as commands.
 

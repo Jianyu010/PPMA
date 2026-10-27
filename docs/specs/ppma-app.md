@@ -65,6 +65,10 @@ work have answered (`client.js` `connection`).
   `X-PPMA-Setup-Token` and as `Authorization: Bearer`, so it is the owner on the contract routes too. A 200 on `/app/` doesn't prove who is listening,
   so an attached PPMA gets no token (`PPMA_TRUST_ATTACHED=1` for development). A proper handshake
   (PPMA proving it holds the token) can replace this once #325's routes exist.
+  An update never shows the old GUI (#1079): `/app/` is served with `Cache-Control: no-cache`, so
+  the window revalidates every cached file, and when `desktop.json`'s install record or the shell's
+  version differs from the build it last ran (`gui-build.json` in its userData) the shell clears its
+  HTTP and code caches before the window loads `/app/` (`desktop/guicache.js`).
 - Errors from a live route are shown in plain words: the JSON body's `detail` string is displayed
   as is, so write it for a user.
 
@@ -76,8 +80,9 @@ ADR-0035); the GUI reads `/_local/status` and `/_local/export` on its Backup and
 
 The `/_local/*` routes are PPMA's **local** API, not the north contract: loopback only, same
 origin, `X-PPMA-Setup-Token` required (PR #325's rules apply to them). The `/v0/spaces/me/...`
-routes of §3.5 and §3.8 are the north contract's owner routes and take the owner bearer token. Responses are
-JSON with `Cache-Control: no-store`.
+routes of §3.5 and §3.8 are the north contract's owner routes and take the owner bearer token. Responses carry
+`Cache-Control: no-store` and are JSON, except `GET /_local/export`, which streams a zip
+(`application/zip`, named by `Content-Disposition`; §3.6).
 
 ### 3.1 Engines — HyperAgent (#289, PR #325)
 
@@ -147,7 +152,7 @@ mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 | GET | `/_local/feed` | — | `FeedItem[]`, oldest first |
 | GET | `/_local/feed/events` | — | SSE; each `data:` frame is the whole `FeedItem[]` |
 | POST | `/_local/feed/{id}/answer` | `{answer, option_index}` | `FeedItem` (202; 409 if not an open question) |
-| POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` (202; 409 if not an open question) |
+| POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` (202; an open question or a delivered notice or brief, #647; 409 otherwise) |
 | POST | `/_local/feed/{id}/confirm` | `{action: allow \| dont_allow \| dismiss, digest}` | `FeedItem` with the app's outcome `status` (404 nothing waits; 409 the words changed; 502 the app is away), #1650 |
 | GET | `/_local/feed/{id}/why` | — | `Explanation` (north contract `explain`) |
 | POST | `/_local/requests` | `{text}` (`UserRequestPayload`) | `{id, text}` (202; 422 if `text` is empty or blank) |
@@ -178,6 +183,12 @@ FeedItem { id, app, kind: notification | question | confirmation | brief | reque
   on receipt; a `ui.ask` waits: answered → `executed` with the `UiAskResult`, dismissed →
   `dismissed`, still open at `expires_at` → `expired`; any other command is `rejected`. An
   answer wakes the Commander like any app's.
+- Dismissing a delivered notice or brief (#647; *Dismiss* on its card) is the inbox's own UI
+  state, not memory: it already has its one outcome (`executed`), so the inbox keeps the command
+  id in `<data dir>/inbox/dismissed.json` (`api/dismissals.py`, the newest 2000) and the feed
+  reads that item `dismissed`, also after a restart. No event, outcome or commit records it, and
+  PPMA learns nothing from it. The backup copies only the database and `files/`, so a restore
+  brings dismissed notices back.
 - The request box (#653) is the inbox's one event of its own: `POST /_local/requests` (owner-only,
   loopback, like every feed route) has `inbox` post the text, trimmed, as a `user.request` in space
   `me` through the doorbell. The Commander wakes with `came_in: inbox`, so its replies go to the

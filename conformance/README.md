@@ -21,6 +21,7 @@ which only collects `conformance/tests/` — the self-tests — plus PPMA's `tes
 | `PPMA_BASE_URL` | *(unset → skip)* | Backend URL the suite runs against. |
 | `PPMA_TOKEN` | `conformance` | Static bearer token sent on every request. |
 | `PPMA_CONFORMANCE_TIMEOUT` | `10` | Seconds to wait for something to arrive on a stream before giving up / skipping. |
+| `PPMA_CONFORMANCE_ROTATION_GRACE` | *(unset → skip)* | Seconds of token-rotation grace the backend was started with (strict mode). Set, the suite checks a rotated token turns 401 once it ends; `scripts/conformance_serve.py` sets it to 2 with the backend's `PPMA_ROTATION_GRACE_SECONDS`. |
 
 ## MUST vs behavioural checks
 

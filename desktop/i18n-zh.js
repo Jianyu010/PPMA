@@ -74,6 +74,8 @@ module.exports = {
   "PPMA: needs your attention": "PPMA：需要你留意",
   "PPMA_BACKUP_DIR is set, and it decides where the backup goes.": "已设置 PPMA_BACKUP_DIR，备份放在哪里由它决定。",
   "PPMA_BACKUP_DIR is set, and it decides where the backup goes. Unset it to choose here.": "已设置 PPMA_BACKUP_DIR，备份放在哪里由它决定。取消这个设置后，才能在这里选择。",
+  "Port {port} is used by another program: {command} (process {pid}). Quit it (`kill {pid}`, or Activity Monitor), or set \"port\" in ~/.config/ppma/desktop.json.": "端口 {port} 被另一个程序占用了：{command}（进程 {pid}）。请退出它（运行 `kill {pid}`，或者用“活动监视器”），或者在 ~/.config/ppma/desktop.json 里设置“port”。",
+  "Port {port} is used by another program: {command} (process {pid}). Quit it (Task Manager, or `taskkill /PID {pid}`), or set \"port\" in ~/.config/ppma/desktop.json.": "端口 {port} 被另一个程序占用了：{command}（进程 {pid}）。请退出它（用“任务管理器”，或者运行 `taskkill /PID {pid}`），或者在 ~/.config/ppma/desktop.json 里设置“port”。",
   "Quit PPMA": "退出 PPMA",
   "Received. PPMA acts on your answer; it shows in PPMA's feed.": "已收到。PPMA 会按你的回答去办，进展会显示在 PPMA 的动态里。",
   "Reinstall from the local checkout…": "从本地源码重新安装…",
@@ -115,5 +117,12 @@ module.exports = {
   "{version} · stable (no release yet: main @ {commit})": "{version} · 稳定版（还没有正式发布：main @ {commit}）",
   "{version} · stable (no release yet: main)": "{version} · 稳定版（还没有正式发布：main）",
   "Dismiss this question": "不再提这个问题",
-  "Dismiss this question. PPMA will not ask it again.": "不再提这个问题，PPMA 不会再问。"
+  "Dismiss this question. PPMA will not ask it again.": "不再提这个问题，PPMA 不会再问。",
+  "PPMA replied to your request": "PPMA 回复了你的请求",
+  "PPMA has stopped reading some of your things": "PPMA 暂停读取你的部分内容",
+  "An engine may not see some details, so PPMA set events and imports aside. Choose what it may see.": "有个引擎不能看某些细节，所以 PPMA 先把相关事件和导入放在一边。请选择它可以看什么。",
+  "Read missed app events again?": "重新读取错过的应用事件？",
+  "Read these imports again?": "重新读取这些导入？",
+  "Some app events were refused before the engine was cleared. PPMA kept them; open PPMA to read them again.": "引擎获准之前，有些应用事件被拒绝了。PPMA 保留了它们，打开 PPMA 即可重新读取。",
+  "PPMA's agent skipped part of what you imported. Open PPMA to read it again.": "PPMA 的智能体跳过了你导入的部分内容。打开 PPMA 即可重新读取。"
 };

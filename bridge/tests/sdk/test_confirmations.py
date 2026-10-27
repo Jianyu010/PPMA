@@ -215,6 +215,22 @@ async def test_a_command_that_expired_while_shown_is_reported_expired(
     assert asker.asked[0]["timeout_s"] == pytest.approx(10.0)
 
 
+async def test_an_asker_that_raises_key_error_is_asked_again(
+    runtime: AppRuntime, command: CommandFactory, clock: ManualClock
+) -> None:
+    """A KeyError means the window failed, not that the command settled: ask again (#1651 F3)."""
+    _asked(runtime, [])
+    await _pending(runtime, command)
+    asker = FakeAsker([KeyError("malformed desktop response"), ALLOW])
+    confirmer = _confirmer(runtime, asker, clock)
+
+    assert await confirmer.confirm_pending() == 1
+    assert confirmer.shown == set()  # not marked settled: the next pass asks again
+    assert await confirmer.confirm_pending() == 1
+    assert len(asker.asked) == 2
+    await runtime.deliver_outbox()
+
+
 async def test_a_window_never_waits_past_an_hour(
     runtime: AppRuntime, command: CommandFactory, clock: ManualClock
 ) -> None:

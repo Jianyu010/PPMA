@@ -26,10 +26,12 @@ from fastapi import FastAPI
 from keyring.errors import KeyringError
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
-from ppma_bridge.sdk import AppRuntime, SystemClock
-from ppma_bridge.sdk.confirmations import Confirmer
+from ppma_bridge.sdk import AppRuntime, Confirmation, SystemClock
+from ppma_bridge.sdk.confirmations import Confirmer, Describe
 from ppma_bridge.sdk.dialogs import (
     Asker,
+    Confirm,
+    confirm_question,
     default_asker,
 )
 from ppma_bridge.sdk.pairing import NativePairing
@@ -117,6 +119,132 @@ async def poll_loop(
         await asyncio.sleep(delay)
 
 
+_BIDI = frozenset([0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)])
+"""Bidi controls reorder what a reader sees without changing the bytes; the question drops them."""
+
+_ESCAPES = str.maketrans(
+    {
+        **{chr(code): f"\\u{code:04x}" for code in _BIDI},
+        "\u0085": "\\u0085",
+        "\u2028": "\\u2028",
+        "\u2029": "\\u2029",
+    }
+)
+
+
+def _one_line(value: object) -> str:
+    """A provider-supplied string as one line: a newline or bidi control could mislead the owner."""
+    text = "".join(char for char in str(value) if ord(char) not in _BIDI)
+    return " ".join(text.split())
+
+
+def _quoted(text: str) -> str:
+    """The message as one JSON line a person can read.
+
+    ``json.dumps`` escapes ``\\n`` and quotes; ``ensure_ascii=False`` keeps Chinese readable. The
+    Unicode line separators and bidi controls are not escaped by either, but a display breaks or
+    reorders a line on them, so they are spelled out too: the text can never pose as a field of
+    the question or read in a different order than the bytes that are sent.
+    """
+    return json.dumps(text, ensure_ascii=False).translate(_ESCAPES)
+
+
+def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[str, Any]:
+    """What the owner sees before allowing a send: chat, workspace, label and exact text.
+
+    The command's own args should be exactly ``{chat_id, text}``. This adds the context the
+    person needs to judge it, without changing what the app will execute: the chat's provider
+    name and id as separate fields, the workspace that chat belongs to (with any difference from
+    the connector's binding stated), and the ``personal`` label the manifest declares for
+    everything this connector reads. Nothing in the command is echoed as
+    a field: the text is one JSON string literal, and an unexpected argument is only reported.
+    PPMA has already cleared the command for this target under its flow policy before the app
+    sees it.
+    """
+    chat_id = args.get("chat_id")
+    with connector.runtime.transaction() as conn:
+        chat = store.chat(conn, chat_id) if isinstance(chat_id, str) else None
+        stored_tenant = store.tenant(conn)
+        bound = _one_line(stored_tenant) if stored_tenant else ""
+    workspace = bound or "not observed yet"
+    if chat is not None:
+        name = _one_line(chat["name"]) if chat["name"] else ""
+        chat_label = _one_line(chat["chat_id"])
+        destination = name or "unnamed chat"
+        chat_tenant = _one_line(chat["tenant_key"]) if chat["tenant_key"] else ""
+        if chat_tenant and bound and chat_tenant != bound:
+            # The chat itself says which workspace it is in; never hide a mismatch behind the
+            # connector's own binding (the send is refused later, but the owner should see why).
+            workspace = f"{chat_tenant} (chat differs from bound {bound})"
+        elif chat_tenant or bound:
+            workspace = chat_tenant or bound
+    else:
+        destination = "unknown chat"
+        chat_label = _one_line(chat_id) if chat_id is not None else "unknown chat"
+    declared = next(
+        (event for event in manifest().emits if event.type == "feishu.message_received"), None
+    )
+    label = declared.sensitivity.value if declared and declared.sensitivity else "unlabelled"
+    text = args.get("text", "")
+    shown: dict[str, Any] = {
+        "chat": destination,
+        "chat_id": chat_label,
+        "workspace": workspace,
+        "sensitivity": f"{label} (declared)",
+        # A JSON string literal keeps every character of the message — newlines included — on
+        # one line, so the text itself cannot forge any of the fields above.
+        "text": _quoted(text if isinstance(text, str) else str(text)),
+    }
+    if set(args) - {"chat_id", "text"}:
+        # The send schema forbids extra fields; say so rather than echo or hide them.
+        shown["arguments"] = "unexpected fields: this command will be refused, not sent"
+    return shown
+
+
+def unlabelled_prompt(args: dict[str, Any]) -> dict[str, Any]:
+    """The approval when the chat cannot be read: the same escaped fields, minus the context.
+
+    :func:`approval_prompt` needs the store; when that fails, the shared loop would fall back to
+    ``key: value`` over the raw arguments, showing the opaque chat id and the message with its
+    newlines unescaped (#1651 F5). This keeps the one-line JSON text and the plain chat id, so a
+    store error never costs #1524's guarantee that the message cannot forge a field.
+    """
+    chat_id = args.get("chat_id")
+    text = args.get("text", "")
+    return {
+        "chat": "could not read this chat just now",
+        "chat_id": _one_line(chat_id) if chat_id is not None else "unknown chat",
+        "workspace": "not available; Allow still sends to the chat above",
+        "text": _quoted(text if isinstance(text, str) else str(text)),
+    }
+
+
+def describer(connector: FeishuConnector) -> Describe:
+    """The SDK loop's wording for an asked send: chat, workspace, label and exact text (#1524)."""
+
+    def describe(item: Confirmation) -> Confirm:
+        tool = manifest().tool(item.tool)
+        try:
+            shown = approval_prompt(connector, item.args)
+        except Exception:
+            logger.exception("Reading the chat for an approval failed; showing it unlabelled.")
+            shown = unlabelled_prompt(item.args)
+        return confirm_question(
+            tool.description if tool is not None else item.tool,
+            shown,
+            rationale=item.rationale,
+            decision_id=item.decision_id,
+            space=item.space,
+        )
+
+    return describe
+
+
+def confirmer(connector: FeishuConnector, asker: Asker) -> Confirmer:
+    """The SDK's one confirmation loop (#1607), wording each send with :func:`approval_prompt`."""
+    return Confirmer(connector.runtime, asker, describe=describer(connector))
+
+
 def build(
     api: FeishuAPI,
     data_dir: Path,
@@ -139,8 +267,8 @@ def build(
     address = f"http://127.0.0.1:{port}"
     pairing = NativePairing(runtime, declared, data_dir / "app.db", address)
     # Pending approvals: shown on this computer and listed in PPMA's Feed (#1607, #1650).
-    confirmer = Confirmer(runtime, asker)
-    pairing.confirmer = confirmer
+    asking = confirmer(connector, asker)
+    pairing.confirmer = asking  # the Feed shows the same words as the window (#1650)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -157,7 +285,7 @@ def build(
             asyncio.create_task(
                 poll_loop(connector, runtime, pairing, poll_seconds), name=f"{APP}-poll"
             ),
-            asyncio.create_task(confirmer.run(), name=f"{APP}-confirm"),
+            asyncio.create_task(asking.run(), name=f"{APP}-confirm"),
         ]
         try:
             yield

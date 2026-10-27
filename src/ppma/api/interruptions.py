@@ -34,7 +34,14 @@ def interruptions_router(dependencies: Sequence[Depends], inbox: Inbox | None = 
             item | {"interruption": "held"} for item in released["waiting"]
         ]
         if inbox is not None:
-            items = inbox.overlay(items)
+            # PPMA's reply to the owner's own request is no interruption PPMA chose (#919): it is
+            # never budgeted, and the desktop announces it while its window is not focused.
+            replies = [
+                item | {"interruption": "ready"}
+                for item in await inbox.requests()
+                if item["kind"] == "answer"
+            ]
+            items = inbox.overlay(items) + replies
         return items
 
     return router

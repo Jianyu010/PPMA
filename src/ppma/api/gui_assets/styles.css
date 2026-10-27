@@ -553,11 +553,20 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   #app { transition: padding-left 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
   body.sheet-push #app { padding-left: var(--sheet-w); }
   body:not(.sheet-push) .sheet { box-shadow: 20px 0 60px -30px rgb(0 0 0 / 40%); }
-  /* #1346: the knows button stays clickable beside a settings sheet (main.js makes the covered feed inert). */
-  body.sheet-open:not(.sheet-push) .knows-btn { left: calc(var(--sheet-w) + 12px); }
+  /* #1346, #1352: the titlebar starts at a settings sheet's edge, as it does beside knows, so the
+     knows button stays clickable (main.js makes the covered feed inert) and the wordmark centres in
+     the free width. It moves on #app's curve: switching knows <-> settings trades one offset for the
+     other frame by frame, and the knows button stays put. */
+  .titlebar { transition: margin-left 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  body.sheet-open:not(.sheet-push) .titlebar { margin-left: var(--sheet-w); }
+  /* The macOS traffic lights sit over an open sheet, so the knows button needs no room for them. */
+  .knows-btn { transition: left 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  body.sheet-open.in-shell.os-darwin .knows-btn { left: 12px; }
 }
-/* #1346: on a stacked home a settings sheet would cover the orbit's left bubbles; centre it beside the sheet. */
+/* #1346: on a stacked home a settings sheet would cover the orbit's left bubbles; centre it beside
+   the sheet, on #app's curve so switching knows <-> settings keeps the orbit still (#1352). */
 @media (min-width: 820px) and (max-width: 900px) {
+  .orbit-side { transition: padding-left 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
   body.sheet-open:not(.sheet-push) .orbit-side { padding-left: var(--sheet-w); }
 }
 /* The right pane is narrower than the window: stack the feed over the orbit until it fits both. */

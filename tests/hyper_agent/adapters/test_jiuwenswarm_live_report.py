@@ -244,6 +244,18 @@ def test_the_restart_verdict_says_when_the_measurement_contradicts_the_claim() -
     assert "does not match it." in summary
 
 
+@pytest.mark.parametrize("unreadable", ["remote-error", "malformed", "unreachable"])
+def test_unreadable_restart_listing_cannot_certify_a_lost_task(
+    tmp_path: Path, unreadable: str
+) -> None:
+    """A written report must not turn a failed live read into acceptance evidence."""
+    report = _restart(after_listing=unreadable, after_get_task="remote-error")
+    _, path = write_report(tmp_path, report)
+    summary = path.read_text(encoding="utf-8")
+    assert "does not match it." in summary
+    assert "The deployment's claim was `lost` and the measurement matches it." not in summary
+
+
 @pytest.mark.parametrize(
     ("overrides", "sentence"),
     [

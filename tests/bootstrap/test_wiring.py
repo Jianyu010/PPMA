@@ -366,3 +366,39 @@ def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(
         assert not (workspace / ".ppma-sandbox-probe").exists()
     finally:
         shutil.rmtree(data, ignore_errors=True)
+
+
+def test_the_rotation_grace_comes_from_the_environment() -> None:
+    from datetime import timedelta
+
+    from ppma.bootstrap.wiring import ROTATION_GRACE_ENV, rotation_grace
+    from ppma.core.credentials import ROTATION_GRACE
+
+    assert rotation_grace({}) == ROTATION_GRACE == timedelta(minutes=5)
+    assert rotation_grace({ROTATION_GRACE_ENV: " 2 "}) == timedelta(seconds=2)
+    assert rotation_grace({ROTATION_GRACE_ENV: "0.5"}) == timedelta(milliseconds=500)
+    for bad in ("", "soon", "0", "-3", "nan", "inf"):
+        assert rotation_grace({ROTATION_GRACE_ENV: bad}) == ROTATION_GRACE
+
+
+@pytest.mark.anyio
+async def test_a_short_rotation_grace_reaches_the_core(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The conformance runner shortens the grace so the suite can watch it end (#1503)."""
+    from datetime import timedelta
+
+    from ppma.bootstrap.wiring import ROTATION_GRACE_ENV
+    from ppma_contracts.manifest import AppManifest
+
+    monkeypatch.setenv(ROTATION_GRACE_ENV, "2")
+    app = build("default", data_dir=tmp_path / "data")
+    async with app.router.lifespan_context(app):
+        core = app.state.core
+        await core.register_manifest(
+            AppManifest(app="notes", version="1.0.0", display_name="Notes")
+        )
+        await core.issue_app_token("notes", revoke_previous=False)
+        issued = await core.issue_app_token("notes", revoke_previous=False)
+        assert issued.previous_valid_until is not None
+        assert issued.previous_valid_until - issued.issued_at == timedelta(seconds=2)

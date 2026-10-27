@@ -181,11 +181,13 @@ async function boot() {
   // Docked, the home beside the sheet stays usable, so the sheet is no modal (#885). A settings
   // sheet docks over the feed without moving it (#1342), so the covered feed is inert until the
   // sheet closes, turns to knows or the window narrows; the orbit beside it stays live (#1346).
-  // The gear in the bottom-left corner is under every open sheet.
+  // The gear in the bottom-left corner is under every open sheet, and so is its menu: a sheet
+  // opened without a click on it (a hash change, the shell's tray callback) closes it (#1352).
   const dock = () => {
     sheet.setAttribute("aria-modal", String(!DOCKED.matches));
     feedRoot.inert = DOCKED.matches && !sheet.hidden && sheet.dataset.page !== "knows";
     gear.inert = !sheet.hidden;
+    if (!sheet.hidden) toggleMenu(false);
   };
   // Narrowing makes an open sheet modal again; take focus off the dimmed home (#1203).
   const onDockChange = () => { dock(); if (!DOCKED.matches && !sheet.hidden && !sheet.contains(document.activeElement)) sheet.querySelector(".icon-btn")?.focus(); };
@@ -273,9 +275,15 @@ async function boot() {
       settle();
     },
   });
-  // A click on a desktop notification of a feed item (#629): the shell sends its id.
+  // A click on a desktop notification of a feed item (#629): the shell sends its id. A card above
+  // the feed (#919, blocks.js) comes as `blocks:<card>`: the page shows that card.
   const openItem = (id) => {
     if (!sheet.hidden) closeSheet();
+    if (id.startsWith("blocks:")) {
+      const card = blocksRoot.querySelector(`[data-blocks="${CSS.escape(id.slice(7))}"]`) ?? blocksRoot;
+      card.scrollIntoView({ block: "center" });
+      return;
+    }
     feedView.focus(id);
   };
   shell?.onOpenItem?.(openItem);

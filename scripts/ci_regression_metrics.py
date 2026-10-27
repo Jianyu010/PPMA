@@ -726,27 +726,30 @@ def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str
     if len(reason) < 12:
         raise MetricsError("reset requires a specific reason (at least 12 characters)")
     key = record["key"]
-    stamp = datetime.now(UTC).isoformat()
-    identities = sorted(
-        {_identity(item) for item in _load_history(history) if item["key"] == key}
-        | {_identity(record)}
-    )
-    if len(identities) > MAX_RESET_IDENTITIES:
-        raise MetricsError("too many records for an auditable reset snapshot")
-    # Keep runner time for audit only: collector creation time and the identity
-    # snapshot (including the selected record) govern reset admission.
-    data = {
-        "format": FORMAT,
-        "key": key,
-        "created_at": stamp,
-        "cutoff_at": _timestamp(record["finished_at"]).isoformat(),
-        "excluded_record_ids": identities,
-        "reason": reason,
-        "actor": actor,
-    }
-    name = f"{_digest(key)}-{_digest(data)}.json"
-    _write_once(history / "resets" / name, data)
-    return name
+    # The reset's record identities and marker must be one atomic history
+    # transition with respect to both importers and comparison snapshots.
+    with _history_lock(history):
+        stamp = datetime.now(UTC).isoformat()
+        identities = sorted(
+            {_identity(item) for item in _load_history_unlocked(history) if item["key"] == key}
+            | {_identity(record)}
+        )
+        if len(identities) > MAX_RESET_IDENTITIES:
+            raise MetricsError("too many records for an auditable reset snapshot")
+        # Keep runner time for audit only: collector creation time and the identity
+        # snapshot (including the selected record) govern reset admission.
+        data = {
+            "format": FORMAT,
+            "key": key,
+            "created_at": stamp,
+            "cutoff_at": _timestamp(record["finished_at"]).isoformat(),
+            "excluded_record_ids": identities,
+            "reason": reason,
+            "actor": actor,
+        }
+        name = f"{_digest(key)}-{_digest(data)}.json"
+        _write_once(history / "resets" / name, data)
+        return name
 
 
 def _variability(values: list[float]) -> dict[str, float | int]:
@@ -761,16 +764,51 @@ def _variability(values: list[float]) -> dict[str, float | int]:
     }
 
 
+def _comparison_snapshot(
+    history: Path, keys: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], dict[str, tuple[datetime | None, set[str]]]]:
+    """Capture validated records and all requested reset markers under one lock."""
+    if history.is_symlink():
+        raise MetricsError("unsafe metric history path")
+    if not history.exists():
+        return [], {_digest(key): (None, set()) for key in keys}
+    if fcntl is not None:
+        # POSIX supports shared locks on read-only imported histories.
+        with _history_flock(history, shared=True):
+            return _comparison_snapshot_unlocked(history, keys)
+    with _history_lock(history):
+        return _comparison_snapshot_unlocked(history, keys)
+
+
+def _comparison_snapshot_unlocked(
+    history: Path, keys: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], dict[str, tuple[datetime | None, set[str]]]]:
+    """Read all comparison inputs while the caller owns the history lock."""
+    records = _load_history_unlocked(history)
+    resets = {_digest(key): _reset_cutoff(history, key) for key in keys}
+    return records, resets
+
+
 def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
-    """Compare candidate repeat medians to five *earlier* green comparable runs."""
+    """Compare candidate repeat medians to one consistent five-run history snapshot."""
+    records, resets = _comparison_snapshot(history, [candidate["key"]])
+    return _compare_from_snapshot(candidate, records, resets[_digest(candidate["key"])])
+
+
+def _compare_from_snapshot(
+    candidate: dict[str, Any],
+    records: list[dict[str, Any]],
+    reset_info: tuple[datetime | None, set[str]],
+) -> dict[str, Any]:
+    """Compare one candidate without rereading records or reset markers."""
     if candidate.get("repeat_count") != 3:
         raise MetricsError("candidate requires exactly three completed repeats")
     key = candidate["key"]
     candidate_time = _timestamp(candidate["finished_at"])
-    cutoff, excluded = _reset_cutoff(history, key)
+    cutoff, excluded = reset_info
     eligible = [
         r
-        for r in _load_history(history)
+        for r in records
         if r["key"] == key
         and r.get("repeat_count") == 3
         and _identity(r) not in excluded
@@ -939,9 +977,11 @@ def compare_scenario(history: Path, candidates: list[dict[str, Any]]) -> dict[st
     runs = {(candidate["sha"], candidate["run_id"]) for candidate in candidates}
     if len(runs) != 1:
         raise MetricsError("a scenario report needs cases from one candidate run")
+    ordered_candidates = sorted(candidates, key=lambda item: item["key"]["case_id"])
+    records, resets = _comparison_snapshot(history, [item["key"] for item in ordered_candidates])
     reports = [
-        compare(history, candidate)
-        for candidate in sorted(candidates, key=lambda item: item["key"]["case_id"])
+        _compare_from_snapshot(candidate, records, resets[_digest(candidate["key"])])
+        for candidate in ordered_candidates
     ]
     scenario_id = scenarios.pop()
     sha, run_id = runs.pop()

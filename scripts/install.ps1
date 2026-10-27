@@ -208,20 +208,6 @@ function New-Shortcut([string]$Path, [string]$Target, [string]$Icon) {
     $shortcut.Description = 'Persistent Proactive Management Agent'
     $shortcut.Save()
 }
-function Convert-PngToIcon([string]$PngPath, [string]$IcoPath) {
-    Add-Type -AssemblyName System.Drawing
-    $source = [Drawing.Image]::FromFile($PngPath)
-    $bitmap = New-Object Drawing.Bitmap 256,256
-    $graphics = [Drawing.Graphics]::FromImage($bitmap)
-    try {
-        $graphics.Clear([Drawing.Color]::Transparent)
-        $graphics.DrawImage($source, 0, 0, 256, 256)
-        $handle = $bitmap.GetHicon()
-        $icon = [Drawing.Icon]::FromHandle($handle)
-        $stream = [IO.File]::Open($IcoPath, [IO.FileMode]::Create)
-        try { $icon.Save($stream) } finally { $stream.Dispose(); $icon.Dispose() }
-    } finally { $graphics.Dispose(); $bitmap.Dispose(); $source.Dispose() }
-}
 
 if ($Uninstall) {
     Stop-InstalledPpma
@@ -404,13 +390,18 @@ try {
     Copy-Item (Join-Path $sourceDir 'desktop\*.js') $appDir
     Copy-Item (Join-Path $sourceDir 'desktop\package.json') $appDir
     Copy-Item (Join-Path $sourceDir 'desktop\trayTemplate*.png') $appDir -ErrorAction SilentlyContinue
-    Copy-Item (Join-Path $sourceDir 'desktop\icon.png') (Join-Path $electronDir 'ppma.png')
+    # The window and tray icon, and the shortcuts' .ico: both rendered from the master that
+    # becomes the macOS .icns (desktop/icons.py), never re-encoded here (#850).
+    # A ref older than #850 has no icon.ico: its shortcuts then take PPMA.exe's own icon.
+    Copy-Item (Join-Path $sourceDir 'desktop\icon.png') $appDir
+    $sourceIco = Join-Path $sourceDir 'desktop\icon.ico'
+    $shortcutIcon = if (Test-Path -LiteralPath $sourceIco) { 'ppma.ico' } else { 'PPMA.exe' }
+    if ($shortcutIcon -eq 'ppma.ico') { Copy-Item -LiteralPath $sourceIco (Join-Path $electronDir 'ppma.ico') }
     Copy-Item (Join-Path $sourceDir 'scripts\install.ps1') (Join-Path $appDir 'install.ps1')
     if (Test-Path $ProgramDir) { Remove-Item -LiteralPath $ProgramDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path (Split-Path $ProgramDir -Parent) | Out-Null
     Move-Item -LiteralPath $electronDir -Destination $ProgramDir
     Rename-Item -LiteralPath (Join-Path $ProgramDir 'electron.exe') -NewName 'PPMA.exe'
-    Convert-PngToIcon (Join-Path $ProgramDir 'ppma.png') (Join-Path $ProgramDir 'ppma.ico')
 
     New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
     $configPath = Join-Path $ConfigDir 'desktop.json'
@@ -435,8 +426,8 @@ try {
     $config.install = @{ channel=$install.Channel; ref=$recordedRef; commit=$recordedCommit; version=$version; source=$sourceRecord; installed_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
     $json = $config | ConvertTo-Json -Depth 20
     [IO.File]::WriteAllText($configPath, $json + "`n", [Text.UTF8Encoding]::new($false))
-    New-Shortcut $StartMenu (Join-Path $ProgramDir 'PPMA.exe') (Join-Path $ProgramDir 'ppma.ico')
-    New-Shortcut $DesktopShortcut (Join-Path $ProgramDir 'PPMA.exe') (Join-Path $ProgramDir 'ppma.ico')
+    New-Shortcut $StartMenu (Join-Path $ProgramDir 'PPMA.exe') (Join-Path $ProgramDir $shortcutIcon)
+    New-Shortcut $DesktopShortcut (Join-Path $ProgramDir 'PPMA.exe') (Join-Path $ProgramDir $shortcutIcon)
     Write-Host "PPMA $version installed. Launch PPMA.exe or use the Start menu shortcut."
     if (-not $env:PPMA_NO_OPEN) { Start-Process (Join-Path $ProgramDir 'PPMA.exe') }
 } finally {

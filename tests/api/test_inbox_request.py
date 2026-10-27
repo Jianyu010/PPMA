@@ -735,3 +735,32 @@ async def test_an_ambiguous_turn_falls_back_to_the_last_clear_turn(tmp_path: Pat
         assert "The user's turn is written in" in first.instructions
         assert "earlier turns" in second.instructions
         assert "Simplified Chinese" in second.instructions
+
+
+@pytest.mark.anyio
+async def test_the_desktop_poll_lists_the_reply_to_a_request_unbudgeted(tmp_path: Path) -> None:
+    """#919: the reply to the owner's request reaches the desktop's poll, as ``ready``, without
+    taking an interruption allowance: PPMA did not choose to interrupt, the owner asked."""
+    async with v0.v0_backend(tmp_path, _silent()) as app:
+        response = await _ask(app, b'{"text": "What is on tomorrow?"}')
+        assert response.status == 202, response.body
+        request_id = response.json()["id"]
+
+        async def replies() -> list[dict[str, Any]]:
+            polled = await helpers.request(
+                app, "POST", "/_local/interruptions/poll", headers=helpers.AUTH
+            )
+            assert polled.status == 200, polled.body
+            return [i for i in polled.json() if i["kind"] == "answer"]
+
+        (reply,) = await v0.wait_for(replies)
+        assert reply["id"] == f"{request_id}.answer"
+        assert reply["interruption"] == "ready"
+        assert reply["status"] == "delivered"
+        # the request itself is no news, and the reply took no allowance
+        polled = await helpers.request(
+            app, "POST", "/_local/interruptions/poll", headers=helpers.AUTH
+        )
+        assert [i["kind"] for i in polled.json()].count("request") == 0
+        budget = await helpers.request(app, "GET", "/_local/interruptions", headers=helpers.AUTH)
+        assert budget.json()["used"] == 0

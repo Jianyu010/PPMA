@@ -346,6 +346,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
         item.kind === "question" &&
           item.status === "pending" && !submitting.has(item.id) &&
           h("button", { class: "link-btn", type: "button", onclick: () => submitDismiss(item.id) }, t("Dismiss")),
+        ["notification", "brief"].includes(item.kind) && item.status === "delivered" &&
+          h("button", { class: "link-btn", type: "button", onclick: () => dismissShown(item.id) }, t("Dismiss")),
         item.kind === "confirmation" &&
           item.status === "pending" && !submitting.has(item.id) &&
           h("button", {
@@ -564,6 +566,22 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       errors.set(id, t("Not sent: {error}", { error: error?.message ?? error }));
     }
     draw();
+    await refresh();
+  };
+
+  // #647: a delivered notice or brief leaves the feed at once; the inbox keeps the dismissal.
+  const dismissShown = async (id) => {
+    const before = items;
+    items = items.map((i) => (i.id === id ? { ...i, status: "dismissed" } : i));
+    errors.delete(id);
+    draw();
+    try {
+      await feed.dismiss(id);
+    } catch (error) {
+      items = before;
+      errors.set(id, t("Not dismissed: {error}", { error: error?.message ?? error }));
+      draw();
+    }
     await refresh();
   };
 

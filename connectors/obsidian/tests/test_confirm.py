@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 from ppma_bridge.client import ContractClient
-from ppma_bridge.sdk import AppRuntime
+from ppma_bridge.sdk import AppRuntime, Confirmation, accept
 from ppma_bridge.sdk.clock import ManualClock
 from ppma_bridge.sdk.confirmations import Confirmer
-from ppma_bridge.sdk.dialogs import ALLOW, DONT_ALLOW, Choice, NoAnswer, Why
+from ppma_bridge.sdk.dialogs import ALLOW, DONT_ALLOW, Choice, Confirm, NoAnswer, Why
 
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
@@ -199,3 +199,114 @@ def test_writes_need_an_asker_and_the_read_only_connector_has_no_loop(tmp_path: 
     assert isinstance(confirmer.describe, Describer)
     for app in (read_only, writes):
         app.state.connector.runtime.close()
+
+
+def test_an_update_whose_note_cannot_be_shown_fails_closed(tmp_path: Path) -> None:
+    """#1651 F1: no generic question for a replacement; an Allow that still arrives writes
+    nothing (one from an old window, say)."""
+
+    async def scenario() -> tuple[Path, Confirm | None, dict[str, Any]]:
+        vault = tmp_path / "Notes"
+        vault.mkdir()
+        note = vault / "plan.md"
+        note.write_text("# Plan\n\nShip on Thursday.\n", encoding="utf-8")
+        client = ContractClient(
+            "http://127.0.0.1:8765",
+            "unpaired",
+            space="me",
+            app=APP,
+            app_version=VERSION,
+            trust_env=False,
+        )
+        runtime = AppRuntime(
+            manifest(allow_writes=True),
+            client,
+            tmp_path / "data" / "app.db",
+            clock=ManualClock(NOW),
+        )
+        scanner = Scanner(vault)
+        connector = Connector(runtime, [scanner])
+        describe = Describer(register(runtime, connector))
+        try:
+            await connector.sync_once()
+            await connector.sync_once()
+            observed = connector.states[scanner.vault_id].notes["plan.md"]
+            command = _update(scanner.vault_id, observed.note_id, "# Replaced unseen\n")
+            await runtime._handle_command(command)
+            [item] = runtime.pending_confirmations()
+            saved = connector.states.pop(scanner.vault_id)  # as before a restart's first scan
+            question = describe(item)
+            connector.states[scanner.vault_id] = saved
+            await runtime.confirm(item.command_id, accept)
+            outcome = runtime.recorded_outcome(command.id)
+            assert outcome is not None
+            return note, question, outcome.payload
+        finally:
+            runtime.close()
+            await client.aclose()
+
+    note, question, outcome = asyncio.run(scenario())
+
+    assert question is not None
+    assert question.heading == "PPMA wants to: replace a note it cannot show you right now"
+    assert [choice.label for choice in question.choices] == [DONT_ALLOW]  # no Allow offered
+    assert note.read_text(encoding="utf-8") == "# Plan\n\nShip on Thursday.\n"
+    assert (outcome["status"], outcome["path"]) == ("failed", "asked")
+    assert "could not be shown" in outcome["detail"]
+
+
+def test_a_create_it_cannot_check_is_shown_bounded_and_escaped(tmp_path: Path) -> None:
+    """#1651 F4: no generic question with the raw body when the create's path cannot be checked."""
+
+    async def scenario() -> Confirm:
+        vault = tmp_path / "Notes"
+        vault.mkdir()
+        client = ContractClient(
+            "http://127.0.0.1:8765",
+            "unpaired",
+            space="me",
+            app=APP,
+            app_version=VERSION,
+            trust_env=False,
+        )
+        runtime = AppRuntime(
+            manifest(allow_writes=True),
+            client,
+            tmp_path / "data" / "app.db",
+            clock=ManualClock(NOW),
+        )
+        scanner = Scanner(vault)
+        connector = Connector(runtime, [scanner])
+        describe = Describer(register(runtime, connector))
+        try:
+            await connector.sync_once()
+            question = describe(
+                Confirmation(
+                    command_id=new_ulid(),
+                    tool="obsidian.create_note",
+                    args={
+                        "vault_id": scanner.vault_id,
+                        "path": "missing/note.md",  # no such parent: the write must be refused
+                        "content": "body\nworkspace: forged\n" + "word " * 5000,
+                    },
+                    rationale="the owner asked for a note",
+                    expires_at=NOW + timedelta(hours=1),
+                )
+            )
+            assert question is not None
+            return question
+        finally:
+            runtime.close()
+            await client.aclose()
+
+    question = asyncio.run(scenario())
+
+    assert question.heading.startswith('PPMA wants to: create the note "missing/note.md"')
+    assert "could not check" in question.heading
+    # The body is one escaped JSON line: its own newline cannot start a ``workspace:`` line.
+    assert "\\n" in question.prompt
+    assert not [line for line in question.prompt.splitlines() if line.startswith("workspace:")]
+    # Bounded like every other preview, and still answerable: the write reports why it failed.
+    assert len(question.prompt) < PREVIEW_CHARS + 500
+    assert "more characters not shown" in question.prompt
+    assert [choice.label for choice in question.choices] == [ALLOW, DONT_ALLOW]

@@ -2634,3 +2634,199 @@ def test_model_gui_codex_session_mode_is_codex_only_and_saved_with_it() -> None:
     assert observed["puts"][0] == {"kind": "codex", "model": "gpt-6-luna", "session": "same"}
     assert "session" not in observed["puts"][1]
     assert observed["puts"][1]["kind"] == "claude-code"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+@pytest.mark.parametrize(
+    ("lang", "idle", "busy"),
+    [
+        ("en", "Save the main agent", "Saving the main agent…"),
+        ("zh", "保存主智能体", "正在保存主智能体…"),
+    ],
+)
+def test_a_busy_scoped_button_announces_that_it_is_busy(lang: str, idle: str, busy: str) -> None:
+    """#1507: while Save runs, its scoped aria-label says so instead of the idle name."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        removeAttribute(k) { delete this.attrs[k]; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector() { return null; }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {
+        createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text),
+      };
+      globalThis.window = {
+        location: {search: ""},
+        localStorage: {getItem: () => __LANG__, setItem() {}, removeItem() {}},
+        setInterval: () => 1,
+        clearInterval: () => {},
+      };
+      const empty = [{slot: "main", kind: null, status: "not_configured"},
+        {slot: "system1", kind: null, status: "not_configured"}];
+      let release;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines")
+          return new Response(JSON.stringify(empty), {status: 200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          await new Promise(resolve => { release = resolve; });
+          return new Response(JSON.stringify({detail: "no"}), {status: 422});
+        }
+        throw new Error("Unexpected path " + url);
+      };
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      const stop = renderModel(root);
+      await new Promise(resolve => setImmediate(resolve));
+      const save = () => root.flatten().find(n => n.tag === "button"
+        && String(n.attrs["aria-label"]).includes(__IDLE_PART__));
+      const before = {...save().attrs};
+      const pending = save().events.click();
+      await new Promise(resolve => setImmediate(resolve));
+      const during = {...save().attrs};
+      release();
+      await pending;
+      const after = {...save().attrs};
+      stop();
+      console.log(JSON.stringify({
+        before: [before["aria-label"], before["aria-busy"] ?? null],
+        during: [during["aria-label"], during["aria-busy"] ?? null],
+        after: [after["aria-label"], after["aria-busy"] ?? null],
+      }));
+    """
+    script = (
+        script.replace("__MODEL__", json.dumps(model))
+        .replace("__LANG__", json.dumps(lang))
+        .replace("__IDLE_PART__", json.dumps("主智能体" if lang == "zh" else "main agent"))
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "before": [idle, None],
+        "during": [busy, "true"],
+        "after": [idle, None],
+    }
+
+
+def test_gui_files_are_revalidated_so_an_update_never_shows_the_old_gui() -> None:
+    # #1079: a cached /app/ asset must be revalidated, not run as is after an update.
+    client = _client()
+    for path in ("/app/", "/app/js/main.js", "/app/styles.css"):
+        response = client.get(path)
+        assert response.headers["cache-control"] == "no-cache", path
+    etag = client.get("/app/js/main.js").headers["etag"]
+    unchanged = client.get("/app/js/main.js", headers={"If-None-Match": etag})
+    assert unchanged.status_code == 304
+    assert unchanged.headers["cache-control"] == "no-cache"
+
+
+def test_routes_outside_the_gui_keep_their_own_caching() -> None:
+    assert "cache-control" not in _client().get("/", follow_redirects=False).headers
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_model_forget_is_sent_once_and_system1_can_be_forgotten() -> None:
+    """#1350: a Forget clears its flag on success, and System-1 has its own confirmed Forget."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        contains() { return false; }
+        querySelector() { return null; }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text), activeElement: null };
+      let confirms = 0;
+      globalThis.window = { location: { search: "" },
+        setInterval: () => 1, clearInterval: () => {},
+        addEventListener: () => {}, removeEventListener: () => {},
+        dispatchEvent: () => {}, confirm: () => { confirms++; return true; } };
+      const remembered = {openai: {kind:"openai", base_url:"https://model.test/v1",
+        model:"m", allow_insecure_http:false, has_api_key:true}};
+      const view = (slot, kept) => ({slot, kind:null, status:"not_configured", detail:null,
+        trust:"cloud", cleared:[], trust_source:"default", remembered: kept ? remembered : {}});
+      const puts = [];
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === "/_local/engines") return new Response(JSON.stringify(
+          [view("main", true), view("system1", true)]), {status:200});
+        if (url === "/_local/engines/dispatch") return new Response("[]", {status:200});
+        if (url === "/_local/engines/health") return new Response("[]", {status:200});
+        const slot = url.match(/^\\/_local\\/engines\\/(main|system1)$/)?.[1];
+        if (slot && options.method === "PUT") {
+          puts.push({slot, body: JSON.parse(options.body)});
+          return new Response(JSON.stringify(view(slot, false)), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("test-owner-token");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const nodes = () => root.flatten();
+      const saveMain = () => nodes().find(n => n.tag === "button" &&
+        n.attrs["aria-label"] === "Save the main agent");
+      nodes().find(n => n.tag === "select").events.change({target: {value: ""}});
+      nodes().find(n => n.attrs["data-engine-forget"] === "main")
+        .events.change({target: {checked: true}});
+      await saveMain().events.click();
+      await saveMain().events.click();
+      const s1Forget = () => nodes().find(n => n.attrs["data-engine-forget"] === "system1");
+      const offered = Boolean(s1Forget());
+      if (offered) await s1Forget().events.click();
+      console.log(JSON.stringify({puts, confirms, offered, gone: !s1Forget()}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    observed = json.loads(result.stdout)
+    assert observed["puts"] == [
+        {"slot": "main", "body": {"kind": None, "forget": True}},
+        {"slot": "main", "body": {"kind": None}},
+        {"slot": "system1", "body": {"kind": None, "forget": True}},
+    ]
+    assert observed["confirms"] == 2
+    assert observed["offered"] is True
+    assert observed["gone"] is True

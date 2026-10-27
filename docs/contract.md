@@ -388,9 +388,9 @@ errors are translated to it server-side.
   or no target. Apps never see other apps' raw events. Resume with `Last-Event-ID`.
 - Without `Last-Event-ID` (or with a blank one) the stream starts at the beginning of the space's
   ledger; apps persist the last id they processed and resume from it.
-- A `Last-Event-ID` that is not a stream event id (a non-negative integer) is refused with `422
-  validation_error` naming the header, before any event is sent. PPMA never silently replays the
-  whole stream to a client whose stored cursor is wrong (#1481).
+- A `Last-Event-ID` that is not a stream event id (a non-negative integer that fits an int64) is
+  refused with `422 validation_error` naming the header, before any event is sent. PPMA never
+  silently replays the whole stream to a client whose stored cursor is wrong (#1481, #1500).
 - `/v0/spaces/{space}/converse` responds `text/event-stream`. Each event is
   `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
   `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are

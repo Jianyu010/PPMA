@@ -214,7 +214,10 @@ def test_fake_worker_strips_provider_credentials(
         child_env.update(kwargs["env"])
         request = json.loads(Path(args[0][-2]).read_text(encoding="utf-8"))
         assert request["context"]["model"] == "fake"
-        assert request["context"]["artifact_dir"].endswith("gui-controls/fake-case")
+        # `as_posix()` compares the layout whatever separator the host wrote it with.
+        assert (
+            Path(request["context"]["artifact_dir"]).as_posix().endswith("gui-controls/fake-case")
+        )
         Path(args[0][-1]).write_text(
             json.dumps(
                 {

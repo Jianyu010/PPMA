@@ -25,7 +25,8 @@
 //   PPMA_TRUST_ATTACHED=1  hand the setup token to a PPMA this shell didn't start (development)
 //   "install" in desktop.json: the channel, ref, version and commit the installer put here; the
 //                 tray shows them and "Update" re-runs the bundled installer for that channel
-//                 (ADR-0021 Amendment 4 point 6; update.js)
+//                 (ADR-0021 Amendment 4 point 6; update.js). When they differ from the build the
+//                 shell last ran, it clears the window's HTTP and code caches first (#1079; guicache.js).
 //
 // Connectors' notifications and questions (#614, #621, ADR-0038): while the app runs, notices.js
 // serves them on loopback; a notification is PPMA's own (clicking it opens PPMA) and a question
@@ -42,7 +43,7 @@
 
 "use strict";
 
-const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -50,10 +51,12 @@ const os = require("node:os");
 const path = require("node:path");
 const { applyMove, backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
 const { askPage, explainText } = require("./askpage");
+const { buildStamp, clearSession, freshenGuiCache } = require("./guicache");
 const { LANGUAGES, fromSystem, htmlLang, language, readPick, t, use, writePick } = require("./i18n");
 const { rotatingLog } = require("./logfile");
 const { startNotices } = require("./notices");
 const { watchInbox } = require("./inbox");
+const { watchAttention } = require("./attention");
 const { notifyCheck, settingsUrl } = require("./notifycheck");
 const { installInfo, updateEnv, updateLabel, versionLabel } = require("./update");
 const {
@@ -61,6 +64,8 @@ const {
   desktopAgent,
   ownerToken,
   parseConfig,
+  portBusyReason,
+  portHolder,
   serveArgs,
   sidecarPath,
   staleLockReason,
@@ -83,6 +88,11 @@ const AUTH = authMode(config, process.env);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;
 const INSTALL = installInfo(config);
+// The colour app icon for windows and the Windows/Linux tray (#850): macOS takes the Dock icon from
+// the bundle's .icns and recolours the black tray template; elsewhere neither happens. An app
+// directory an older installer filled has no icon.png: keep Electron's icon and the template then.
+const COLOUR_ICON = path.join(__dirname, "icon.png");
+const APP_ICON = process.platform !== "darwin" && fs.existsSync(COLOUR_ICON) ? COLOUR_ICON : undefined;
 const INSTALLER = path.join(__dirname, process.platform === "win32" ? "install.ps1" : "install.sh");
 
 let win = null;
@@ -98,6 +108,7 @@ let quitting = false;
 let stopping = null; // the sidecar's stop, once quitting started it
 let notices = null; // the loopback service connectors hand notifications and questions to
 let inbox = null; // the watcher that announces new feed items
+let attention = null; // the watcher that announces the page's owner cards (#919)
 
 function readConfig() {
   try {
@@ -167,7 +178,7 @@ async function ensurePpma() {
     return {
       ok: false,
       logPath,
-      reason: t('Another program (or an older PPMA without the app) is using port {port}. Stop it, or set "port" in ~/.config/ppma/desktop.json.', { port: PORT }),
+      reason: portBusyReason(PORT, await portHolder(PORT)),
     };
   }
   const command = ppmaCommand();
@@ -244,6 +255,7 @@ function createWindow({ waitForPpma = !ppmaReady, behindStartup = false } = {}) 
     minWidth: 420,
     minHeight: 520,
     title: "PPMA",
+    icon: APP_ICON,
     show: false,
     backgroundColor: "#f6f3ec",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
@@ -405,8 +417,9 @@ function showWindow() {
 }
 
 function createTray() {
-  const icon = nativeImage.createFromPath(path.join(__dirname, "trayTemplate.png"));
-  icon.setTemplateImage(true);
+  let icon = nativeImage.createFromPath(APP_ICON ?? path.join(__dirname, "trayTemplate.png"));
+  if (APP_ICON) icon = icon.resize({ width: 32, height: 32, quality: "best" });
+  else icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip("PPMA");
   const refresh = () =>
@@ -896,6 +909,21 @@ async function readFeed() {
   return null;
 }
 
+/** One /_local read as the owner for the page's owner cards (#919), or null when it cannot be read now. */
+async function readLocal(where) {
+  const token = ownerToken(CONFIG_DIR, process.env);
+  if (!token || !feedTrusted) return null; // the feed reader proves the owner first
+  try {
+    const response = await fetch(`${ORIGIN}${where}`, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}`, "X-PPMA-Setup-Token": token },
+      signal: AbortSignal.timeout(5000),
+    });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Answer a feed question as the owner, as the page does; false when the feed refused it. */
 async function answerFeed(space, id, body) {
   const token = ownerToken(CONFIG_DIR, process.env);
@@ -1087,6 +1115,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", (event) => {
     quitting = true;
     inbox?.stop();
+    attention?.stop();
     if (notices) {
       notices.close().catch(() => {});
       notices = null;
@@ -1107,6 +1136,7 @@ if (!app.requestSingleInstanceLock()) {
   process.on("SIGTERM", () => {
     quitting = true;
     inbox?.stop();
+    attention?.stop();
     notices?.close().catch(() => {});
     stopping = stopping ?? stopSidecar(sidecar);
     stopping.then(() => app.exit(0));
@@ -1119,6 +1149,16 @@ if (!app.requestSingleInstanceLock()) {
     }
     use(readPick() ?? systemLanguage()); // the tray speaks it before any window opens
     createTray();
+    // A new install drops the old GUI's cached assets before any window loads /app/ (#1079).
+    try {
+      await freshenGuiCache({
+        dir: app.getPath("userData"),
+        stamp: buildStamp(config, app.getVersion()),
+        clear: clearSession(session.defaultSession),
+      });
+    } catch (error) {
+      console.error(`Could not clear the GUI cache: ${error?.message ?? error}`);
+    }
     const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;
     if (!hidden) showStartup();
     const started = await ensurePpma();
@@ -1148,6 +1188,13 @@ if (!app.requestSingleInstanceLock()) {
       ask: showAsk,
       answer: answerFeed,
       dismiss: dismissFeed,
+      // #919: a reply to the owner's request is announced only while PPMA's window is not focused
+      focused: () => Boolean(win && !win.isDestroyed() && win.isFocused()),
+    });
+    // The page's owner cards (missed events, imports to read again, things set aside) (#919).
+    attention = watchAttention({
+      read: readLocal,
+      announce: (notice) => (Notification.isSupported() ? showNotice(notice, () => openFeedItem(notice.itemId)) : false),
     });
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
