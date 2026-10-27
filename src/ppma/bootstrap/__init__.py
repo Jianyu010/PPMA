@@ -377,7 +377,7 @@ def _wire(
         wired.router,
         ledger,
         wired.harness,
-        Sandbox(sandbox_root),
+        Sandbox(sandbox_root, profiling=profiling),
         clock=clock,
         sleep=parking,
         retry_sleep=default_sleep,
@@ -559,15 +559,20 @@ def _profiling(
     """Build the profiler switch with paths that never reach a real install from ``fake`` (#1530).
 
     The preference sits beside ``engines.json`` (the owner's config), so it survives a data-dir
-    reset and is never rewritten by an engine update. The log sits in the data directory, or —
-    for ``fake``, whose whole point is to keep nothing — in a throwaway directory of its own.
-    Nothing here starts collection: the saved preference decides at lifespan.
+    reset and is never rewritten by an engine update. ``fake`` never reads or writes that file,
+    with or without a data directory: its switch must not depend on — or change — the owner's
+    real preference. The log sits in the data directory, or, when a build has none, in a
+    throwaway directory of its own. Nothing here starts collection: the saved preference
+    decides at lifespan.
     """
     scratch = Path(tempfile.mkdtemp(prefix="ppma-profiling-")) if directory is None else None
     if engine_settings_path is not None:
         settings_path = engine_settings_path.with_name("profiling.json")
-    elif scratch is not None and profile == "fake":
-        # Never the user's config dir: a fake app's switch is as disposable as its store.
+    elif directory is not None and profile == "fake":
+        # A fake app's switch is as disposable as its store: keep it with that store.
+        settings_path = directory.path / "profiling.json"
+    elif profile == "fake":
+        assert scratch is not None
         settings_path = scratch / "profiling.json"
     else:
         settings_path = DEFAULT_PATH.with_name("profiling.json")

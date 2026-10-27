@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import BaseModel
 
+from ppma.common.profiling import ProfilingWiring, UsageStatus
 from ppma.common.trace import TRACE_TOKEN
 from ppma.core.asking import (
     PREAMBLE,
@@ -27,6 +28,7 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.ask import (
+    Agent,
     AskAnswer,
     AskRequest,
     Attachment,
@@ -35,8 +37,14 @@ from ppma.hyper_agent.ports.ask import (
     JsonShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.errors import AnswerShapeError, NotClearedError
+from ppma.hyper_agent.ports.errors import (
+    AnswerShapeError,
+    AttachmentError,
+    NotClearedError,
+    UnverifiableBudgetError,
+)
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from tests.profiling_support import RecordingProfiler
 
 NOW = datetime(2026, 10, 16, 8, 0, tzinfo=UTC)
 
@@ -616,3 +624,62 @@ async def test_a_retry_that_would_still_carry_the_label_is_never_sent() -> None:
         reduction=Reduction(part=_Part((HEALTH_BLOCK,), frozenset({"health"}), still_private)),
     )
     assert len(refusing.requests) == 1
+
+
+# ------------------------------------------------------------------- usage atoms (§8, #1530)
+
+
+class _Failing:
+    """An agent whose ask fails with one prepared error, to see what the profiler records."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    @property
+    def name(self) -> str:
+        return "failing"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        raise self._error
+
+
+def _profiled(agent: Agent) -> tuple[Asks, RecordingProfiler]:
+    """The Core's asks over ``agent``, with a recording profiler as the usage sink."""
+    profiler = RecordingProfiler()
+    return Asks(agent, clock=_clock, profiling=ProfilingWiring(profiler=profiler)), profiler
+
+
+@pytest.mark.anyio
+async def test_a_pre_egress_refusal_records_no_atom() -> None:
+    """§6 rule 7: nothing left the process, so there is no call to record — not even unknown.
+
+    Every refusal that never reaches an engine says so itself (``InferenceError.calls == 0``):
+    a trust refusal, an unusable attachment, an unverifiable ceiling. Recording such a call as
+    one unknown atom would invent both a call and, after the one permitted reduction retry, a
+    second one for the same work.
+    """
+    unsent_attachment = AttachmentError("unreadable")
+    unsent_attachment.calls = 0  # what an adapter sets when the request never reached the engine
+    for error in (
+        NotClearedError("refused", engine="refusing", level="cloud"),
+        unsent_attachment,
+        UnverifiableBudgetError("no ceiling"),
+    ):
+        asks, profiler = _profiled(_Failing(error))
+        with pytest.raises(type(error)):
+            await asks.text("converse.reply", "Reply.", "hi?")
+        assert profiler.usage == [], error
+
+
+@pytest.mark.anyio
+async def test_a_failure_after_egress_is_unknown_not_a_free_call() -> None:
+    """The request went out: the call happened and nobody reported its tokens (§6 rule 5)."""
+    asks, profiler = _profiled(_Failing(RuntimeError("connection reset")))
+    with pytest.raises(RuntimeError):
+        await asks.text("converse.reply", "Reply.", "hi?")
+    assert len(profiler.usage) == 1
+    (atom,) = profiler.usage
+    assert atom.calls == 1
+    assert atom.status is UsageStatus.UNKNOWN
+    assert atom.input_tokens is None
+    assert atom.output_tokens is None

@@ -25,10 +25,11 @@ from ppma.common.trace import PROFILE_CONTEXT
 def detached_root(profiler: Profiler, kind: str, link: TraceLink | None) -> Iterator[None]:
     """Run the body inside a new root trace of ``kind``, linked to ``link``.
 
-    ``link`` is the cause captured at the boundary; ``None`` means nothing was collected, so no
-    ContextVar is touched and the disabled profiler's own no-op trace scope is entered instead.
+    ``link`` is the cause captured at the boundary; ``None`` means nothing was collected there.
+    The ContextVar is only touched while collection is on, so the disabled profiler still costs
+    nothing: it never reads the context and its own no-op trace scope is entered instead.
     """
-    token = PROFILE_CONTEXT.set(None) if link is not None else None
+    token = PROFILE_CONTEXT.set(None) if profiler.enabled else None
     try:
         with profiler.trace(kind, linked=link):
             yield

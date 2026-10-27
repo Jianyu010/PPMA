@@ -41,6 +41,7 @@ from ppma.common.profiling import (
     NO_PROFILING,
     Component,
     ProfilingWiring,
+    TraceLink,
     UsageMode,
     UsageObservation,
     UsageSource,
@@ -658,6 +659,23 @@ def test_a_trigger_token_that_is_not_a_digest_is_hashed_not_copied() -> None:
     assert re.fullmatch(r"[0-9a-f]{32}", token)
 
 
+def test_a_linked_id_is_kept_verbatim_so_it_joins_its_own_trace() -> None:
+    """A link names another record by its id: lower-casing it would silently break the join.
+
+    ``trace_id``/``span_id`` are generated ULIDs, written as they are. The ids a
+    ``linked_trace_id`` names must survive untouched, or a reader can never connect a dispatch
+    to the trigger that asked for it.
+    """
+    writer = MemoryWriter()
+    host, _, _ = make(writer)
+    cause = TraceLink(trace_id="01JBQ8Z0K3M4N5P6Q7R8S9T0VW", span_id="01JBQ8Z0K3M4N5P6Q7R8S9T0VX")
+    with host.trace("dispatch.run", linked=cause):
+        pass
+    record = writer.of("trace_start")[0]
+    assert record["linked_trace_id"] == cause.trace_id
+    assert record["linked_span_id"] == cause.span_id
+
+
 def test_no_profiling_module_computes_a_delta_of_global_tallies() -> None:
     """§8 forbids ``after - before``: a call is an atom, not a difference of running totals."""
     banned = ("global_tally", "total_tokens", "after_global", "before_global", "used_tokens")
@@ -746,6 +764,39 @@ def test_a_writer_that_cannot_write_degrades_and_never_claims_a_flush(tmp_path: 
     assert writer.last_error_code in {"permission_denied", "write_failed"}
     assert writer.dropped_records >= 1
     assert writer.stop(timeout=5.0) is False
+
+
+def test_a_short_write_is_completed_not_accepted_as_a_flush(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``os.write`` may write fewer bytes than asked; the rest is written, not silently lost.
+
+    A refused write is counted, but a *short* one is not a refusal: treating the first three
+    bytes as the whole batch would leave a torn line on disk and report a flush the file never
+    received (§11, T16).
+    """
+    log = tmp_path / "logs" / "profile.jsonl"
+    writer = ProfileWriter(log, flush_records=1, flush_seconds=0.01)
+    writer.start()
+    real_write = os.write
+
+    def short_write(fd: int, data: object) -> int:
+        return real_write(fd, memoryview(data)[:3])  # type: ignore[arg-type]
+
+    # The writer writes with ``os.write`` on its own descriptor; patch the call itself so a
+    # short write is what it really gets, not a mock of its own loop.
+    monkeypatch.setattr(os, "write", short_write)
+    try:
+        assert writer.submit({"schema_version": 1, "event": "trace_summary", "spans": 0}) is True
+        deadline = time.monotonic() + 5.0
+        while writer.written_records == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        monkeypatch.setattr(os, "write", real_write)
+    assert writer.written_records == 1
+    line = log.read_text(encoding="utf-8").strip()
+    assert json.loads(line)["event"] == "trace_summary"
+    assert writer.stop(timeout=5.0) is True
 
 
 def test_a_writer_that_was_never_started_accepts_nothing() -> None:
@@ -960,6 +1011,18 @@ def test_a_fake_install_writes_neither_the_real_config_nor_the_real_data_dir() -
     assert controller.log_path.parent.name == "logs"
     assert controller.settings_path.parent == controller.log_path.parent.parent
     assert controller.profiler.enabled is False
+
+
+def test_a_fake_install_with_a_data_dir_still_keeps_its_switch_throwaway(tmp_path: Path) -> None:
+    """``--profile fake`` with ``--data-dir`` must not read or rewrite the owner's real switch.
+
+    A fake app's preference belongs with its store: the owner's ``~/.config/ppma/profiling.json``
+    says what the *real* install collects, and a test run may neither inherit nor change it.
+    """
+    controller = _profiling(None, DataDir(tmp_path / "data"), "fake")
+    assert controller.settings_path == tmp_path / "data" / "profiling.json"
+    assert DEFAULT_PATH not in controller.settings_path.parents
+    assert controller.log_path == tmp_path / "data" / "logs" / "profile.jsonl"
 
 
 def test_the_preference_sits_beside_the_engine_settings_and_the_log_in_the_data_dir(

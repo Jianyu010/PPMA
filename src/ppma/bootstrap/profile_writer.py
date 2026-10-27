@@ -270,13 +270,29 @@ class ProfileWriter:
         payload = b"\n".join(lines) + b"\n"
         try:
             self._rotate_if_needed(len(payload))
-            os.write(self._fd, payload)
+            self._write_all(payload)
         except OSError as error:
             self._fail(error, len(batch))
             return
         with self._lock:
             self._written += len(lines)
             self._failures = 0
+
+    def _write_all(self, payload: bytes) -> None:
+        """Write every byte of ``payload`` or raise: a short write is not a complete flush.
+
+        ``os.write`` on a regular file may write less than asked; treating that as success would
+        leave a torn JSONL line, report the batch as written and lose the rest uncounted. The
+        caller counts a failure and degrades, so the loss is never silent.
+        """
+        if self._fd is None:  # never reached: the caller holds a live descriptor
+            raise OSError("profile log is closed")
+        view = memoryview(payload)
+        while view:
+            written = os.write(self._fd, view)
+            if written <= 0:
+                raise OSError("profile log write made no progress")
+            view = view[written:]
 
     def _serialize(self, record: dict[str, object]) -> bytes | None:
         try:

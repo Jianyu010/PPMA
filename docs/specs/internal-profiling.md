@@ -78,11 +78,15 @@ correlated **explicitly**, never inherited by accident:
   the context in `finally` so a later unrelated item inherits nothing (T05).
 - **`create_task`.** Creating a task copies the current context, which would make a background task
   look like a child of whatever happened to spawn it. `missions/roots.py:detached_root` clears
-  `PROFILE_CONTEXT` first, so `missions.control` and `missions.execution` are real roots (T05/T06).
+  `PROFILE_CONTEXT` first, so `missions.control`, `missions.execution` and a dispatch's own root
+  (`dispatch.run`/`mission_host.dispatch`) are real roots (T05/T06). A dispatch outlives the item
+  that queued it, and its task may run while that item's `runtime.accept` trace is still live: a
+  joined trace emits no `trace_start`, so the whole run would record nothing.
 - **Dispatch start after a reset.** `service.py` resets `TRACE_TOKEN` before starting the dispatch
   task, so it captures `link = profiler.capture()` *inside* `runtime.trigger` and passes that link
   to `_start_dispatch` explicitly. The dispatch root therefore knows the trigger it came from
-  without reading a stale context.
+  without reading a stale context. A dispatch a restart cut off has no such cause left, so the
+  legacy route opens the same root linked to nothing (`Runtime._resume_dispatch`).
 
 Recorded links: a root's `trace_start` carries `linked_trace_id`/`linked_span_id` when it was
 started from a captured link. `recovered` marks a root opened from the ledger's own recovery path
@@ -398,7 +402,9 @@ or a confirmed miss.
 4. **`MissionProxy.deliver_input` and `TaskManager.handle` are deliberately unspanned.** Spans there
    would name the same work twice (`missions.input` and `missions.inbox.deliver` already cover it).
 5. **Opaque engines.** A sandboxed CLI engine's internal steps are invisible; only one aggregate atom
-   and the harness wall time are recorded (§6.3).
+   and the harness wall time are recorded (§6.3). The same atom covers the legacy
+   `runtime/dispatches.py` route, which runs through the same worker call; whichever route is
+   active, one run reports one aggregate and never a second.
 6. **One process.** Lane work, `create_task` work and Missions in-process work are correlated; work in
    another PPMA process (or the bridge) is not.
 7. **No live provider in the gate.** The performance numbers are PPMA's own overhead, not provider

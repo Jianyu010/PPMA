@@ -45,6 +45,15 @@ def safe_token(value: str, *, limit: int = MAX_TOKEN_CHARS) -> str:
     return cleaned or "unknown"
 
 
+def bounded_id(value: str) -> str:
+    """An identity kept verbatim and bounded.
+
+    ``trace_id``/``span_id`` are generated ULIDs written as they are; an id that named another
+    record must therefore never be case-folded or cleaned, or the join silently fails.
+    """
+    return value.strip()[:MAX_TOKEN_CHARS]
+
+
 def hashed_token(value: str | None) -> str | None:
     """Keep a hex digest as it is (the existing ``TRACE_TOKEN``); hash anything else."""
     if not value:
@@ -80,7 +89,11 @@ class UsageTally:
 
     def add(self, observation: UsageObservation) -> None:
         """Add one atom; a replay adds a call count but no spend, an unknown adds no number."""
-        count = max(1, observation.calls)
+        count = observation.calls
+        if count < 1:
+            # Not a call: a pre-egress refusal records no atom (§6 rule 7). Never floor it to
+            # one, which would invent a call the provider never saw.
+            return
         self.calls += count
         if observation.mode is UsageMode.REPLAY:
             self.replay_calls += count
@@ -152,9 +165,9 @@ def trace_start(
     if token is not None:
         record["trigger_token"] = token
     if linked_trace_id is not None:
-        record["linked_trace_id"] = safe_token(linked_trace_id)
+        record["linked_trace_id"] = bounded_id(linked_trace_id)
     if linked_span_id is not None:
-        record["linked_span_id"] = safe_token(linked_span_id)
+        record["linked_span_id"] = bounded_id(linked_span_id)
     return record
 
 
@@ -221,7 +234,7 @@ def model_usage(
         "usage_status": str(observation.status),
         "engine_kind": safe_token(observation.engine_kind),
         "role": safe_token(observation.role, limit=MAX_KIND_CHARS),
-        "calls": max(1, observation.calls),
+        "calls": observation.calls,
         "input_tokens": observation.input_tokens,
         "output_tokens": observation.output_tokens,
         "cache_read_tokens": observation.cache_read_tokens,

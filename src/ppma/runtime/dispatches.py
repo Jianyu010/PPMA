@@ -89,6 +89,7 @@ class DispatchRunner:
         self._harness = CheckoutHarness(
             harness, mission_repos or {}, clock=clock, code=mission_code
         )
+        self._profiling = profiling
         self._profiler = profiling.profiler
 
     async def start_dispatch(
@@ -147,7 +148,13 @@ class DispatchRunner:
             instructions=MISSION_FRAMING,
             answer_schema=MISSION_ANSWER_SCHEMA,
         )
-        result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
+        result = await run_dispatch(
+            self._harness,
+            envelope,
+            clock=self._clock,
+            sleep=self._sleep,
+            profiling=self._profiling,
+        )
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
         with self._profiler.span("dispatch.review", component=Component.DISPATCH):
             review = self._dispatches.submit(

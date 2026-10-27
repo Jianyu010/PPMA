@@ -22,7 +22,7 @@ from ppma.common.trace import TRACE_TOKEN
 from ppma.core import records
 from ppma.core.commander.wakes import WAKE_PREFIX
 from ppma.core.commit import CONVERSE_TURN
-from ppma.core.core import Core, Handled
+from ppma.core.core import Core, Handled, ResumedDispatch
 from ppma.core.decisions import Refusal
 from ppma.core.triggers import (
     BACKGROUND,
@@ -41,6 +41,7 @@ from ppma.core.triggers import (
 )
 from ppma.hyper_agent.ports.errors import EngineUnavailableError
 from ppma.hyper_agent.ports.harness import Harness
+from ppma.missions.roots import detached_root
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
 from ppma.runtime.dispatches import DispatchRunner
@@ -506,12 +507,14 @@ class Runtime:
             # raised even with no space marked yet: a space can be created while the runtime is
             # serving, and the drain picks it up on its next pass (§15, F4).
             self._mission_drain = asyncio.create_task(self._drain_missions())
-        # A dispatch a restart cut off runs again from the envelope its record kept (#171).
+        # A dispatch a restart cut off runs again from the envelope its record kept (#171). No
+        # trace of the first attempt survives the restart, so the legacy path opens a finite root
+        # of its own; the Host's control operation roots itself (#1530 §6.4).
         for resumed in resumed_dispatches:
             task = asyncio.create_task(
                 self.mission_host.start_dispatch(resumed.space, resumed.dispatch_id)
                 if self.mission_host
-                else self._dispatches.resume_dispatch(resumed)
+                else self._resume_dispatch(resumed)
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
@@ -952,16 +955,27 @@ class Runtime:
 
         A dispatch may outlive the interaction that caused it (or a restart's recovery), so it
         never joins the caller's open trace: a limited root plus ``linked_trace_id`` keeps the
-        cause visible without a parent span that stays open for hours (#1530 §6, §9).
+        cause visible without a parent span that stays open for hours (#1530 §6, §9). The task
+        may be created while its creator's root is still open, so the inherited context is
+        cleared before the root opens, exactly as for the other detached roots.
         """
         kind = "mission_host.dispatch" if self.mission_host is not None else "dispatch.run"
-        with self._profiler.trace(kind, linked=link):
+        with detached_root(self._profiler, kind, link):
             if self.mission_host is not None:
                 assert queued.dispatch_id is not None
                 await self.mission_host.start_dispatch(space, queued.dispatch_id)
             else:
                 assert queued.dispatch_id is not None
                 await self._dispatches.start_dispatch(space, queued.decision, queued.dispatch_id)
+
+    async def _resume_dispatch(self, resumed: ResumedDispatch) -> None:
+        """Run one resumed legacy dispatch as its own root trace, linked to nothing.
+
+        A restart left no trace to join, so the run opens the same finite root
+        ``_start_dispatch`` gives a fresh one (#1530 §6.4, §9).
+        """
+        with detached_root(self._profiler, "dispatch.run", None):
+            await self._dispatches.resume_dispatch(resumed)
 
     async def _handle_once(
         self,

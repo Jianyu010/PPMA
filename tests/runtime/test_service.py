@@ -11,11 +11,14 @@ import logging
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import anyio
 import pytest
 
+from ppma.common.profiling import ProfilingWiring, UsageSource
+from ppma.core.core import Handled, ResumedDispatch
 from ppma.core.expiry import ExpiryPolicy
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult
@@ -26,6 +29,7 @@ from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED, UI_NOTIFY
 from tests.api import system_helpers as v0
+from tests.missions.test_profiling import RecordingProfiler
 from tests.runtime import helpers
 from tests.runtime.manual_clock import ManualClock
 
@@ -218,6 +222,110 @@ async def test_explore_request_runs_the_dispatch_lifecycle_and_delivers_a_brief(
         assert briefs[0].message.confidence == 0.5
     finally:
         await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_dispatch_opens_its_own_root_even_from_inside_a_live_lane_trace(
+    tmp_path: Path,
+) -> None:
+    """A dispatch is its own finite root, and the run inside it is profiled (#1530 §6.4, §9).
+
+    The lane opens a ``runtime.accept`` trace for the item that started the dispatch, and the
+    dispatch task is created while that trace is still live. The dispatch must still be a root:
+    a joined trace emits no ``trace_start``, so every span of a long run would be dropped. The
+    run itself must reach the worker, which is the only place the Missions spans are emitted.
+    """
+    profiler = RecordingProfiler()
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent({"command.decide": _dispatch_then_brief()}),
+        profiling=ProfilingWiring(profiler=profiler),
+    )
+    await built.core.register_manifest(_manifest())
+    await built.runtime.start()
+    try:
+        stream = built.runtime.delivery.stream(_SPACE, "notes")
+        await built.runtime.doorbell.ingest(
+            _SPACE,
+            MessageBatch(
+                messages=[
+                    helpers.event(_SPACE, "user.request", payload={"text": "explore: quantum dots"})
+                ]
+            ),
+        )
+        await helpers.collect_until(stream, lambda entry: entry.message.type == "ui.deliver_brief")
+    finally:
+        await built.runtime.stop()
+
+    dispatch = profiler.root("dispatch.run")
+    assert dispatch.root is True, "a dispatch must not join the trace of the item that caused it"
+    assert dispatch.linked is not None, "the cause is linked, not inherited"
+    assert dispatch.closed is True
+    inside = {span.name for span in profiler.spans if span.trace_id == dispatch.trace_id}
+    assert {"missions.harness", "missions.artifact_check"} <= inside
+    aggregates = [atom for atom in profiler.usage if atom.source is UsageSource.EXTERNAL_AGGREGATE]
+    assert len(aggregates) == 1, "one opaque run reports one aggregate atom, never a total twice"
+    assert aggregates[0].calls == 1
+
+
+@pytest.mark.anyio
+async def test_a_dispatch_root_is_not_joined_to_the_live_trace_that_caused_it(
+    tmp_path: Path,
+) -> None:
+    """The dispatch root opens even while the accept trace that caused it is still live.
+
+    The lane opens a ``runtime.accept`` trace and the dispatch task is created inside it, so the
+    inherited context names a live collected trace. ``Profiler.trace`` folds that into a nested
+    scope and emits no ``trace_start``; a run of hours would record nothing at all (#1530 §6.4).
+    """
+    profiler = RecordingProfiler()
+    built = helpers.build_runtime(tmp_path, profiling=ProfilingWiring(profiler=profiler))
+    seen: list[Any] = []
+
+    class _Runner:
+        async def start_dispatch(self, space: str, decision: Any, dispatch_id: str) -> None:
+            seen.append(profiler.capture())
+
+    built.runtime._dispatches = _Runner()  # type: ignore[assignment]  # the run itself is tested below
+    queued = cast(
+        Handled,
+        SimpleNamespace(dispatch_id="01JBQ8Z0K3M4N5P6Q7R8S9T0VW", decision=None),
+    )
+    with profiler.trace("runtime.accept", trigger_token="cause"):
+        cause = profiler.capture()
+        await built.runtime._start_dispatch(_SPACE, queued, cause)
+
+    dispatch = profiler.root("dispatch.run")
+    assert dispatch.root is True, "a dispatch must not join the trace of the item that caused it"
+    assert dispatch.linked is not None
+    assert cause is not None
+    assert dispatch.linked.trace_id == cause.trace_id
+    assert len(seen) == 1
+    assert seen[0] is not None
+    assert seen[0].trace_id == dispatch.trace_id, "the run must happen inside the dispatch root"
+
+
+@pytest.mark.anyio
+async def test_a_resumed_dispatch_runs_in_a_root_of_its_own(tmp_path: Path) -> None:
+    """A restart left no trace to join, so the rerun opens a root linked to nothing (§6.4, #171)."""
+    profiler = RecordingProfiler()
+    built = helpers.build_runtime(tmp_path, profiling=ProfilingWiring(profiler=profiler))
+    seen: list[Any] = []
+
+    class _Runner:
+        async def resume_dispatch(self, resumed: Any) -> None:
+            seen.append(profiler.capture())
+
+    built.runtime._dispatches = _Runner()  # type: ignore[assignment]  # the run itself is tested below
+    resumed = cast(ResumedDispatch, SimpleNamespace(space=_SPACE, dispatch_id="01J"))
+    await built.runtime._resume_dispatch(resumed)
+
+    dispatch = profiler.root("dispatch.run")
+    assert dispatch.root is True
+    assert dispatch.linked is None, "nothing in the old process survives to link to"
+    assert len(seen) == 1
+    assert seen[0] is not None
+    assert seen[0].trace_id == dispatch.trace_id
 
 
 @pytest.mark.anyio

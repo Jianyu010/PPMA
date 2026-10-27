@@ -47,7 +47,7 @@ from ppma.hyper_agent.ports.ask import (
     TextShape,
     ToolSpec,
 )
-from ppma.hyper_agent.ports.errors import AnswerShapeError, NotClearedError
+from ppma.hyper_agent.ports.errors import AnswerShapeError, InferenceError, NotClearedError
 from ppma.hyper_agent.ports.trust import request_labels
 from ppma.hyper_agent.ports.types import Usage
 
@@ -258,8 +258,15 @@ def _aggregate_status(usage: Usage | None) -> UsageStatus:
 
 
 def _attempted_calls(exc: BaseException) -> int:
-    """Physical calls known to have been attempted before ``exc``: a pre-egress refusal is 0."""
-    return 0 if isinstance(exc, NotClearedError) else 1
+    """Physical calls the failure itself reports: a proven pre-egress refusal is 0.
+
+    The adapter contract already carries that number (``InferenceError.calls``): every refusal
+    that never reached the engine sets it to 0 — trust, budget and attachment alike — so the
+    profiler records no atom for it instead of inventing one call (§6 rule 7).
+    """
+    if isinstance(exc, InferenceError):
+        return exc.calls
+    return 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,6 +436,11 @@ class Asks:
 
     def _observe_usage(self, usage: Usage | None, *, calls: int) -> None:
         """Record this ask's atom when the transport does not record its own (#1530 §8.2)."""
+        if calls < 1:
+            # A refusal that never left the process is not a call: it records no atom at all,
+            # neither a spend nor an "unknown" one (§6 rule 7). Checked before the cheap
+            # source/enabled tests so the answer never depends on which source is configured.
+            return
         profiling = self._profiling
         if profiling.usage_source is UsageSource.PROVIDER:
             # The transport observer owns the atoms: a second one here would double count.
@@ -447,7 +459,7 @@ class Asks:
                 output_tokens=None if usage is None else usage.output_tokens,
                 cache_read_tokens=None if usage is None else usage.cache_read_tokens,
                 cache_write_tokens=None if usage is None else usage.cache_write_tokens,
-                calls=max(1, calls),
+                calls=calls,
                 cost_usd=(usage.cost_usd if usage is not None and usage.cost_known else None),
             )
         )

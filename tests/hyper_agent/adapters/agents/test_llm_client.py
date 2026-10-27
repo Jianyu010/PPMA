@@ -392,6 +392,32 @@ def test_cached_prompt_tokens_are_reported_as_cache_reads(extra: dict[str, Any])
     assert completion.usage.cache_write_tokens is None
 
 
+def test_a_cache_miss_count_is_not_mistaken_for_a_cache_write() -> None:
+    """``prompt_cache_miss_tokens`` is the *uncached* part of the prompt, not a write (#1530 §8).
+
+    DeepSeek reports one hit count and its complement; the profiler's atom may only carry the
+    hit as a cache read. Mapping the miss to ``cache_write_tokens`` would invent spend that
+    never happened.
+    """
+    seen: list[Any] = []
+    response = _response()
+    response["usage"] = {
+        **response["usage"],
+        "prompt_cache_hit_tokens": 8,
+        "prompt_cache_miss_tokens": 4,
+    }
+    client = LLMClient(
+        base_url="http://127.0.0.1:18081/v1",
+        model="test-model",
+        post=FakeTransport([response]),
+        on_usage=seen.append,
+    )
+    _complete(client)
+    assert len(seen) == 1
+    assert seen[0].cache_read_tokens == 8
+    assert seen[0].cache_write_tokens is None
+
+
 @pytest.mark.parametrize("bad", ["8", True, -1])
 def test_a_malformed_cached_count_is_unknown_not_zero(bad: object) -> None:
     response = _response()

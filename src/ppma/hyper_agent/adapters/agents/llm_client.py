@@ -323,8 +323,11 @@ def _provider_usage(usage: dict[str, Any], model: str | None) -> ProviderUsage:
         input_tokens=prompt,
         output_tokens=completion,
         cache_read_tokens=_cache_read(usage),
-        # Chat completions report no cache writes; a future field is read here, never guessed.
-        cache_write_tokens=_optional_count(usage.get("prompt_cache_miss_tokens")),
+        # No provider speaking this API reports a cache *write*: DeepSeek's
+        # ``prompt_cache_miss_tokens`` is the uncached remainder of ``prompt_tokens`` — the
+        # complement of a hit, not a write — so mapping it here would invent spend. A future
+        # write field is read when one exists, never guessed.
+        cache_write_tokens=None,
         status=status,
         model_label=model,
     )
