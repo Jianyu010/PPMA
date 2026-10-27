@@ -20,6 +20,7 @@ from scripts.ci_gate import (
     BASE_CHANGED,
     CHANGED,
     HOLD,
+    HUMAN_SUCCESS,
     LABEL,
     NON_DEFAULT,
     REVIEW_AUTHOR,
@@ -428,6 +429,40 @@ def test_the_mergers_note_does_not_hide_the_verdict_that_replaced_it() -> None:
     plain = FakeGitHub()  # without the note the identical verdict is still a no-op
     plain.gates[SHA] = AUTO_SUCCESS
     auto(plain, 7, REQUIRED, "run")
+    assert plain.posted == []
+
+
+def test_a_note_on_a_human_route_head_is_replaced_by_its_verdict() -> None:
+    """#1670 F6: the automatic route posts nothing for `ready`, so only a re-judgement may."""
+
+    class Noted(FakeGitHub):
+        def merger_note(self, sha: str) -> bool:
+            return True
+
+    noted = Noted()
+    noted.pr["labels"] = [{"name": LABEL}]
+    auto(noted, 7, REQUIRED, "run")
+    assert noted.posted == [(SHA, "success", HUMAN_SUCCESS)]
+    plain = FakeGitHub()  # no note: the human route's verdict is left alone
+    plain.pr["labels"] = [{"name": LABEL}]
+    auto(plain, 7, REQUIRED, "run")
+    assert plain.posted == []
+
+
+def test_a_sweep_rejudges_a_ready_head_the_merger_noted() -> None:
+    """#1670 F6: the sweep skips `ready` heads except when a note hides their verdict."""
+
+    class Noted(FakeGitHub):
+        def merger_note(self, sha: str) -> bool:
+            return True
+
+    noted = Noted()
+    noted.pr["labels"] = [{"name": LABEL}]
+    sweep(noted, REQUIRED, "run")
+    assert noted.posted == [(SHA, "success", HUMAN_SUCCESS)]
+    plain = FakeGitHub()
+    plain.pr["labels"] = [{"name": LABEL}]
+    sweep(plain, REQUIRED, "run")
     assert plain.posted == []
 
 

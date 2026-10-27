@@ -1036,6 +1036,10 @@ def _judge(
         print(f"auto: #{number} targets `{base}`, not the default branch; tier 1 only")
         return False
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
+        if gh.merger_note(pull["head"]["sha"]):
+            # #1670 F6: the human route posts this verdict, so the automatic route cannot
+            # replace a note left over a `ready` head; re-judging it can, and only that.
+            finish(gh, number, pull["head"]["sha"], "success", run_url, required)
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
         return False
     unknown = not wait and pull.get("mergeable") is None and pull.get("state", "open") == "open"
@@ -1196,6 +1200,7 @@ def _post(
 REJUDGES = 2
 REJUDGE_DELAY_S = 30.0
 AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
+HUMAN_SUCCESS = "reviewed, tier 1 and scenario gate passed"
 AUTO_PENDING = "automatic route: "
 BASE_CHANGED = "the PR's base changed; push to run tier 1 again"
 # A PR retargeted away from the default branch keeps a pending note instead of the gate its old
@@ -1238,6 +1243,9 @@ def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP
                 print(f"auto: sweep budget spent; {len(pulls) - index} PR(s) left over")
                 return
             if LABEL in {label["name"] for label in pull.get("labels", [])}:
+                if gh.merger_note(pull["head"]["sha"]):
+                    # #1670 F6: a note over a `ready` head has no other path back to the gate.
+                    auto(gh, int(pull["number"]), required, run_url, wait=False, history=history)
                 continue
             description = gh.gate_description(pull["head"]["sha"])
             if description in (AUTO_SUCCESS, NON_DEFAULT) or description.startswith(AUTO_PENDING):
@@ -1398,7 +1406,7 @@ def finish(
         if stale:
             gh.status(sha, "pending", stale[0][:STATUS_LIMIT], run_url)
         else:
-            gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
+            gh.status(sha, "success", HUMAN_SUCCESS, run_url)
     else:
         auto(gh, number, required, run_url)  # `ready` was removed: back to the automatic route
 
