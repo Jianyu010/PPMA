@@ -334,22 +334,58 @@ def test_missing_graphql_edit_data_blocks_only_affected_pr() -> None:
 TRACKER = "## Gaps\n\n- [ ] lane A\n- [x] lane B\n"
 TICKED = "## Gaps\n\n- [x] lane A\n- [x] lane B\n"
 EDITED = "2026-10-16T02:00:00Z"
+BEFORE = "2026-10-14T00:00:00Z"  # strictly before the checkpoint, so it can be the baseline
 
 
 def snapshots(before: str, after: str, *, at: str = EDITED) -> list[dict[str, Any]]:
     """The edit history GraphQL returns: the body after each edit, newest first."""
     return [
         {"editedAt": at, "deletedAt": None, "diff": after},
-        {"editedAt": OPENED, "deletedAt": None, "diff": before},
+        {"editedAt": BEFORE, "deletedAt": None, "diff": before},
     ]
 
 
 def edited_issue(gh: FakeGitHub, bodies: list[dict[str, Any]]) -> None:
     """An Issue whose body changed after the PR was opened, without a timeline event."""
-    gh.issues[17] = {"created_at": OPENED, "updated_at": "2026-10-16T03:00:00Z"}
+    gh.issues[17] = {
+        "created_at": OPENED,
+        "updated_at": "2026-10-16T03:00:00Z",
+        "body": bodies[0]["diff"],  # REST returns the current body, as GraphQL's newest snapshot
+    }
     gh.events[17] = [issue_event("commented", "2026-10-16T03:00:00Z")]
     gh.edits[17] = EDITED
     gh.bodies[17] = bodies
+
+
+def test_a_history_that_does_not_end_at_the_rest_body_fails_closed() -> None:
+    """GraphQL may lag REST; the snapshots then prove nothing about the body the gate read."""
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, TICKED))
+    gh.issues[17]["body"] = TRACKER.replace("lane B", "lane B (rewritten)")
+    assert "requirements edited" in relevance_problems(gh, pr())[0]
+
+
+def test_an_edit_at_the_checkpoint_second_is_compared_not_assumed() -> None:
+    """A requirement change in the checkpoint's own second is not hidden as the baseline."""
+    gh = FakeGitHub()
+    requirement = TRACKER.replace("lane B", "lane B (rewritten)")
+    ticked = requirement.replace("- [ ] lane A", "- [x] lane A")
+    edited_issue(
+        gh,
+        [
+            {"editedAt": EDITED, "deletedAt": None, "diff": ticked},
+            {"editedAt": OPENED, "deletedAt": None, "diff": requirement},
+            {"editedAt": BEFORE, "deletedAt": None, "diff": TRACKER},
+        ],
+    )
+    assert "requirements edited" in relevance_problems(gh, pr())[0]
+
+
+def test_a_tick_at_the_checkpoint_second_is_still_exempt() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, TICKED))
+    gh.bodies[17].insert(1, {"editedAt": OPENED, "deletedAt": None, "diff": TICKED})
+    assert relevance_problems(gh, pr()) == []
 
 
 def test_a_ticked_box_does_not_send_sibling_prs_back_to_review() -> None:

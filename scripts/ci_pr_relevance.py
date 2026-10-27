@@ -301,20 +301,24 @@ def _unticked(body: str) -> str:
     return CHECKBOX.sub(r"\1[ ]", body)
 
 
-def _checkbox_only(gh: Reader, number: int, since: str, history: MergeHistory | None) -> bool:
-    """Whether every Issue body edit after ``since`` ticked a box and changed nothing else.
+def _checkbox_only(
+    gh: Reader, number: int, since: str, body: str, history: MergeHistory | None
+) -> bool:
+    """Whether every Issue body edit since ``since`` ticked a box and changed nothing else.
 
     A tracker Issue is edited whenever a lane ticks one of its boxes, and each such edit sent
     every PR that links it back through the relevance review (#1671). The body the review saw is
-    the newest snapshot at or before ``since``, compared here with the body now. Any gap — no
-    snapshot at ``since``, a deleted edit, an unreadable body — is not checkbox-only, so the
-    caller keeps its refusal (fail closed).
+    the newest snapshot strictly before ``since`` — one edit at the checkpoint second is ambiguous
+    and counts as an edit to compare, not as the baseline — and it is compared with ``body``, the
+    current body as REST returned it. Any gap — no such snapshot, a history that does not end at
+    ``body``, a deleted edit, an unreadable body — is not checkbox-only, so the caller keeps its
+    refusal (fail closed).
     """
     snapshots = _edit_snapshots(gh, number, history)
     if not snapshots:
         return False
     current = snapshots[0]
-    baseline = next((e for e in snapshots if str(e["editedAt"]) <= since), None)
+    baseline = next((e for e in snapshots if str(e["editedAt"]) < since), None)
     if baseline is None or str(current["editedAt"]) <= since:
         return False  # nothing proves the body at ``since``; ``lastEditedAt`` alone is not enough
     for edit in snapshots:
@@ -325,7 +329,12 @@ def _checkbox_only(gh: Reader, number: int, since: str, history: MergeHistory | 
             return False
     if baseline.get("deletedAt"):
         return False
-    return _unticked(str(baseline["diff"])) == _unticked(str(current["diff"]))
+    now = _unticked(body)
+    if _unticked(str(current["diff"])) != now:
+        # GraphQL's history lags REST, or an edit it does not surface changed the body: the two
+        # disagree, so the snapshots prove nothing about ``body``.
+        return False
+    return _unticked(str(baseline["diff"])) == now
 
 
 class MergeHistory:
@@ -432,7 +441,9 @@ def _staleness(gh: Reader, pull: dict[str, Any], since: str, history: MergeHisto
             try:
                 edited = _last_edited(gh, number, history)
                 # A ticked box on a tracker Issue is progress, not a changed requirement.
-                ticking = edited > since and _checkbox_only(gh, number, since, history)
+                ticking = edited > since and _checkbox_only(
+                    gh, number, since, str(issue.get("body") or ""), history
+                )
             except (urllib.error.HTTPError, KeyError, ValueError, TypeError) as exc:
                 return (
                     f"linked Issue #{number} body-edit evidence unavailable ({type(exc).__name__})"

@@ -97,9 +97,11 @@ judgement of **every** PR that links it, so the PRs of all other lanes went back
 review each time.
 
 `userContentEdits` keeps the whole body after each edit, so the gate can tell the two apart. The
-body the relevance judgement saw — the newest snapshot at or before the checkpoint — is compared
-with the body now, after blanking each task-list box's state (`- [ ]`, `- [x]`, `- [X]`). Only such
-a comparison is exempt: a requirement that changed alongside a tick, a reordered list, or any
-unreadable evidence keeps the refusal. That includes an Issue whose every edit came after the
-checkpoint, because no snapshot then shows the body the judgement read. The process rule that
-follows from it is in AGENTS.md: tick a tracker box only after the PRs it credits have merged.
+body the relevance judgement saw — the newest snapshot strictly before the checkpoint, so an edit
+in the checkpoint's own second counts as one to compare — is compared with the body REST returns
+now, after blanking each task-list box's state (`- [ ]`, `- [x]`, `- [X]`). GraphQL's newest
+snapshot must equal that body, or the history says nothing about it. Only such a comparison is
+exempt: a requirement that changed alongside a tick, a reordered list, or any unreadable evidence
+keeps the refusal. That includes an Issue whose every edit came after the checkpoint, because no
+snapshot then shows the body the judgement read. The process rule that follows from it is in
+AGENTS.md: tick a tracker box only after the PRs it credits have merged.
