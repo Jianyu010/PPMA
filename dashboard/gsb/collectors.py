@@ -127,6 +127,61 @@ def collect_repo(ctx: Context) -> dict:
     }
 
 
+PERSON_LIMIT = 15  # Bounded GraphQL search aliases; show the scope of the selected cohort.
+
+
+def _person_logins(open_items: list[dict], closed_items: list[dict]) -> tuple[list[str], bool]:
+    """Active authors/assignees, not all historical GitHub users; deterministic top-N."""
+    weight: Counter = Counter()
+    for item in open_items:
+        if item.get("author"):
+            weight[item["author"]] += 1
+        for login in set(item.get("assignees") or []):
+            weight[login] += 2
+    for item in closed_items:
+        if item.get("author"):
+            weight[item["author"]] += 1
+        for login in set(item.get("assignees") or []):
+            weight[login] += 1
+    ordered = sorted(weight, key=lambda login: (login.endswith("[bot]"), -weight[login], login.lower()))
+    return ordered[:PERSON_LIMIT], len(ordered) > PERSON_LIMIT
+
+
+def _person_search_counts(gh: GitHub, repo: str, people: list[str], queries: dict[str, str],
+                          notes: list, section: str) -> dict[str, dict[str, int | None]]:
+    """One bounded, read-only GraphQL request. Missing/failed counts remain unknown, never zero.
+
+    Only GitHub usernames are interpolated and the query strings are JSON-escaped.
+    Bot identities use GitHub's app-qualified search syntax and cannot be queried as
+    ordinary usernames, so their history is intentionally unknown.
+    """
+    result: dict[str, dict[str, int | None]] = {p: {k: None for k in queries} for p in people}
+    aliases: list[tuple[str, str, str]] = []
+    clauses: list[str] = []
+    for index, login in enumerate(people):
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", login):
+            continue
+        for field_name, expression in queries.items():
+            alias = f"p{index}_{field_name}"
+            search = f"repo:{repo} {expression.format(login=login)}"
+            clauses.append(f"{alias}: search(type: ISSUE, query: {json.dumps(search)}, first: 1) {{ issueCount }}")
+            aliases.append((alias, login, field_name))
+    if not clauses:
+        return result
+    try:
+        data = gh.graphql("query BoardPersonCounts { " + " ".join(clauses) + " }", {}) or {}
+    except GitHubError as err:
+        note(notes, f"person-counts:{section}", err, "个人 Issue/PR 历史计数（不可用时显示未知）")
+        return result
+    for alias, login, field_name in aliases:
+        value = (data.get(alias) or {}).get("issueCount")
+        if type(value) is int and value >= 0:
+            result[login][field_name] = value
+    if any(result[login][field_name] is None for _, login, field_name in aliases):
+        note(notes, f"person-counts:{section}:partial",
+             ValueError("GraphQL returned a missing per-person count"), "个人统计部分字段未知")
+    return result
+
 # ----------------------------------------------------------------- issues
 def _slim_issue(item: dict, now: datetime) -> dict:
     return {
@@ -186,10 +241,17 @@ def collect_issues(ctx: Context) -> dict:
             counts[key] = None
             note(notes, f"search:{key}", err, f"搜索计数 {key}")
 
-    return summarize_issues(issues, closed_recent, catalog, counts, cfg, notes, len(raw) >= cfg.issue_pages * 100)
+    people, limited = _person_logins(issues, closed_recent)
+    personal = _person_search_counts(
+        gh, repo, people, {"closed_claimed": "is:issue is:closed assignee:{login}",
+                           "filed_total": "is:issue author:{login}"}, notes, "issues")
+    return summarize_issues(issues, closed_recent, catalog, counts, cfg, notes,
+                            len(raw) >= cfg.issue_pages * 100, person_counts=personal,
+                            person_logins=people, people_limited=limited)
 
 
-def summarize_issues(issues, closed_recent, catalog, counts, cfg, notes=None, truncated=False):
+def summarize_issues(issues, closed_recent, catalog, counts, cfg, notes=None, truncated=False, *,
+                     person_counts=None, person_logins=None, people_limited=False):
     label_counts: Counter = Counter()
     for issue in issues:
         for label in issue["labels"]:
@@ -209,6 +271,14 @@ def summarize_issues(issues, closed_recent, catalog, counts, cfg, notes=None, tr
     unlabeled = [i for i in issues if not i["labels"]]
     no_response = [i for i in issues if i["comments"] == 0]
     assignee_load = Counter(a for i in issues for a in i["assignees"])
+    if person_logins is None:
+        person_logins, people_limited = _person_logins(issues, closed_recent)
+    people = [{"login": login, "bot": login.endswith("[bot]"),
+               "open_claimed": None if truncated else assignee_load[login],
+               "open_claimed_sample": assignee_load[login],
+               "closed_claimed": (person_counts or {}).get(login, {}).get("closed_claimed"),
+               "filed_total": (person_counts or {}).get(login, {}).get("filed_total")}
+              for login in person_logins]
     milestone_load = Counter(i["milestone"] or "(无里程碑)" for i in issues)
     ages = [i["age_days"] for i in issues if i["age_days"] is not None]
 
@@ -228,6 +298,8 @@ def summarize_issues(issues, closed_recent, catalog, counts, cfg, notes=None, tr
         "unused_labels": unused_labels,
         "aging": aging,
         "assignee_load": [{"login": k, "count": v} for k, v in assignee_load.most_common()],
+        "people": people,
+        "people_limited": people_limited,
         "milestones": [{"name": k, "count": v} for k, v in milestone_load.most_common()],
         "recent": sorted(issues, key=lambda i: i["updated_at"] or "", reverse=True)[:15],
         "oldest": sorted(issues, key=lambda i: i["created_at"] or "")[:10],
@@ -425,10 +497,17 @@ def collect_prs(ctx: Context) -> dict:
                   "closed_unmerged_total": unmerged["total"]}
     except GitHubError as err:
         note(notes, "search:prs", err, "30 天合并/关闭统计（search API），已退回最近关闭页")
-    return summarize_prs(prs, closed, cfg, now, notes, window=window)
+    people, limited = _person_logins(prs, closed)
+    personal = _person_search_counts(
+        gh, repo, people, {"merged_30d": f"is:pr is:merged merged:>={start} author:{{login}}",
+                           "closed_unmerged_30d": f"is:pr is:closed is:unmerged closed:>={start} author:{{login}}"},
+        notes, "prs")
+    return summarize_prs(prs, closed, cfg, now, notes, window=window, person_counts=personal,
+                         person_logins=people, people_limited=limited, open_truncated=len(raw_open) >= 200)
 
 
-def summarize_prs(prs, closed, cfg, now, notes=None, window=None):
+def summarize_prs(prs, closed, cfg, now, notes=None, window=None, *,
+                  person_counts=None, person_logins=None, people_limited=False, open_truncated=False):
     cutoff = now - timedelta(days=30)
     if window is not None:
         # The search window is authoritative for the last 30 days; ``closed`` only covers the
@@ -469,6 +548,15 @@ def summarize_prs(prs, closed, cfg, now, notes=None, window=None):
             if r["author"] and r["author"] != pr["author"]:
                 reviewer_load[r["author"]] += 1
     authors = Counter(p["author"] for p in prs + closed if p["author"])
+    if person_logins is None:
+        person_logins, people_limited = _person_logins(prs, closed)
+    open_authors = Counter(p["author"] for p in prs if p["author"])
+    people = [{"login": login, "bot": login.endswith("[bot]"),
+               "open": None if open_truncated else open_authors[login],
+               "open_sample": open_authors[login],
+               "merged_30d": (person_counts or {}).get(login, {}).get("merged_30d"),
+               "closed_unmerged_30d": (person_counts or {}).get(login, {}).get("closed_unmerged_30d")}
+              for login in person_logins]
     ci_states = Counter(p["ci"]["state"] or "unknown" for p in prs)
     decisions = Counter(p["review_decision"] or "NONE" for p in prs)
 
@@ -491,6 +579,8 @@ def summarize_prs(prs, closed, cfg, now, notes=None, window=None):
         "merged_human_count": len(ttm_human),
         "reviewer_load": [{"login": k, "count": v} for k, v in reviewer_load.most_common()],
         "authors": [{"login": k, "count": v} for k, v in authors.most_common(15)],
+        "people": people,
+        "people_limited": people_limited,
         "items": prs,
         "recent_merged": sorted(merged, key=lambda p: p["merged_at"] or "", reverse=True)[:15],
         "recent_closed_unmerged": sorted(closed_unmerged_30d, key=lambda p: p["closed_at"] or "", reverse=True)[:10],
