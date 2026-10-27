@@ -58,13 +58,21 @@ def _machine(
     free: int,
     cuda: bool = False,
     broken_memory: bool = False,
+    pressure: str = "normal",
 ) -> HardwareSnapshot:
-    """One reading of a named machine: the probe, with only the operating system replaced."""
+    """One reading of a named machine: the probe, with only the operating system replaced.
+
+    Pressure is pinned rather than read. These tests ask what a machine's memory and disk are worth;
+    what the host happened to be doing while they ran is not part of the machine named here, and a
+    busy laptop would narrow the offer and fail an assertion about sizing. The reading itself is
+    exercised in ``test_hardware.py`` and its effect on the offer in ``test_catalog.py``.
+    """
     monkeypatch.setattr(sys, "platform", system)
     monkeypatch.setattr(platform, "machine", lambda: machine)
     monkeypatch.setattr(os, "sysconf", _sysconf(memory, broken=broken_memory))
     monkeypatch.setattr(shutil, "disk_usage", _free(free))
     monkeypatch.setattr(pathlib.Path, "exists", lambda self: cuda)
+    monkeypatch.setattr(hardware, "_memory_pressure", lambda _memory: pressure)
     return hardware.probe()
 
 
