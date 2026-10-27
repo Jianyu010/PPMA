@@ -16,9 +16,12 @@ from fastapi import APIRouter, Depends, FastAPI
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime, app_data_dir
+from ppma_bridge.sdk.confirmations import Confirmer
+from ppma_bridge.sdk.dialogs import Asker, default_asker
 from ppma_bridge.sdk.pairing import NativePairing
 
 from ppma_obsidian import __version__
+from ppma_obsidian.confirm import Describer
 from ppma_obsidian.connector import Connector
 from ppma_obsidian.manifest import APP, manifest
 from ppma_obsidian.scanner import DEFAULT_MAX_FILES, DEFAULT_MAX_NOTE_BYTES, ScanError, Scanner
@@ -68,8 +71,15 @@ def build(
     *,
     poll_seconds: float = DEFAULT_POLL,
     allow_writes: bool = False,
+    asker: Asker | None = None,
 ) -> FastAPI:
-    """Build the loopback pairing app and its durable SDK runtime."""
+    """Build the loopback pairing app and its durable SDK runtime.
+
+    With ``allow_writes`` a write PPMA was not sure enough to run on its own waits for the owner,
+    so the app also needs ``asker``: the SDK's confirmation loop shows each one through it (#1607).
+    """
+    if allow_writes and asker is None:
+        raise ValueError("writes need an asker: an asked write would otherwise wait unseen")
     data_dir.mkdir(parents=True, exist_ok=True)
     active_manifest = manifest(allow_writes=allow_writes)
     placeholder = ContractClient(
@@ -82,14 +92,16 @@ def build(
     )
     runtime = AppRuntime(active_manifest, placeholder, data_dir / "app.db")
     connector = Connector(runtime, scanners, poll_seconds=poll_seconds)
-    if allow_writes:
+    confirmer: Confirmer | None = None
+    if allow_writes and asker is not None:  # writes without an asker were refused above
         # An interrupted write leaves a hidden temp in the owner's vault; clear this
         # connector's own leftovers before accepting new ones (#1521 F7).
         for scanner in scanners:
             removed = scanner.sweep_temporary_files()
             if removed:
                 logger.info("removed %d leftover Obsidian write temp file(s)", removed)
-        register_tools(runtime, connector)
+        writer = register_tools(runtime, connector)
+        confirmer = Confirmer(runtime, asker, describe=Describer(writer))
     pairing = NativePairing(
         runtime, active_manifest, data_dir / "app.db", address, kind="connector"
     )
@@ -97,15 +109,17 @@ def build(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         advert = asyncio.create_task(pairing.run(), name="obsidian-pairing")
-        worker: asyncio.Task[None] | None = None
+        workers: list[asyncio.Task[None]] = []
         try:
             await asyncio.wait_for(pairing.ready.wait(), timeout=10)
-            worker = asyncio.create_task(connector.run(), name="obsidian-scan")
+            workers.append(asyncio.create_task(connector.run(), name="obsidian-scan"))
+            if confirmer is not None:
+                workers.append(asyncio.create_task(confirmer.run(), name="obsidian-confirm"))
             yield
         finally:
-            if worker is not None:
+            for worker in workers:
                 worker.cancel()
-                await asyncio.gather(worker, return_exceptions=True)
+            await asyncio.gather(*workers, return_exceptions=True)
             advert.cancel()
             await asyncio.gather(advert, return_exceptions=True)
             runtime.close()
@@ -134,6 +148,7 @@ def build(
     app.include_router(status_router)
     app.state.pairing = pairing
     app.state.connector = connector
+    app.state.confirmer = confirmer
     return app
 
 
@@ -170,6 +185,11 @@ def main() -> None:
         help="explicitly expose bounded create/update tools; default is read-only",
     )
     parser.add_argument(
+        "--no-dialogs",
+        action="store_true",
+        help="never show a question window; an asked write then waits until it expires",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="count eligible Markdown files only; do not start, emit events, or contact a network",
@@ -202,6 +222,7 @@ def main() -> None:
                 address,
                 poll_seconds=args.poll,
                 allow_writes=args.allow_writes,
+                asker=default_asker(no_dialogs=args.no_dialogs) if args.allow_writes else None,
             ),
             host="127.0.0.1",
             port=args.port,

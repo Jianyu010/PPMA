@@ -26,6 +26,15 @@ linked app's display name should be `Obsidian (writes enabled)`; otherwise PPMA 
 seeing the read-only mode. A prompt, notification, or user request alone is not a write
 confirmation.
 
+A write PPMA is not sure enough about waits for you (#1607). Replacing a note cannot be undone, so
+`obsidian.update_note` runs on its own only at confidence 0.85 or more; below that, PPMA's question
+window opens (the PPMA desktop app on Windows or macOS) naming the note and vault, with a bounded
+diff of what would change. **Allow** writes it, **Don't allow** writes nothing, **Ask me later**
+asks again in ten minutes, and closing the window leaves the question open. If you edit the note
+while the question is open, Allow writes nothing and the outcome says the note changed after you
+reviewed it. Without the desktop app (or with `--no-dialogs`) on Windows nobody is asked, and the
+write expires unrun.
+
 When `obsidian.create_note` or `obsidian.update_note` actually finishes, its command outcome
 returns the selected vault label and vault-relative `.md` path, SHA-256 content hash and
 `verified_on_disk: true` **only after a bounded read-back of the landed file**. The receipt

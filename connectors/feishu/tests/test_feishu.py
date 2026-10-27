@@ -15,7 +15,7 @@ import keyring
 import pytest
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock, accept, reject
-from ppma_bridge.sdk.dialogs import DesktopAsker, NullAsker, Snooze
+from ppma_bridge.sdk.dialogs import DesktopAsker, NullAsker, default_asker
 from pydantic import ValidationError
 
 from ppma_conformance.fake_feishu import (
@@ -195,8 +195,8 @@ def test_one_send_is_one_bounded_plain_text() -> None:
 def test_the_asker_reaches_the_desktop_app_off_mac(monkeypatch: pytest.MonkeyPatch) -> None:
     """Windows and Linux ask in PPMA too; only ``--no-dialogs`` removes every surface."""
     monkeypatch.setattr(sys, "platform", "win32")
-    assert isinstance(main_module.choose_asker(False), DesktopAsker)
-    assert isinstance(main_module.choose_asker(True), NullAsker)
+    assert isinstance(default_asker(), DesktopAsker)
+    assert isinstance(default_asker(no_dialogs=True), NullAsker)
 
 
 @pytest.mark.anyio
@@ -212,7 +212,7 @@ async def test_the_approval_shows_chat_workspace_label_and_exact_text(
         request = command()
         await linked.runtime._handle_command(request)
         asker = CapturingAsker()
-        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
         lines = asker.prompt.splitlines()
         assert "chat: Team" in lines
         assert f"chat_id: {CHAT}" in lines
@@ -239,7 +239,7 @@ async def test_the_text_cannot_forge_another_line_of_the_approval(
         pending = [item.command_id for item in linked.runtime.pending_confirmations()]
         assert pending == [request.id]
         asker = CapturingAsker()
-        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
         lines = asker.prompt.splitlines()
         assert "workspace: tk_elsewhere" not in lines
         assert "sensitivity: general (declared)" not in lines
@@ -264,7 +264,7 @@ async def test_a_unicode_line_separator_cannot_forge_a_line_either(
         request = command("standup\u2028workspace: tk_elsewhere")
         await linked.runtime._handle_command(request)
         asker = CapturingAsker()
-        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
         lines = asker.prompt.splitlines()
         assert "workspace: tk_elsewhere" not in lines
         assert 'text: "standup\\u2028workspace: tk_elsewhere"' in lines
@@ -285,7 +285,7 @@ async def test_non_ascii_text_is_shown_readably(
         request = command("开会 10:00")
         await linked.runtime._handle_command(request)
         asker = CapturingAsker()
-        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
         assert 'text: "开会 10:00"' in asker.prompt.splitlines()
         assert "\\u" not in asker.prompt
     finally:
@@ -328,7 +328,7 @@ async def test_a_chat_name_cannot_forge_another_line_of_the_approval(
         request = command()
         await linked.runtime._handle_command(request)
         asker = CapturingAsker()
-        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
         lines = asker.prompt.splitlines()
         assert "sensitivity: general (declared)" not in lines
         assert "chat: Team sensitivity: general (declared)" in lines
@@ -372,7 +372,7 @@ async def test_bidi_controls_cannot_reorder_the_approval(
         request = command("hi\u202ework")
         await linked.runtime._handle_command(request)
         asker = CapturingAsker()
-        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
         assert "\u202e" not in asker.prompt
         assert "chat: Teamoc_fake" in asker.prompt.splitlines()
         assert 'text: "hi\\u202ework"' in asker.prompt.splitlines()
@@ -381,36 +381,34 @@ async def test_bidi_controls_cannot_reorder_the_approval(
 
 
 @pytest.mark.anyio
-async def test_a_failed_prompt_build_is_retried_on_the_next_pass(
+async def test_a_failed_prompt_build_still_asks_before_the_send(
     tmp_path: Path, upstream: tuple[FakeFeishu, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A transient store error while asking must not skip this send's approval for good (#1524)."""
+    """A store error while wording the approval keeps the escaping, losing only the context."""
     fake, base = upstream
     fake.receive(CHAT, "Hello")
     linked = link(tmp_path / "app.db", North(), fake, base)
     try:
         assert await linked.connector.sync()
-        request = command()
+        request = command("standup\nworkspace: tk_elsewhere")
         await linked.runtime._handle_command(request)
-        original = main_module.approval_prompt
-        calls: list[int] = []
 
-        def flaky(connector: Any, args: dict[str, Any]) -> dict[str, Any]:
-            calls.append(1)
-            if len(calls) == 1:
-                raise RuntimeError("transient store error")
-            return original(connector, args)
+        def failing(connector: Any, args: dict[str, Any]) -> dict[str, Any]:
+            raise RuntimeError("transient store error")
 
-        monkeypatch.setattr(main_module, "approval_prompt", flaky)
+        monkeypatch.setattr(main_module, "approval_prompt", failing)
         asker = CapturingAsker()
-        seen: set[str] = set()
-        with pytest.raises(RuntimeError):
-            await main_module.confirm_pending(linked.connector, asker, seen, Snooze())
-        assert request.id not in seen
-        await main_module.confirm_pending(linked.connector, asker, seen, Snooze())
-        # The second pass rebuilds the question and asks; the first failure skipped nothing.
-        assert len(calls) == 2
-        assert asker.prompt
+        confirmer = main_module.confirmer(linked.connector, asker)
+        assert await confirmer.confirm_pending() == 1
+        lines = asker.prompt.splitlines()
+        # The message is still one quoted line: a store error must not let it forge a field, and
+        # the approval still happens, so nothing leaves while nobody has answered (#1651 F5).
+        assert "workspace: tk_elsewhere" not in lines
+        assert 'text: "standup\\nworkspace: tk_elsewhere"' in lines
+        assert f"chat_id: {CHAT}" in lines
+        assert request.id not in confirmer.shown  # nobody answered: asked again on a later pass
+        assert fake.sent == []
+        assert linked.runtime.recorded_outcome(request.id) is None
     finally:
         await linked.close()
 

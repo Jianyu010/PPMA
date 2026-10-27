@@ -14,6 +14,7 @@ from ppma_bridge.connector_specs import ConnectorDefinition, ConnectorSpec, oaut
 from ppma_bridge.google.auth import CALENDAR_SCOPE, GMAIL_SCOPE
 from ppma_bridge.host import create_host
 from ppma_bridge.local import discovery_root
+from ppma_bridge.sdk.dialogs import NullAsker
 from ppma_bridge.service import BridgeService
 from ppma_bridge.vault import Vault
 
@@ -88,7 +89,9 @@ async def serve(directory: Path, port: int, upstream: str, gmail_upstream: str |
     def tokens(definition: ConnectorDefinition, spec: ConnectorSpec, store: Vault) -> FakeTokens:
         return FakeTokens(store, oauth_account(spec.account, definition.manifest().app))
 
-    catalog = Catalog(directory, vault=vault, tokens=tokens, webhook_key=FAKE_WEBHOOK)
+    catalog = Catalog(
+        directory, asker=NullAsker(), vault=vault, tokens=tokens, webhook_key=FAKE_WEBHOOK
+    )
     app = create_host(
         BridgeService(directory / "links.json", discovery_root()), os.environ["PPMA_BRIDGE_TOKEN"]
     )

@@ -871,3 +871,32 @@ async def test_a_switch_to_english_holds_for_a_wake_about_older_work(tmp_path: P
         )
         (answer_wake,) = await v0.wait_for(lambda: v0.requests_for(agent, DECIDE)[2:])
         assert "Simplified Chinese" not in answer_wake.instructions
+
+
+@pytest.mark.anyio
+async def test_the_desktop_poll_lists_the_reply_to_a_request_unbudgeted(tmp_path: Path) -> None:
+    """#919: the reply to the owner's request reaches the desktop's poll, as ``ready``, without
+    taking an interruption allowance: PPMA did not choose to interrupt, the owner asked."""
+    async with v0.v0_backend(tmp_path, _silent()) as app:
+        response = await _ask(app, b'{"text": "What is on tomorrow?"}')
+        assert response.status == 202, response.body
+        request_id = response.json()["id"]
+
+        async def replies() -> list[dict[str, Any]]:
+            polled = await helpers.request(
+                app, "POST", "/_local/interruptions/poll", headers=helpers.AUTH
+            )
+            assert polled.status == 200, polled.body
+            return [i for i in polled.json() if i["kind"] == "answer"]
+
+        (reply,) = await v0.wait_for(replies)
+        assert reply["id"] == f"{request_id}.answer"
+        assert reply["interruption"] == "ready"
+        assert reply["status"] == "delivered"
+        # the request itself is no news, and the reply took no allowance
+        polled = await helpers.request(
+            app, "POST", "/_local/interruptions/poll", headers=helpers.AUTH
+        )
+        assert [i["kind"] for i in polled.json()].count("request") == 0
+        budget = await helpers.request(app, "GET", "/_local/interruptions", headers=helpers.AUTH)
+        assert budget.json()["used"] == 0

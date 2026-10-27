@@ -358,7 +358,7 @@ async def test_a_closed_or_failed_confirmation_is_shown_again(tmp_path: Path, gi
         await runtime.deliver_outbox()
         assert status(runtime, low.id) == "executed"
         assert await app.confirm_pending() == 0
-        assert app._shown == set()  # the answered id is forgotten
+        assert app.confirmer.shown == set()  # the answered id is forgotten
     finally:
         await close(runtime, client)
 
