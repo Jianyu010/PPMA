@@ -32,6 +32,8 @@ class MissionSurvey:
     """Route ids whose durable scan must be re-armed, from its committed cursor."""
     held: tuple[str, ...] = ()
     """Task ids deliberately not resumed, each with its reason."""
+    ended: tuple[str, ...] = ()
+    """Task ids this restart ends because their committed lifetime ran out (PPMA#171)."""
 
 
 @dataclass(frozen=True, slots=True)
