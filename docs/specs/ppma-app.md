@@ -65,6 +65,10 @@ work have answered (`client.js` `connection`).
   `X-PPMA-Setup-Token` and as `Authorization: Bearer`, so it is the owner on the contract routes too. A 200 on `/app/` doesn't prove who is listening,
   so an attached PPMA gets no token (`PPMA_TRUST_ATTACHED=1` for development). A proper handshake
   (PPMA proving it holds the token) can replace this once #325's routes exist.
+  An update never shows the old GUI (#1079): `/app/` is served with `Cache-Control: no-cache`, so
+  the window revalidates every cached file, and when `desktop.json`'s install record or the shell's
+  version differs from the build it last ran (`gui-build.json` in its userData) the shell clears its
+  HTTP and code caches before the window loads `/app/` (`desktop/guicache.js`).
 - Errors from a live route are shown in plain words: the JSON body's `detail` string is displayed
   as is, so write it for a user.
 

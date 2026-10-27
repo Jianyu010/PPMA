@@ -25,7 +25,8 @@
 //   PPMA_TRUST_ATTACHED=1  hand the setup token to a PPMA this shell didn't start (development)
 //   "install" in desktop.json: the channel, ref, version and commit the installer put here; the
 //                 tray shows them and "Update" re-runs the bundled installer for that channel
-//                 (ADR-0021 Amendment 4 point 6; update.js)
+//                 (ADR-0021 Amendment 4 point 6; update.js). When they differ from the build the
+//                 shell last ran, it clears the window's HTTP and code caches first (#1079; guicache.js).
 //
 // Connectors' notifications and questions (#614, #621, ADR-0038): while the app runs, notices.js
 // serves them on loopback; a notification is PPMA's own (clicking it opens PPMA) and a question
@@ -42,7 +43,7 @@
 
 "use strict";
 
-const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -50,6 +51,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { applyMove, backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
 const { askPage, explainText } = require("./askpage");
+const { buildStamp, clearSession, freshenGuiCache } = require("./guicache");
 const { LANGUAGES, fromSystem, htmlLang, language, readPick, t, use, writePick } = require("./i18n");
 const { rotatingLog } = require("./logfile");
 const { startNotices } = require("./notices");
@@ -1119,6 +1121,16 @@ if (!app.requestSingleInstanceLock()) {
     }
     use(readPick() ?? systemLanguage()); // the tray speaks it before any window opens
     createTray();
+    // A new install drops the old GUI's cached assets before any window loads /app/ (#1079).
+    try {
+      await freshenGuiCache({
+        dir: app.getPath("userData"),
+        stamp: buildStamp(config, app.getVersion()),
+        clear: clearSession(session.defaultSession),
+      });
+    } catch (error) {
+      console.error(`Could not clear the GUI cache: ${error?.message ?? error}`);
+    }
     const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;
     if (!hidden) showStartup();
     const started = await ensurePpma();
