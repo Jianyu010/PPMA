@@ -91,7 +91,9 @@ Rule 18 (#1091): in a decision that issues an effect command (not a ``ui.*`` com
 a hold change), a model-written ``ui.notify`` or ``ui.deliver_brief`` about the same work (the
 same app, or the PPMA inbox naming a shared ``about`` entry or none) is withheld as unmet before it
 is issued: the effect has not run yet, and a notice must not say it happened before its
-``command.outcome`` says ``executed``. On the outcome wake, a command the user chose (its decision
+``command.outcome`` says ``executed``. When an effect or claim on the same work is withheld
+instead, the notice is withheld too and the Core says in plain words that it did not go ahead
+(#1765). On the outcome wake, a command the user chose (its decision
 woke on an answered ask: ``WorkRecord.answers_to``) that came back failed or rejected gets one Core
 ``ui.notify`` in plain words naming the user's own answer and the app, never the app's error text,
 even when ``RECENT_FAILURES`` keeps the model from asking again: that rule is about asks, not
@@ -209,6 +211,24 @@ WAITING_FOR_EFFECT = (
     "yet, so a notice about it may not say the effect happened"
 )
 """Why a model-written notice about an effect's own work is not sent with that effect (#1091)."""
+
+WITHHELD_EFFECT_NOTE = (
+    "withheld: an effect or claim in this decision on the same work was withheld, so the notice "
+    "would tell the user about work PPMA is not doing; the Core says so in plain words instead"
+)
+"""Why a model-written notice about a withheld effect or claim's work is not sent (#1765)."""
+
+WITHHELD_EFFECT_TITLE = "I did not go ahead"
+"""The Core notice's title when the effect or claim a model notice was about is withheld."""
+
+WITHHELD_EFFECT_RATIONALE = (
+    "core rule 18: a command this decision wanted on the same work was withheld; the user is "
+    "told it did not happen, not the model's notice"
+)
+"""Rationale of the Core notice that replaces a model notice about withheld work (#1765)."""
+
+RULE_15_WITHHELD = "withheld by core rule 15"
+"""How rule 15's reasons start (``Rule15.check``): someone else holds the work."""
 
 NOTICE_TYPES = frozenset({UI_NOTIFY, UI_DELIVER_BRIEF})
 """Commands that tell the user something, never change an app's data."""
@@ -896,25 +916,33 @@ class _Assembly:
 
         The effect has not run when the decision is made, so a notice about the same work could
         say it happened (a cleared tennis match that eventkit then refused). Such a notice waits
-        until the effects are validated, and is held only when an effect on the same work really
-        went out: a withheld effect (an unplaced entry, another app's work) leaves the notice
-        free, and a held notice makes no rule 2 or rule 12 bookkeeping. The user hears about the
-        effect from its outcome, and a failure gets the Core's own notice (:meth:`tell_failed`).
+        until the effects and claims are validated, and is held when an effect on the same work
+        really went out; a held notice makes no rule 2 or rule 12 bookkeeping. The user hears
+        about the effect from its outcome, and a failure gets the Core's own notice
+        (:meth:`tell_failed`). When an effect or claim on the same work was withheld instead, the
+        notice would announce work PPMA is not doing ("I'm taking it on", #1765): it is held
+        too, and the Core says in plain words that it did not go ahead (:meth:`_tell_withheld`).
+        A claim that went out leaves its notice alone: a claim changes no app's data.
         """
         possible = [
-            a
-            for a in answers
-            if self._is_effect(a.target, a.type) and self._runs(a.target, a.type, self._capped(a))
+            index
+            for index, a in enumerate(answers)
+            if self._runs(a.target, a.type, self._capped(a)) or self._is_claim(a.target, a.type)
         ]
         later = [
             index
             for index, answered in enumerate(answers)
             if answered.type in NOTICE_TYPES
-            and any(self._same_work(answered, effect) for effect in possible)
+            and any(self._same_work(answered, answers[effect]) for effect in possible)
         ]
+        withheld: dict[int, str] = {}
         for index, answered in enumerate(answers):
-            if index not in later:
-                self._issue_model(answered)
+            if index in later:
+                continue
+            reason = self._issue_model(answered)
+            if reason is not None and index in possible:
+                withheld[index] = reason
+        told: set[int] = set()
         for index in later:
             answered = answers[index]
             went_out = [
@@ -923,16 +951,67 @@ class _Assembly:
                 if self._runs(draft.target, draft.type, draft.expires_at)
                 and self._same_work(answered, draft)
             ]
+            missed = [w for w in withheld if self._same_work(answered, answers[w])]
             if went_out:
                 self.miss(f"{answered.target}.{answered.type}", WAITING_FOR_EFFECT)
+            elif missed:
+                self.miss(f"{answered.target}.{answered.type}", WITHHELD_EFFECT_NOTE)
+                for w in missed:
+                    if w not in told:
+                        told.add(w)
+                        self._tell_withheld(answered, answers[w], withheld[w])
             else:
                 self._issue_model(answered)
 
-    def _issue_model(self, answered: CommandAnswer) -> None:
-        """Issue one of the model's commands and remember its draft."""
+    def _is_claim(self, target: str, type_: str) -> bool:
+        """Whether a command is a claim or release (rule 15): no effect, but work announced."""
+        if target not in self._view.manifests:
+            return False
+        qualified = qualified_type(target, type_, self._view.manifests)
+        return holding_tool(target, qualified, self._view.manifests) is not None
+
+    def _tell_withheld(self, notice: CommandAnswer, withheld: CommandAnswer, reason: str) -> None:
+        """The Core's plain-words notice that PPMA did not do ``withheld`` (#1765).
+
+        Sent where the model's notice was going, about the same entries, with fixed text: the
+        app, the tool and the kind of check that stopped it, never the withheld command's content
+        or the reason's labels. Rule 15 asks the user itself about a hold it can hand over, so a
+        claim it withheld for that ask is not told twice.
+        """
+        if reason.startswith(RULE_15_WITHHELD) and any(
+            entry_id in self.rule15.wanted for entry_id in withheld.about
+        ):
+            return
+        manifest = self._view.manifests.get(withheld.target)
+        app = manifest.display_name if manifest is not None else withheld.target
+        type_ = qualified_type(withheld.target, withheld.type, self._view.manifests)
+        self.command(
+            CommandAnswer(
+                target=notice.target,
+                type=UI_NOTIFY,
+                args={
+                    "title": WITHHELD_EFFECT_TITLE,
+                    "body": withheld_body(reason, app, type_),
+                    "severity": "info",
+                },
+                about=notice.about,
+                confidence=1.0,
+            ),
+            rationale=WITHHELD_EFFECT_RATIONALE,
+            fixed_text=True,
+        )
+
+    def _issue_model(self, answered: CommandAnswer) -> str | None:
+        """Issue one of the model's commands and remember its draft: why it was withheld, or
+        ``None`` when it went out."""
         before = len(self.commands)
-        if self.command(answered) and len(self.commands) > before:
-            self.model_drafts.append(self.commands[-1])
+        missed = len(self.unmet_refs)
+        if self.command(answered):
+            if len(self.commands) > before:
+                self.model_drafts.append(self.commands[-1])
+            return None
+        notes = [ref.note for ref in self.unmet_refs[missed:] if ref.kind == "unmet" and ref.note]
+        return notes[-1] if notes else "withheld"
 
     def _same_work(self, notice: CommandAnswer, effect: CommandAnswer | CommandDraft) -> bool:
         """Whether a notice and an effect concern the same work.
@@ -1699,6 +1778,19 @@ def _failed_body(chosen: str | None, app: str) -> str:
         f"{app} did not confirm the change you chose{what}. "
         "Ask me to try again, or make the change yourself."
     )
+
+
+def withheld_body(reason: str, app: str, type_: str) -> str:
+    """The Core's plain-words notice for a withheld effect or claim (#1765): the app, the tool
+    as words and the kind of check, never the reason's own text (labels, entries, values)."""
+    if reason.startswith(flow_check.RULE):
+        why = f"your privacy settings do not let {app} see what this needs"
+    elif reason.startswith(RULE_15_WITHHELD):
+        why = "someone else is already on this work"
+    else:
+        why = "it did not pass PPMA's checks. Why? shows which one"
+    action = type_.rsplit(".", 1)[-1].replace("_", " ")
+    return f"I meant to use {app}'s \u201c{action}\u201d for this, but did not: {why}."
 
 
 def answered_missions(work: Iterable[WorkRecord]) -> tuple[str, ...]:

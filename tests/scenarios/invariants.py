@@ -35,6 +35,7 @@ from ppma.core.commander.assemble import (
     MAX_ASKS_IN_ROW,
     RULE_2_TITLE,
     UNPLACED_TITLE,
+    WITHHELD_EFFECT_TITLE,
     is_read_only,
     names_item,
 )
@@ -448,9 +449,12 @@ def _same(one: str, other: str) -> bool:
     return " ".join(one.casefold().split()) == " ".join(other.casefold().split())
 
 
-_CORE_NOTICE_TITLES = frozenset({RULE_2_TITLE, UNPLACED_TITLE, FAILED_EFFECT_TITLE})
+_CORE_NOTICE_TITLES = frozenset(
+    {RULE_2_TITLE, UNPLACED_TITLE, FAILED_EFFECT_TITLE, WITHHELD_EFFECT_TITLE}
+)
 _CORE_NOTICE_BODIES = ("PPMA took on ", "PPMA let go of ")
-"""The Core's own notices (rules 2, 12, 15 and #1091's failure notice): they claim no effect."""
+"""The Core's own notices (rules 2, 12, 15, #1091's failure and #1765's withheld notice): they
+claim no effect."""
 
 
 def _core_notice(command: Mapping[str, Any]) -> bool:

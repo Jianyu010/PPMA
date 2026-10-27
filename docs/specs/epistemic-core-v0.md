@@ -528,7 +528,13 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   `command.outcome` says `executed`. In a decision that issues an effect command, the Core
   withholds a model-written `ui.notify` or `ui.deliver_brief` about the same work (the same app,
   or the PPMA inbox naming a shared `about` entry or none): the effect has not run yet, and the
-  notice is withheld before any rule 2 or rule 12 bookkeeping counts it as told. When a command
+  notice is withheld before any rule 2 or rule 12 bookkeeping counts it as told. When an effect
+  or claim (a rule 15 hold change) on the same work is withheld instead, the model's notice would
+  announce work PPMA is not doing ("I'm taking it on", #1765): it is withheld too, and the Core
+  sends one plain-words `ui.notify` per withheld command ("I did not go ahead") naming the app,
+  the tool and the kind of check that stopped it (privacy settings, someone else's hold, or
+  another check), never the command's content or the reason's labels. A claim that went out
+  leaves its notice alone, and a notice beside no effect or claim is unchanged. When a command
   the user chose comes back `failed` or `rejected`, the Core sends one plain-words `ui.notify`
   that names the user's own chosen answer and the app, says the app did not confirm the change and how to go on (never the app's error text).
   "Chose" is read from the work record: the decision that issued the command woke on an
