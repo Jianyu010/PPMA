@@ -146,13 +146,19 @@ The existing `POST /test` still tests the active saved model.
 A local model is optional. With none attached, PPMA answers exactly as before; attaching one
 never becomes a precondition for using PPMA.
 
-**The dial is a preference, not a permission.** `strictness` is an integer 0–100: 0 tries the
-local model first, 100 tries the API first. Both ends still allow one switch when that target
-fails, so the dial neither grants nor revokes what an engine may see — clearance stays per
-engine (ADR-0033), and a sensitive request the local model may read is still refused to a cloud
-API that is not cleared for it. At most one switch per foreground request (`max_target_switches`
-0 or 1); two would be a loop. Local is the API's *availability* fallback, the API is the local
-model's *quality* fallback: a rejected answer is never resurrected by switching back.
+Current design: [ADR-0047](../adr/0047-optional-local-model-task-routing.md). This section's
+original rollout constraints are superseded where the following rules say so: admitted tasks are
+`converse.reply`, `ingest.gate`, and `ingest.extract`; exit checks, intake, jurisdiction,
+Commander decisions and mission execution keep their existing chain. Exit checks remain excluded
+following a synthetic false-retirement counterexample; schema validity is not factual quality.
+
+**The dial never grants data clearance.** `strictness` is an integer 0–100: 0 tries an eligible
+local model first with one API backup; **100 is API-only**, forbidding local foreground, fallback
+and shadow even on API failure. Positions 1–99 remain evidence-based/API-first while profiles and
+priced forecasts are missing. Every physical send retains per-engine clearance (ADR-0033), and
+at most one target switch is allowed. API-only with no main peer returns unavailable. Changing
+the mode to disabled/100 cancels pending shadows and revokes a local send waiting for its slot.
+The request's switch budget and absolute deadline otherwise stay frozen.
 
 **Two peers, two bindings.** While the feature is on, the API target is the main engine's own
 binding: the router does not reach it through the runtime agent's closed-option dispatch, which
@@ -201,13 +207,13 @@ first (still subject to the quality check). This build has neither a profile sto
 a price version (§20 B14), so every middle position asks the API first and the shadow keeps
 collecting the evidence that could one day move it — the same conservative path as the 100 end,
 for an explicit reason rather than by falling off the end of a threshold. The middle is still a
-preference and not a veto: one failure switches to the local engine, exactly as at 100.
+preference with one eligible local failure backup; 100 separately prohibits that backup.
 
 **The comparison is a formula, and a tie starts with the API.** §10.3's pseudocode is transcribed
 rather than paraphrased (`hyper_agent/adapters/agents/dial.py`): `lambda(s) = s / (100 - s)`,
 `r_local = max(1 - agreement_lower_bound, 1 - anchor_lower_bound)`, and two `J` values that each
 price the *whole foreground path* — the expected fallback and the amortised comparison included, not
-just the first call — with the owner's waiting weighted at 0.25 of the 30-second bound. The local
+just the first call — with the owner's waiting weighted at 0.25 of a fixed 30-second reference scale (not the 120-second deadline). The local
 model is asked first only when `eligible_local` holds and `J_local < J_api`; equal cost starts with
 the API, because a tie is not evidence for the local model. Both bounds are Wilson lower bounds and
 the worse one is used, so a large agreement sample cannot average away an anchor failure (§10.2).
@@ -276,18 +282,18 @@ clearance refusal are worth the one switch, because the other engine could genui
 budget refusal is not: money, tokens and the ask's own time are the owner's policy, so
 `BudgetExhaustedError` ends the ask with its reason instead of spending a second budget (§20 R09).
 
-**One reply, one bound.** `interactive_deadline_seconds` (default and maximum 30 s) bounds a
+**One reply, one bound.** `interactive_deadline_seconds` (default and maximum 120 s) bounds a
 whole interactive reply from the moment the server accepts the request: queueing, both target
-attempts, repair and the final answer or explicit failure. It is not 30 s per model, and it does
+attempts, repair and the final answer or explicit failure. It is not 120 s per model, and it does
 not cover model downloads or background work.
 
 The bound is *carried*, not re-earned: the runtime computes one absolute `deadline` when it
 accepts a converse turn (`INTERACTIVE_REPLY_SECONDS`), puts it on `UserMessageTrigger`, and the
 Core hands the same instant to the reply's ask (`Asks.text(deadline=…)`, like `Asks.json` already
 did). The router takes `min(now + interactive_deadline_seconds, request.deadline)`, so a turn that
-waited five seconds in the queue has twenty-five left, never thirty. Splitting the remainder is
-15 s for the first target, at most 12 s for the other and 2 s kept back for the checks and the
-answer; a remainder too small to hold a usable slice starts no target at all and the caller gets
+waited five seconds in the queue has 115 seconds left. At a full 120-second bound, the
+first target gets up to 90 seconds, with 25 for backup and five for finalization. A fast failure
+leaves its unused time available to the backup; one eligible engine gets all usable time; a remainder too small to hold a usable slice starts no target at all and the caller gets
 an explicit failure instead of a late answer.
 
 Every reply a user waits for takes that one path: the contract's converse route and the inbox
@@ -448,8 +454,8 @@ and right" and an estimate over the traffic. A skip records which kind it was: t
 off, the owner's switch, no attached engine, or the draw.
 
 A drawn pair is then actually run. The router offers it to
-`hyper_agent/adapters/agents/shadow_pairs.py` only after the API has answered, and only for the
-interactive reply: a command decision or a dispatch has its own contract, and comparing one needs a
+`hyper_agent/adapters/agents/shadow_pairs.py` only after the API has answered, for admitted tasks
+while routing and shadow collection are enabled and the dial is below 100: a command decision or a dispatch has its own contract, and comparing one needs a
 rubric that does not exist yet (H04). The store asks the local engine the frozen request as a task
 of its own, so the reply never waits for it, and a request that arrives while one shadow is running
 is skipped rather than queued — a queue would only grow into work nobody asked for. One request id
@@ -764,7 +770,7 @@ job is never held for the length of a download. `starting` prefers what is alrea
 launches nothing when the endpoint answers, and claims nothing about a process it did not start.
 
 **The settings page carries the dial.** *Configure your model* shows one «Model preference» card
-under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed
+under the Main agent: a single thumb with «Local first» at 0 and «API only» at 100, the fixed
 sentence *if one engine fails or its answer isn't good enough, PPMA may switch to the other one;
 what each engine may see is set separately*, a switch that says whether the local model is used at
 all, and the local engine's technical state in plain words (not installed, not checked, connected,
@@ -1113,6 +1119,31 @@ invalidate the UI's old reading, and unmounting cancels requests/timers/listener
 also works before any tokens are reported. Memory uses binary MB/GB (1024-based). The server starts
 and drains the single sampler with its lifespan. Unit/API/GUI tests use fake OS reads and no model
 calls; real macOS verification is recorded separately from untested platforms.
+
+### Native local task routing, context and speed (ADR-0047)
+
+The `local-tasks-v2` policy is default-off; old policies require saving the preserved preference.
+Ollama bindings use asynchronous native `/api/chat` with `trust_env=false`, redirects disabled,
+bounded NDJSON bodies/events, and one shared cancellable local slot. They request `num_ctx` per
+call; native `request_context_tokens` is separate from the old installation window/room. A reviewed
+32K/16K/8K/4K selection must fit weights, KV geometry and runtime/slot headroom within 80% of RAM.
+Unknown model/RAM uses 4K. Reserve output budget plus 512 tokens within the requested window;
+background admission needs a known window of at least 8K. Unsupported media or input stays on
+API; an unqualified local-only background ask refuses before egress. HyperAgent never trims Core
+context. External compatibility providers keep their existing transport and install measurements.
+
+Native usage uses `prompt_eval_count`/`eval_count`. The home dock adds one numeric **Local speed**
+row, `21.9 tokens/s`, computed only from that call's final `eval_count / (eval_duration / 1e9)`.
+It is latest completed generation speed, may include runtime reasoning tokens, expires after ten
+minutes, and resets on failure/model change; unknown is `— tokens/s`. The two-second cached
+resource endpoint adds `tokens_per_second`, `speed_sampled_at`, `speed_source` and `generating`.
+Polling never starts inference. CPU/RSS still describe the whole listener process tree.
+
+Per-task tally rows add separate live/replay input/output totals. Physical calls and reported
+usage include repaired/fallback legs; a failed transport may leave usage unreported. Savings remain
+an avoided-API-token proxy and never claim exact money or correctness. Current 1–99 positions
+still lack an admitted quality profile/price forecast; automatic learned promotion is future work.
+The detailed failure matrix, Core boundaries, state/recovery and test contract live in ADR-0047.
 
 ### Saved connection summary with Update (#780)
 

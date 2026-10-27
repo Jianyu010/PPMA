@@ -68,7 +68,9 @@ from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.jiuwenswarm import MAX_ASK_BYTES, JiuwenSwarmAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, post_json_direct
+from ppma.hyper_agent.adapters.agents.local_policy import local_allowed
 from ppma.hyper_agent.adapters.agents.local_router import LocalSends
+from ppma.hyper_agent.adapters.agents.ollama_client import OllamaClient, local_context_window
 from ppma.hyper_agent.adapters.agents.ollama_runtime import OllamaRuntime
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent, failure_reason
@@ -98,6 +100,7 @@ from ppma.hyper_agent.adapters.local.catalog import (
 )
 from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
+from ppma.hyper_agent.adapters.local.performance import LocalPerformance
 from ppma.hyper_agent.adapters.local.process_host import PosixProcessHost
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.local_install import (
@@ -1042,6 +1045,9 @@ class EngineManager:
         self.agent.bind_status(self._record)
         # How routing actually answered, for the owner's diagnostics (#773 §16): counts only.
         self.switch_stats = SwitchStats(clock=clock)
+        self.local_performance = LocalPerformance(clock=clock)
+        self._local_slot = asyncio.Semaphore(1)
+        self._local_request_context: int | None = None
         # The managed install (#773 §8.4): persisted records plus the walk that steps them. The
         # runtime is a port the composition root may supply; the default talks to the Ollama daemon
         # the install flow prepares, on loopback and never through a proxy.
@@ -1142,12 +1148,30 @@ class EngineManager:
         """
         binding = self._local_binding
         if binding is None or self._local_mode == "none":
+            self.local_performance.bind(None)
+            self._local_request_context = None
             return None
-        client = LLMClient(
-            base_url=_local_client_url(binding["base_url"]),
-            model=binding["model"],
-            post=post_json_direct,
+        observer = self.local_performance.bind(
+            (binding["provider"], binding["base_url"], binding["model"])
         )
+        client: LLMClient
+        if binding["provider"] == "ollama":
+            self._local_request_context = local_context_window(binding["model"])
+            client = OllamaClient(
+                base_url=binding["base_url"],
+                model=binding["model"],
+                context_tokens=self._local_request_context,
+                observer=observer,
+                allowed=lambda: local_allowed(self.routing()),
+                slot=self._local_slot,
+            )
+        else:
+            self._local_request_context = None
+            client = LLMClient(
+                base_url=_local_client_url(binding["base_url"]),
+                model=binding["model"],
+                post=post_json_direct,
+            )
         engine = OpenAIAgent(client, clock=self._clock, files=self._files)
         return ClearedAgent(engine, self._local_trust)
 
@@ -1523,6 +1547,7 @@ class EngineManager:
             installed_model=installed.model if installed is not None else None,
             context_tokens=self._bound_window(installed),
             context_room_tokens=self._bound_context_room(installed),
+            request_context_tokens=self._local_request_context,
             media=self._bound_media(installed),
             runtime_version=self._bound_runtime_version(installed),
             removable=installed is not None and installed.already_present is False,
@@ -1720,7 +1745,11 @@ class EngineManager:
             if next_settings != self._routing:
                 self._persist(self._config, self._dispatch, routing=next_settings)
             self._routing = next_settings
-            if not next_settings.shadow.enabled:
+            if (
+                not next_settings.shadow.enabled
+                or not next_settings.enabled
+                or next_settings.strictness == 100
+            ):
                 # Turning the switch off stops the comparison in flight too, not just new ones
                 # (§8.2, H08); an already-answered pair is dropped with the rest of the store.
                 self.shadow_pairs.cancel_pending()

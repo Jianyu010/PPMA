@@ -1,7 +1,7 @@
 // The engine preference card's own rules (#773 §9, §8.4, §16, ADR-0033). One 0-100 integer says
-// which engine PPMA tries first: 0 the local model, 100 the API. It is a preference, not a data
-// clearance — both ends still allow one failure switch, and no position forbids the other engine —
-// so nothing here reads or changes what an engine may see. The same file holds what routing did
+// which engine PPMA tries first: 0 local first, 100 API only (ADR-0047). Positions below 100
+// allow one qualified failure switch. The dial never changes data clearance.
+// The same file holds what routing did
 // since this PPMA started, and what one install job's numbers mean.
 //
 // Kept apart from the page, with no imports, so a test can check the arithmetic without a DOM.

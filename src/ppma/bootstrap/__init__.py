@@ -419,7 +419,15 @@ def _app(
     resources = None
     if engine_settings is not None:
         routing = engine_settings.routing
-        resources = LocalResources(lambda: routing().local)
+        performance = engine_settings.local_performance.snapshot
+        resources = LocalResources(
+            lambda: routing().local,
+            performance=lambda: (
+                performance()
+                if routing().settings.enabled and routing().settings.strictness < 100
+                else {}
+            ),
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -795,6 +803,7 @@ def build(
             # has two direct peers and no Options-to-S1 hop or CLI in between (§20 R11). Routing
             # off still asks the chain below, S1 included, exactly as before #773 (§17.1).
             api_peer=_api_leg(manager, store, inference),
+            ask_seconds=agent_timeout if agent_timeout is not None else DEFAULT_ASK_SECONDS,
         )
     built_agent = TallyAgent(
         inner,
@@ -1060,7 +1069,10 @@ def _engine_ready(manager: EngineManager) -> bool:
     never claims an HTTP peer answers, and the local engine is never the candidate it names
     (#773 E03).
     """
-    return manager.routing().api_ready or manager.local_agent is not None
+    view = manager.routing()
+    return view.api_ready or (
+        view.settings.enabled and view.settings.strictness < 100 and manager.local_agent is not None
+    )
 
 
 def _fallback_engine_from(manager: EngineManager) -> FallbackEngine:

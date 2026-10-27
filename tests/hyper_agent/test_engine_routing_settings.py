@@ -45,7 +45,6 @@ from ppma.api.engine_settings import router_for
 from ppma.bootstrap import _engine_ready
 from ppma.bootstrap import engine_runtime as engine_module
 from ppma.bootstrap.engine_runtime import EngineManager
-from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.local.catalog import CATALOG
@@ -116,7 +115,7 @@ def test_a_fresh_install_ships_switching_off(
     assert view.settings.enabled is False
     assert view.settings.policy_version == POLICY_VERSION
     assert view.settings.strictness == 100
-    assert view.settings.interactive_deadline_seconds == 30.0
+    assert view.settings.interactive_deadline_seconds == 120.0
     assert view.settings.max_target_switches == 1
     assert view.settings.shadow.enabled is False
     assert view.local.deployment_mode == "none"
@@ -172,7 +171,11 @@ def test_a_cli_main_reads_as_ready_without_claiming_an_http_api(
     local_only.attach_local(_attach())
     assert local_only.routing().local.status != "not_installed"
     assert local_only.routing().api_ready is False, "the local model is not the API peer"
-    assert _engine_ready(local_only) is True, "but it is still an engine that can answer"
+    assert _engine_ready(local_only) is False, "disabled/API-only may not use the local model"
+    local_only.set_routing(RoutingUpdate(enabled=True, strictness=0))
+    assert _engine_ready(local_only) is True
+    local_only.set_routing(RoutingUpdate(strictness=100))
+    assert _engine_ready(local_only) is False
 
 
 def test_a_local_engine_the_main_slot_already_names_is_not_a_backup(
@@ -361,11 +364,11 @@ def test_a_dial_position_outside_zero_to_one_hundred_is_refused(
     assert manager.routing().settings.strictness == 100
 
 
-@pytest.mark.parametrize("value", [0.0, -1.0, 30.5, 31.0, 120.0])
-def test_the_interactive_bound_accepts_at_most_thirty_seconds(
+@pytest.mark.parametrize("value", [0.0, -1.0, 120.5, 121.0])
+def test_the_interactive_bound_accepts_at_most_120_seconds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: float
 ) -> None:
-    """The owner-confirmed bound is one reply from acceptance, so it cannot exceed 30 s (§11.2)."""
+    """The owner-confirmed bound cannot exceed 120 seconds from acceptance (ADR-0047)."""
     with pytest.raises(ValidationError):
         RoutingUpdate(interactive_deadline_seconds=value)
 
@@ -927,18 +930,19 @@ def test_the_routed_leg_speaks_the_same_segment_as_the_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The binding keeps the owner's spelling; the client is built on the mounted path (§8.4)."""
-    real = LLMClient
+    real = engine_module.OllamaClient
     built: list[str] = []
 
     def spy(**kwargs: Any) -> Any:
-        built.append(kwargs["base_url"])
-        return real(**kwargs)
+        native = real(**kwargs)
+        built.append(native._url)
+        return native
 
-    monkeypatch.setattr(engine_module, "LLMClient", spy)
+    monkeypatch.setattr(engine_module, "OllamaClient", spy)
     manager = _manager(tmp_path / "engines.json", monkeypatch)
     manager.attach_local(_attach(base_url="http://127.0.0.1:11434"))
     saved = json.loads((tmp_path / "engines.json").read_text(encoding="utf-8"))
-    assert built == ["http://127.0.0.1:11434/v1"]
+    assert built == ["http://127.0.0.1:11434/api/chat"]
     assert saved["local"]["binding"]["base_url"] == "http://127.0.0.1:11434"
 
 
@@ -1130,7 +1134,7 @@ def test_put_routing_saves_the_dial(client: TestClient) -> None:
     [
         ("strictness", 101),
         ("strictness", True),
-        ("interactive_deadline_seconds", 31.0),
+        ("interactive_deadline_seconds", 121.0),
         ("max_target_switches", 2),
         ("enabled", "maybe"),
     ],
@@ -3429,7 +3433,7 @@ def test_revoking_the_api_clearance_costs_no_new_send(
         assert granted.status_code == 200
         client.put(
             "/_local/routing",
-            json={"enabled": True, "strictness": 100, "interactive_deadline_seconds": 30},
+            json={"enabled": True, "strictness": 99, "interactive_deadline_seconds": 30},
         )
         _installed(client, runtime)
         local = _CountingAgent("local")
@@ -3542,3 +3546,37 @@ def test_turning_routing_off_does_not_pretend_to_withdraw_a_permission(
         answer = asyncio.run(router.ask(_reply_request()))
         assert answer.provenance.adapter == "api"
         assert (local.calls, api.calls) == (0, 1)
+
+
+def test_native_request_context_is_separate_from_old_install_measurements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(engine_module, "local_context_window", lambda _model: 32768)
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach())
+    _ready_job(
+        manager.install_jobs,
+        model="qwen3:4b",
+        context_tokens=4096,
+        window_measured=4096,
+        context_room_measured=2050,
+    )
+    local = manager.routing().local
+    assert local.request_context_tokens == 32768
+    assert local.context_tokens == 4096
+    assert local.context_room_tokens == 2050
+
+
+def test_api_only_cancels_pending_shadows_even_if_the_shadow_switch_is_saved_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    cancelled: list[bool] = []
+    monkeypatch.setattr(manager.shadow_pairs, "cancel_pending", lambda: cancelled.append(True))
+    manager.set_routing(
+        RoutingUpdate(enabled=True, strictness=0, shadow=ShadowUpdate(enabled=True))
+    )
+    assert not cancelled
+    manager.set_routing(RoutingUpdate(strictness=100))
+    assert cancelled == [True]
+    assert manager.routing().settings.shadow.enabled is True

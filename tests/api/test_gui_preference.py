@@ -210,7 +210,7 @@ def test_the_card_shows_the_engine_the_dial_asks_for_first() -> None:
     assert local["spoken"] == "Local first"
     assert local["summary"] == "Local first. If the local model fails, PPMA goes to the API engine."
     assert local["marked"] == ["0"]
-    assert local["ends"] == ["Local first", "API first"]
+    assert local["ends"] == ["Local first", "API only"]
     # A tie goes to the API, so the middle already reads as the API's.
     assert middle["spoken"] == "API first"
     assert middle["marked"] == ["100"]
@@ -380,7 +380,7 @@ def test_the_dial_is_a_native_control_a_keyboard_and_a_reader_can_use() -> None:
     }
 
     # A screen reader hears the end the thumb asks for, never the bare number.
-    assert answer["before"]["spoken"] == "API first"
+    assert answer["before"]["spoken"] == "API only"
 
     # Moving the thumb is a draft: the ends and the announcement follow it, and nothing is saved.
     assert answer["moving"] == {
@@ -448,9 +448,9 @@ def test_a_reader_reaches_the_sentence_that_says_what_happens_when_the_engine_fa
     api, moved = answer["api"], answer["moved"]
 
     # The value names the end; the description names what happens when that end fails.
-    assert api["value"] == "API first"
+    assert api["value"] == "API only"
     assert api["id"] == "engine-preference-help"
-    assert api["described"] == "If the API engine fails, PPMA goes to the local model."
+    assert api["described"] == "The local model is not used, even if the API fails."
 
     # A thumb that moves keeps the same described node, and the description turns with it.
     assert moved["id"] == api["id"]
@@ -481,7 +481,7 @@ def test_nothing_is_offered_while_ppma_is_not_connected() -> None:
     answer = _run_node(script)
     assert answer["controls"] == 0
     assert answer["hint"] == (
-        "Model preference Which engine PPMA tries first. The other one stays available. "
+        "Model preference Replies, event filtering and extraction. "
         "Connect PPMA to set which engine answers first."
     )
 

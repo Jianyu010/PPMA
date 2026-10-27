@@ -66,7 +66,7 @@ def test_no_savings_for_api_sends_or_absent_api_baseline(scenario: str) -> None:
         else PricedLocal()
     )
     view = _view(
-        strictness=100 if scenario in {"api-first", "api-failed"} else 0,
+        strictness=99 if scenario in {"api-first", "api-failed"} else 0,
         enabled=scenario != "off",
         api_ready=scenario != "no-api",
         shadow=scenario == "api-first",

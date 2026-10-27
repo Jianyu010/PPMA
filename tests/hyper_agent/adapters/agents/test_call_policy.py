@@ -19,6 +19,7 @@ from ppma.hyper_agent.ports import (
     JsonShape,
     PermanentInferenceError,
     TransientInferenceError,
+    Usage,
     is_transient,
 )
 
@@ -462,3 +463,38 @@ def test_zero_seconds_budget_is_permanent_and_does_not_bill_a_call() -> None:
         asyncio.run(_policy_agent(inner, clock).ask(request))
     assert inner.calls == 0
     assert info.value.calls == 0
+
+
+def test_reported_usage_survives_a_transport_retry() -> None:
+    failed = TransientInferenceError("repair connection closed")
+    failed.calls = 2
+    failed.usage = Usage(input_tokens=23, output_tokens=7)
+    engine = _Flaky(failed)
+    baseline = asyncio.run(_Flaky().ask(_request()))
+    answer = asyncio.run(
+        CallPolicyAgent(
+            engine,
+            clock=lambda: NOW,
+            policy=CallPolicy(max_attempts=2, base_delay=0),
+        ).ask(_request())
+    )
+    assert answer.calls == baseline.calls + 2
+    assert answer.usage.input_tokens == baseline.usage.input_tokens + 23
+    assert answer.usage.output_tokens == baseline.usage.output_tokens + 7
+
+
+def test_reported_usage_survives_a_terminal_failure_after_retry() -> None:
+    first = TransientInferenceError("lost after response")
+    first.usage = Usage(input_tokens=23, output_tokens=7)
+    last = AnswerShapeError("bad shape")
+    last.usage = Usage(input_tokens=11, output_tokens=3)
+    with pytest.raises(AnswerShapeError) as caught:
+        asyncio.run(
+            CallPolicyAgent(
+                _Flaky(first, last),
+                clock=lambda: NOW,
+                policy=CallPolicy(max_attempts=2, base_delay=0),
+            ).ask(_request())
+        )
+    assert caught.value.calls == 2
+    assert caught.value.usage == Usage(input_tokens=34, output_tokens=10)

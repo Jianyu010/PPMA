@@ -739,3 +739,12 @@ Host. The owner-only mission listing omits unreadable task records instead of fa
 list; those records remain retained and blocked by recovery, not repaired or deleted.
 The manual Missions acceptance observer requires Zhou's pending data check in the same subject
 clause and rejects presentation completion percentages/first drafts as full completion (F25/F26).
+
+
+### Optional local inference observations (#773)
+
+Local task admission, API-only operation, 120-second interactive bounds and native performance
+observations are specified by [ADR-0047](adr/0047-optional-local-model-task-routing.md) and
+[the runtime settings spec](specs/hyperagent-runtime-settings.md). They use the existing south
+`ask` boundary and owner-only local settings/metrics routes; no published north-contract endpoint,
+message routing or Core commit authority changes.

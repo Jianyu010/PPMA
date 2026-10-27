@@ -29,7 +29,9 @@ export function watchLocalResources(changed) {
     const fresh = current.status === "ok";
     const cpu = fresh ? nonnegative(current.cpu_percent) : null;
     const memory = fresh ? nonnegative(current.memory_bytes) : null;
-    return h("div", {
+    const speed = current.status === "stale" || current.speed_source !== "ollama_eval"
+      ? null : nonnegative(current.tokens_per_second);
+    return [h("div", {
       class: "usage-display-row usage-display-local", "data-local-resources": "",
       "data-current": String(fresh),
     },
@@ -37,7 +39,12 @@ export function watchLocalResources(changed) {
       h("span", { class: "usage-display-value" }, t("CPU {cpu} · RAM {memory}", {
         cpu: cpu === null ? "—" : `${cpu.toLocaleString(locale(), { maximumFractionDigits: 1 })}%`,
         memory: memoryText(memory),
-      })));
+      }))),
+      h("div", { class: "usage-display-row usage-display-local", "data-local-speed": "" },
+        h("span", { class: "usage-display-label" }, t("Local speed")),
+        h("span", { class: "usage-display-value" },
+          `${speed === null ? "—" : speed.toLocaleString(locale(), { maximumFractionDigits: 1 })} tokens/s`)),
+    ];
   };
 
   const refresh = async () => {

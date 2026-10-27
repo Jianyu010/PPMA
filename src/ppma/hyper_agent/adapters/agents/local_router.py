@@ -1,44 +1,13 @@
-"""One interactive ask, two possible engines, at most one switch (PPMA#773 §11).
+"""Optional local/API routing for admitted asks (ADR-0047, #773).
 
-The owner's dial picks which engine is tried *first*; it never decides what an engine may see
-(ADR-0033 stays the authority on that). Either end of the dial still allows one failure switch,
-because the two engines fall back for different reasons: the local model is the API's
-availability fallback, and the API is the local model's quality fallback.
+HyperAgent preserves the original request and clearance checks. Conversation, gate, extraction
+can use a technically eligible local engine; other tasks retain their existing
+chain. Background budgets stay independent of the interactive 120-second bound.
 
-This adapter deliberately answers whole ``ask``\\ s: it switches before an answer exists, never
-after one. A rejected answer is not resurrected by asking the other model — that is the quality
-fallback's separate job (§13) — and a streamed reply that has already sent a delta is never
-re-routed, because the caller has seen it.
-
-The one answer this module may hand back that it did not ask for is a *shadow*: when the API is
-tried first and fails, a local run already going (or already finished) for the same request is the
-qualified backup, so promoting it is the switch rather than a second call (§13 point 7). That is
-not resurrecting a rejected answer — the shadow never answered this reply, it was asked in the
-background — and it is also why a shadow that has already failed is not re-run: the local target
-counts as tried.
-
-Before the dial picks anything, §10.3 step 2 removes candidates that capability, the window or the
-deadline rule out. All four are visible here: a request bigger than the window the local engine
-reads is never sent there to be cut (§20 R13, ``too-large``); an ask carrying an image or a PDF for
-a model whose reviewed entry does not cover every class it carries goes to the API with the
-attachment intact (§20 R13, ``no-media``); an ask carrying more inline text than one chat message
-shows is not sent to an engine that would be asked about a note instead of the file (§20 R13,
-``text-dropped``); and a local leg whose own measured answers take longer than one attempt's slice
-is never started (§20 B12, ``too-slow``). All four are about the candidate rather than the dial, so
-they hold at either end of it, and each is recorded with its reason so a reader can tell "the
-preference changed" from "the preference could not be honoured". The last one is only ever based on
-sends this process observed (``latency.py``), so a fresh install filters nothing, and an unknown
-window, an unknown set of media classes or a file the router cannot read never filters anything
-either — a guess is not evidence.
-
-Only the interactive reply is routed or measured at all (§12, §17.5). Every other ask — a mission
-dispatch, a command decision, a background ingest — is handed to the chain below with its own
-engine, trust, deadline and budget untouched, because a mission that already ran on an engine must
-not be replayed on another one and no background ask may meet a 15-second interactive slice.
-
-With routing off, or with no local engine bound, the ask goes straight to the API leg: no extra
-call, no shortened deadline, no changed provenance. An install that never attaches a local model
-behaves exactly as it did before this module existed.
+Zero prefers local and permits one API backup; 100 is API-only, including outages and shadows.
+Intermediate positions stay API-first until matching quality and priced whole-path evidence exist.
+The frozen request/budget governs both legs, while a later owner mode can revoke a local send.
+Shape repair stays bounded; reported usage and physical sends include failed/repaired legs.
 """
 
 from __future__ import annotations
@@ -52,30 +21,40 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents._media import TEXT, media_classes
-from ppma.hyper_agent.adapters.agents._render import is_picture, is_text_attachment
+from ppma.hyper_agent.adapters.agents._render import add_usage, is_picture, is_text_attachment
 from ppma.hyper_agent.adapters.agents.contract import contract_key
 from ppma.hyper_agent.adapters.agents.dial import first_target
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans
+from ppma.hyper_agent.adapters.agents.local_policy import (
+    BACKGROUND_TASKS,
+    LocalRoutingDisabled,
+    local_allowed,
+    routed_task,
+)
 from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
 from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape, OptionsShape
 from ppma.hyper_agent.ports.errors import (
+    AnswerShapeError,
     BudgetExhaustedError,
+    EngineUnavailableError,
+    InferenceError,
     NotClearedError,
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.settings import RouteTarget, RoutingView, SwitchReason
 from ppma.hyper_agent.ports.shadow import EngineIdentity, ShadowPair, ShadowSink
 from ppma.hyper_agent.ports.tasks import Task
+from ppma.hyper_agent.ports.types import Usage
 
 logger = logging.getLogger(__name__)
 
-FIRST_SLICE_SECONDS = 15.0
+FIRST_SLICE_SECONDS = 90.0
 """The most the first target of an interactive reply may take (§11.2)."""
-BACKUP_SLICE_SECONDS = 12.0
+BACKUP_SLICE_SECONDS = 25.0
 """The most the other target gets after the first one failed."""
-FINALIZE_RESERVE_SECONDS = 2.0
+FINALIZE_RESERVE_SECONDS = 5.0
 """Time kept back from the owner's bound for the checks and the final answer."""
 MIN_SLICE_SECONDS = 2.0
 """Below this an attempt cannot answer, so it is not started at all."""
@@ -97,19 +76,9 @@ class _Promotion:
 
 
 INTERACTIVE_TASKS: tuple[str, ...] = (Task.CONVERSE_REPLY.value,)
-"""The one ask this module dials and samples: the interactive reply (§11).
+"""Tasks sharing Runtime's interactive deadline and local latency cohort.
 
-Widening this is two decisions, and both are refused here. As a *routing* decision, §12 opens by
-scoping the switch algorithm to asks with no external tool effects, and §17.5 names the case that
-is not one: ``mission.run`` is handed back to the existing mission delegate with its own trust and
-bounds rather than replayed through this chain, so the local model never silently becomes a mission
-executor and a mission that already ran on an engine is never run again somewhere else. The bound
-is the second half of that: §12 point 1 puts the absolute deadline on the *interactive* entry, so a
-mission budgeted for minutes must not meet a 15-second first slice, and a background ingest keeps
-its own deadline for the same reason. As a *quality* decision, a task whose answer has its own
-contract (a command decision, a dispatch) can only be shadowed once a comparison knows what
-"correct" means for it, which is the quality slice's job (D4); until then such a task is never
-re-run for a sample either (H04).
+Background admission is separate (``local_policy``), so longer task budgets are preserved.
 """
 
 
@@ -178,6 +147,8 @@ DEFAULT_COHORT_SEED = "ppma-local-shadow"
 """The cohort the sampling digest is taken under, stable across restarts by design."""
 
 _SWITCHABLE: tuple[type[BaseException], ...] = (
+    AnswerShapeError,
+    LocalRoutingDisabled,
     TransientInferenceError,
     NotClearedError,
     TimeoutError,
@@ -242,13 +213,10 @@ def slices(remaining: float) -> tuple[float, float]:
     budget = remaining - FINALIZE_RESERVE_SECONDS
     if budget < MIN_SLICE_SECONDS:
         return 0.0, 0.0
-    # Keep a whole backup slice if that still leaves the first target a usable slice; otherwise
-    # keep only the backup's minimum, so the first target gets the time instead of losing it.
-    room = budget - BACKUP_SLICE_SECONDS
-    if room < MIN_SLICE_SECONDS:
-        room = budget - MIN_SLICE_SECONDS
-    first = budget if room < MIN_SLICE_SECONDS else min(FIRST_SLICE_SECONDS, room)
-    backup = min(BACKUP_SLICE_SECONDS, budget - first)
+    # The first engine gets most of a long local wait. Short callers scale the backup down;
+    # background callers can use their original longer budget instead of a fixed 15-second cap.
+    backup = min(BACKUP_SLICE_SECONDS, max(MIN_SLICE_SECONDS, budget / 4))
+    first = budget - backup if budget >= 2 * MIN_SLICE_SECONDS else budget
     return first, backup if backup >= MIN_SLICE_SECONDS else 0.0
 
 
@@ -261,8 +229,9 @@ def attempt_seconds(remaining: float, index: int) -> float:
     what is left (minus the reserve) instead of being split into two unusable slices, and a
     backup is only worth starting when its own minimum is still available.
     """
-    first, backup = slices(remaining)
-    return first if index == 0 else backup
+    first, _ = slices(remaining)
+    # A fast first failure gives the backup its unused time, inside the original absolute bound.
+    return first if index == 0 else max(0.0, remaining - FINALIZE_RESERVE_SECONDS)
 
 
 def _bounded(request: AskRequest, now: datetime, seconds: float) -> AskRequest:
@@ -510,6 +479,7 @@ class LocalRouterAgent:
         api_peer: Callable[[], Agent | None] | None = None,
         cohort_seed: str = DEFAULT_COHORT_SEED,
         spans: LocalSpans | None = None,
+        ask_seconds: float = 120.0,
     ) -> None:
         # Named ``_inner`` like every other decorator here, so the chain walks through to the
         # runtime agent it wraps (the API leg) without knowing about this adapter. With routing
@@ -521,6 +491,7 @@ class LocalRouterAgent:
         self._local = local
         self._state = state
         self._clock = clock
+        self._ask_seconds = ask_seconds
         # Counts of what routing actually did (#773 §16); None keeps a bare router testable.
         self._stats = stats
         # Counts the local sends in flight, which an uninstall waits for before deleting (§8.2).
@@ -553,8 +524,8 @@ class LocalRouterAgent:
         """The targets that exist, in the order the dial asks for; ``0`` starts local, everything
         above it starts with the API until a profile could justify anything else.
 
-        The two ends are fixed by §10.3 step 3: ``0`` prefers the local model, ``100`` the API, and
-        each end lets the other answer a failure. The middle is *not* a half-way house: step 4 lets
+        Zero prefers local with one API backup. API-only is handled before this method.
+        The middle is *not* a half-way house: step 4 lets
         ``1``-``99`` prefer the local model only when a matching profile has enough evidence **and**
         the whole foreground path can be priced, and only when ``J_local < J_api`` on the figures
         that profile supplies. ``dial.first_target`` is that rule, transcribed, and this method asks
@@ -629,7 +600,8 @@ class LocalRouterAgent:
         try:
             return await agent.ask(request)
         finally:
-            self._spans.record((self._clock() - started).total_seconds())
+            if _is_interactive(request.task):
+                self._spans.record((self._clock() - started).total_seconds())
             if self._sends is not None:
                 self._sends.end()
 
@@ -670,10 +642,21 @@ class LocalRouterAgent:
         characters, which it cut at 2050 and answered. :func:`_ask_tokens` is the sum of the three
         charges; an ask with no attachment is compared exactly as it was.
         """
-        room = view.local.context_room
+        native_window = view.local.request_context_tokens
+        room = native_window if native_window is not None else view.local.context_room
+        if request.task.partition("@")[0] in BACKGROUND_TASKS and (room is None or room < 8192):
+            return True
         if room is None:
-            return False
-        return _ask_tokens(request) > room
+            return request.task.partition("@")[0] in BACKGROUND_TASKS
+        needed = _ask_tokens(request)
+        if native_window is not None or (
+            request.task.partition("@")[0] in BACKGROUND_TASKS
+            and view.local.context_room_tokens is None
+        ):
+            # A requested window has no measured input room: reserve output and framing rather
+            # than accepting an input that fills num_ctx before generation even begins.
+            needed += (request.budget.max_tokens or 4096) + 512
+        return needed > room
 
     def _lacking_media(self, request: AskRequest, view: RoutingView) -> str | None:
         """The media class this ask carries that the local model does not read (§20 R13).
@@ -687,6 +670,8 @@ class LocalRouterAgent:
         """
         wanted = media_classes(request) - {TEXT}
         declared = view.local.media
+        if wanted and declared is None and request.task.partition("@")[0] in BACKGROUND_TASKS:
+            return sorted(wanted)[0]
         if not wanted or declared is None:
             return None
         missing = sorted(wanted - set(declared))
@@ -735,6 +720,8 @@ class LocalRouterAgent:
         """
         sink = self._shadow
         if sink is None:
+            return
+        if not local_allowed(view) or not local_allowed(self._state()):
             return
         local = self._local()
         request_id = answer.provenance.request_id
@@ -836,6 +823,8 @@ class LocalRouterAgent:
         answer to publish, a failure, or a run still going when the time ran out — because asking
         the local engine again would be the duplicate send §13 point 7 forbids.
         """
+        if not local_allowed(self._state()):
+            return None
         sink = self._shadow
         if sink is None:
             return None
@@ -877,7 +866,37 @@ class LocalRouterAgent:
             answer = await self._inner.ask(request)
             self._note_routing_off()
             return answer
-        if not _is_interactive(request.task):
+        if view.settings.strictness == 100:
+            # The owner selected API-only: do not even resolve the local target or offer a shadow.
+            api = self._api_peer()
+            if api is None:
+                unavailable = EngineUnavailableError(
+                    "no API/main peer is configured in API-only mode"
+                )
+                unavailable.calls = 0
+                raise unavailable
+            began = self._clock()
+            limit = (
+                view.settings.interactive_deadline_seconds
+                if _is_interactive(request.task)
+                else request.budget.max_seconds or self._ask_seconds
+            )
+            if request.budget.max_seconds is not None:
+                limit = min(limit, request.budget.max_seconds)
+            if request.deadline is not None:
+                limit = min(limit, (request.deadline - began).total_seconds())
+            if limit <= FINALIZE_RESERVE_SECONDS:
+                raise BudgetExhaustedError("API-only request deadline left no time to answer")
+            try:
+                answer = await api.ask(_bounded(request, began, limit - FINALIZE_RESERVE_SECONDS))
+            except _SWITCHABLE as exc:
+                if routed_task(request.task):
+                    self._record("api", None, reason_for(exc))
+                raise
+            if routed_task(request.task):
+                self._record("api", "api", None)
+            return answer
+        if not routed_task(request.task):
             # §17.5: a mission is a command that already ran somewhere, so a chat preference does
             # not replay it on another engine, and its own trust, deadline and budget travel with
             # it; a background ingest keeps its deadline for the same reason (§12 point 1 bounds
@@ -897,6 +916,18 @@ class LocalRouterAgent:
             answer = await (api if api is not None else self._inner).ask(request)
             await self._maybe_shadow(request, answer, view)
             return answer
+        if (
+            api is None
+            and request.task.partition("@")[0] in BACKGROUND_TASKS
+            and (
+                self._over_window(request, view)
+                or self._lacking_media(request, view) is not None
+                or self._drops_text(request)
+            )
+        ):
+            error = BudgetExhaustedError("no eligible local context/media and no API peer")
+            error.calls = 0
+            raise error
         order = self._order(view, local, api)
         # The window is this engine's, so a swap starts it empty rather than judging the new model
         # by the old one's sends (§20 E04). The runtime's build is part of the same change: a window
@@ -914,10 +945,10 @@ class LocalRouterAgent:
             # API peer there is nowhere to hand the ask, so the local target stays: refusing to
             # answer would be worse than the local engine's own refusal of an oversized prompt.
             logger.info(
-                "routing: %s needs ~%d tokens and the local engine takes %d; the API answers",
+                "routing: %s needs ~%d tokens and the local engine takes %s; the API answers",
                 request.task,
                 _ask_tokens(request),
-                view.local.context_room,
+                view.local.request_context_tokens or view.local.context_room,
             )
             dropped = "too-large"
             order = tuple(entry for entry in order if entry[0] != "local")
@@ -953,7 +984,24 @@ class LocalRouterAgent:
             )
             dropped = "text-dropped"
             order = tuple(entry for entry in order if entry[0] != "local")
-        if api is not None and dropped is None and self._spans.over_slice(FIRST_SLICE_SECONDS):
+        request_budget = (
+            view.settings.interactive_deadline_seconds
+            if _is_interactive(request.task)
+            else request.budget.max_seconds or self._ask_seconds
+        )
+        if request.budget.max_seconds is not None:
+            request_budget = min(request_budget, request.budget.max_seconds)
+        started = self._clock()
+        bound = started + timedelta(seconds=request_budget)
+        if request.deadline is not None and request.deadline < bound:
+            bound = request.deadline
+        local_slice = attempt_seconds((bound - started).total_seconds(), 0)
+        if (
+            api is not None
+            and dropped is None
+            and _is_interactive(request.task)
+            and self._spans.over_slice(local_slice)
+        ):
             # §10.3 step 2's deadline filter, and the reason it is here rather than in step 4: a
             # local leg whose own answers take longer than one attempt's slice cannot answer inside
             # any slice, so starting with it would spend the whole first slice to learn nothing and
@@ -964,25 +1012,33 @@ class LocalRouterAgent:
             # until this engine has actually been sent something (latency.py).
             logger.info(
                 "routing: the local leg's own answers take longer than %.0fs; the API answers",
-                FIRST_SLICE_SECONDS,
+                local_slice,
             )
             dropped = "too-slow"
             order = tuple(entry for entry in order if entry[0] != "local")
-        started = self._clock()
-        bound = started + timedelta(seconds=view.settings.interactive_deadline_seconds)
-        if request.deadline is not None and request.deadline < bound:
-            bound = request.deadline
         last: BaseException | None = None
+        spent_calls = 0
+        spent_usage: Usage | None = None
         reasons: list[SwitchReason] = [] if dropped is None else [dropped]
         for index, (target, agent) in enumerate(order):
             if index > view.settings.max_target_switches:
                 break
-            seconds = attempt_seconds((bound - self._clock()).total_seconds(), index)
+            seconds = attempt_seconds(
+                (bound - self._clock()).total_seconds(), 1 if len(order) == 1 else index
+            )
             if seconds < MIN_SLICE_SECONDS:
                 break
             try:
+                if target == "local" and not local_allowed(self._state()):
+                    raise LocalRoutingDisabled("local inference is disabled by the owner's mode")
                 answer = await self._send(target, agent, _bounded(request, self._clock(), seconds))
             except _SWITCHABLE as exc:
+                spent_calls += max(0, int(getattr(exc, "calls", 1)))
+                observed_usage = getattr(exc, "usage", None)
+                leg_usage = observed_usage if observed_usage is not None else Usage()
+                spent_usage = (
+                    add_usage(spent_usage, leg_usage) if spent_usage is not None else leg_usage
+                )
                 logger.info(
                     "routing: %s did not answer %s (%s); trying the other target",
                     target,
@@ -1006,7 +1062,11 @@ class LocalRouterAgent:
                             request.task,
                         )
                         self._record(first, "local", reasons[0], latency_ms=self._since(started))
-                        return promotion.answer
+                        return replace(
+                            promotion.answer,
+                            calls=promotion.answer.calls + spent_calls,
+                            usage=add_usage(spent_usage, promotion.answer.usage),
+                        )
                     if promotion is not None and promotion.already_tried:
                         logger.info(
                             "routing: the local shadow for %s was already tried; not asking again",
@@ -1042,7 +1102,13 @@ class LocalRouterAgent:
                 # The API answered: this is the request a shadow may also ask the local engine.
                 # Offered, never awaited — the owner's reply does not wait for a comparison (H02).
                 await self._maybe_shadow(request, answer, view)
-            return answer
+            return replace(
+                answer,
+                calls=answer.calls + spent_calls,
+                usage=add_usage(spent_usage, answer.usage)
+                if spent_usage is not None
+                else answer.usage,
+            )
         self._record(
             first,
             None,
@@ -1051,5 +1117,8 @@ class LocalRouterAgent:
             latency_ms=self._since(started),
         )
         if last is not None:
+            if isinstance(last, InferenceError):
+                last.calls = spent_calls
+                last.usage = spent_usage
             raise last
         raise BudgetExhaustedError("the interactive reply deadline left no time to try an engine")

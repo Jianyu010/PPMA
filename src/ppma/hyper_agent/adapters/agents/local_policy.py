@@ -1,0 +1,29 @@
+"""Technical local-task admission and hard API-only egress policy (ADR-0047)."""
+
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma.hyper_agent.ports.settings import RoutingView
+from ppma.hyper_agent.ports.tasks import Task
+
+LOCAL_TASKS = frozenset(
+    {
+        Task.CONVERSE_REPLY.value,
+        Task.INGEST_GATE.value,
+        Task.INGEST_EXTRACT.value,
+    }
+)
+BACKGROUND_TASKS = LOCAL_TASKS - {Task.CONVERSE_REPLY.value}
+
+
+def local_allowed(view: RoutingView) -> bool:
+    """API-only is a send prohibition, independent of data clearances."""
+    return view.settings.enabled and view.settings.strictness < 100
+
+
+def routed_task(task: str) -> bool:
+    return task.partition("@")[0] in LOCAL_TASKS
+
+
+class LocalRoutingDisabled(PermanentInferenceError):
+    """A newer owner setting disabled a queued local send; no network egress."""
+
+    calls = 0

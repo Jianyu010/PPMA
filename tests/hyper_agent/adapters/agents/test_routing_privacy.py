@@ -91,7 +91,7 @@ class Answering:
         )
 
 
-def _view(*, strictness: int = 100, shadow: bool = True) -> RoutingView:
+def _view(*, strictness: int = 99, shadow: bool = True) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
             enabled=True,

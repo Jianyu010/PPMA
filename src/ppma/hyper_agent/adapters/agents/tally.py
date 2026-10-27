@@ -53,6 +53,10 @@ _TASK_COUNTS = (
     "live",
     "hits",
     "calls",
+    "live_input_tokens",
+    "live_output_tokens",
+    "replay_input_tokens",
+    "replay_output_tokens",
     "transient",
     "permanent",
     "not_cleared",
@@ -282,6 +286,9 @@ class TallyAgent:
         (self._hits if hit else self._live).add(answer)
         task["hits" if hit else "live"] += 1
         task["calls"] += answer.calls
+        side = "replay" if hit else "live"
+        task[f"{side}_input_tokens"] += answer.usage.input_tokens
+        task[f"{side}_output_tokens"] += answer.usage.output_tokens
         for side in ("read", "write"):
             tokens = getattr(answer.usage, f"cache_{side}_tokens")
             if tokens is None:

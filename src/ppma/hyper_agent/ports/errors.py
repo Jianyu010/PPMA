@@ -9,6 +9,8 @@ Unknown exceptions are **permanent**: the classifier is conservative, so an uncl
 recorded, never retried in a loop.
 """
 
+from ppma.hyper_agent.ports.types import Usage
+
 
 class InferenceError(Exception):
     """Base class for a failure raised by a south-port adapter (model or harness).
@@ -28,6 +30,12 @@ class InferenceError(Exception):
 
     calls: int = 1
     reason: str | None = None
+    usage: Usage | None = None
+    """Reported usage observed before failure, if available; may be partial for failed sends.
+
+    None is unknown, never proof of zero. Shape failures with two complete responses can report
+    both; transports that did not receive final usage leave it unknown.
+    """
 
 
 class TransientInferenceError(InferenceError):

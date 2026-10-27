@@ -201,7 +201,7 @@ def test_a_target_with_no_tape_is_a_miss_rather_than_a_reason_to_fall_back(
     that could answer instead.
     """
     spare = Other()
-    router = _router(_replay(tmp_path / "api.json")[0], spare, strictness=100)
+    router = _router(_replay(tmp_path / "api.json")[0], spare, strictness=99)
     with pytest.raises(ReplayMiss):
         asyncio.run(router.ask(_request()))
     assert spare.seen == [], "a missing tape is not an outage to cover with the other target"
@@ -221,7 +221,7 @@ def test_a_replay_answer_draws_no_shadow_and_says_why(tmp_path: Path) -> None:
 
     async def scenario() -> tuple[AskAnswer, ShadowPairs]:
         store = _pairs()
-        answer = await _router(api, local, strictness=100, shadow=store).ask(_request())
+        answer = await _router(api, local, strictness=99, shadow=store).ask(_request())
         await store.idle()
         return answer, store
 
@@ -354,7 +354,7 @@ def test_a_promoted_turn_answers_from_the_local_tape_with_no_engine_reached(
     store = _pairs()
 
     async def scenario() -> tuple[AskAnswer, AskAnswer, ShadowPairs]:
-        router = _router(api, local, strictness=100, shadow=store)
+        router = _router(api, local, strictness=99, shadow=store)
         request = _request()
         first = await router.ask(request)
         await store.idle()

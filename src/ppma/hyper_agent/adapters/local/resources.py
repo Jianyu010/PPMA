@@ -143,9 +143,11 @@ class LocalResources:
         system: str = platform.system(),
         monotonic: Callable[[], float] = time.monotonic,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        performance: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._target, self._read, self._system = target, read, system
         self._monotonic, self._clock = monotonic, clock
+        self._performance = performance
         self._sample: dict[str, Any] | None = None
         self._sample_key: tuple[str, str, str | None, str | None] | None = None
         self._sample_time = 0.0
@@ -158,12 +160,16 @@ class LocalResources:
         if view.deployment_mode == "none" or not view.model or not view.base_url:
             return None
         if self._system not in {"Darwin", "Linux"} or view.provider != "ollama":
-            return _empty(view, "unsupported")
-        if _key(view) != self._sample_key or self._sample is None:
-            return _empty(view, "sampling")
-        if self._monotonic() - self._sample_time > STALE_AFTER:
-            return _empty(view, "stale")
-        return dict(self._sample)
+            result = _empty(view, "unsupported")
+        elif _key(view) != self._sample_key or self._sample is None:
+            result = _empty(view, "sampling")
+        elif self._monotonic() - self._sample_time > STALE_AFTER:
+            result = _empty(view, "stale")
+        else:
+            result = dict(self._sample)
+        if self._performance is not None:
+            result.update(self._performance())
+        return result
 
     async def sample(self) -> None:
         """One observation, exposed separately for deterministic, model-free tests."""

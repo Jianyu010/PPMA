@@ -1284,6 +1284,14 @@ independent of token/status polling. Measurements cover the listener's process t
 work included), not model file size or isolated GPU allocations; unknown/stale gauges stay unknown.
 No new ask port, Core state, model call or durable write is involved.
 
+Local routing details are recorded in [ADR-0047](docs/adr/0047-optional-local-model-task-routing.md):
+HyperAgent admits conversation, event gating and extraction; exit checks, jurisdiction, intake,
+Commander decisions and mission execution retain their existing chain. Native Ollama uses bounded
+async streaming, a RAM-sized per-request context, and runtime generation counters for tokens/s.
+The 120-second interactive deadline includes queue, repair and backup; longer background budgets
+stay separate. Dial 100 is API-only, including failures and shadow work. Per-task live/replay
+usage and the five-row numeric home dock are observations; they add no business commit authority.
+
 ### Experimental fast-event rollout (#405)
 
 `PPMA_FAST_EVENTS=on` opts into early low-risk Commander responses; unset keeps normal intake.
