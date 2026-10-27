@@ -126,7 +126,7 @@ def _case_result(
             returncode, resources = wait_with_child_usage(process, timeout=case.budget.minutes * 60)
             if resources:
                 result.update(resources)
-                result["resource_measurement_source"] = "linux_wait4_direct_child"
+                result["resource_measurement_source"] = "linux_wait4_child_waited_descendants"
         except subprocess.TimeoutExpired:
             timed_out = True
             returncode = None
