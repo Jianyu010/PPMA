@@ -2,11 +2,13 @@
 
 The Core decides whether to send ``ui.*``; this lists what the feed apps confirmed
 (``core.feed``) and the PPMA app's own questions. Answers and dismissals go to the ``inbox``
-app (``api.inbox``, #599), which reports them as ``command.outcome`` like any app. A question the
-window just closed is shown closed at once, from the inbox's own memory of the closing, before the
-Core commits that outcome (#954). The request box (``POST /_local/requests``, #653) has the same
-app post the owner's text as a ``user.request``, and the feed lists that request at once as a
-``request`` item (#695): accepted is all it says, so no model and no decision stand behind it.
+app (``api.inbox``, #599), which reports them as ``command.outcome`` like any app; a delivered
+notice or brief already has its outcome, so its dismissal stays in the inbox's own store (#647).
+A question the window just closed is shown closed at once, from the inbox's own memory of the
+closing, before the Core commits that outcome (#954). The request box (``POST /_local/requests``,
+#653) has the same app post the owner's text as a ``user.request``, and the feed lists that
+request at once as a ``request`` item (#695): accepted is all it says, so no model and no decision
+stand behind it.
 ``POST /_local/corrections`` (#1032) has the inbox post the owner's correction of one ``about_me``
 statement as a ``user.correction``.
 """
@@ -21,7 +23,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 
-from ppma.api.inbox import Inbox, NotOpen, UnfitAnswer
+from ppma.api.inbox import DISMISSIBLE, Inbox, NotOpen, UnfitAnswer
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.core import Core
 from ppma.core.interruptions import proposal
@@ -190,6 +192,13 @@ def feed_router(
 
     @router.post("/_local/feed/{item_id}/dismiss", status_code=202)
     async def dismiss(item_id: str) -> dict[str, Any]:
+        # A delivered notice or brief is cleared in the inbox's own store (#647); a question
+        # still closes with a ``dismissed`` outcome, which the Commander learns from.
+        item = await _item(item_id)
+        if inbox is not None and item["kind"] in DISMISSIBLE and item["status"] == "delivered":
+            await inbox.dismiss_shown(item_id)
+            snapshot.invalidate()
+            return item | {"status": "dismissed"}
         try:
             closing, item = await _closing(item_id)
             await closing.dismiss(item_id)

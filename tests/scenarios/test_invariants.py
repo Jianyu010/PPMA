@@ -197,6 +197,35 @@ def test_events_decided_covers_import_members() -> None:
     assert verdict("events_decided", seen).ok
 
 
+def test_events_decided_covers_members_of_overlapping_imports() -> None:
+    seen = Observation(
+        ledger=ledger(
+            event("s1", "import.started", import_id="i1"),
+            event("m1"),
+            event("s2", "import.started", import_id="i2"),
+            event("m2"),
+            event("f2", "import.finished", import_id="i2"),
+            event("f1", "import.finished", import_id="i1"),
+            *(decision(f"d{ref}", ref) for ref in ("s1", "s2", "f2", "f1")),
+        )
+    )
+    assert verdict("events_decided", seen).ok
+
+
+def test_events_decided_ignores_a_mismatched_finish() -> None:
+    seen = Observation(
+        ledger=ledger(
+            event("s", "import.started", import_id="i1"),
+            event("m1"),
+            event("x", "import.finished", import_id="other"),
+            event("m2"),
+            event("f", "import.finished", import_id="i1"),
+            *(decision(f"d{ref}", ref) for ref in ("s", "x", "f")),
+        )
+    )
+    assert verdict("events_decided", seen).ok
+
+
 # ---------------------------------------------------------------------------- calibrated_only
 
 

@@ -11,7 +11,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -205,6 +205,74 @@ function staleLockReason(output, port) {
     : t("An earlier PPMA is still running and holds PPMA's data in {dir}, but it no longer answers on port {port}. Quit it, then reopen PPMA.", { dir, port });
 }
 
+/** Run a lookup command; its stdout, or "" when it fails, is missing or takes too long. */
+function runQuiet(program, args) {
+  return new Promise((resolve) => {
+    execFile(program, args, { timeout: 3000, windowsHide: true, maxBuffer: 1 << 20 }, (error, stdout) => {
+      resolve(error && !stdout ? "" : String(stdout || ""));
+    });
+  });
+}
+
+/**
+ * The pid listening on `port` in `netstat -ano -p TCP` output, or null. The state column is in the
+ * system's language (LISTENING, ABHÖREN, ÉCOUTE, …), so a listener is told by its wildcard foreign
+ * address instead, and the pid is the last column whatever the state says.
+ */
+function netstatListener(output, port) {
+  for (const line of (output || "").split(/\r?\n/)) {
+    const columns = line.trim().split(/\s+/);
+    const [proto, local, foreign] = columns;
+    const pid = columns[columns.length - 1];
+    if (
+      proto === "TCP"
+      && local && local.endsWith(`:${port}`)
+      && ["0.0.0.0:0", "[::]:0"].includes(foreign)
+      && columns.length >= 5
+      && /^\d+$/.test(pid)
+    ) {
+      return Number(pid);
+    }
+  }
+  return null;
+}
+
+/**
+ * What is listening on `port` (#1600): {pid, command}, or null when the lookup tools are missing
+ * or cannot see the process (another user's, without admin rights). `lsof` and `ps` on macOS and
+ * Linux, `netstat` and `tasklist` on Windows. `run(program, args)` resolves to stdout; tests pass
+ * their own. The command is cut to 160 characters so a long command line keeps the dialog short.
+ */
+async function portHolder(port, { platform = process.platform, run = runQuiet } = {}) {
+  let pid = null;
+  let command = "";
+  if (platform === "win32") {
+    pid = netstatListener(await run("netstat", ["-ano", "-p", "TCP"]), port);
+    if (pid === null) return null;
+    const row = (await run("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"])).trim();
+    const match = /^"([^"]+)"/.exec(row);
+    command = match ? match[1] : "";
+  } else {
+    const found = (await run("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"])).trim().split(/\s+/)[0];
+    if (!/^\d+$/.test(found || "")) return null;
+    pid = Number(found);
+    command = (await run("ps", ["-o", "command=", "-p", String(pid)])).trim();
+  }
+  if (command.length > 160) command = `${command.slice(0, 157)}...`;
+  return { pid, command: command || null };
+}
+
+/** Why the shell cannot start PPMA on a port that another program answers on. */
+function portBusyReason(port, holder, platform = process.platform) {
+  if (!holder) {
+    return t('Another program (or an older PPMA without the app) is using port {port}. Stop it, or set "port" in ~/.config/ppma/desktop.json.', { port });
+  }
+  const values = { port, pid: holder.pid, command: holder.command || "?" };
+  return platform === "win32"
+    ? t('Port {port} is used by another program: {command} (process {pid}). Quit it (Task Manager, or `taskkill /PID {pid}`), or set "port" in ~/.config/ppma/desktop.json.', values)
+    : t('Port {port} is used by another program: {command} (process {pid}). Quit it (`kill {pid}`, or Activity Monitor), or set "port" in ~/.config/ppma/desktop.json.', values);
+}
+
 /**
  * desktop.json's settings: the parsed object, or `{}` when the text is not a JSON object (`null`,
  * a string, a list, or no JSON at all), so a hand-edited or truncated file never stops the shell
@@ -223,6 +291,9 @@ module.exports = {
   AUTH_MODES,
   parseConfig,
   authMode,
+  netstatListener,
+  portBusyReason,
+  portHolder,
   desktopAgent,
   serveArgs,
   sidecarPath,

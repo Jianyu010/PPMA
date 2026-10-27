@@ -104,7 +104,9 @@ def _relevance_reason(body: str) -> str:
     return ""
 
 
-def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str, str] | None:
+def _ai_attestation(
+    gh: Reader, pull: dict[str, Any], runs: list[dict[str, Any]] | None = None
+) -> tuple[str, str, str, str] | None:
     """``(verdict, run start, reason, submitted_at)`` of the newest decided AI verdict.
 
     The run start is the checkpoint a `current` verdict stands for; the submission is when the
@@ -112,18 +114,20 @@ def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str, st
 
     The review must be posted by the review bot for this head, carry the relevance marker, and
     have come from a successful ``pull_request_target`` run of main's review workflow while that
-    run was going. Missing evidence is no attestation, never a pass.
+    run was going. Missing evidence is no attestation, never a pass. ``runs`` are the head's
+    review runs when the caller already read them.
     """
     sha = str((pull.get("head") or {}).get("sha") or "")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         return None
     try:
         reviews = gh.pages(f"/pulls/{int(pull['number'])}/reviews")
-        runs = gh.pages(
-            f"/actions/workflows/{REVIEW_WORKFLOW}/runs?event=pull_request_target&head_sha={sha}",
-            key="workflow_runs",
-            limit=3,
-        )
+        if runs is None:
+            runs = gh.pages(
+                f"/actions/workflows/{REVIEW_WORKFLOW}/runs?event=pull_request_target&head_sha={sha}",
+                key="workflow_runs",
+                limit=3,
+            )
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError):
         return None
     candidates: list[tuple[str, str, str, str]] = []
@@ -148,13 +152,23 @@ def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str, st
         ]
         if started:
             # The verdict covers what the reviewer read, which was after its run started: the
-            # run's start, not the review's submission, is the checkpoint it can stand for.
-            candidates.append((verdict, max(started), _relevance_reason(body), at))
+            # run's start, not the review's submission, is the checkpoint it can stand for. Of
+            # overlapping runs the earliest start is the safe one: a later one may not have
+            # posted it (#1423).
+            candidates.append((verdict, min(started), _relevance_reason(body), at))
     return max(candidates, key=lambda c: c[3]) if candidates else None
 
 
-def checkpoint(gh: Reader, pull: dict[str, Any], history: MergeHistory | None = None) -> str:
-    """The ``since`` the relevance judgement starts from ("" when the PR time is unreadable)."""
+def checkpoint(
+    gh: Reader,
+    pull: dict[str, Any],
+    history: MergeHistory | None = None,
+    runs: list[dict[str, Any]] | None = None,
+) -> str:
+    """The ``since`` the relevance judgement starts from ("" when the PR time is unreadable).
+
+    ``runs`` are the head's review runs when the caller already read them.
+    """
     created = str(pull.get("created_at") or "")
     if not created:
         return ""
@@ -162,7 +176,7 @@ def checkpoint(gh: Reader, pull: dict[str, Any], history: MergeHistory | None = 
         label = attestation_at(gh, pull)
     except (urllib.error.HTTPError, ValueError, KeyError, TypeError):
         label = ""
-    ai = _ai_attestation(gh, pull)
+    ai = _ai_attestation(gh, pull, runs)
     current = ai[1] if ai and ai[0] == "current" else ""
     return max(created, label, current)
 

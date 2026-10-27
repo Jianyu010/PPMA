@@ -263,3 +263,75 @@ def test_the_burst_budget_grows_with_the_burst_up_to_its_cap() -> None:
     assert prompts.burst_jurisdiction_budget(3).max_tokens == 12288
     assert prompts.burst_jurisdiction_budget(8).max_tokens == prompts.BURST_JURISDICTION_CAP
     assert prompts.burst_jurisdiction_budget(3).effort == "low"
+
+
+async def _two_calendars(*apply: Mapping[str, Any]) -> SurfaceProposal:
+    """Google Calendar and EventKit report one tennis event in one burst (#1330)."""
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["episode"], "a calendar event"),
+            "ingest.extract": extract(record("episode", "Tennis with Sam at 18:00")),
+            "ingest.burst_jurisdiction": burst(*apply),
+        }
+    )
+    first = await ingestor.prepare(
+        SPACE,
+        message(
+            message_id=EVENT,
+            kind="gcal.event_added",
+            app="gcal",
+            payload={"id": "g-1", "title": "Tennis with Sam"},
+        ),
+        decision_id=DECISION,
+    )
+    second = await ingestor.prepare(
+        SPACE,
+        message(
+            message_id=EVENT2,
+            kind="eventkit.event_added",
+            app="eventkit",
+            payload={"id": "ek-1", "title": "Tennis with Sam"},
+        ),
+        decision_id=DECISION,
+    )
+    assert isinstance(first, Prepared)
+    assert isinstance(second, Prepared)
+    return await ingestor.judge(SPACE, (first, second), decision_id=DECISION)
+
+
+def _reinforce(target: str, record_index: int) -> dict[str, Any]:
+    return {
+        "verb": "reinforce",
+        "args": {"entry": target, "record": record_index},
+        "reason": "the same tennis event",
+    }
+
+
+async def test_a_record_binds_to_the_entry_an_earlier_record_of_the_burst_creates() -> None:
+    """#1330: ``record:0`` names the entry record 0 lands on in this burst, so two apps' reports
+    of one item end as one entry with both handles."""
+    proposal = await _two_calendars(observe(0, 0.9), _reinforce("record:0", 1))
+
+    entries = entries_of(proposal)
+    (only,) = entries.values()
+    assert sorted(replica.event_id for replica in only.evidence) == [EVENT, EVENT2]
+    assert sorted(handle.app for handle in only.handles) == ["eventkit", "gcal"]
+    assert "record:0" not in proposal.rationale
+
+
+async def test_a_record_reference_resolves_whatever_order_the_answer_lists_it_in() -> None:
+    """The reinforce may come before the observe it leans on: it waits for it."""
+    proposal = await _two_calendars(_reinforce("record:0", 1), observe(0, 0.9))
+
+    (only,) = entries_of(proposal).values()
+    assert sorted(handle.app for handle in only.handles) == ["eventkit", "gcal"]
+
+
+async def test_a_reference_to_a_record_that_landed_nowhere_is_dropped() -> None:
+    """``record:5`` names no record of the burst: the reinforce drops as an unknown id would,
+    and rule 20 still keeps record 1."""
+    proposal = await _two_calendars(observe(0, 0.9), _reinforce("record:5", 1))
+
+    entries = entries_of(proposal)
+    assert len(entries) == 2
+    assert "'record:5' names no entry" in proposal.rationale

@@ -100,6 +100,9 @@ jobs:
   # the independent Actions/ZIP audit proved, never the moving main HEAD.
   # Missing executable scenario coverage fails the job before any live-model spend.
   weekly:
+    outputs:
+      resolved_model: ${{ steps.scenarios.outputs.resolved_model }}
+      resolved_agent: ${{ steps.scenarios.outputs.resolved_agent }}
     needs: audit
     if: ${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
@@ -126,6 +129,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          rm -f "$RUNNER_TEMP/candidate-pins-receipt.json"
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
           [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || exit 2
           [[ "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 2
@@ -175,6 +179,9 @@ jobs:
             jiuwenswarm) BACKEND=jiuwenswarm ;;
             *) echo "::error::BLOCKED: unsupported pinned Weekly agent"; exit 2 ;;
           esac
+          # Publish the actual model/agent selected by this Weekly execution.
+          [[ "$SOAK_MODEL" != *$'\n'* && "$SOAK_AGENT" != *$'\n'* ]] || exit 2
+          printf 'resolved_model=%s\nresolved_agent=%s\n' "$SOAK_MODEL" "$SOAK_AGENT" >> "$GITHUB_OUTPUT"
           # Reserve all three attempts per case plus separate soak/live ceilings
           # within the owner's D8 Weekly cap, before starting any paid child.
           for value in "$WEEKLY_MAX_CALLS" "$SOAK_MAX_CALLS" "$PPMA_LIVE_MAX_CALLS"; do
@@ -458,3 +465,206 @@ jobs:
             .ppma/missions-cadence/*/pytest.log
           if-no-files-found: error
           retention-days: 30
+
+  # #1284 D11: read-only SHA/environment snapshot only, after all automated
+  # lanes finish. A fail/skip still yields BLOCKED evidence; no release write.
+  candidate-inputs:
+    needs: [audit, weekly, weekly_fake, missions-weekly]
+    # Artifact observation must not turn an otherwise green Weekly into a red run.
+    continue-on-error: true
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+      NIGHTLY_RUN_ID: ${{ needs.audit.outputs.nightly_run_id }}
+      NIGHTLY_ATTEMPT: ${{ needs.audit.outputs.nightly_attempt }}
+      CADENCE_AUDIT_RESULT: ${{ needs.audit.result }}
+      CADENCE_WEEKLY_RESULT: ${{ needs.weekly.result }}
+      CADENCE_FAKE_RESULT: ${{ needs.weekly_fake.result }}
+      CADENCE_MISSIONS_RESULT: ${{ needs['missions-weekly'].result }}
+      SOAK_AGENT: ${{ needs.weekly.outputs.resolved_agent }}
+      SOAK_MODEL: ${{ needs.weekly.outputs.resolved_model }}
+      SOAK_BACKEND_REVISION: ${{ vars.SOAK_BACKEND_REVISION }}
+      SOAK_MODEL_REVISION: ${{ vars.SOAK_MODEL_REVISION }}
+      JUDGE_MODEL_REVISION: ${{ vars.JUDGE_MODEL_REVISION }}
+    steps:
+      - name: Bind candidate cutoff to the authenticated Actions run creation time
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/candidate-pins-receipt.json"
+          mkdir -p "$RUNNER_TEMP/candidate-inputs"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+              -o "$RUNNER_TEMP/candidate-inputs/source-run.json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          python3 -I - <<'PY'
+          import json
+          import os
+          from datetime import datetime
+          from pathlib import Path
+          run = json.loads(
+              Path(os.environ["RUNNER_TEMP"], "candidate-inputs/source-run.json").read_text()
+          )
+          if (
+              run.get("id") != int(os.environ["GITHUB_RUN_ID"])
+              or run.get("run_attempt") != int(os.environ["GITHUB_RUN_ATTEMPT"])
+              or run.get("head_branch") != "main"
+              or run.get("head_sha") != os.environ["GITHUB_SHA"]
+              or run.get("event") not in ("schedule", "workflow_dispatch")
+              or run.get("repository", {}).get("full_name") != os.environ["GITHUB_REPOSITORY"]
+          ):
+              raise SystemExit("BLOCKED: Actions run provenance mismatch")
+          created = run.get("created_at")
+          if not isinstance(created, str) or not created.endswith("Z"):
+              raise SystemExit("BLOCKED: missing UTC run creation timestamp")
+          datetime.fromisoformat(created.replace("Z", "+00:00"))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              output.write(f"RUN_CREATED_AT={created}\n")
+          PY
+      - name: Download exact Nightly candidate tree and trusted main snapshot script
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_SCRIPT_REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          [[ "$NIGHTLY_RUN_ID" =~ ^[1-9][0-9]*$ ]] || exit 2
+          [[ "$NIGHTLY_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 2
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          mkdir -p "$RUNNER_TEMP/candidate-inputs"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 2 \
+              -o "$RUNNER_TEMP/candidate-inputs/tree.tar.gz" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$CANDIDATE_SHA"
+          tar -xzf "$RUNNER_TEMP/candidate-inputs/tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+              -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/candidate-inputs/ci_cadence_candidate.py" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_cadence_candidate.py?ref=$MAIN_SCRIPT_REF"
+      - name: Record redacted candidate inputs without promoting
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I \
+            "$RUNNER_TEMP/candidate-inputs/ci_cadence_candidate.py" \
+            --root "$GITHUB_WORKSPACE" --sha "$CANDIDATE_SHA" \
+            --nightly-run-id "$NIGHTLY_RUN_ID" \
+            --nightly-attempt "$NIGHTLY_ATTEMPT" \
+            --run-created-at "$RUN_CREATED_AT" \
+            --out "$RUNNER_TEMP/candidate-pins-receipt.json"
+      - name: Preserve a redacted BLOCKED receipt if earlier steps fail
+        if: ${{ always() }}
+        shell: bash
+        env:
+          PIN_STEP: ${{ steps.pin.outcome }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import tempfile
+          from pathlib import Path
+          target = Path(os.environ['RUNNER_TEMP'], 'candidate-pins-receipt.json')
+          sha = os.environ.get('CANDIDATE_SHA', '')
+          run_id = os.environ.get('NIGHTLY_RUN_ID', '')
+          attempt = os.environ.get('NIGHTLY_ATTEMPT', '')
+          try:
+              data = json.loads(target.read_text(encoding='utf-8'))
+          except (OSError, ValueError, UnicodeError):
+              data = None
+          good = (
+              os.environ.get('PIN_STEP') == 'success'
+              and isinstance(data, dict)
+              and data.get('schema_version') == 1
+              and bool(re.fullmatch(r'[0-9a-f]{40}', sha))
+              and data.get('candidate_sha') == sha
+              and run_id.isdigit() and int(run_id) > 0
+              and attempt.isdigit() and int(attempt) > 0
+              and type(data.get('source_nightly_run_id')) is int
+              and data['source_nightly_run_id'] == int(run_id)
+              and type(data.get('source_nightly_attempt')) is int
+              and data['source_nightly_attempt'] == int(attempt)
+              and data.get('state') in ('OBSERVED_INPUTS', 'NOT_DUE', 'BLOCKED')
+              and data.get('selection') == 'NOT_FROZEN'
+              and data.get('actions_provenance') == 'NOT_VERIFIED'
+              and all(data.get(k) == 'NOT_AUTHORIZED' for k in (
+                  'weekly_checkpoint', 'latest_weekly_pass',
+                  'biweekly_candidate', 'stable_release'))
+          )
+          if good and data.get('state') == 'OBSERVED_INPUTS':
+              pins = data.get('pins')
+              good = (isinstance(pins, dict)
+                      and set(pins) == {'fixtures', 'scenarios', 'dependencies',
+                                        'backend', 'model', 'judge', 'test_spec_revision'}
+                      and all(isinstance(v, str) and
+                              bool(re.fullmatch(r'[0-9a-f]{64}', v))
+                              for v in pins.values())
+                      and isinstance(data.get('manifest_sha256'), str)
+                      and bool(re.fullmatch(r'[0-9a-f]{64}', data['manifest_sha256'])))
+          if not good:
+              blocked = {
+                  'schema_version': 1,
+                  'candidate_sha': sha if re.fullmatch(r'[0-9a-f]{40}', sha) else None,
+                  'source_nightly_run_id': int(run_id) if run_id.isdigit() else None,
+                  'source_nightly_attempt': int(attempt) if attempt.isdigit() else None,
+                  'state': 'BLOCKED',
+                  'reason': 'candidate snapshot unavailable or stale; no trusted freeze',
+                  'pins': {}, 'manifest_sha256': None,
+                  'selection': 'NOT_FROZEN',
+                  'weekly_checkpoint': 'NOT_AUTHORIZED',
+                  'latest_weekly_pass': 'NOT_AUTHORIZED',
+                  'biweekly_candidate': 'NOT_AUTHORIZED',
+                  'stable_release': 'NOT_AUTHORIZED',
+                  'actions_provenance': 'NOT_VERIFIED',
+              }
+              with tempfile.NamedTemporaryFile(
+                  mode='w', dir=target.parent, prefix='.candidate-',
+                  encoding='utf-8', delete=False,
+              ) as stream:
+                  temporary = Path(stream.name)
+                  json.dump(blocked, stream, sort_keys=True, indent=2)
+                  stream.write('\n')
+                  stream.flush()
+                  os.fsync(stream.fileno())
+              os.replace(temporary, target)
+          PY
+      - name: Publish candidate input observation (never a freeze or release)
+        id: upload
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-pins-receipt.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Surface missing or invalid candidate evidence
+        if: ${{ always() }}
+        shell: bash
+        env:
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$UPLOAD_OUTCOME" != "success" ] || [ ! -s "$RUNNER_TEMP/candidate-pins-receipt.json" ]; then
+            echo "::error::candidate-inputs evidence missing or artifact upload failed"
+            echo "Candidate inputs: BLOCKED (missing evidence or failed upload)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! python3 -I -c 'import json,os,pathlib; d=json.loads(pathlib.Path(os.environ["RUNNER_TEMP"], "candidate-pins-receipt.json").read_text(encoding="utf-8")); assert isinstance(d,dict) and d.get("state") in ("BLOCKED","NOT_DUE","OBSERVED_INPUTS")'; then
+            echo "::error::candidate-inputs receipt is invalid JSON or has an invalid state"
+            echo "Candidate inputs: BLOCKED (invalid receipt)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

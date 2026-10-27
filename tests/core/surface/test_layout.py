@@ -32,7 +32,13 @@ from ppma.core.surface.layout import (
     removal_marker,
 )
 from ppma.core.surface.primitives import Actor, retire, set_confidence
-from ppma.core.surface.render import entry_line, render_surface, split
+from ppma.core.surface.render import (
+    OpenWorkItem,
+    entry_line,
+    estimate_tokens,
+    render_surface,
+    split,
+)
 from tests.core.ingestor.helpers import (
     DECISION,
     EVENT2,
@@ -398,7 +404,6 @@ def test_each_task_keeps_its_own_base_so_two_views_never_alternate_in_one_log() 
     # #1056 F1: the Commander's open work carries plans and the Ingestor's does not, so the same
     # entry renders two lines. Keyed by task, neither view ever churns the other's log; a task's
     # instructions precede its surface, so tasks never shared a cached prefix anyway.
-    from ppma.core.surface.render import OpenWorkItem
 
     layouts = SurfaceLayouts()
     entries = _entries()
@@ -475,7 +480,6 @@ def test_an_entry_first_shown_in_the_log_that_leaves_gets_a_marker_too() -> None
 def test_open_work_that_settled_rebases_so_its_answer_is_never_resent() -> None:
     # #1056 F7: a settled record's answer no longer counts in the ask's labels, so a line that
     # showed it may not stay in the base or the log.
-    from ppma.core.surface.render import OpenWorkItem
 
     entries = _entries()
     sides = _sides(entries)[0]
@@ -503,7 +507,6 @@ def test_open_work_that_settled_rebases_so_its_answer_is_never_resent() -> None:
 def test_answerless_open_work_settling_keeps_the_base() -> None:
     # #1056 F8: only an answer carries another app's information; a plan or an unanswered
     # command ending changes no label, so the line's change appends like any other.
-    from ppma.core.surface.render import OpenWorkItem
 
     entries = _entries()
     sides = _sides(entries)[0]
@@ -532,7 +535,6 @@ def test_the_registry_drops_idle_layouts_and_keeps_a_cap() -> None:
 
 def test_every_render_names_what_it_did() -> None:
     # #1380: the log attributes each cache reset to its rebase reason.
-    from ppma.core.surface.render import OpenWorkItem
 
     entries = _entries()
     layout = StableSurface()
@@ -596,7 +598,6 @@ def test_the_registry_tells_its_observer_and_an_evicted_layout_reports_idle() ->
 def test_a_departed_line_that_showed_an_answer_still_rebases() -> None:
     # #1387: an answered command's labels are counted as open work, which settles when the entry
     # leaves, so a line that showed the answer cannot stay in the base (#1056 F7).
-    from ppma.core.surface.render import OpenWorkItem
 
     entries = _entries()
     answered = OpenWorkItem(
@@ -674,3 +675,41 @@ def test_evicted_markers_past_the_cap_drop_the_oldest_only() -> None:
         layouts.render(space, SURFACE_EXTERNAL, sides, {}, later, task=J)
     # The newest two markers survive; only the oldest (s1) was dropped.
     assert [render.reason for render in seen] == [IDLE, IDLE, FIRST]
+
+
+def test_a_departed_line_only_in_the_log_is_not_counted_twice() -> None:
+    # #1393 F1: the section already carries a log-resident line, so ``dead`` leaves it out and
+    # ``carried`` grows by what the ask re-sends, once.
+    entries = _entries()
+    layout = StableSurface(price_ratio=1000.0)
+    _render(layout, entries, minute=0)
+    add(entries, core_actor(when=_at(1)), entry_id="e99", text=f"e99: {LONG}", confidence=0.9)
+    _render(layout, entries, minute=1)
+    before = layout.carried
+
+    retire(entries, core_actor(when=_at(2)), "e99", "settled")
+    third = _render(layout, entries, minute=2)
+
+    assert layout.last_reason == APPENDED
+    assert "e99" not in layout.dead
+    _, changes = _changes_of(third)
+    assert layout.carried - before == estimate_tokens(f"\n{SEPARATOR}\n{changes}")
+
+
+def test_a_departed_base_entry_changed_in_the_log_counts_its_base_line_as_dead() -> None:
+    # #1393 F1: the base line is what lies dead in the base; its log line is in the section.
+    entries = _entries()
+    layout = StableSurface(price_ratio=1000.0)
+    _render(layout, entries, minute=0)
+    base_line = layout.base_lines["e05"]
+    plan = OpenWorkItem(
+        kind="plan", id="p1", title="A long plan of morning runs", status="active", since=_at(0)
+    )
+    layout.render(_sides(entries)[0], {"e05": (plan,)}, _at(1))
+    assert estimate_tokens(layout.shown["e05"]) > estimate_tokens(base_line)
+
+    retire(entries, core_actor(when=_at(2)), "e05", "settled")
+    _render(layout, entries, minute=2)
+
+    assert layout.last_reason == APPENDED
+    assert layout.dead == {"e05": estimate_tokens(base_line)}

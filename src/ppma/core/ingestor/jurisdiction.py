@@ -175,7 +175,7 @@ async def run_trim(
     *,
     now: datetime,
     measured: int,
-    surfaces: Surfaces,
+    blocks: tuple[ContextBlock, ContextBlock],
     verbs: Mapping[str, Verb],
     part: tuple[int, int] | None = None,
     max_seconds: float | None = None,
@@ -185,10 +185,11 @@ async def run_trim(
     ``max_seconds`` bounds ``TRIM_BUDGET`` to what is left of the pass (#1148 F1); without one the
     deployment's per-ask limit applies (#564).
 
-    ``part`` is ``(part, of)`` when ``surfaces`` is one slice of a larger surface: the ask is
+    ``blocks`` are the surfaces as the caller rendered them, before it stamped the ask's labels
+    (#1393). ``part`` is ``(part, of)`` when they are one slice of a larger surface: the ask is
     told so and gets a ``SLICE`` block; ``measured`` stays the whole surface's size.
     """
-    external, internal = surfaces.blocks(now=now, task=prompts.TRIM)
+    external, internal = blocks
     answer, raw = await asks.json(
         prompts.TRIM,
         prompts.trim_framing(part is not None),

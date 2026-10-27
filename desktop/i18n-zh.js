@@ -74,6 +74,8 @@ module.exports = {
   "PPMA: needs your attention": "PPMA：需要你留意",
   "PPMA_BACKUP_DIR is set, and it decides where the backup goes.": "已设置 PPMA_BACKUP_DIR，备份放在哪里由它决定。",
   "PPMA_BACKUP_DIR is set, and it decides where the backup goes. Unset it to choose here.": "已设置 PPMA_BACKUP_DIR，备份放在哪里由它决定。取消这个设置后，才能在这里选择。",
+  "Port {port} is used by another program: {command} (process {pid}). Quit it (`kill {pid}`, or Activity Monitor), or set \"port\" in ~/.config/ppma/desktop.json.": "端口 {port} 被另一个程序占用了：{command}（进程 {pid}）。请退出它（运行 `kill {pid}`，或者用“活动监视器”），或者在 ~/.config/ppma/desktop.json 里设置“port”。",
+  "Port {port} is used by another program: {command} (process {pid}). Quit it (Task Manager, or `taskkill /PID {pid}`), or set \"port\" in ~/.config/ppma/desktop.json.": "端口 {port} 被另一个程序占用了：{command}（进程 {pid}）。请退出它（用“任务管理器”，或者运行 `taskkill /PID {pid}`），或者在 ~/.config/ppma/desktop.json 里设置“port”。",
   "Quit PPMA": "退出 PPMA",
   "Received. PPMA acts on your answer; it shows in PPMA's feed.": "已收到。PPMA 会按你的回答去办，进展会显示在 PPMA 的动态里。",
   "Reinstall from the local checkout…": "从本地源码重新安装…",
