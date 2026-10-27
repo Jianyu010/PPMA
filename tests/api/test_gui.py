@@ -1814,6 +1814,9 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
         "GET /_local/routing",
         "GET /_local/routing/local/candidates",
         "GET /_local/routing/local/install",
+        # Advanced model routing (#857) reads the purpose routes beside the slots. This stub does
+        # not serve them, and the section stays closed, which is exactly the fallback it promises.
+        "GET /_local/engines/purposes",
         "GET /_local/engines/models?kind=opencode",
         "PUT /_local/engines/main",
         "GET /_local/engines/models?kind=opencode",
