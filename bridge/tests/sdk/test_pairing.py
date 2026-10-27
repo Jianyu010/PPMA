@@ -339,3 +339,71 @@ async def test_silent_sse_heartbeat_is_live_and_cancellation_clears_it() -> None
         await asyncio.gather(task, return_exceptions=True)
         assert not client.stream_connected
         await client.aclose()
+
+
+async def test_update_manifest_serves_the_new_declaration_and_sends_it_when_linked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The descriptor and the runtime take a replacement manifest at once; PPMA gets it only
+    while linked (#1702), and a send that fails is logged, not raised: the app still runs on it."""
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "discovery"))
+    registered: list[AppManifest] = []
+    fail_registration = False
+
+    async def register(self: ContractClient, manifest: AppManifest) -> Any:
+        if fail_registration:
+            raise httpx.ConnectError("PPMA is down", request=httpx.Request("PUT", "http://x"))
+        registered.append(manifest)
+        return None
+
+    monkeypatch.setattr(ContractClient, "register_manifest", register)
+    manifest = AppManifest(app="demo", version="1", display_name="Demo")
+    original = ContractClient("http://127.0.0.1:8765", "unpaired", space="me", app="demo")
+    runtime = AppRuntime(manifest, original, tmp_path / "app.db")
+
+    async def run() -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime, "run", run)
+    manager = NativePairing(runtime, manifest, tmp_path / "app.db", "http://127.0.0.1:8002")
+    app = FastAPI()
+    app.include_router(manager.router())
+    runner = asyncio.create_task(manager.run())
+    try:
+        await asyncio.wait_for(manager.ready.wait(), 2)
+        renamed = manifest.model_copy(update={"display_name": "Demo (two vaults)"})
+        with pytest.raises(ValueError, match="app identity"):
+            await manager.update_manifest(renamed.model_copy(update={"app": "other"}))
+        assert await manager.update_manifest(renamed) is False  # unlinked: nobody to send to
+        assert manager.manifest is renamed
+        assert runtime.manifest.display_name == "Demo (two vaults)"
+        assert registered == []
+        headers = {"X-PPMA-Pairing-Key": manager.key}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8002"
+        ) as http:
+            descriptor = await http.get("/_ppma/descriptor", headers=headers)
+            assert descriptor.json()["manifest"]["display_name"] == "Demo (two vaults)"
+            response = await http.put(
+                "/_ppma/connection",
+                headers=headers,
+                json={"ppma_url": "http://127.0.0.1:8765", "space": "me", "token": "demo-token"},
+            )
+            assert response.status_code == 200
+        assert [m.display_name for m in registered] == ["Demo (two vaults)"]  # the link sent it
+
+        third = manifest.model_copy(update={"display_name": "Demo (three vaults)"})
+        assert await manager.update_manifest(third) is True
+        assert [m.display_name for m in registered][-1] == "Demo (three vaults)"
+
+        fail_registration = True
+        fourth = manifest.model_copy(update={"display_name": "Demo (four vaults)"})
+        assert await manager.update_manifest(fourth) is False  # logged; the app runs on it
+        assert runtime.manifest.display_name == "Demo (four vaults)"
+        assert manager.manifest is fourth
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+        await manager.disconnect()
+        runtime.close()
+        await original.aclose()

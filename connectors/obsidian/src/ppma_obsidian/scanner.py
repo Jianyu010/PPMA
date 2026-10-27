@@ -279,6 +279,11 @@ def _rules_from(patterns: tuple[str, ...]) -> tuple[IgnoreRule, ...]:
     return tuple(rules)
 
 
+def vault_id_for(resolved: Path) -> str:
+    """The stable id of a canonical vault root: 24 hex digits of its case-folded path."""
+    return hashlib.sha256(str(resolved).casefold().encode("utf-8")).hexdigest()[:24]
+
+
 class Scanner:
     """Poll one explicitly selected vault without following symlinks or indexing config files."""
 
@@ -300,7 +305,7 @@ class Scanner:
         if not resolved.is_dir():
             raise ScanError("each --vault path must be a directory")
         self.root = resolved
-        self.vault_id = hashlib.sha256(str(resolved).casefold().encode("utf-8")).hexdigest()[:24]
+        self.vault_id = vault_id_for(resolved)
         self.max_files = max_files
         self.max_note_bytes = max_note_bytes
         self.include_excerpts = include_excerpts

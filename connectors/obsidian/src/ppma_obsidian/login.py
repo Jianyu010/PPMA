@@ -1,11 +1,13 @@
 """Start the Obsidian connector at login on macOS (the #627 login item, for explicit vaults).
 
 The connector never discovers vaults, so nothing can start it for the owner: the LaunchAgent
-holds exactly the command the owner ran with ``--login on`` (vaults, limits, ``--allow-writes``,
-``--no-dialogs``) and runs it now, at every login and again whenever it stops. ``--login refresh``
-reloads that saved command on new code (an upgrade uses it), so no vault is typed twice, and
-``--login off`` stops the connector and removes the agent. Nothing here implies a flag: writes are
-in the saved command only because the owner put them there. macOS only (launchd), like the other
+holds exactly the command the owner ran with ``--login on`` (limits, ``--allow-writes``,
+``--no-dialogs``) and runs it now, at every login and again whenever it stops. The vaults are not
+in the command: they are the saved list in the data directory, which ``--vault`` and PPMA's
+*Vaults* edit (#1702), so a vault removed from PPMA stays removed at the next login. ``--login
+refresh`` reloads that saved command on new code (an upgrade uses it), so no vault is typed twice,
+and ``--login off`` stops the connector and removes the agent. Nothing here implies a flag: writes
+are in the saved command only because the owner put them there. macOS only (launchd), like the other
 standalone connectors' login items; Windows starts the connector by hand (README).
 """
 
@@ -24,7 +26,6 @@ LOG = Path("~/Library/Logs/ppma-obsidian.log")
 def agent(
     python: Path,
     *,
-    vaults: Sequence[Path],
     port: int,
     data_dir: Path,
     poll: float,
@@ -38,12 +39,10 @@ def agent(
     env: Mapping[str, str] | None = None,
 ) -> LoginAgent:
     """The LaunchAgent that runs ``python -m ppma_obsidian.main`` on exactly these choices."""
-    if not vaults:
-        raise ValueError("select at least one vault with --vault PATH")
-    arguments = [str(python), "-m", "ppma_obsidian.main"]
-    for vault in vaults:
-        arguments += ["--vault", str(vault)]
-    arguments += [
+    arguments = [
+        str(python),
+        "-m",
+        "ppma_obsidian.main",
         "--port",
         str(port),
         "--data-dir",

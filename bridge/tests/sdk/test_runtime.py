@@ -7,6 +7,7 @@ fakes time, and each store lives in ``tmp_path``. No real model calls, no networ
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
@@ -30,13 +31,22 @@ from ppma_bridge.sdk.store import CommandState
 from pydantic import ValidationError
 
 from ppma_contracts.envelope import Message
-from ppma_contracts.manifest import AppManifest, EventTypeDecl, PolicyEntry, PolicyOrigin
+from ppma_contracts.manifest import (
+    AppManifest,
+    EventTypeDecl,
+    PolicyEntry,
+    PolicyOrigin,
+    ToolDecl,
+    ToolEffect,
+)
 from ppma_contracts.standard import (
     CommandOutcomePayload,
     OutcomePath,
     OutcomeStatus,
     check_inbound,
 )
+
+from .conftest import DEMO_MANIFEST
 
 pytestmark = pytest.mark.anyio
 
@@ -2187,3 +2197,55 @@ async def test_malformed_stream_frame_advances_cursor_and_preserves_following_co
 
     assert received == [1, 2]
     assert "id='2'" in caplog.text
+
+
+async def test_a_replaced_manifest_validates_commands_and_is_sent_on_demand(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """An app whose tools describe its configuration swaps its manifest while running (#1702):
+    the new declaration routes and validates commands at once, seeds policy for a new tool, and
+    reaches PPMA when the app asks; another app's manifest is refused."""
+    named = ToolDecl(
+        name="demo.named_thing",
+        description="Only the configured names are accepted.",
+        effect=ToolEffect.NONE,
+        reversible=True,
+        default_threshold=0.0,
+        input_schema={
+            "type": "object",
+            "properties": {"name": {"enum": ["configured"]}},
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    )
+    changed = DEMO_MANIFEST.model_copy(update={"tools": (*DEMO_MANIFEST.tools, named)})
+    with pytest.raises(ValueError, match="app identity"):
+        runtime.replace_manifest(changed.model_copy(update={"app": "other"}))
+    assert runtime.manifest.tool("demo.named_thing") is None
+
+    runtime.replace_manifest(changed)
+    assert runtime.manifest.tool("demo.named_thing") is named
+    policy = runtime._store.get_policy("demo.named_thing")
+    assert policy is not None
+    assert policy.threshold == 0.0
+
+    seen: list[ToolCall] = []
+
+    @runtime.tool("demo.named_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        seen.append(call)
+        return {}
+
+    await runtime._handle_command(command("demo.named_thing", args={"name": "unknown"}))
+    await runtime._handle_command(command("demo.named_thing", args={"name": "configured"}))
+    await runtime.deliver_outbox()
+    assert [call.args for call in seen] == [{"name": "configured"}]
+    statuses = [post["payload"]["status"] for post in backend.outcome_posts()[-2:]]
+    assert statuses == ["rejected", "executed"]
+
+    await runtime.register()
+    sent = backend.requests[-1]
+    assert sent.method == "PUT"
+    assert sent.url.path.endswith("/apps/demo/manifest")
+    body = json.loads(sent.content)
+    assert [tool["name"] for tool in body["tools"]][-1] == "demo.named_thing"

@@ -336,6 +336,27 @@ class NativePairing:
             self.last_error = None
             self._clear()
 
+    async def update_manifest(self, manifest: AppManifest) -> bool:
+        """Adopt ``manifest`` and send it to the linked PPMA (#1702).
+
+        The runtime and the descriptor route serve it from now on. Returns whether PPMA has it:
+        ``False`` while unlinked, or when the send failed (logged; the next link or start
+        registers it, and the runtime already acts on it).
+        """
+        if manifest.app != self.manifest.app:
+            raise ValueError("a replacement manifest must keep the app identity")
+        async with self.lock:
+            self.manifest = manifest
+            self.runtime.replace_manifest(manifest)
+            if self.client is None:
+                return False
+            try:
+                await self.runtime.register()
+            except (OSError, httpx.HTTPError) as exc:
+                logger.warning("The new manifest did not reach PPMA (%s); sent at next link.", exc)
+                return False
+            return True
+
     def guard(self, request: Request, response: Response) -> None:
         """The pairing check, as a FastAPI dependency an app's own pairing-port routes reuse."""
         host = request.client.host if request.client else None

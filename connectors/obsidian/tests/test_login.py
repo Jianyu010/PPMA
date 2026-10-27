@@ -1,4 +1,8 @@
-"""The macOS login item holds exactly the owner's command and reloads it on refresh (#1686)."""
+"""The macOS login item holds exactly the owner's command and reloads it on refresh (#1686).
+
+Since #1702 the command names no vault: the saved list in the data directory is what the connector
+runs on, so what PPMA adds or removes holds at the next login.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +14,7 @@ from pathlib import Path
 import pytest
 from ppma_bridge.sdk.login import LoginAgent, LoginError
 
-from ppma_obsidian import login
+from ppma_obsidian import config, login
 from ppma_obsidian.main import main
 
 
@@ -28,7 +32,6 @@ class Recorder:
 
 def _agent(tmp_path: Path, **choices: object) -> LoginAgent:
     options: dict[str, object] = {
-        "vaults": [tmp_path / "Notes"],
         "port": 8793,
         "data_dir": tmp_path / "data",
         "poll": 2.0,
@@ -44,7 +47,6 @@ def _agent(tmp_path: Path, **choices: object) -> LoginAgent:
 def test_the_agent_runs_exactly_the_owners_command(tmp_path: Path) -> None:
     agent = _agent(
         tmp_path,
-        vaults=[tmp_path / "Notes", tmp_path / "Work notes"],
         excludes=["Drafts"],
         include_excerpts=True,
         allow_writes=True,
@@ -55,10 +57,6 @@ def test_the_agent_runs_exactly_the_owners_command(tmp_path: Path) -> None:
         "/opt/py/python",
         "-m",
         "ppma_obsidian.main",
-        "--vault",
-        str(tmp_path / "Notes"),
-        "--vault",
-        str(tmp_path / "Work notes"),
         "--port",
         "8793",
         "--data-dir",
@@ -83,11 +81,6 @@ def test_a_read_only_agent_names_no_write_flag(tmp_path: Path) -> None:
     assert "--allow-writes" not in arguments
     assert "--no-dialogs" not in arguments
     assert "--include-excerpts" not in arguments
-
-
-def test_an_agent_needs_a_vault(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="--vault"):
-        _agent(tmp_path, vaults=[])
 
 
 def test_turn_on_saves_the_command_and_refresh_reads_it_back(tmp_path: Path) -> None:
@@ -161,12 +154,89 @@ def test_cli_login_on_saves_this_command(
     main()
     (agent,) = saved
     assert agent.arguments[:3] == (sys.executable, "-m", "ppma_obsidian.main")
-    assert agent.arguments[3:5] == ("--vault", str(vault))
+    assert "--vault" not in agent.arguments  # the vaults are the saved list (#1702)
+    assert config.load_vaults(tmp_path / "data") == [vault.resolve()]
     assert "--allow-writes" in agent.arguments
     assert agent.log == login.LOG.expanduser()
     out = capsys.readouterr().out
-    assert "1 vault(s) (writes enabled)" in out
+    assert "(writes enabled)" in out
     assert "--login off" in out
+
+
+def test_cli_login_on_needs_a_vault_saved_or_given(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    saved: list[LoginAgent] = []
+    monkeypatch.setattr(login, "turn_on", lambda agent, **_: saved.append(agent))
+    argv = ["ppma-obsidian", "--data-dir", str(tmp_path / "data"), "--login", "on"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert "select at least one vault" in capsys.readouterr().err
+    assert saved == []
+
+    vault = tmp_path / "Notes"
+    vault.mkdir()
+    config.save_vaults(tmp_path / "data", [vault])
+    main()  # once a vault is saved, --login on needs no --vault
+    (agent,) = saved
+    assert "--vault" not in agent.arguments
+    assert "(read-only)" in capsys.readouterr().out
+
+
+def test_cli_login_refresh_moves_a_1686_agents_vaults_into_the_saved_list(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """An agent written before #1702 names its vaults; refresh keeps them, in the list."""
+    notes, gone = tmp_path / "Notes", tmp_path / "Gone"
+    notes.mkdir()
+    old = LoginAgent(
+        label=login.LABEL,
+        arguments=(
+            "/opt/py/python",
+            "-m",
+            "ppma_obsidian.main",
+            "--vault",
+            str(notes),
+            "--vault",
+            str(gone),
+            "--port",
+            "8793",
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--poll",
+            "2.0",
+            "--max-files",
+            "5000",
+            "--max-note-bytes",
+            "1000000",
+            "--allow-writes",
+        ),
+        log=tmp_path / "log",
+    )
+    monkeypatch.setattr(login, "saved", lambda **_: old)
+    restarted: list[LoginAgent] = []
+    monkeypatch.setattr(login, "turn_on", lambda agent, **_: restarted.append(agent))
+    monkeypatch.setattr(sys, "argv", ["ppma-obsidian", "--login", "refresh"])
+    main()
+    (agent,) = restarted
+    assert "--vault" not in agent.arguments
+    assert agent.arguments[3:] == (
+        "--port",
+        "8793",
+        "--data-dir",
+        str(tmp_path / "data"),
+        "--poll",
+        "2.0",
+        "--max-files",
+        "5000",
+        "--max-note-bytes",
+        "1000000",
+        "--allow-writes",
+    )
+    assert config.load_vaults(tmp_path / "data") == [notes.resolve()]  # the missing one is not
+    assert "writes enabled" in capsys.readouterr().out
 
 
 def test_cli_login_refresh_restarts_the_saved_command(

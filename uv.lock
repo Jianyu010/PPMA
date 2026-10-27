@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -1159,6 +1159,7 @@ version = "0.2.0"
 source = { editable = "connectors/obsidian" }
 dependencies = [
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "ppma-bridge" },
     { name = "ppma-contracts" },
     { name = "uvicorn" },
@@ -1167,6 +1168,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "filelock", specifier = ">=3.16" },
     { name = "ppma-bridge", editable = "bridge" },
     { name = "ppma-contracts", editable = "contracts" },
     { name = "uvicorn", specifier = ">=0.32" },
