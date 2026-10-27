@@ -7,6 +7,8 @@
   green, of an open PR into `main` at the commit the run planned for (re-read at the write), so it
   can never hide a newer failure or outlive a push; a failed status write loses the note, not the
   run's other merges. The gate's own verdict is what the combined status must show: once a refusal
-  clears, the automatic route posts its success again instead of skipping it as already posted.
+  clears, the automatic route posts its success again instead of skipping it as already posted, and
+  a `ready` head — where only the human route posts the gate — is re-judged through `finish` for
+  the same reason.
   The merge job now holds `statuses: write`, and `PPMA_MERGE_TOKEN` needs the same on commit
   statuses.

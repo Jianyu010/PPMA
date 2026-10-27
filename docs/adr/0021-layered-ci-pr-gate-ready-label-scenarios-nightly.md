@@ -605,7 +605,10 @@ not skip the run's remaining merges. The write needs `statuses: write` — the m
 permission, and a permission `PPMA_MERGE_TOKEN` must also carry. Because only a gate run can
 restore the gate, the automatic route's "the verdict is already posted" check reads the newest
 status too: while the note is the newest, the verdict is posted again, so a refusal that has
-cleared does not leave a stale `pending` with a reason that is no longer true.
+cleared does not leave a stale `pending` with a reason that is no longer true. A `ready` head is
+not the automatic route's to post, so it is re-judged through `finish` instead — the scenario
+gate's own evaluator, which reads the head, tier 1 and relevance again — and the sweep lets such a
+head through for exactly that case; no stored success is ever written back unjudged.
 
 ## Amendment 8 (Accepted 2026-10-22, #943): the sweep is dispatched by the runner's host
 
