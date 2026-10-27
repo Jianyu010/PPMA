@@ -996,5 +996,60 @@ class TestScenarioComparison(unittest.TestCase):
         assert "at least one passing active case" in stderr.getvalue()
 
 
+class TestMeasuredBasis(unittest.TestCase):
+    """A #594 soft finding has no path into measured evidence (#1287)."""
+
+    SOFT = "TOP_SECRET_SOFT_FINDING_PROSE"
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+        self.history = self.path / "shared-artifacts"
+
+    def _ingest(self, report: dict[str, Any]) -> dict[str, int]:
+        file = self.path / "run.json"
+        file.write_text(json.dumps(report))
+        return ingest(self.history, file, SHA)
+
+    def _with_findings(self, report: dict[str, Any]) -> dict[str, Any]:
+        """Attach a #594-shaped finding at every level a reader might look for one."""
+        findings = [{"severity": "critical", "symptom": self.SOFT, "file": "src/example.py"}]
+        report["findings"] = findings
+        scenario = report["scenarios"][0]
+        scenario["findings"] = findings
+        case = scenario["cases"][0]
+        case["findings"] = findings
+        for attempt in case["attempts"]:
+            attempt["findings"] = findings
+            attempt["metrics"]["finding_severity"] = "critical"  # not a metric name
+        return report
+
+    def test_a_finding_changes_no_record_and_no_reported_value(self) -> None:
+        plain = extract(run(1), SHA)
+        with_findings = extract(self._with_findings(run(1)), SHA)
+        assert with_findings == plain
+        assert self.SOFT not in json.dumps(with_findings)
+
+    def test_each_report_declares_its_basis_and_keeps_findings_out(self) -> None:
+        for index in range(1, 6):
+            assert self._ingest(run(index))["inserted"] == 1
+        candidate = extract(self._with_findings(run(7)), SHA)
+        report = compare(self.history, candidate[0])
+        assert report["basis"] == "deterministic_measurement"
+        assert report["policy"].startswith("ADVISORY")
+        text = markdown_summary(report)
+        assert "Basis: deterministic measurements of the exported run" in text
+        assert "#594 nightly soft finding is a" in text
+        assert self.SOFT not in text
+        assert "TOP_SECRET_REAL_PROMPT" not in text
+
+        scenario_report = compare_scenario(self.history, candidate)
+        assert scenario_report["basis"] == "deterministic_measurement"
+        scenario_text = scenario_markdown(scenario_report)
+        assert "Basis: deterministic measurements of the exported run" in scenario_text
+        assert self.SOFT not in scenario_text
+
+
 if __name__ == "__main__":
     unittest.main()

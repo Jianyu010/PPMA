@@ -87,6 +87,12 @@ KEY_FIELDS = (
 )
 ADVISORY_POLICY = "ADVISORY: #1283 has not authorized a release-blocking metric gate"
 """Every comparison says this: no measured breach blocks a release until #1283 decides."""
+MEASURED_BASIS = "deterministic_measurement"
+"""Every value in a report comes from the allowlisted numeric fields of an exported run.
+
+A #594 nightly soft finding is an issue written from log prose; it has no path into this history
+and is never a metric breach, so a reader never has to tell the two apart inside a report.
+"""
 MAX_BYTES = 2_000_000
 MAX_RESET_IDENTITIES = 20_000
 MAX_STORED_REPEATS = 1000
@@ -783,6 +789,7 @@ def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
     prior = ordered[:5]
     report: dict[str, Any] = {
         "format": FORMAT,
+        "basis": MEASURED_BASIS,
         "policy": ADVISORY_POLICY,
         "case_id": key["case_id"],
         "key": key,
@@ -861,6 +868,8 @@ def markdown_summary(report: dict[str, Any]) -> str:
             f"Eligible preceding runs: {report['baseline_count']}/5. "
             "Policy: advisory, never a release gate (#1283)."
         ),
+        "Basis: deterministic measurements of the exported run; a #594 nightly soft finding is a",
+        "separate issue and never a metric breach.",
         "",
     ]
     if report["state"] == "NO_BASELINE":
@@ -939,6 +948,7 @@ def compare_scenario(history: Path, candidates: list[dict[str, Any]]) -> dict[st
     with_baseline = sum(1 for case in reports if case["state"] != "NO_BASELINE")
     return {
         "format": FORMAT,
+        "basis": MEASURED_BASIS,
         "policy": ADVISORY_POLICY,
         "scenario_id": scenario_id,
         "candidate": {"sha": sha, "run_id": run_id},
@@ -963,6 +973,8 @@ def scenario_markdown(report: dict[str, Any]) -> str:
             f"{summary['with_baseline']}/{summary['cases']} cases have a five-run baseline. "
             "Policy: advisory, never a release gate (#1283)."
         ),
+        "Basis: deterministic measurements of the exported run; a #594 nightly soft finding is a",
+        "separate issue and never a metric breach.",
         "",
         "| Case | Fixture hash | Cost model | Baseline | State |",
         "|---|---|---|---:|---|",
