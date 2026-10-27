@@ -83,6 +83,9 @@ HOLD = "pr/hold"
 # The pre-#598 name still holds for a transition, so a PR held before the rename stays held.
 HOLD_NAMES = frozenset({HOLD, "hold"})
 CONTEXT = "merge-gate"
+# The merger's own pending note on a green head (#1670); not a gate verdict, so the gate never
+# reads it as one — see ``gate_description``.
+MERGER_PENDING = "merger: "
 WAITING = "waiting for tier 1 and the AI review on this commit"
 STATUS_LIMIT = 140  # GitHub keeps 140 characters of a commit status description
 REVIEW_WORKFLOW = "opencode-review.yml"
@@ -359,12 +362,23 @@ class GitHub:
         return self.pages("/pulls?state=open")
 
     def gate_description(self, sha: str) -> str:
-        """The description of the latest ``merge-gate`` status on ``sha`` ("" if none)."""
-        data = self.call("GET", f"/commits/{sha}/status?per_page=100") or {}
-        for status in data.get("statuses") or []:
-            if status.get("context") == CONTEXT:
-                return str(status.get("description") or "")
-        return ""
+        """The description of the gate's latest ``merge-gate`` status on ``sha`` ("" if none).
+
+        The merger posts its own ``merger: …`` pending when it refuses a green head (#1670). It
+        is not a gate verdict: the sweep decides what to evaluate from this description, so
+        reading the note would stop the gate from ever judging that head again. The statuses
+        *history* is read, because the combined status keeps only the latest one per context and
+        the note replaces the gate's success there.
+        """
+        statuses = self.call("GET", f"/commits/{sha}/statuses?per_page=100") or []
+        verdicts = [
+            (str(s.get("updated_at") or s.get("created_at") or ""), -index, s)
+            for index, s in enumerate(statuses)
+            if s.get("context") == CONTEXT
+            and not str(s.get("description") or "").startswith(MERGER_PENDING)
+        ]
+        # GitHub lists them newest first, so an index's sign breaks a tie in its favour.
+        return str(max(verdicts)[2].get("description") or "") if verdicts else ""
 
     def remove_label(self, number: int) -> None:
         """Remove ``ready`` from the PR (absent is fine)."""

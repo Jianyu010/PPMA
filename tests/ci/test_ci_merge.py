@@ -120,12 +120,11 @@ class FakeGitHub(GitHub):
                     for name, state in checks.items()
                 ]
             }
-        if path.startswith("/commits/") and "/status?" in path:
+        if path.startswith("/commits/") and "/statuses?" in path:
             sha = path.split("/")[2]
             pull = next(p for p in self.pulls.values() if p["head"]["sha"] == sha)
-            default = [{"context": "merge-gate", "state": pull["gate"]}]
-            statuses = pull.get("statuses", default)
-            return {"statuses": statuses}
+            # The history endpoint answers with a bare list, unlike the combined status.
+            return pull.get("statuses", [{"context": "merge-gate", "state": pull["gate"]}])
         if path.startswith("/pulls/") and path.endswith(("/files?per_page=100&page=1",)):
             number = int(path.split("/")[2])
             return [{"filename": f} for f in self.pulls[number].get("files", ["src/x.py"])]
@@ -279,6 +278,24 @@ def test_the_merger_reads_its_own_pending_as_the_gates_verdict() -> None:
     assert ci_merge.gate_state(FakeGitHub([_api_pull(6, statuses=only_merger)]), _sha(6)) == (
         "pending"
     )
+
+
+def test_the_merger_reads_the_status_history_not_the_combined_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1670: the combined status keeps only the latest per context — the note itself."""
+    gh = FakeGitHub([_api_pull(5)])
+    paths: list[str] = []
+    call = gh.call
+
+    def recording(method: str, path: str, body: Any = None) -> Any:
+        if method == "GET":
+            paths.append(path)
+        return call(method, path, body)
+
+    monkeypatch.setattr(gh, "call", recording)
+    ci_merge.gate_state(gh, _sha(5))
+    assert f"/commits/{_sha(5)}/statuses?per_page=100" in paths
 
 
 def test_facts_says_why_it_downgraded_a_green_gate_but_writes_nothing() -> None:

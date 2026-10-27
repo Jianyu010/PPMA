@@ -590,7 +590,10 @@ refusal of a head whose gate reads green posts `merge-gate: pending` with the re
 description (`merger: <why>`, so it is visibly the merger's note), once per distinct reason rather
 than once per sweep. The merger skips its own `merger: ` statuses when it reads the gate back:
 only a gate run can restore the gate, and reading the note as the verdict would deadlock a PR that
-an answer to the finding has made mergeable again. A refusal that leaves the head itself unusable
+an answer to the finding has made mergeable again. The statuses *history* is read for that reason:
+the combined status keeps only the latest status per context, where the note replaces the gate's
+success, so neither the merger nor the gate's own sweep (whose `gate_description` skips the note
+the same way) would ever see the verdict again. A refusal that leaves the head itself unusable
 (the PR closed, a new push) posts nothing, because the gate no longer applies to it.
 
 ## Amendment 8 (Accepted 2026-10-22, #943): the sweep is dispatched by the runner's host

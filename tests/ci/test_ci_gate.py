@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from scripts.ci_gate import (
+    AUTO_SUCCESS,
     LABEL,
     GitHub,
     finish,
@@ -44,9 +45,12 @@ class FakeGitHub(GitHub):
         }
         self.runs: list[dict[str, Any]] = list(GREEN)
         self.heads: list[dict[str, Any]] = []
+        self.status_history: list[dict[str, Any]] = []
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         self.calls.append((method, path, body))
+        if method == "GET" and "/statuses?" in path:
+            return self.status_history
         if method == "GET" and path.startswith("/collaborators/"):
             return {"role_name": self._role}
         if method == "GET" and path.startswith("/pulls?state=closed"):
@@ -321,3 +325,38 @@ def test_a_tier1_rerun_resets_the_gate_while_it_runs() -> None:
     gh = FakeGitHub()
     revoke(gh, "abc1234def", "CI", "in_progress", "run")
     assert gh.statuses() == [("/statuses/abc1234def", "pending")]
+
+
+def test_the_gate_never_reads_the_mergers_note_as_its_own_description() -> None:
+    """#1670: the sweep decides what to judge from this description, so the note must not hide it.
+
+    The combined status keeps only the latest status per context, where the merger's
+    ``merger: …`` pending replaces the gate's success; the history keeps both.
+    """
+    gh = FakeGitHub()
+    gh.status_history = [
+        {
+            "context": "merge-gate",
+            "state": "pending",
+            "description": "merger: a draft now",
+            "updated_at": "2026-10-17T11:00:00Z",
+        },
+        {
+            "context": "merge-gate",
+            "state": "success",
+            "description": AUTO_SUCCESS,
+            "updated_at": "2026-10-17T10:00:00Z",
+        },
+        {
+            "context": "other",
+            "state": "failure",
+            "description": "not the gate",
+            "updated_at": "2026-10-17T12:00:00Z",
+        },
+    ]
+    assert gh.gate_description("abc1234def") == AUTO_SUCCESS
+    assert any(
+        p == "/commits/abc1234def/statuses?per_page=100" for m, p, _ in gh.calls if m == "GET"
+    )
+    gh.status_history = gh.status_history[:1]
+    assert gh.gate_description("abc1234def") == ""

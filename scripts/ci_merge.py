@@ -34,6 +34,10 @@ One run looks at every open PR into ``main``; the job's concurrency group keeps 
 The merger's own pending status is marked ``merger: …`` and is not read back as the gate's
 verdict: only a gate run can restore ``merge-gate``, so treating its own write as the gate would
 deadlock a PR that an answered finding (which wakes only the merger) has made mergeable again.
+The statuses *history* is read for that reason — the combined status keeps only the latest one
+per context, where the note would have replaced the gate's verdict — and the gate's own sweep
+skips the note the same way (``ci_gate.GitHub.gate_description``), or it would never judge the
+head again.
 
 A merge with the workflow's token cannot change ``.github/workflows/`` (GitHub refuses it; the
 refusal is commented once per head and a person merges), and starts no push workflow, so after
@@ -60,6 +64,7 @@ from scripts.ci_gate import (
     HOLD,
     HOLD_NAMES,
     LABEL,
+    MERGER_PENDING,
     STATUS_LIMIT,
     GitHub,
     codex_problems,
@@ -73,7 +78,6 @@ BASE = "main"
 RELEASES = (("contracts/", "release-contracts.yml"), ("CHANGELOG.md", "release-ppma.yml"))
 CONFLICT_MARK = "<!-- ci-merge:conflict sha={sha} -->"
 REFUSED_MARK = "<!-- ci-merge:refused-{action} sha={sha} -->"
-MERGER_PENDING = "merger: "
 # Head facts that make a pending status pointless: the PR is gone, or its gate no longer applies.
 NO_PENDING = frozenset({"no longer open", "pushed since"})
 
@@ -134,9 +138,17 @@ def plan(pulls: list[Pull]) -> list[Step]:
 
 
 def _statuses(gh: GitHub, sha: str) -> list[dict[str, Any]]:
-    """Every ``merge-gate`` status on ``sha``, newest first read is done by the caller."""
-    data = gh.call("GET", f"/commits/{sha}/status?per_page=100") or {}
-    return [s for s in data.get("statuses") or [] if s.get("context") == CONTEXT]
+    """Every ``merge-gate`` status on ``sha``.
+
+    The history, not the combined status: that one keeps only the latest status per context, so
+    the merger's own pending note (``merger: …``, #1670) would hide the gate's verdict and leave
+    the PR unmergeable for good.
+    """
+    return [
+        s
+        for s in gh.call("GET", f"/commits/{sha}/statuses?per_page=100") or []
+        if s.get("context") == CONTEXT
+    ]
 
 
 def _status_time(status: dict[str, Any]) -> str:
