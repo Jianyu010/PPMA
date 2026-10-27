@@ -339,7 +339,7 @@ function work(item) {
 function heldMission(m) {
   // A mission decided with the work that holds it (#839): what is coming, and what it waits
   // for. A question is the owner's to answer; a read is PPMA's own, so the owner is not told to
-  // answer it (#839 F2).
+  // answer it (#839 F2), in the subline or in the tag (#839 review F4).
   const first = m.waiting_on?.[0];
   const waiting = first
     ? t(first.answerable ? "Waiting for your answer to: {what}" : "Waiting for PPMA to finish: {what}", {
@@ -354,7 +354,7 @@ function heldMission(m) {
     h(
       "p",
       { class: "knows-meta" },
-      h("span", { class: "knows-tag work-held" }, t("Waiting for you")),
+      h("span", { class: "knows-tag work-held" }, t(first?.answerable === false ? "Waiting" : "Waiting for you")),
       m.created_at ? ago(m.created_at) : null, // null would read as 1970 (#836 F3)
     ),
   );

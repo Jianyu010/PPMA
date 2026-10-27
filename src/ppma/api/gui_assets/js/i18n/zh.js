@@ -539,6 +539,7 @@ export default {
   "Uses the codex CLI you're logged in to on this computer. No key needed.": "使用本机已登录的 codex CLI，无需密钥。",
   "Uses the OAuth client file you chose before. {link}": "沿用你之前选择的 OAuth 客户端文件。{link}",
   "Uses the opencode CLI and the providers you set up in it.": "使用 opencode CLI，以及你在其中配置好的模型服务商。",
+  "Waiting": "等待中",
   "Waiting to start": "等待开始",
   "Waiting for you": "等待你",
   "Waiting for your answer to: {what}": "等待你对以下问题的回答：{what}",
