@@ -47,6 +47,8 @@ FOLLOW_THROUGH = frozenset(
         "answer",
         "outcome",
         "mission_report",
+        # A watch's review continues work the owner already authorized (#170 review F12).
+        "mission_watch",
         "plan_step",
         "unplaced",
         "flow_cleared",

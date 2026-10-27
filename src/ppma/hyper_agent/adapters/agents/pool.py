@@ -11,9 +11,11 @@ gets the next free slot ahead of any queued System-2 ask. System 1 can use the w
 rate limit is implied (ADR-0028 Amendment 1): a slot is a slot in flight, never a count per
 second, and a freed slot is handed straight to the next waiter.
 
-The pool bounds concurrency, not cost or time. A timeout, a retry and a budget stay where they
-are (``call_policy``, ``tally``); the pool adds no retry of its own and passes every answer and
-every failure through unchanged.
+The pool bounds concurrency, and a queued ask's wait by its own deadline: an ask that cannot get
+a slot by the deadline the Core set is refused with ``BudgetExhaustedError`` (nothing sent) rather
+than blocking a lane past its budget, so the Core can answer by rule (ADR-0028 §7). Retries, the
+per-attempt timeout and the money budget stay where they are (``call_policy``, ``tally``); the
+pool adds no retry of its own and passes every answer and every failure through unchanged.
 
 Waiters are plain futures, like ``core.facade.locks.UrgentFirstLock``: the event loop hands the
 slot over synchronously on release, so no lock or condition binds the pool to one loop, and an
@@ -24,8 +26,17 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from collections.abc import Callable
+from datetime import UTC, datetime
 
 from ppma.hyper_agent.ports import Agent, AskAnswer, AskRequest, ServiceClass, service_class
+from ppma.hyper_agent.ports.errors import BudgetExhaustedError
+
+
+def _now() -> datetime:
+    """The default clock: the wall time a request's deadline is measured against."""
+    return datetime.now(UTC)
+
 
 CAPACITY = 14
 """How many asks may be at an engine at once, both classes together.
@@ -48,6 +59,7 @@ class PooledAgent:
         *,
         capacity: int = CAPACITY,
         system1_headroom: int = SYSTEM1_HEADROOM,
+        clock: Callable[[], datetime] = _now,
     ) -> None:
         if capacity < 1:
             raise ValueError("the pool needs at least one slot")
@@ -56,6 +68,7 @@ class PooledAgent:
         self._inner = inner
         self._capacity = capacity
         self._system2_capacity = capacity - system1_headroom
+        self._clock = clock
         self._in_flight: dict[ServiceClass, int] = {
             ServiceClass.SYSTEM1: 0,
             ServiceClass.SYSTEM2: 0,
@@ -76,7 +89,7 @@ class PooledAgent:
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Answer through the inner agent, holding one slot of the request's class."""
         klass = service_class(request)
-        await self._acquire(klass)
+        await self._acquire(klass, request.deadline)
         try:
             return await self._inner.ask(request)
         finally:
@@ -96,22 +109,40 @@ class PooledAgent:
             and not self._system1_waiters
         )
 
-    async def _acquire(self, klass: ServiceClass) -> None:
+    async def _acquire(self, klass: ServiceClass, deadline: datetime | None) -> None:
         if self._admits(klass):
             self._in_flight[klass] += 1
             return
+        wait = None if deadline is None else (deadline - self._clock()).total_seconds()
+        if wait is not None and wait <= 0:
+            raise _spent(klass)
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         queue = self._system1_waiters if klass is ServiceClass.SYSTEM1 else self._system2_waiters
         queue.append(waiter)
         try:
-            await waiter
+            if wait is None:
+                await waiter
+            else:
+                # Never hold a lane past the budget the Core set for this ask: a slot that
+                # arrives too late is no use, and the Core answers by rule.
+                async with asyncio.timeout(wait):
+                    await waiter
+        except TimeoutError:
+            self._abandon(klass, waiter, queue)
+            raise _spent(klass) from None
         except asyncio.CancelledError:
-            if waiter.done() and not waiter.cancelled():
-                # Handed a slot just as the ask gave up: pass it on, never keep it.
-                self._release(klass)
-            elif waiter in queue:  # a release may already have dropped it
-                queue.remove(waiter)
+            self._abandon(klass, waiter, queue)
             raise
+
+    def _abandon(
+        self, klass: ServiceClass, waiter: asyncio.Future[None], queue: deque[asyncio.Future[None]]
+    ) -> None:
+        """Give up on a queued slot: release one handed over anyway, else leave the queue."""
+        if waiter.done() and not waiter.cancelled():
+            # Handed a slot just as the ask gave up: pass it on, never keep it.
+            self._release(klass)
+        elif waiter in queue:  # a release may already have dropped it
+            queue.remove(waiter)
 
     def _release(self, klass: ServiceClass) -> None:
         self._in_flight[klass] -= 1
@@ -133,3 +164,10 @@ class PooledAgent:
                 self._in_flight[klass] += 1
                 waiter.set_result(None)
                 return
+
+
+def _spent(klass: ServiceClass) -> BudgetExhaustedError:
+    """The refusal for an ask that could not get a slot by its deadline: nothing was sent."""
+    error = BudgetExhaustedError(f"no {klass.value} slot before the ask's deadline")
+    error.calls = 0
+    return error
