@@ -119,10 +119,12 @@ A selection in the GUI is a draft: it never saves, never activates and never rea
 and "current" always comes from the server, never from the selection. The row is redrawn from the
 view the page holds at that moment, because the status poll republishes a slot's view without
 redrawing the settings sheet: a row left holding the view it was drawn with would send a slot
-revision the server has already moved past. A typed key lives only in the open form — the
-idempotency key a retried save reuses is stamped by the count of the owner's key edits, never by the
-key's characters — and cancelling the form ends that request, so the same words in a new form are a
-new save.
+revision the server has already moved past. A repaint the page starts on its own also leaves the row
+alone while the owner is in one of its controls — a dropdown it would close, a caret it would move —
+though a focused button does not stop it, or a row would stop following its slot after any click. A
+typed key lives only in the open form — the idempotency key a retried save reuses is stamped by the
+count of the owner's key edits, never by the key's characters — and cancelling the form ends that
+request, so the same words in a new form are a new save.
 
 Every write carries `expected_revision` — the connection's for an update, a rename or an
 activation, plus `expected_slot_revision` for an activation — and a 409 names what moved, so the

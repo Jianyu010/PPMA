@@ -25,6 +25,7 @@ class TestNode {
   }
   set className(value) { this.attrs.class = value; }
   get className() { return this.attrs.class ?? ""; }
+  get tagName() { return this.tag.toUpperCase(); }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   removeAttribute(k) { delete this.attrs[k]; }
   getAttribute(k) { return this.attrs[k] ?? null; }
@@ -1068,6 +1069,69 @@ def test_f23_the_row_reads_the_slot_view_the_page_holds_now() -> None:
         "expected_profile_revision": 2,
         "expected_slot_revision": 9,
     }, "the slot revision is the one the page holds now, not the one the card was drawn with"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f23_a_poll_repaint_leaves_focus_inside_the_row_alone() -> None:
+    """A repaint the owner did not ask for may not close a dropdown or move their caret."""
+    captured = engine_view(settings_revision=7, profile_id="01J0A", profile_name="Daily API")
+    live = engine_view(settings_revision=9, profile_id="01J0A", profile_name="Nightly API")
+    script = (
+        ROW_HARNESS.replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 1,
+                    "items": [saved("01J0A", "Daily API")],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        ).replace("__VIEW__", json.dumps(live))
+        + r"""
+      const {refreshRow} = await import(__PROFILES__);
+      const captured = __CAPTURED__;
+      const live = __LIVE__;
+      let view = captured;
+      const element = savedConnectionsRow({
+        slot: 'main',
+        view: captured,
+        viewFor: () => view,
+        draft: () => ({kind: 'openai', base_url: view.base_url, model: view.model}),
+        statusText: 'Ready',
+        statusTextFor: () => 'Ready',
+        onChanged: () => {},
+      });
+      await wait();
+      const select = element.find(n => matches(n, '[data-profile-select="main"]'));
+      select.value = '01J0A';
+      select.events.change[0]({target: select});
+      await wait();
+      const line = () => element.find(n => matches(n, '[data-profile-current="main"]')).textContent;
+      const before = line();
+      // The owner is in the dropdown: repainting would close it under them.
+      document.activeElement = element.find(n => matches(n, '[data-profile-select="main"]'));
+      view = live;
+      refreshRow('main');
+      const held = line();
+      // A button holds focus but has nothing open: the poll's news must still land, or the row
+      // would stop following its slot after any click.
+      document.activeElement = element.find(n => matches(n, '[data-profile-use="main"]'));
+      refreshRow('main');
+      const clicked = line();
+      // Nothing of theirs is in the row at all.
+      document.activeElement = null;
+      view = captured;
+      refreshRow('main');
+      console.log(JSON.stringify({before, held, clicked, after: line()}));
+    """.replace("__CAPTURED__", json.dumps(captured)).replace("__LIVE__", json.dumps(live))
+    )
+    data = run_script(script)
+    assert "Daily API" in data["before"], "the row starts on the view it was drawn with"
+    assert data["held"] == data["before"], "a poll never repaints over an open dropdown (#1464 F23)"
+    assert "Nightly API" in data["clicked"], "a focused button does not keep the row stale"
+    assert "Daily API" in data["after"], "and a poll repaints the row nobody is in at all"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")

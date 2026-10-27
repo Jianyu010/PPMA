@@ -115,13 +115,32 @@ async function load(force = false) {
   }
 }
 
+/** The mounted row that holds `node`, if any: what the owner's focus is inside here. */
+function rowHolding(node) {
+  for (const element of rows.keys()) if (element.contains?.(node)) return element;
+  return null;
+}
+
+// The controls a repaint would interrupt: a text field loses the caret, an open dropdown closes. A
+// button holds focus but has nothing open, and a repaint over one loses only that focus — which a
+// poll must still be allowed to spend, or the row would stop following its slot after any click
+// (#1464 F23).
+const INTERRUPTED = ["INPUT", "TEXTAREA", "SELECT"];
+
 // A repaint must not take the caret away from the owner mid-word (#1464 P16): while they type in
 // this panel, the state keeps the new text and the next repaint shows it.
 function typingInPanel() {
   const active = globalThis.document?.activeElement;
   if (!active || !["INPUT", "TEXTAREA"].includes(active.tagName)) return false;
-  for (const element of rows.keys()) if (element.contains?.(active)) return true;
-  return false;
+  return rowHolding(active) !== null;
+}
+
+// A repaint from a poll must never close a dropdown or move a caret the owner is using: unlike a
+// redraw they asked for, nothing the page starts on its own may interrupt them (#1464 F23).
+function focusInPanel() {
+  const active = globalThis.document?.activeElement;
+  if (!active || !INTERRUPTED.includes(active.tagName)) return false;
+  return rowHolding(active) !== null;
 }
 
 function paintAll(force = false) {
@@ -192,10 +211,11 @@ export function refreshProfiles() {
 /**
  * Repaint `slot`'s row from the view the page holds now, for a change made outside this panel (the
  * health poll republishes a slot's view in place): the row then reads the same connection the rest
- * of the page does (#1464 F23). Typing in the panel wins, so a poll never moves the caret.
+ * of the page does (#1464 F23). The focus the owner has in the row wins, so a poll never closes
+ * their dropdown or moves their caret.
  */
 export function refreshRow(slot) {
-  if (typingInPanel()) return;
+  if (focusInPanel()) return;
   for (const [element, props] of rows) {
     if (props.slot === slot && element.isConnected) paint(element, props);
   }
