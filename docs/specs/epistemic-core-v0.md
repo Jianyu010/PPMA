@@ -620,6 +620,13 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
   neighbourhood of the surface closest to it (§5, `EXIT_SLICE_TOKENS`, #1169):
   keep (a new `until`), act (a normal Commander pass), or let go (the entry leaves the surfaces).
   On Route A a cheap model call; on Route B System-1.
+- The check asks a **closed choice** (#154, prompts doc §6): keep for an hour, a day or a week,
+  act, let go, or `unsure`. A closed answer is what makes it a System-1 ask, and the ask carries
+  a deadline of its own (five seconds). An abstention, a refused slot or a failed call is
+  answered by the deterministic rule — keep the entry for 24 hours, recording a failure when the
+  ask failed — because S1 never waits: the entry is safe either way, and a missed check is one
+  day, not a delayed lane. The Core owns the horizons and the rule; HyperAgent only guarantees
+  the slot and reports what happened (ADR-0028 §7).
 - Letting go retires attention, not truth: the entry is retired with the reason, and its raw
   evidence loses its pointer (§11).
 - Profile entries have no `until`; they leave only when replaced or retired.

@@ -968,10 +968,13 @@ length`) is re-asked once with "think briefly", whatever its shape and content, 
 `AnswerShapeError`: a cut answer is never applied (conformance kit R9).
 
 **System 1 and System 2** (#154). S1 calls are fast, typed choices (closed-option asks); S2 calls
-are slow, open work (JSON and text asks, missions). Every request carries a
-deadline; HyperAgent keeps separate pools per class so S2 load never delays S1, and a missed S1
-deadline falls back to a rule. The core decides when to escalate; HyperAgent returns the signals
-(abstain, margin, `calibrated`).
+are slow, open work (JSON and text asks, missions). The Core's closed-choice ask is the exit
+check (`command.exit_check`: keep an hour/day/a week, act, let go, or `unsure`), asked through
+`Asks.options` with a five-second deadline of its own; every other Core task is open work.
+HyperAgent keeps separate pools per class so S2 load never delays S1, and a missing S1 answer —
+an abstention, a refused slot or a failed call — falls back to the Core's rule (keep the entry
+24 hours). The core decides when to escalate; HyperAgent returns the signals (abstain, margin,
+`calibrated`).
 
 ### Common — `src/ppma/common/` (filled by #152)
 
