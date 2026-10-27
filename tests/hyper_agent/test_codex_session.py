@@ -1,5 +1,6 @@
 """Codex Core asks in one resumed session per partition (#1199); no real model requests."""
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable, Iterator, Sequence
@@ -817,14 +818,15 @@ async def test_another_tasks_ask_on_its_slot_never_pushes_a_task_off_its_warm_se
     agent = _agent(codex, tmp_path)
     decide = "command.decide"
     await agent.ask(_request(task=decide))
-    other = agent._core_path("ingest.jurisdiction")
+    other = agent._core_path(agent._partition("me", _request()))
     _, held = cli_agents._acquire_core_slot(other)  # a jurisdiction ask in flight
     try:
         await agent.ask(_request(task=decide))
     finally:
         cli_agents._release_core_slot(other, held)
     assert held == 0
-    assert codex.calls[0].cwd == codex.calls[1].cwd == agent._core_path(decide)
+    own = agent._core_path(agent._partition("me", _request(task=decide)))
+    assert codex.calls[0].cwd == codex.calls[1].cwd == own
     assert "resume" in codex.argv(1)
     assert _starts_with_slot(caplog) == [
         (decide, "fresh", "none", "0"),
@@ -842,7 +844,7 @@ async def test_an_overlap_with_an_ask_of_the_same_task_logs_busy_and_its_slot(
     codex = FakeCodex()
     agent = _agent(codex, tmp_path)
     await agent.ask(_request())
-    own = agent._core_path("ingest.jurisdiction")
+    own = agent._core_path(agent._partition("me", _request()))
     _, held = cli_agents._acquire_core_slot(own)
     try:
         await agent.ask(_request())
@@ -873,3 +875,75 @@ def test_a_session_swept_as_idle_by_another_partition_reports_idle(tmp_path: Pat
     store.release(first)
     assert store.take(first, 101.0) == (None, NO_SESSION)
     store.release(first)
+
+
+class HeldCodex(FakeCodex):
+    """A ``FakeCodex`` whose next run, once armed, waits in flight until ``go`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hold_next = False
+        self.entered = asyncio.Event()
+        self.go = asyncio.Event()
+
+    async def __call__(self, call: Invocation) -> CompletedRun:
+        if self.hold_next:
+            self.hold_next = False
+            self.entered.set()
+            await self.go.wait()
+        return await super().__call__(call)
+
+
+async def _ask_while_another_is_in_flight(
+    agent: CliAgent, codex: HeldCodex, space: str | None, other: AskRequest
+) -> None:
+    """Ask ``_request()`` in ``me`` while ``other`` of ``space`` holds its own slot."""
+    codex.hold_next = True
+    token = ASK_SPACE.set(space)
+    try:
+        held = asyncio.create_task(agent.ask(other))
+    finally:
+        ASK_SPACE.reset(token)
+    await codex.entered.wait()
+    try:
+        await agent.ask(_request())
+    finally:
+        codex.go.set()
+        await held
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("space", "other"),
+    [
+        pytest.param("another", _request(), id="another-space"),
+        pytest.param("me", _request(labels=frozenset({"health"})), id="other-labels"),
+        pytest.param("me", replace(_request(), budget=AskBudget(max_seconds=30)), id="effort"),
+        pytest.param(None, _request(), id="no-space"),
+    ],
+)
+async def test_an_ask_of_another_partition_never_pushes_a_task_off_its_warm_slot(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    space: str | None,
+    other: AskRequest,
+) -> None:
+    """#1402: slots were per task, but a partition is also split by space, effort and labels, and
+    an ask with no space opens no session. Any of those in flight took the task's slot 0 and sent
+    the next ask of the warm partition to slot 1, with no session there (``busy``)."""
+    caplog.set_level(logging.INFO, logger=cli_agents.__name__)
+    codex = HeldCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    await _ask_while_another_is_in_flight(agent, codex, space, other)
+    warm = [
+        (start, why, slot)
+        for task, start, why, slot in _starts_with_slot(caplog)
+        if task == "ingest.jurisdiction"
+    ]
+    assert warm[0] == ("fresh", "none", "0")
+    assert ("resume", "resumed", "0") in warm[1:]
+    # The held ask is recorded last: it reaches ``FakeCodex`` once released.
+    warm_cwd, again_cwd, other_cwd = (call.cwd for call in codex.calls)
+    assert warm_cwd == again_cwd
+    assert other_cwd != warm_cwd, "the other ask ran in its own slots"
