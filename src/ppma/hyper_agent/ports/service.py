@@ -8,9 +8,10 @@ it may take as long as it takes.
 The class is not a flag on the call. It follows from the request the Core already builds — the
 closed-option answer shape, and the task with it — so a Core task that wants System-1 asks in the
 closed-option shape and nothing else changes. The class decides what HyperAgent guarantees: a
-System-1 ask gets engine capacity System-2 work cannot take
-(``hyper_agent.adapters.agents.pool``). What deadline it must meet, and what the Core does when
-it is missed, stay the Core's (ADR-0028 §7): HyperAgent reports what happened, never escalates.
+System-1 ask gets engine capacity System-2 work cannot take, and a queued ask is never held past
+its own deadline (``hyper_agent.adapters.agents.pool``). What deadline it must meet, and what the
+Core does when it is missed, stay the Core's (ADR-0028 §7): HyperAgent reports what happened,
+never escalates.
 """
 
 from enum import StrEnum
