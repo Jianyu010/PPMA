@@ -226,7 +226,19 @@ async def test_invalid_control_preserves_an_unrelated_question(tmp_path: Path) -
                         "question": "Which existing task do you mean?",
                         "allow_free_text": True,
                     },
-                }
+                },
+                {
+                    "target": "inbox",
+                    "type": "ui.notify",
+                    "args": {
+                        "title": "Model notice",
+                        "body": "Original body",
+                        "severity": "info",
+                    },
+                    # Only a typed Core notice may have its text rewritten at commit (#1569 F3).
+                    "reason": "core Mission control result",
+                    "about": [],
+                },
             ],
         }
         handled = await app.state.core._wake.run(
@@ -241,6 +253,10 @@ async def test_invalid_control_preserves_an_unrelated_question(tmp_path: Path) -
             draft.type == "ui.notify" and "not available in this space" in draft.args["body"]
             for draft in handled.decision.commands
         )
+        assert any(
+            draft.type == "ui.notify" and draft.args.get("body") == "Original body"
+            for draft in handled.decision.commands
+        ), "a model reason that imitates Core wording was rewritten after validation"
         assert not await v0.records(app, "mission_controls/", space="me")
 
 

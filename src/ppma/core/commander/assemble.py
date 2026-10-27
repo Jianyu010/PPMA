@@ -192,6 +192,16 @@ WAITING_FOR_EFFECT = (
 
 NOTICE_TYPES = frozenset({UI_NOTIFY, UI_DELIVER_BRIEF})
 """Commands that tell the user something, never change an app's data."""
+CONTROL_CLAIMS = {
+    "pause": re.compile(r"\bpaus(?:e|es|ed|ing)\b", re.IGNORECASE),
+    "resume": re.compile(r"\bresum(?:e|es|ed|ing)\b", re.IGNORECASE),
+    "revoke": re.compile(
+        r"\b(?:revok(?:e|es|ed|ing)|cancel(?:s|led|ed|ing)?|stop(?:s|ped|ping)?"
+        r"|terminat(?:e|es|ed|ing))\b",
+        re.IGNORECASE,
+    ),
+}
+"""Words a model notice uses when it claims one of these controls already happened."""
 
 READ_ONLY_SELF = ("yourself", "myself", "on your own", "your self", "you do it")
 """Words that leave the change to the user: asking that is the allowed fallback (#1092)."""
@@ -604,7 +614,12 @@ class _Assembly:
         return READ_ONLY_REASON.format(entry_id=entry_id, fact=fact)
 
     def command(
-        self, answered: CommandAnswer, *, rationale: str | None = None, fixed_text: bool = False
+        self,
+        answered: CommandAnswer,
+        *,
+        rationale: str | None = None,
+        fixed_text: bool = False,
+        core_notice: bool = False,
     ) -> bool:
         """Validate one command; ``True`` when it became a draft.
 
@@ -700,6 +715,7 @@ class _Assembly:
                 about=bound_about,
                 asks_in_row=asks_in_row,
                 answers_to=self._answered_asks(bound_about, answered.premises),
+                core_notice=core_notice,
             )
         )
         index = len(self.commands) - 1
@@ -1475,6 +1491,47 @@ REQUEST_WAKE_KINDS = frozenset({USER_REQUEST_KIND, "surface_change"})
 something else the user should be told."""
 
 
+def _claims_control(
+    item: CommandAnswer, command: mission_ops.MissionCommand, view: SpaceView
+) -> bool:
+    """Whether ``item`` is a model notice announcing the accepted Mission control (#1569 F2)."""
+    if item.type != UI_NOTIFY:
+        return False
+    if user_target(item.target, item.type, view.manifests, view.space) != INBOX_APP:
+        return False
+    text = " ".join(str(item.args.get(name, "")) for name in ("title", "body"))
+    if command.task_id in text:
+        return True
+    summary = next(
+        (shown for shown in view.missions.tasks if shown.task.task_id == command.task_id), None
+    )
+    goal = summary.goal.strip() if summary is not None else ""
+    if len(goal) >= 8 and goal != "Goal unavailable" and goal.lower() in text.lower():
+        return True
+    return CONTROL_CLAIMS[command.op].search(text) is not None
+
+
+def _without_control_claims(
+    commands: Sequence[CommandAnswer],
+    missions: Sequence[mission_ops.MissionCommand],
+    view: SpaceView,
+) -> list[CommandAnswer]:
+    """Drop only what would announce an *accepted* Mission control (#1569 F2).
+
+    The Core issues its own "requested, not confirmed" wording, so a model ``ui.notify`` that
+    names the controlled task, repeats its goal, or claims the operation is removed. Everything
+    else stays: ``ui.deliver_brief`` is a deliverable, unrelated notices are the user's answer,
+    and a decided-but-refused proposal drops nothing at all.
+    """
+    if not missions:
+        return list(commands)
+    return [
+        item
+        for item in commands
+        if not any(_claims_control(item, command, view) for command in missions)
+    ]
+
+
 def _repeats_feed_answer(
     commands: Sequence[CommandDraft],
     issued_by_model: int,
@@ -1515,29 +1572,20 @@ def assemble(
     ``withheld`` is what a retried ask left out to fit the engine's clearance (#447): named in
     the basis, never its content."""
     work = _Assembly(space_view, woke_by, settings)
-    commands = answer.commands
-    if answer.missions and not settings.fast:
-        # Remove optimistic model notices before issuing anything: later Core commands carry
-        # position-based holder links, so deleting issued drafts would corrupt their indices.
-        commands = [
-            item
-            for item in commands
-            if not (
-                item.type in NOTICE_TYPES
-                and user_target(item.target, item.type, space_view.manifests, space_view.space)
-                == INBOX_APP
-            )
-        ]
-    work.issue_commands(commands)
-    issued_by_model = len(work.commands)
-    dispatch = work.dispatch(answer.dispatch)
-    plans = work.plans(answer)
-    filter_ops = work.filters(answer)
     missions, mission_notes = mission_ops.validate(
         answer.missions, space_view.missions, fast=settings.fast
     )
     for note in mission_notes:
         work.miss("mission control", note)
+    # Remove optimistic model notices before issuing anything: later Core commands carry
+    # position-based holder links, so deleting issued drafts would corrupt their indices.
+    # Only an accepted control narrows the answer; a refused one leaves unrelated notices.
+    commands = _without_control_claims(answer.commands, missions, space_view)
+    work.issue_commands(commands)
+    issued_by_model = len(work.commands)
+    dispatch = work.dispatch(answer.dispatch)
+    plans = work.plans(answer)
+    filter_ops = work.filters(answer)
     work.holding()
     work.tell_failed()
     work.fallback(acted=bool(dispatch is not None or plans or filter_ops or missions))
@@ -1567,6 +1615,7 @@ def assemble(
             ),
             rationale=mission_ops.NOTICE_REASON,
             fixed_text=True,
+            core_notice=True,
         )
     # After the repeat check: the Core's exact words on the filter replace a model's "Noted".
     work.tell_filters(filter_ops)

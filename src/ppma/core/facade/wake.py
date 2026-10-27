@@ -786,7 +786,7 @@ class Wake:
                         replace(
                             draft, args={**draft.args, "body": mission_ops.feedback(mission_notes)}
                         )
-                        if draft.rationale == mission_ops.NOTICE_REASON
+                        if draft.core_notice
                         else draft
                         for draft in issued.commands
                     ),

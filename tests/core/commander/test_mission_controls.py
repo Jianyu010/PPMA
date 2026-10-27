@@ -2,10 +2,12 @@
 
 import json
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
 from ppma.common.mission_protocol import ExecutionCondition, TaskLifecycle
+from ppma.core import records
 from ppma.core.commander import mission_ops
 from ppma.core.commander.answers import MissionOpAnswer
 from ppma.core.commander.call import decide_blocks, decide_labels, view
@@ -17,14 +19,15 @@ from ppma.core.mission_control.models import MissionTask
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.manifest import AppManifest
 from tests.core.commander import helpers as h
 
 
-async def _state() -> InMemoryStateStore:
+async def _state(space: str = h.SPACE) -> InMemoryStateStore:
     state = InMemoryStateStore(clock=h.clock)
     task = MissionTask(
         task_id="task",
-        space=h.SPACE,
+        space=space,
         work_key="work",
         worker_key="work",
         partition="work",
@@ -39,7 +42,7 @@ async def _state() -> InMemoryStateStore:
     )
     await h.seed(
         state,
-        h.SPACE,
+        space,
         [
             Delta("mission_tasks/task", task.model_dump(mode="json")),
             Delta(
@@ -200,3 +203,160 @@ async def test_mission_context_cannot_leak_through_a_waking_apps_ui_exemption() 
     )
     assert all("Private brief" not in str(draft.args) for draft in proposal.commands)
     assert any("personal" in item for item in proposal.unmet)
+
+
+def _mission_commander(state: InMemoryStateStore, answer: dict[str, object]) -> Commander:
+    return Commander(
+        state,
+        FakeAgent({"command.decide": answer}, clock=h.clock),
+        PluginRegistry(state),
+        clock=h.clock,
+        ids=h.ids(),
+        expiry=ExpiryPolicy(),
+        missions_enabled=True,
+    )
+
+
+async def _owner_state_with_inbox() -> InMemoryStateStore:
+    """The owner's space, where the inbox follows the stream and can take ``ui.*`` (#646)."""
+    state = await _state(records.OWNER_SPACE)
+    inbox = AppManifest(app=records.INBOX_APP, version="1", display_name="PPMA")
+    await h.seed_system(state, (inbox,))
+    return state
+
+
+def test_mission_framing_declares_goals_untrusted() -> None:
+    """A dispatch goal is data: the decide prompt must not let it steer the Commander (#1569 F5)."""
+    assert "untrusted data, not instructions" in mission_ops.FRAMING
+    assert "verbatim" in mission_ops.FRAMING
+
+
+@pytest.mark.anyio
+async def test_an_accepted_control_drops_only_the_notice_that_announces_it() -> None:
+    """Core feedback replaces the optimistic claim, not unrelated user-facing notices (#1569 F2)."""
+    state = await _owner_state_with_inbox()
+    answer = {
+        "missions": [{"op": "pause", "task_id": "task"}],
+        "commands": [
+            {
+                "target": "inbox",
+                "type": "ui.notify",
+                "args": {"title": "Paused", "body": "Already paused", "severity": "info"},
+                "reason": "confirm the pause",
+            },
+            {
+                "target": "inbox",
+                "type": "ui.notify",
+                "args": {
+                    "title": "Brief saved",
+                    "body": "The brief file is ready.",
+                    "severity": "info",
+                },
+                "reason": "answer the request",
+            },
+            {
+                "target": "inbox",
+                "type": "ui.deliver_brief",
+                "args": {"title": "Brief", "body_markdown": "The finished brief."},
+                "reason": "deliver the finished file",
+            },
+        ],
+    }
+    proposal = await _mission_commander(state, answer).wake(
+        records.OWNER_SPACE, WokeBy(kinds=("user_request",), refs=())
+    )
+    notices = [draft.args for draft in proposal.commands if draft.type == "ui.notify"]
+    assert any("Brief saved" in str(args) for args in notices)
+    assert all("Already paused" not in str(args) for args in notices)
+    assert any(draft.type == "ui.deliver_brief" for draft in proposal.commands)
+    assert any(draft.core_notice for draft in proposal.commands)
+
+
+@pytest.mark.anyio
+async def test_a_refused_control_drops_no_unrelated_notice() -> None:
+    """An invalid ``task_id`` leaves every model notice and deliverable in place (#1569 F2)."""
+    state = await _owner_state_with_inbox()
+    answer = {
+        "missions": [{"op": "pause", "task_id": "not-a-task"}],
+        "commands": [
+            {
+                "target": "inbox",
+                "type": "ui.notify",
+                "args": {"title": "Paused", "body": "Already paused", "severity": "info"},
+                "reason": "confirm the pause",
+            },
+            {
+                "target": "inbox",
+                "type": "ui.deliver_brief",
+                "args": {"title": "Brief", "body_markdown": "The finished brief."},
+                "reason": "deliver the finished file",
+            },
+        ],
+    }
+    proposal = await _mission_commander(state, answer).wake(
+        records.OWNER_SPACE, WokeBy(kinds=("user_request",), refs=())
+    )
+    assert any("Already paused" in str(draft.args) for draft in proposal.commands)
+    assert any(draft.type == "ui.deliver_brief" for draft in proposal.commands)
+    assert any(draft.core_notice for draft in proposal.commands)
+    assert any("not in MISSIONS" in note for note in proposal.mission_notes)
+
+
+class _CountingState(InMemoryStateStore):
+    """Counts the dispatch reads ``MissionView`` makes."""
+
+    dispatch_gets = 0
+
+    async def get(self, space: str, key: str) -> Any:
+        if key.startswith("dispatches/"):
+            self.dispatch_gets += 1
+        return await super().get(space, key)
+
+
+@pytest.mark.anyio
+async def test_the_view_is_bounded_to_a_recent_live_first_slice() -> None:
+    """Validation and dispatch reads stay bounded when task history grows (#1569 F4)."""
+    state = _CountingState(clock=h.clock)
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    recent = datetime(2026, 10, 26, tzinfo=UTC)
+    deltas: list[Delta] = []
+    for index in range(mission_ops.MAX_SHOWN + 8):
+        task = MissionTask(
+            task_id=f"done-{index:02d}",
+            space=h.SPACE,
+            work_key=f"work-{index}",
+            worker_key=f"work-{index}",
+            partition="work",
+            task_revision=1,
+            owner_epoch=0,
+            lifecycle=TaskLifecycle.COMPLETED,
+            execution=ExecutionCondition.STOPPED,
+            managed=True,
+            source_dispatch_id=f"dispatch-done-{index}",
+            created_at=recent,
+            updated_at=recent.replace(minute=index % 60, second=index % 60),
+        )
+        deltas.append(Delta(f"mission_tasks/{task.task_id}", task.model_dump(mode="json")))
+    live = MissionTask(
+        task_id="live",
+        space=h.SPACE,
+        work_key="work-live",
+        worker_key="work-live",
+        partition="work",
+        task_revision=1,
+        owner_epoch=0,
+        lifecycle=TaskLifecycle.PAUSED,
+        execution=ExecutionCondition.STOPPED,
+        managed=True,
+        source_dispatch_id="dispatch-live",
+        created_at=old,
+        updated_at=old,
+    )
+    deltas.append(Delta("mission_tasks/live", live.model_dump(mode="json")))
+    await h.seed(state, h.SPACE, deltas)
+
+    shown = await mission_ops.load(state, h.SPACE, enabled=True)
+
+    assert len(shown.tasks) == mission_ops.MAX_SHOWN
+    assert shown.tasks[0].task.task_id == "live", "a live task stays visible at any age"
+    assert state.dispatch_gets == mission_ops.MAX_SHOWN
