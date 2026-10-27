@@ -194,6 +194,13 @@ class AskRequest:
     ``None``: the ask is not S2 monetary work (System-1 asks have no money budget, ADR-0028 §5;
     replay, fake and uncapped asks spend nothing), and the engine edge reserves nothing. When it
     is set, every physical attempt is reserved before it is sent and settled afterwards."""
+    correlation: str | None = None
+    """The asker's own name for this question, opaque to HyperAgent (#160).
+
+    The Core sets it where it knows which decision the answer belongs to. Nothing sends it to an
+    engine and nothing routes on it; a shadow run carries it onto the record, so the outcome that
+    later answers that decision can join the question (``ShadowLog.attach_outcomes``). A replayed
+    or retried ask keeps it, so the join survives a re-run."""
 
 
 @dataclass(frozen=True, slots=True)

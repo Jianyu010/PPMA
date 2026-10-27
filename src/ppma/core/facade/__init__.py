@@ -91,6 +91,7 @@ from ppma.core.triggers import (
 from ppma.core.user_zone import USER_ZONE, UserZone
 from ppma.core.workers.lifecycle import WORKER_IDLE
 from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.shadow import OutcomeJoin
 from ppma.storage.ports.read import (
     EventLedgerReader,
     FileReader,
@@ -168,6 +169,7 @@ class EpistemicCore:
         missions_enabled: bool = False,
         rotation_grace: timedelta = ROTATION_GRACE,
         profiling: ProfilingWiring = NO_PROFILING,
+        join_outcome: OutcomeJoin | None = None,
     ) -> None:
         self._profiler = profiling.profiler
         self._committer = committer
@@ -208,6 +210,7 @@ class EpistemicCore:
             files=files,
             missions_enabled=missions_enabled,
             profiling=profiling,
+            join_outcome=join_outcome,
         )
         self._wake = Wake(
             commit, commander, ids=ids, ledger=ledger, missions=self._mission_operations
