@@ -124,7 +124,7 @@ def test_a_download_that_dies_leaves_the_api_answering(
     # bytes rather than from a counter: this file is rewritten on every state change, so an equal
     # file is the statement that nothing touched the job while a question was answered.
     assert (tmp_path / "local-installs.json").read_bytes() == record
-    assert store.counts().skips == {"no-local": 1}
+    assert store.counts().skips == {}, "API-only never resolves a local/shadow target"
 
     # The failure belongs to the job record, not to the routing counters: this ask was a plain
     # API-only reply (no routed choice to report), and nothing about it counts as failed.
