@@ -26,13 +26,15 @@ upstream and unchanged:
                          section is appended to the export
   gsb/morning.py         new: read-only morning brief (verdict, soak/live proof,
                          release readiness, deduplicated triage, trends)
-  gsb/collectors.py      the CI section reads the same merged window
+  gsb/collectors.py      bounded per-person Issue/PR search totals and lifecycle attribution (#1726);
+                         the CI section reads the same merged window
   gsb/ci_lanes.py        each lane reports its own collected_since and the
                          per-day counts the store holds; weekly and bi-weekly
                          layers and their cadence_days (#1468)
   gsb/incremental_project.py
                          the incremental views pass the board's rules to that aggregate
-  static/app.js          morning card; only empty days a lane did not reach are hatched;
+  static/app.js          per-person lifecycle tables distinguish ownership, author and closure;
+                         morning card; only empty days a lane did not reach are hatched;
                          stored days draw their counts instead of runs; the scheduled
                          lanes say how many days should have run
   static/style.css       morning card styles, the stored days' proportional blocks and
@@ -41,6 +43,7 @@ upstream and unchanged:
 README.md replaces the template's own README with PPMA's integration notes.
 board-config.ppma.json, gsb/run_window.py, gsb/daily_history.py,
 gsb/history_sync.py, backfill.py, gsb/morning.py, tests/test_morning.py,
+tests/test_person_lifecycle.py,
 UPSTREAM.md and this NOTICE are new files.
 
 UPSTREAM.md records the pin, the copied files and the patches for re-vendoring.
