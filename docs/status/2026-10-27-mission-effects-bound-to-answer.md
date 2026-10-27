@@ -5,14 +5,18 @@
   step) whose arguments name a different active entry than the answer showed — a recipient the
   user never named — is withheld as unmet with the reason in the decision's basis, and a plan
   with such a step is not installed. What the answer showed is read from the user's side only:
-  the entries their question was about, the ones their answer names, and the option they picked
-  — never the dispatch's own `about`, which the model writes with the plan (review F4). The
-  answer is read by a consent matcher of its own: short names, the option the user picked, a
-  refusal word ("not", "instead of", "rather than", "didn't mean") governing only the words
-  just after it, and a capitalized word read as the start of a name only when it names no entry
-  itself (F1, F7). An identity argument may name an entry by its claim, and the binding holds on
-  any wake while the mission's work is on record — an open dispatch included — and for an effect
-  that names no entry at all, so a widening cannot move one wake away, hide in an empty `about`,
-  or move into a plan installed before the report (F2, F5, F6). The refusal names the ask of the
-  mission the effect serves (F8). Spec §8.6 and §14 rule 22 record it; a Commander unit test and
-  an API test run the mail case (the user answers "Alex", the plan writes to Jordan).
+  the ones their answer names, and the option they picked — never the dispatch's own `about`,
+  which the model writes with the plan (review F4), and never the ask's `about`, a field the user
+  never sees (F9). When the answer names no entry at all, what it consents to is the question the
+  user read, so that text's entries count. The answer is read by a consent matcher of its own:
+  short names, the option the user picked, a refusal word ("not", "instead of", "rather than",
+  "didn't mean") governing only the words just after it, a period ending a clause only where it
+  ends a sentence so an address stays one word (F11), and a capitalized word read as the start of
+  a name only when it names no entry itself (F1, F7, F12). An identity argument may name an entry
+  by its claim, and the binding holds on any wake while the mission's work is on record — an open
+  dispatch included — and for an effect that names no entry at all, so a widening cannot move one
+  wake away, hide in an empty `about`, or move into a plan installed before the report (F2, F5,
+  F6). Each effect is held to the answer of the mission it serves, never to every answer at once,
+  so one mission's answer cannot authorize another's recipient (F10); the refusal names that
+  mission's ask (F8). Spec §8.6 and §14 rule 22 record it; a Commander unit test and an API test
+  run the mail case (the user answers "Alex", the plan writes to Jordan).

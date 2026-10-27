@@ -168,9 +168,6 @@ logger = logging.getLogger(__name__)
 USER_REQUEST_KIND = "user_request"
 """The wake kind of a ``user.request`` (rule 2)."""
 
-MISSION_REPORT_KIND = "mission_report"
-"""The wake kind of a dispatch's report (rule 22)."""
-
 RULE_2_RATIONALE = "core rule 2: a user request always gets a user-facing answer"
 """Rationale of the acknowledgement the Core adds for an unanswered user request."""
 
@@ -368,8 +365,11 @@ _FACT_WORDS = frozenset({"your", "calendar", "list", "that", "this", "with", "fr
 _CONSENT_WORD = re.compile(r"[\w'@.+-]+")
 """A word of an answer or of an entry's claim, an address or a work URI included (#111)."""
 
-_CONSENT_CLAUSE = re.compile(r"[,;.!?\n]|\bbut\b", re.IGNORECASE)
-"""Where one thing the answer says ends and another begins (#111)."""
+_CONSENT_CLAUSE = re.compile(r"[,;!?\n]|\.(?=\s|$)|\bbut\b", re.IGNORECASE)
+"""Where one thing the answer says ends and another begins (#111).
+
+A full stop ends a clause only when it ends a sentence: ``alex@example.com`` is one word, and
+splitting it at the dot left neither half naming the person the user chose (#111 review F11)."""
 
 _CONSENT_REFUSAL = frozenset(
     {
@@ -897,24 +897,26 @@ class _Assembly:
     ) -> str | None:
         """Rule 22 (#111): a mission's effect acts only on what the user's answer named.
 
-        Checked for an effect decided on the mission's report (alone or with other kinds), for
-        one that serves what the mission serves (``about``), and for one that names no entry at
-        all: an effect cannot opt out of the rule by binding ``about`` elsewhere or leaving it
-        empty (#111 review F4, F6). Anything else the same wake brought keeps its own authority.
+        The effect is held to the answer of the mission it serves — the dispatch whose work woke
+        this decision, else the answers whose scope the effect's ``about`` touches — never to
+        every answer at once, or one mission's answer would authorize another's recipient
+        (#111 review F10). When nothing attributes it, every answer on record is authority, so
+        an effect cannot escape the rule by binding ``about`` at work no answer touched or by
+        leaving ``about`` empty: the gate is a grant, not the effect's own model-written `about`
+        (#111 review F6).
+
         A value in the arguments that names a *different* entry of the space is what a widened
-        plan looks like — a recipient the user never named — and holds the command: the model's
-        plan is no authority, the user's answer is. A value that is an identity argument
-        (``to``, ``recipient``) may name an entry by its claim as well as by its id, since a
-        tool writing to someone often takes the name (#111 review F3). A value no entry places
-        is left alone, as rule 12 leaves an unplaced premise.
+        plan looks like — a recipient the user never named — and holds the command. An identity
+        argument (``to``, ``recipient``) is read by its claim as well, since a tool writing to
+        someone often takes the name (#111 review F3); a value that exactly names one entry is
+        read as that entry alone, so ``Alex`` does not reach an ``Alexandra`` (#111 review F12).
+        A value no entry places is left alone, as rule 12 leaves an unplaced premise.
         """
         grants = self.answer_grants
         if not grants:
             return None
-        named = frozenset().union(*(grant.entries for grant in grants))
-        on_report = MISSION_REPORT_KIND in self._woke_by.kinds
-        if not on_report and about and not named.intersection(about):
-            return None
+        serving = self._serving(grants, about)
+        named = frozenset().union(*(grant.entries for grant in serving))
         for value in _strings(args):
             item = value.strip()
             if not item:
@@ -922,15 +924,47 @@ class _Assembly:
             for entry in self._view.entries.values():
                 if entry.entry_id in named or not entry.active or not names_item(entry, item):
                     continue
-                return self._answer_refusal(grants, entry, item, about)
+                return self._answer_refusal(serving, entry, item, about)
         for item in self._identity_values(target, type_, args):
-            for entry in self._view.entries.values():
-                if entry.entry_id in named or not entry.active:
-                    continue
+            exact = [
+                entry
+                for entry in self._view.entries.values()
+                if entry.active and item.casefold() in _claim_words(entry)
+            ]
+            candidates = (
+                [entry for entry in exact if entry.entry_id not in named]
+                if exact
+                else [
+                    entry
+                    for entry in self._view.entries.values()
+                    if entry.active and entry.entry_id not in named
+                ]
+            )
+            for entry in candidates:
                 if not _names_words(item, _claim_words(entry), _claim_names(entry)):
                     continue
-                return self._answer_refusal(grants, entry, item, about)
+                return self._answer_refusal(serving, entry, item, about)
         return None
+
+    def _serving(
+        self, grants: Sequence["AnswerGrant"], about: Sequence[str]
+    ) -> tuple["AnswerGrant", ...]:
+        """The grants one effect answers to (#111 review F10, F6), never an empty tuple.
+
+        The dispatch whose work woke this decision serves every effect of that wake, and its
+        report's effects are its own work's. Otherwise the scope of each answer — what its ask
+        was about and what the user named — says which answer an effect belongs to. When no
+        answer matches, all of them are authority: an effect that names work no answer touched
+        must not thereby escape the rule, and the only value such an effect can legitimately
+        carry is one the answers on record named.
+        """
+        woke = set(self._woke_by.plain_refs)
+        by_work = tuple(grant for grant in grants if grant.work in woke)
+        if by_work:
+            return by_work
+        served = set(about)
+        by_about = tuple(grant for grant in grants if (grant.about | grant.entries) & served)
+        return by_about or tuple(grants)
 
     @staticmethod
     def _answer_refusal(
@@ -944,7 +978,7 @@ class _Assembly:
         """
         served = set(about)
         grant = next(
-            (grant for grant in grants if grant.entries.intersection(served)),
+            (grant for grant in grants if grant.about.intersection(served)),
             grants[0],
         )
         ask = grant.asks[0]
@@ -2026,13 +2060,17 @@ class AnswerGrant:
     """What the user's answer authorized a mission to act on (#111).
 
     ``asks`` are the answered ``ui.ask`` records the dispatch followed and ``entries`` what those
-    answers showed: the entries the asks were about, and the ones the answer's own words name (or
-    the option it picked). The model's plan is no part of it — not even the dispatch's ``about``
-    (#111 review F4).
+    answers showed: the entries the answer's own words name, or the option it picked. The model's
+    plan is no part of it — not the dispatch's ``about`` (#111 review F4), and not the ask's
+    ``about`` either, which the user never sees: that is ``about`` here, and it says only which
+    work the rule applies to (#111 review F9). ``work`` is the record the grant came from, so an
+    effect is checked against the answer of the mission it serves, never another's (#111 F10).
     """
 
     asks: tuple[asked.PastAsk, ...]
     entries: frozenset[str]
+    about: frozenset[str] = frozenset()
+    work: str = ""
 
 
 def answer_grants(
@@ -2052,10 +2090,11 @@ def answer_grants(
     plan was checked when installed. A dispatch woken by anything else (a request, an app's
     event, a plan) grants nothing and its effects are checked as they always were.
 
-    What a grant permits is read from the user's side only: the entries their question was
-    about, the ones their answer named, and the option they picked. The dispatch's own ``about``
-    — written by the model, with the plan — is *not* part of it, or a recipient the user never
-    named could be authorized by the model putting it there (#111 review F4).
+    What a grant permits is read from the user's side only: the entries their answer named, and
+    the option they picked. Neither the dispatch's own ``about`` (#111 review F4) nor the ask's
+    (#111 review F9) is authority — both are written by the model, and the user answers only the
+    question text. They say which work an effect serves, so the rule can apply to it, and nothing
+    else; the entries the answer itself named are what an effect may name.
     """
     found: list[AnswerGrant] = []
     seen: set[str] = set()
@@ -2066,10 +2105,16 @@ def answer_grants(
         if not followed:
             return None
         shown: set[str] = set()
+        scope: set[str] = set()
         for ask in followed:
-            shown.update(ask.about)
             shown.update(_answer_shown(entries, ask, work))
-        return AnswerGrant(asks=followed, entries=frozenset(shown))
+            scope.update(ask.about)
+        return AnswerGrant(
+            asks=followed,
+            entries=frozenset(shown),
+            about=frozenset(scope),
+            work=record.id,
+        )
 
     for ref in woke:
         record = work.get(ref)
@@ -2105,6 +2150,12 @@ def _answer_shown(
     user did not pick are the model's wording and authorize nothing (#111 review F1). A word is
     read as a name's beginning only when it names no entry itself, so "Alex" does not reach a
     contact claimed "Alexandra" while one claimed "Alex" is active (#111 review F7).
+
+    When the answer names no entry at all — "Yes, PPMA takes it" — what it consents to is the
+    question the user read, so the entries *that* text names are shown. Only the question text:
+    the ask's ``about`` is a field the user never sees and authorizes nothing (#111 review F9),
+    while the question is what they answered. A question that lists candidates next to a choice
+    ("Alex or Jordan?") is no wider than the answer, which names the one chosen.
     """
     texts = [ask.answer] if ask.answer else []
     record = work.get(ask.id)
@@ -2128,6 +2179,10 @@ def _answer_shown(
                     for entry_id, name in names.items()
                     if any(word.startswith(folded) for word in name if len(word) > len(folded))
                 )
+    if shown or not ask.question:
+        return shown
+    for _, folded in _answer_words(ask.question):
+        shown.update(entry_id for entry_id, claim in words.items() if folded in claim)
     return shown
 
 

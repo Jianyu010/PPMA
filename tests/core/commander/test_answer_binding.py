@@ -70,14 +70,18 @@ def contact(entry_id: str, name: str, address: str) -> Entry:
 
 
 def _ask_delta(
-    said: str = "Alex", *, option: int | None = None, options: tuple[str, ...] = ()
+    said: str = "Alex",
+    *,
+    option: int | None = None,
+    options: tuple[str, ...] = (),
+    about: tuple[str, ...] = (TENNIS,),
 ) -> Any:
     result: dict[str, Any] = {"answer": said}
     if option is not None:
         result["option_index"] = option
     return work_delta(
         ASK,
-        about=[TENNIS],
+        about=list(about),
         status="answered",
         answer={"status": "executed", "result": result},
         target="inbox",
@@ -116,6 +120,7 @@ async def _proposal(
     ),
     mission_about: tuple[str, ...] = (TENNIS,),
     mission_status: str = "answered",
+    ask_about: tuple[str, ...] = (TENNIS,),
 ) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (mail_manifest(),))
@@ -125,7 +130,7 @@ async def _proposal(
         [
             entry_delta(entry(TENNIS, "Tennis on Saturday")),
             *(entry_delta(contact(*person)) for person in contacts),
-            _ask_delta(said, option=option, options=options),
+            _ask_delta(said, option=option, options=options, about=ask_about),
             _mission_delta(about=mission_about, status=mission_status),
             *cleared(MAIL),
         ],
@@ -517,3 +522,137 @@ def test_a_dispatch_that_follows_an_answer_keeps_the_answer_it_serves() -> None:
     assert proposal.dispatch is not None
     assert proposal.dispatch.answers_to == (ASK,)
     assert ("answer", ASK) in [(ref.kind, ref.ref) for ref in proposal.basis]
+
+
+def test_an_address_in_the_answer_names_the_person_it_belongs_to() -> None:
+    """An answer written as an address is one word, not two split at the dot (#111 review F11)."""
+    proposal = asyncio.run(_proposal(decide(commands=[_send(ALEX)]), said=ALEX))
+
+    (issued,) = proposal.commands
+    assert issued.args["to"] == ALEX
+
+
+def test_an_answer_option_that_is_an_address_names_its_person() -> None:
+    """An address offered as an option is the address the user picked (#111 review F11)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send(ALEX)]),
+            said=ALEX,
+            option=0,
+            options=(ALEX, JORDAN),
+        )
+    )
+
+    (issued,) = proposal.commands
+    assert issued.args["to"] == ALEX
+
+
+def test_an_ask_about_the_recipient_is_no_authority() -> None:
+    """The ask's ``about`` is the model's writing: the user never sees it (#111 review F9)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send(JORDAN)]),
+            ask_about=(TENNIS, "jordan"),
+        )
+    )
+
+    assert proposal.commands == ()
+    [(ref, note)] = _unmet(proposal)
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert "core rule 22" in note
+    assert JORDAN in note
+
+
+def test_one_missions_answer_does_not_authorize_another_missions_recipient() -> None:
+    """Two missions, two answers: each effect is held to its own mission's (#111 review F10)."""
+    proposal = asyncio.run(_two_report_proposal(decide(commands=[_send(JORDAN)])))
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert f"ask {ASK}" in note
+    assert "ask2" not in note
+
+
+def test_a_name_that_is_a_prefix_of_another_does_not_hold_its_own() -> None:
+    """``Alex`` names Alex exactly, so Alexandra's name starting that way is nothing (F12)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send("Alex")]),
+            contacts=(
+                ("alex", "Alex", ALEX),
+                ("alexandra", "Alexandra", "alexandra@example.com"),
+            ),
+        )
+    )
+
+    (issued,) = proposal.commands
+    assert issued.args["to"] == "Alex"
+
+
+def test_an_effect_that_binds_about_away_is_bound_too() -> None:
+    """``about`` is model-written: binding it off the mission is no escape (#111 review F6)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(
+                commands=[
+                    command(
+                        MAIL,
+                        SEND,
+                        {"to": JORDAN, "body": "Tennis Saturday?"},
+                        about=["jordan"],
+                    )
+                ]
+            ),
+            kinds=("user_request",),
+            refs=(TENNIS,),
+        )
+    )
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert JORDAN in note
+
+
+async def _two_report_proposal(answer: dict[str, Any]) -> CommandProposal:
+    """The tennis mission reports while the choir mission's answer, naming Jordan, is on record."""
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (mail_manifest(),))
+    await seed(
+        state,
+        SPACE,
+        [
+            entry_delta(entry(TENNIS, "Tennis on Saturday")),
+            entry_delta(entry("s2", "Choir on Sunday")),
+            entry_delta(contact("alex", "Alex", ALEX)),
+            entry_delta(contact("jordan", "Jordan", JORDAN)),
+            work_delta(
+                "ask2",
+                about=["s2"],
+                status="answered",
+                answer={"status": "executed", "result": {"answer": "Jordan"}},
+                target="inbox",
+                type_=UI_ASK,
+                question="Who sings?",
+            ),
+            work_delta(
+                "d2",
+                about=["s2"],
+                kind="dispatch",
+                status="answered",
+                answer={"outcome": "completed", "report": "Jordan sings."},
+                answers_to=["ask2"],
+            ),
+            _ask_delta(),
+            _mission_delta(),
+            *cleared(MAIL),
+        ],
+    )
+    agent = FakeAgent({"command.decide": answer}, clock=clock)
+    return await commander(state, agent).wake(SPACE, woke(("mission_report",), (MISSION,)))

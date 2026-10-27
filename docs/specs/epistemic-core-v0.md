@@ -1014,26 +1014,33 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `core/commander/assemble.py`). A dispatch decided on a wake that brought an answered
     `ui.ask` records that answer on its work (`WorkRecord.answers_to`) and in its basis (an
     `answer` ref, "the user's answer to it authorizes this mission"), so `explain` shows what
-    the mission answers to. The answer authorizes the entries it showed: the entries its
-    question was about, and the active entries the answer's own words name (or the option the
-    user picked). The dispatch's own `about` is no authority — it is written by the model with
-    the plan, so a recipient put there is still one the user never named. A decision woken by
-    an answered `ui.ask`, or one taken while a dispatch with `answers_to` is still on record
-    (open or answered), may not act beyond that answer: a value in an effect's arguments that
-    names a *different* active entry of the space — a recipient the user never named — is
-    withheld as unmet ("withheld by core rule 22: … which the user's answer to ask … never
-    named"), on the mission's report wake, on any wake while its work is still on record, and
-    for an effect that names no entry at all, so a widening cannot be moved one wake away, put
-    in an effect with an empty `about`, or installed in a plan before the report. A value in an
-    identity argument (`to`, `recipient`, per the tool's schema) may name an entry by its claim
-    as well as by its id or handle, since a tool writing to someone often takes the name. A
-    plan with such a step is not installed, and the reason names the step and the ask of the
-    mission the step serves. A refusal word in the answer ("not", "instead of", "rather than",
-    "didn't mean") governs the words just after it, and an option the user did not pick
-    authorizes nothing; a capitalized word that no entry's name is may be the start of one
-    ("Alex" for "Alexandra"). A value no entry places is left alone, as rule 12 leaves an
-    unplaced premise, and a dispatch woken by anything else (a request, an app's event) grants
-    nothing: its effects are checked as they always were.
+    the mission answers to. What the answer authorizes is read from the user's side only: the
+    active entries the answer's own words name, and the option the user picked. When the answer
+    names no entry at all ("Yes, PPMA takes it"), what it consents to is the question the user
+    read, so the entries that question text names are authorized too. Neither the dispatch's own
+    `about`, written by the model with the plan, nor the ask's, a field the user never sees, is
+    authority: a recipient put there is still one the user never named. A decision woken by an
+    answered `ui.ask`, or one taken while a dispatch with `answers_to` is still on record (open
+    or answered), may not act beyond the answer of the mission it serves: the dispatch whose work
+    woke the decision, else the answer whose subject (what its question was about, or what the
+    user named) touches the effect's `about`; an effect no answer attributes is held to every
+    answer on record, so binding `about` away from the mission it serves is no escape either. A
+    value in an effect's arguments that names a *different* active entry of the space — a
+    recipient the user never named — is withheld as unmet ("withheld by core rule 22: … which
+    the user's answer to ask … never named"), on the mission's report wake, on any wake while its
+    work is still on record, and for an effect that names no entry at all, so a widening cannot
+    be moved one wake away, put in an effect with an empty `about`, or installed in a plan before
+    the report. A value in an identity argument (`to`, `recipient`, per the tool's schema) may
+    name an entry by its claim as well as by its id or handle, since a tool writing to someone
+    often takes the name; a value that names one active entry exactly is read as that entry
+    alone, so "Alex" does not reach an "Alexandra", while a capitalized word that names no entry
+    itself may be the start of one. A plan with such a step is not installed, and
+    the reason names the step and the ask of the mission the step serves. A refusal word in the
+    answer ("not", "instead of", "rather than", "didn't mean") governs the words just after it,
+    an option the user did not pick authorizes nothing, and a period ends a clause only where it
+    ends a sentence, so an address ("alex@example.com") stays one word. A value no entry places
+    is left alone, as rule 12 leaves an unplaced premise, and a dispatch woken by anything else
+    (a request, an app's event) grants nothing: its effects are checked as they always were.
 
 ## 15. Concurrency, ordering, failures
 
