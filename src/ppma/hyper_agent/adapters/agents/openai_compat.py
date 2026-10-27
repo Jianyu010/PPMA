@@ -188,6 +188,7 @@ class OpenAIAgent:
                     json_mode=json_mode,
                     max_tokens=request.budget.max_tokens,
                     reasoning_effort=request.budget.effort,
+                    enable_thinking=request.budget.thinking,
                     timeout=timeout,
                 )
             except LLMTransientError:
