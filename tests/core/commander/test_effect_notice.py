@@ -9,11 +9,21 @@ the model from asking again.
 
 import asyncio
 
-from ppma.core.commander.assemble import FAILED_EFFECT_TITLE, WAITING_FOR_EFFECT
+import pytest
+
+from ppma.core.commander.assemble import (
+    FAILED_EFFECT_TITLE,
+    WAITING_FOR_EFFECT,
+    WITHHELD_EFFECT_NOTE,
+    WITHHELD_EFFECT_TITLE,
+    withheld_body,
+)
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.decisions import Delta
+from ppma.core.flow.check import RULE as FLOW_RULE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.manifest import AppManifest, ToolDecl, ToolEffect
 from ppma_contracts.standard import UI_ASK, UI_NOTIFY
 from tests.core.commander.helpers import (
     HEALTH,
@@ -230,15 +240,19 @@ def test_a_bare_tool_name_is_an_effect_too() -> None:
     assert [draft.type for draft in proposal.commands] == [RECORD_ECG]
 
 
-def test_a_notice_is_kept_when_the_effect_beside_it_is_withheld() -> None:
-    """#1099 review F7: an effect the Core withholds (here: its premise is not on the surface)
-    leaves the notice free to go out, so the user is not left with neither."""
+def test_a_notice_is_replaced_when_the_effect_beside_it_is_withheld() -> None:
+    """#1099 review F7, #1765: an effect the Core withholds (here: its premise is not on the
+    surface) must not leave the user with neither, nor with a model notice that may announce it:
+    the Core tells them in plain words that it did not go ahead."""
     bad = {**command(HEALTH, RECORD_ECG, {"lead": "I"}, about=("s1",)), "premises": ["gone"]}
     notice = command(
-        HEALTH, UI_NOTIFY, {"title": "Heads up", "body": "Could not record."}, about=("s1",)
+        HEALTH, UI_NOTIFY, {"title": "Heads up", "body": "Recording now."}, about=("s1",)
     )
     proposal = asyncio.run(_assemble(decide(commands=[bad, notice])))
-    assert [draft.type for draft in proposal.commands] == [UI_NOTIFY]
+    (draft,) = proposal.commands
+    assert draft.type == UI_NOTIFY
+    assert draft.args["title"] == WITHHELD_EFFECT_TITLE
+    assert "\u201crecord ecg\u201d" in str(draft.args["body"])
 
 
 def test_the_core_does_not_repeat_a_failure_the_model_already_tells() -> None:
@@ -273,3 +287,108 @@ def test_an_unrelated_unbound_notice_does_not_silence_the_failure_notice() -> No
     proposal = asyncio.run(_assemble(decide(commands=[unrelated]), _answered_ask(), _failed()))
     titles = [draft.args["title"] for draft in proposal.commands]
     assert FAILED_EFFECT_TITLE in titles
+
+
+CLAIM_READING = "health.claim_reading"
+
+
+def _claiming_manifest() -> AppManifest:
+    """Health with a claim tool: a hold change, which ``_is_effect`` does not count (#1765)."""
+    manifest = health_manifest()
+    claim = ToolDecl(
+        name=CLAIM_READING,
+        description="Take the reading for PPMA.",
+        input_schema={"type": "object"},
+        effect=ToolEffect.UPDATE,
+        reversible=True,
+        holding="claim",
+    )
+    return manifest.model_copy(update={"tools": (*manifest.tools, claim)})
+
+
+async def _assemble_with_claim(commands: list[dict[str, object]]) -> CommandProposal:
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (_claiming_manifest(),))
+    await seed(state, SPACE, [entry_delta(entry("s1")), entry_delta(entry("s2", "Sleeps badly"))])
+    agent = FakeAgent({"command.decide": decide(commands=commands)}, clock=clock)
+    return await commander(state, agent).wake(SPACE, woke())
+
+
+TAKING_IT_ON = {"title": "Taking it on", "body": "I'm taking it on and will come back."}
+
+
+def test_a_notice_about_a_withheld_claim_is_replaced_by_the_cores_own() -> None:
+    """#1765: the claim was withheld, so "I'm taking it on" is not true and does not go out; the
+    Core says in plain words that PPMA did not go ahead, never the model's text."""
+    claim = {**command(HEALTH, CLAIM_READING, {}, about=("s1",)), "premises": ["gone"]}
+    notice = command(HEALTH, UI_NOTIFY, TAKING_IT_ON, about=("s1",))
+    proposal = asyncio.run(_assemble_with_claim([claim, notice]))
+    (draft,) = proposal.commands
+    assert draft.type == UI_NOTIFY
+    assert draft.args["title"] == WITHHELD_EFFECT_TITLE
+    assert draft.args["body"] == (
+        "I meant to use Health's \u201cclaim reading\u201d for this, but did not: "
+        "it did not pass PPMA's checks. Why? shows which one."
+    )
+    assert "taking it on" not in str(draft.args).lower()
+    assert draft.about == ("s1",)
+    assert any(
+        ref.ref == f"{HEALTH}.{UI_NOTIFY}" and ref.note == WITHHELD_EFFECT_NOTE
+        for ref in proposal.basis
+        if ref.kind == "unmet"
+    )
+
+
+def test_two_notices_about_one_withheld_claim_get_one_core_notice() -> None:
+    claim = {**command(HEALTH, CLAIM_READING, {}, about=("s1",)), "premises": ["gone"]}
+    first = command(HEALTH, UI_NOTIFY, TAKING_IT_ON, about=("s1",))
+    second = command(HEALTH, UI_NOTIFY, {"title": "More", "body": "Starting now."}, about=())
+    proposal = asyncio.run(_assemble_with_claim([claim, first, second]))
+    assert [draft.args["title"] for draft in proposal.commands] == [WITHHELD_EFFECT_TITLE]
+
+
+def test_a_claim_that_goes_out_leaves_its_notice_alone() -> None:
+    """A claim is a hold change, not an effect: the model's notice beside it is unchanged."""
+    claim = command(HEALTH, CLAIM_READING, {}, about=("s1",))
+    notice = command(HEALTH, UI_NOTIFY, TAKING_IT_ON, about=("s1",))
+    proposal = asyncio.run(_assemble_with_claim([claim, notice]))
+    assert [draft.type for draft in proposal.commands] == [CLAIM_READING, UI_NOTIFY]
+    assert proposal.commands[1].args == TAKING_IT_ON
+
+
+def test_a_notice_about_other_work_than_a_withheld_claim_goes_out_unchanged() -> None:
+    claim = {**command(HEALTH, CLAIM_READING, {}, about=("s1",)), "premises": ["gone"]}
+    other = {"title": "Sleep", "body": "Your sleep was short too."}
+    proposal = asyncio.run(
+        _assemble_with_claim([claim, command(HEALTH, UI_NOTIFY, other, about=("s2",))])
+    )
+    (draft,) = proposal.commands
+    assert draft.args == other
+
+
+def test_a_notice_with_no_effect_beside_it_goes_out_unchanged() -> None:
+    proposal = asyncio.run(
+        _assemble_with_claim([command(HEALTH, UI_NOTIFY, TAKING_IT_ON, about=("s1",))])
+    )
+    (draft,) = proposal.commands
+    assert draft.args == TAKING_IT_ON
+
+
+@pytest.mark.parametrize(
+    ("reason", "why"),
+    [
+        (
+            f"{FLOW_RULE}: health from health is not cleared for code: the owner denied it",
+            "your privacy settings do not let Code see what this needs",
+        ),
+        (
+            "withheld by core rule 15: the issue is held by someone else; it is theirs to do",
+            "someone else is already on this work",
+        ),
+        ("withheld: premise 'gone' names no live entry", "it did not pass PPMA's checks"),
+    ],
+)
+def test_the_withheld_notice_names_the_reason_in_plain_words(reason: str, why: str) -> None:
+    body = withheld_body(reason, "Code", "code.claim_issue")
+    assert why in body
+    assert "health from health" not in body
