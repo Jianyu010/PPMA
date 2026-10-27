@@ -72,5 +72,6 @@ async def test_real_engine_delegates_request_and_core_review_is_visible(
             core_reviewed=staged["reviewed"] is True,
             lifecycle=final["lifecycle"],
             real_mission_calls=len(counter.requests),
+            real_mission_attempts=counter.started,
             engine=counter.name,
         )

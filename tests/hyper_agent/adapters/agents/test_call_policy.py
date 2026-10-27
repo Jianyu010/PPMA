@@ -518,3 +518,13 @@ def test_a_non_transient_error_is_not_retried_with_the_rate_limit_policy() -> No
         asyncio.run(agent.ask(_request()))
     assert inner.calls == 1
     assert clock.slept == []
+
+
+def test_jitter_never_pushes_a_wait_past_its_cap() -> None:
+    policy = CallPolicy(base_delay=5.0, max_delay=30.0, jitter=0.25, max_retry_after=30.0)
+    assert policy.delay(5, roll=0.99) == 30.0
+    assert policy.delay(1, retry_after=30.0, roll=0.99) == 30.0
+
+
+def test_retry_after_is_ignored_by_default() -> None:
+    assert CallPolicy().delay(1, retry_after=30.0) == 2.0

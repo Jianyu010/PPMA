@@ -82,5 +82,6 @@ async def test_managed_dispatch_with_real_engine_and_core_review(
             lifecycle=final["lifecycle"],
             reviewed=result["reviewed"],
             real_mission_calls=len(counter.requests),
+            real_mission_attempts=counter.started,
             engine=counter.name,
         )

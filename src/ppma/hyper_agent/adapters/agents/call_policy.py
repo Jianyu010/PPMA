@@ -60,17 +60,18 @@ class CallPolicy:
     ``min(max_delay, base_delay * 2**(n - 1))``. The default waits 2, 4, 8 and 16 s (30 s in
     all), long enough for the ssh tunnel to a model to reconnect (5-30 s, PPMA#200).
 
-    ``jitter`` spreads a wait by up to that fraction (``0.25``: +0-25 %) so callers sharing one
-    gateway do not retry in step. An engine's ``retry_after`` (a 429's ``Retry-After``) raises the
-    wait to at least that long, never above ``max_retry_after``; with that cap and the ask's wall
-    budget the sequence stays bounded.
+    ``jitter`` spreads a wait by up to that fraction (``0.25``: +0-25 %, still inside
+    ``max_delay``) so callers sharing one gateway do not retry in step. An engine's
+    ``retry_after`` (a 429's ``Retry-After``) raises the wait to at least that long, never above
+    ``max_retry_after`` (default 0: ignored); with that cap and the ask's wall budget the
+    sequence stays bounded.
     """
 
     max_attempts: int = 5
     base_delay: float = 2.0
     max_delay: float = 16.0
     jitter: float = 0.0
-    max_retry_after: float = 30.0
+    max_retry_after: float = 0.0
 
     def __post_init__(self) -> None:
         if self.max_attempts < 1:
@@ -85,10 +86,14 @@ class CallPolicy:
 
         ``roll`` in [0, 1) scales the jitter; ``retry_after`` is the engine's own request.
         """
-        wait = min(self.max_delay, self.base_delay * (2.0 ** (attempt - 1)))
+        wait = self.base_delay * (2.0 ** (attempt - 1))
         if retry_after is not None:
             wait = max(wait, min(retry_after, self.max_retry_after))
-        return float(wait * (1.0 + self.jitter * roll))
+        # Jitter is spread inside the caps, so no wait ever exceeds ``max_delay`` (or, when the
+        # engine named one, ``max_retry_after``) and the sequence keeps its documented bound.
+        cap = max(self.max_delay, self.max_retry_after if retry_after is not None else 0.0)
+        jittered = wait * (1.0 + self.jitter * roll)
+        return float(min(cap, jittered))
 
 
 DEFAULT_CALL_POLICY = CallPolicy()
