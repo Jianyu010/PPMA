@@ -69,8 +69,9 @@ path. `update_note` refuses a note that changed since the last scan, so a user's
 not overwritten. Both tools stay within selected vaults, existing ordinary directories and the
 configured byte cap; traversal, hidden/private paths, symlinks and junctions are refused.
 
-Repeat --vault PATH to opt in to another vault. The connector binds only to loopback and appears in
-PPMA's Link your apps flow. It does not discover vaults automatically. Use --check to count eligible
+Repeat --vault PATH to opt in to another vault, or add and remove vaults from PPMA once the
+connector is linked (*Select vaults from PPMA*, below). The connector binds only to loopback and
+appears in PPMA's Link your apps flow. It does not discover vaults automatically. Use --check to count eligible
 Markdown files without starting the connector or emitting events:
 
 ~~~powershell
@@ -99,15 +100,40 @@ PPMA_CONNECTORS=obsidian sh scripts/install.sh
 ppma-obsidian --vault ~/Documents/"Obsidian Vault" --allow-writes --login on
 ~~~
 
-`--login on` saves exactly that command (vaults, limits, `--allow-writes`, `--no-dialogs`) as a
-per-user LaunchAgent, `~/Library/LaunchAgents/com.ppma.connector.obsidian.login.plist`, and starts
-it now, at every login and again whenever it stops; its log is `~/Library/Logs/ppma-obsidian.log`.
+`--login on` adds the vault to the saved list (below) and saves the command's limits,
+`--allow-writes` and `--no-dialogs` as a per-user LaunchAgent,
+`~/Library/LaunchAgents/com.ppma.connector.obsidian.login.plist`, which starts the connector now,
+at every login and again whenever it stops; its log is `~/Library/Logs/ppma-obsidian.log`. The
+command names no vault: the connector runs on the saved list, so once a vault is saved
+`--login on` needs no `--vault`, and a vault you remove in PPMA stays removed at the next login.
 Nothing is implied: a flag is in the saved command only because you put it there, and a vault
 that does not exist is refused before anything is written. `--login off` stops the connector and
 removes the command; `--login refresh` restarts the saved command on new code, which a PPMA
-upgrade (`sh scripts/install.sh`) does for you. Then link it in PPMA's *Link your apps*; with
+upgrade (`sh scripts/install.sh`) does for you (a command saved before #1702, which still names
+its vaults, has them moved into the saved list first). Then link it in PPMA's *Link your apps*; with
 `--allow-writes` the linked app is called *Obsidian* and a write PPMA is not sure enough about
 opens PPMA's question window on this Mac, as below.
+
+## Select vaults from PPMA (#1702)
+
+The selected vaults are a saved list in the connector's data directory (`config.json`, readable by
+you only), not something it discovers: it never reads Obsidian's own configuration or looks for
+vaults. `--vault PATH` adds to the list, and a start with no `--vault` runs the saved vaults; with
+nothing saved and none given the connector exits and says so.
+
+Once the connector is linked, PPMA's *Configure app* → **Obsidian** → *Vaults* lists the selected
+vaults, with **Add a folder** and a remove button on each, exactly like the Git connector's
+*Repositories* (#663). A request goes PPMA `/_local/apps/obsidian/folders` → the bridge (which
+holds the pairing key) → the connector's `/_ppma/folders` routes on its pairing port, behind that
+key. An added vault is checked the way `--vault` checks one — it exists, is a directory, resolves to
+a vault not already selected, and holds at most `--max-files` Markdown files (the count is logged) —
+and refused with the reason otherwise; the vault is then scanned from the next poll on, with
+this run's limits and flags, and its notes are reported as `note_observed`. A removed vault emits
+nothing more; its cursor stays in the connector's own `app.db`, so selecting it again continues
+where it left off. The last vault cannot be removed: unlink the app to stop sensing. With
+`--allow-writes` the manifest is re-sent on every change, so the write tools name exactly the
+vaults selected now (#1691). `--allow-writes` itself stays a flag of the connector process: there
+is no write switch in PPMA, and adding a vault from PPMA never enables writes.
 
 ## Privacy and data flow
 
