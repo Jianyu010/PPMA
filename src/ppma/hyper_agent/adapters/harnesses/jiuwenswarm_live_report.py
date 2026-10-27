@@ -24,28 +24,8 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_tasks import TASK_STATES
 RESTART = "restart"
 SENTINEL = "sentinel"
 
-SEND_OUTCOMES = frozenset(
-    {
-        "answered",
-        "refused",
-        "reply-rejected",
-        "transport-error",
-        "local-rejection",
-        "no-reply",
-    }
-)
-"""What the send became; ``refused`` is the gateway's own measured failure shape.
-
-``local-rejection`` is the one failure that is not about the wire: PPMA refused the send itself, so
-nothing was sent and the deployment's task cannot have changed (#1563 review F5).
-"""
-
-RESTART_SEND_OUTCOMES = SEND_OUTCOMES - {"local-rejection"}
-"""A restart report records a task that was listed before the restart, and some request must have
-reached the gateway to create it, so a refused send cannot appear there: the table would say nothing
-was sent while the prose calls this send ambiguous (#1729 review F1). Only a sentinel measurement,
-whose effect is read from the deployment itself, can report one.
-"""
+SEND_OUTCOMES = frozenset({"answered", "refused", "reply-rejected", "transport-error", "no-reply"})
+"""What the send on the wire became; ``refused`` is the gateway's own measured failure shape."""
 
 LISTING_OUTCOMES = frozenset({"empty", "task-listed", "remote-error", "malformed", "unreachable"})
 """What the context's listing answered after the restart."""
@@ -71,6 +51,9 @@ TOOL_OUTCOMES = frozenset({"refused", "not_refused", "none", "unclassified"})
 UNSENT_CALLS = 0
 """The call count an error reports when it is proven to happen before any request left PPMA."""
 
+LOCAL_REJECTION = "local-rejection"
+"""What the operator's line calls a send PPMA refused itself, next to a ``transport-error``."""
+
 
 def send_error(exc: BaseException) -> tuple[str, int]:
     """One failed send as ``(class name, calls)``, the observation a report is built from.
@@ -86,18 +69,20 @@ def send_error(exc: BaseException) -> tuple[str, int]:
     return type(exc).__name__, calls
 
 
-def send_failure(errors: list[tuple[str, int]]) -> str:
-    """The closed-set outcome of a send that raised, from ``(class name, calls)`` observations.
+def send_diagnosis(errors: list[tuple[str, int]]) -> str:
+    """How a send that raised failed, for the operator's own line (#1563 review F5).
 
     ``calls`` is the same conservative count the adapters already keep: 0 means the failure was
-    proven to happen before the request left PPMA, so the send never reached the gateway and the
-    outcome is a ``local-rejection``. Anything else may already have been accepted, which is a
-    ``transport-error``: the remote effect is unknown and must stay ambiguous. An exception that
-    does not report its calls is counted as sent, because guessing the safe way round would turn an
-    ambiguous send into a claim that nothing happened.
+    proven to happen before the request left PPMA, so the send never reached the gateway — a
+    ``local-rejection`` rather than a ``transport-error``. Anything else may already have been
+    accepted, and an error that does not report its calls is counted as sent, because guessing the
+    other way round would call an ambiguous send a refused one.
+
+    This is a diagnostic, not a report token: every report this module writes is for a send the
+    gateway took part in, so a refused send has no report to appear in (#1729 review F3, F4).
     """
     if errors and all(calls == UNSENT_CALLS for _, calls in errors):
-        return "local-rejection"
+        return LOCAL_REJECTION
     return "transport-error"
 
 
@@ -117,7 +102,7 @@ _FIELDS = {RESTART: _RESTART_FIELDS, SENTINEL: _SENTINEL_FIELDS}
 _TOKEN_FIELDS = {
     RESTART: {
         "restart_signal": RESTART_SIGNALS,
-        "send": RESTART_SEND_OUTCOMES,
+        "send": SEND_OUTCOMES,
         "after_listing": LISTING_OUTCOMES,
         "after_get_task": LOOKUP_OUTCOMES,
         "expected": RESTART_EXPECTATIONS,
@@ -310,7 +295,7 @@ def _restart_summary(report: Mapping[str, object]) -> str:
     rows = [
         ("before the restart", ", ".join(f"`{state}`" for state in states)),
         ("the restart showed itself as", f"`{report['restart_signal']}`"),
-        ("the send", f"`{report['send']}`"),
+        ("the send on the wire", f"`{report['send']}`"),
         ("the context's listing after", f"`{listing}`"),
         ("`GetTask` for the same id after", f"`{lookup}`"),
     ]

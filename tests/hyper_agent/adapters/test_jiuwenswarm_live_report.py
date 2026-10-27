@@ -13,7 +13,6 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_report import (
     LOOKUP_OUTCOMES,
     RESTART,
     RESTART_EXPECTATIONS,
-    RESTART_SEND_OUTCOMES,
     RESTART_SIGNALS,
     SEND_OUTCOMES,
     SENTINEL,
@@ -22,8 +21,8 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_report import (
     check_report,
     render_summary,
     restart_report,
+    send_diagnosis,
     send_error,
-    send_failure,
     sentinel_report,
     write_report,
 )
@@ -113,7 +112,7 @@ def test_summaries_wrap_at_the_repository_width() -> None:
     ("field", "allowed"),
     [
         ("restart_signal", RESTART_SIGNALS),
-        ("send", RESTART_SEND_OUTCOMES),
+        ("send", SEND_OUTCOMES),
         ("after_listing", LISTING_OUTCOMES),
         ("after_get_task", LOOKUP_OUTCOMES),
         ("expected", RESTART_EXPECTATIONS),
@@ -380,10 +379,12 @@ def test_the_report_names_its_scenario_in_the_filename(tmp_path: Path) -> None:
     assert sentinel_paths[0].name == f"jiuwenswarm-{SENTINEL}-recovery.json"
 
 
-def test_a_send_that_never_left_ppma_is_a_local_rejection() -> None:
+def test_a_send_that_never_left_ppma_is_diagnosed_as_a_local_rejection() -> None:
     """#1563 review F5: a proven pre-send refusal says nothing about the remote task."""
-    assert send_failure([("PermanentInferenceError", 0)]) == "local-rejection"
-    assert send_failure([("BudgetExhaustedError", 0), ("NotClearedError", 0)]) == "local-rejection"
+    assert send_diagnosis([("PermanentInferenceError", 0)]) == "local-rejection"
+    assert (
+        send_diagnosis([("BudgetExhaustedError", 0), ("NotClearedError", 0)]) == "local-rejection"
+    )
 
 
 @pytest.mark.parametrize(
@@ -398,7 +399,7 @@ def test_a_send_that_never_left_ppma_is_a_local_rejection() -> None:
 def test_a_send_that_may_have_been_accepted_stays_a_transport_error(
     errors: list[tuple[str, int]],
 ) -> None:
-    assert send_failure(errors) == "transport-error"
+    assert send_diagnosis(errors) == "transport-error"
 
 
 def test_a_send_observation_keeps_the_class_and_the_call_count() -> None:
@@ -409,17 +410,13 @@ def test_a_send_observation_keeps_the_class_and_the_call_count() -> None:
     assert send_error(RuntimeError("boom")) == ("RuntimeError", 1)
 
 
-def test_a_restart_report_refuses_a_send_that_could_not_have_created_the_task() -> None:
-    """#1729 review F1: the table would say nothing was sent, the prose that a send is ambiguous."""
-    assert "local-rejection" not in RESTART_SEND_OUTCOMES
+def test_a_refused_send_is_a_diagnosis_and_never_a_report_token() -> None:
+    """#1729 review F3/F4: no report is written for a send the gateway never saw."""
+    assert "local-rejection" not in SEND_OUTCOMES
     with pytest.raises(ValueError, match="unknown send"):
         _restart(send="local-rejection")
-
-
-def test_a_locally_rejected_send_is_a_reportable_sentinel_token() -> None:
-    report = _sentinel(send="local-rejection")
-    check_report(report)
-    assert "`local-rejection`" in render_summary(report)
+    with pytest.raises(ValueError, match="unknown send"):
+        _sentinel(send="local-rejection")
 
 
 def test_an_unusable_call_count_is_read_as_sent() -> None:

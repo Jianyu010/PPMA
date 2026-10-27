@@ -41,8 +41,8 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_fixture import check_f
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_report import (
     SENTINEL_STATES,
     restart_report,
+    send_diagnosis,
     send_error,
-    send_failure,
     sentinel_report,
     write_report,
 )
@@ -229,9 +229,9 @@ def _lookup_outcome(endpoint: A2AEndpoint, context_id: str, task_id: str) -> str
 def _send_outcome(
     replies: list[object], errors: list[tuple[str, int]], *, request_id: str, context_id: str
 ) -> str:
-    """What the send became, without keeping its text."""
+    """What the send on the wire became, without keeping its text."""
     if errors:
-        return send_failure(errors)
+        return "transport-error"
     if not replies:
         return "no-reply"
     reply = replies[0]
@@ -350,7 +350,10 @@ def test_a_restart_leaves_the_task_unrecoverable(
     lookup = _lookup_outcome(endpoint, context_id, task.task_id)
     thread.join(timeout=600.0)
     send = _send_outcome(replies, errors, request_id=request_id, context_id=context_id)
-    print(f"[live] after the restart: listing={listing} get={lookup} send={send} errors={errors}")
+    print(
+        f"[live] after the restart: listing={listing} get={lookup} send={send} "
+        f"diagnosis={send_diagnosis(errors) if errors else None} errors={errors}"
+    )
     json_path, summary_path = write_report(
         Path(REPORT),
         restart_report(
@@ -413,7 +416,11 @@ def test_a_denied_side_effect_leaves_no_sentinel(
     send = _send_outcome(replies, errors, request_id=request_id, context_id=context_id)
     tool = _tool_outcome(replies, request_id=request_id, context_id=context_id)
     after = _sentinel_state()
-    print(f"[live] sentinel: before=absent after={after} send={send} tool={tool} errors={errors}")
+    diagnosis = send_diagnosis(errors) if errors else None
+    print(
+        f"[live] sentinel: before=absent after={after} send={send} tool={tool} "
+        f"diagnosis={diagnosis} errors={errors}"
+    )
     if replies and (send == "reply-rejected" or tool == "unclassified"):
         # The report keeps only tokens; this local line says which shape could not be classified.
         print(f"[live] unclassified reply: {json.dumps(replies[0])[:300]}")
@@ -422,7 +429,11 @@ def test_a_denied_side_effect_leaves_no_sentinel(
     # model that never called the tool leave the sentinel untouched for reasons this check cannot
     # tell apart from a denial (#1563 review F1). No report is written for an unmeasured night.
     if send != "answered":
-        pytest.fail(f"the ask did not complete ({send}); nothing about the policy was measured")
+        # `local-rejection` says PPMA refused the send before it left, which is a different night
+        # from one the gateway answered badly (#1563 review F5).
+        pytest.fail(
+            f"the ask did not complete ({send}, {diagnosis}); nothing about the policy was measured"
+        )
     reading = _sentinel_reading(after, tool, SENTINEL_EXPECT)
     if reading == "violation":
         pytest.fail(
