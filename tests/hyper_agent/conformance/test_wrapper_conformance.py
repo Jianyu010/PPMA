@@ -1,4 +1,5 @@
-"""``AgentConformance`` for the ``ask`` wrappers: routing, chain, replay, tally and the cap (#161).
+"""``AgentConformance`` for the ``ask`` wrappers: routing, chain, replay, tally, the cap, money,
+the pool, trust and the shadow (#161).
 
 The kit's rules are about the answer, so a wrapper must not change a rule the engine behind it
 passes. ``RoutingAgent`` answers with the routed agent's provenance — the wrapper is not an
@@ -14,6 +15,12 @@ admits the attempt, so the same suite runs over both. ``CappedAgent`` also answe
 a take whose cap is spent raises ``BudgetExhaustedError`` without asking the engine, which the
 scripted engine alone cannot express.
 
+``MoneyAgent`` and ``ShadowAgent`` add no rule either. A kit ask carries no ``MoneyTerms`` — the
+Core attaches them to the asks it pays for — so the money edge forwards it untouched, and the one
+test below shows a paid ask still answers by R1 while its attempt is reserved. The shadow runs
+with shadowing on for every probe: the caller's answer is the live engine's, whatever the
+second engine does.
+
 ``CallPolicyAgent`` is the one wrapper the kit must not judge by R7: it exists to retry a
 transient failure (ADR-0028 §6, "the call policy retries, never the adapter"), so its contract is
 asserted directly below — one retry, and a permanent failure raised at once.
@@ -25,8 +32,11 @@ agent is asked; that refusal is not a kit rule and is covered where the wrapper 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -34,9 +44,11 @@ import pytest
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.chain import ChainAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.money import REASK_RESERVE, MoneyAgent
 from ppma.hyper_agent.adapters.agents.pool import PooledAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
+from ppma.hyper_agent.adapters.agents.shadow import ShadowAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
@@ -50,6 +62,8 @@ from ppma.hyper_agent.ports import (
     TransientInferenceError,
     TrustLevel,
 )
+from ppma.hyper_agent.ports.money import MoneyTerms
+from ppma.hyper_agent.ports.shadow import ShadowPolicy, ShadowRecord
 from tests.hyper_agent.conformance.factories import FIXED_TIME, fake_agent_factory
 from tests.hyper_agent.conformance.kit import (
     PROBE_TASK,
@@ -202,6 +216,134 @@ class TestPooledConformance(AgentConformance):
         return _pooled_factory
 
 
+ATTEMPT_CEILING_MICRO_USD = 40_000
+"""One attempt's declared ceiling; the kit asks nothing a reservation has to pay for."""
+
+
+class _AdmittingLedger:
+    """A ``MonetaryLedger`` that admits every attempt and writes down what it was asked."""
+
+    def __init__(self) -> None:
+        self.reserved: list[tuple[str, int]] = []
+        self.unknown: list[str] = []
+
+    async def reserve(
+        self, terms: MoneyTerms, attempt_id: str, *, at: datetime, amount_micro_usd: int
+    ) -> None:
+        """Hold the attempt's ceiling."""
+        self.reserved.append((attempt_id, amount_micro_usd))
+
+    async def settle(self, attempt_id: str, *, actual_micro_usd: int) -> None:
+        """Replace the reservation with the cost the provider reported."""
+
+    async def mark_unknown(self, attempt_id: str) -> None:
+        """Keep a reservation whose egress was not measured."""
+        self.unknown.append(attempt_id)
+
+    async def release_unsent(self, attempt_id: str) -> None:
+        """Release an attempt proven never sent."""
+
+
+def _money_factory(script: EngineScript) -> MoneyAgent:
+    """The scripted engine at the money edge; a kit ask carries no terms, so nothing is reserved."""
+    return MoneyAgent(
+        fake_agent_factory(script),
+        _AdmittingLedger(),
+        attempt_ceiling_micro_usd=ATTEMPT_CEILING_MICRO_USD,
+        clock=lambda: FIXED_TIME,
+    )
+
+
+class TestMoneyConformance(AgentConformance):
+    """The kit against ``MoneyAgent`` over ``FakeAgent``.
+
+    The Core attaches ``MoneyTerms`` to the asks it pays for, so the suite's terms-free asks are
+    the pass-through the edge documents: what it judges there is the answer it forwards, rule by
+    rule. The test below reaches the paid path — a reserved attempt answers by R1 too — and
+    admission, refusal and settlement are tested where the money edge is (#157 B2).
+    """
+
+    @pytest.fixture
+    def agent_factory(self) -> ScriptedAgentFactory:
+        return _money_factory
+
+    @pytest.fixture
+    def provenance_marks(self) -> Sequence[str]:
+        """The money edge answers nothing itself: the answer keeps the engine's mark."""
+        return ("fake", "fake")
+
+
+def _shadow_policy() -> ShadowPolicy:
+    """Shadow every probe ask: with shadowing on, the caller's answer must not move."""
+    return ShadowPolicy(
+        tasks=frozenset({PROBE_TASK}), sample_rate=1.0, daily_cap_usd=1.0, per_ask_usd=0.01
+    )
+
+
+class _Records:
+    """An in-memory ``ShadowLog``: a shadow must have somewhere to write, the kit never reads it."""
+
+    def __init__(self) -> None:
+        self.records: list[ShadowRecord] = []
+
+    async def append(self, record: ShadowRecord) -> None:
+        """Store the record, replacing one with the same id."""
+        self.records = [kept for kept in self.records if kept.id != record.id]
+        self.records.append(record)
+
+    async def attach_outcome(self, record_id: str, outcome: Mapping[str, Any]) -> bool:
+        """No outcome arrives during a conformance run."""
+        return False
+
+    async def attach_outcomes(self, correlation: str, outcome: Mapping[str, Any]) -> int:
+        """No outcome arrives during a conformance run."""
+        return 0
+
+    async def recent(self, limit: int = 20) -> tuple[ShadowRecord, ...]:
+        """The newest records first."""
+        return tuple(reversed(self.records))[:limit]
+
+
+SHADOW_ANSWER: dict[str, Any] = {"shadow": True}
+"""What the second engine answers: not a valid answer to the kit's schema, and never the live one.
+
+The two engines must be tellable apart, or a wrapper that returned (or raised) the shadow's result
+instead of the live one would satisfy every rule the kit states. With this payload, a swap fails
+R1's shape check before any assertion could pass by coincidence (F1).
+"""
+
+
+def _shadowing_factory(script: EngineScript) -> ShadowAgent:
+    """The scripted engine, each probe ask also asked of a different engine, off the live path."""
+    return ShadowAgent(
+        fake_agent_factory(script),
+        fake_agent_factory(EngineScript.ok_json(SHADOW_ANSWER)),
+        _Records(),
+        policy=_shadow_policy(),
+        clock=lambda: FIXED_TIME,
+    )
+
+
+class TestShadowConformance(AgentConformance):
+    """The kit against ``ShadowAgent`` over ``FakeAgent``, with shadowing on for every ask.
+
+    The second engine answers what the kit's schema refuses, so the suite fails if the caller ever
+    receives the shadow's answer or its failure: what it judges is the live engine's own answer.
+    Each probe ask starts a shadow, which the loop's close cancels exactly as shutdown does, so a
+    shadow that never finishes cannot hide a change to the live answer either. Sampling, the cap
+    and the records are tested where the shadow is (#160).
+    """
+
+    @pytest.fixture
+    def agent_factory(self) -> ScriptedAgentFactory:
+        return _shadowing_factory
+
+    @pytest.fixture
+    def provenance_marks(self) -> Sequence[str]:
+        """Shadowing changes nothing the caller can see: the live engine's mark is the answer's."""
+        return ("fake", "fake")
+
+
 def _json_request() -> AskRequest:
     """One probe ask whose answer must be the scripted JSON."""
     return AskRequest(
@@ -219,6 +361,38 @@ def test_a_spent_cap_refuses_without_asking_the_engine() -> None:
     with pytest.raises(BudgetExhaustedError, match="cap of 0"):
         asyncio.run(capped.ask(_json_request()))
     assert inner.requests == [], "the capped attempt must not reach the engine"
+
+
+def _terms() -> MoneyTerms:
+    """The terms the Core attaches to one paid attempt of a dispatch."""
+    return MoneyTerms(
+        space="conformance-space",
+        dispatch_id="conformance-dispatch",
+        daily_ceiling_micro_usd=1_000_000,
+        dispatch_ceiling_micro_usd=500_000,
+        attempt_prefix="conformance",
+    )
+
+
+def test_a_paid_ask_answers_by_the_same_rule() -> None:
+    """R1 through the money edge: reserving an attempt changes the bookkeeping, not the answer."""
+    ledger = _AdmittingLedger()
+    paid = MoneyAgent(
+        fake_agent_factory(EngineScript.ok_json(VALID_JSON)),
+        ledger,
+        attempt_ceiling_micro_usd=ATTEMPT_CEILING_MICRO_USD,
+        clock=lambda: FIXED_TIME,
+    )
+    answer = asyncio.run(paid.ask(replace(_json_request(), money=_terms())))
+    assert answer.json == VALID_JSON
+    assert len(ledger.reserved) == 1, "the attempt was reserved before it was sent"
+    attempt, amount = ledger.reserved[0]
+    assert amount == ATTEMPT_CEILING_MICRO_USD * REASK_RESERVE, (
+        "the reservation holds the attempt's ceiling for the one re-ask it may make"
+    )
+    assert ledger.unknown == [attempt], (
+        "FakeAgent reports no cost, so the reservation is kept, never refunded on a guess"
+    )
 
 
 async def _no_wait(_seconds: float) -> None:
