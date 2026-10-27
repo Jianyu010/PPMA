@@ -1148,6 +1148,19 @@ live in the native OS vault, configuration JSON contains no provider keys, and t
 settings API uses the same owner token as strict auth. `--profile fake` remains
 offline. See `docs/specs/hyperagent-runtime-settings.md`.
 
+The optional local-model install and managed-runtime restart are separate GUI actions (#773),
+with distinct client methods and rendered-button regression tests. HyperAgent's process-local
+diagnostics also estimate API tokens replaced by direct live local replies, excluding fallback,
+shadow and replay. Bootstrap joins these content-free counters to `/_local/status` for the home
+token dock; actual usage is preserved and no Core/Storage commit or shared ask-port change is made.
+
+The home dock also reads CPU/RSS for the configured local Ollama service (#773). Bootstrap owns
+one read-only HyperAgent adapter sampler with the server lifespan; OS work runs off the event
+loop, and `/_local/metrics/local-runtime` reads only its cache. The two-second resource poll is
+independent of token/status polling. Measurements cover the listener's process tree (shared runtime
+work included), not model file size or isolated GPU allocations; unknown/stale gauges stay unknown.
+No new ask port, Core state, model call or durable write is involved.
+
 ### Experimental fast-event rollout (#405)
 
 `PPMA_FAST_EVENTS=on` opts into early low-risk Commander responses; unset keeps normal intake.

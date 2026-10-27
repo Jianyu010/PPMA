@@ -1039,6 +1039,81 @@ usage passed threshold of N" and sits right of the greeting on windows at least 
 threshold reached; it returns only at the next whole multiple (2×, 3×, …). A new session resets
 that to zero.
 
+### Local installation buttons and estimated API tokens avoided (#773)
+
+The GUI client gives downloading a new model (`localInstall.start(payload)`) and restarting an
+existing managed runtime (`localInstall.startLocal()`) different method names. They send
+`POST /_local/routing/local/install` with the selected catalog/snapshot/idempotency key and
+`POST /_local/routing/local/start` without an install payload, respectively. A duplicate object
+key would silently replace the installer with the restart action; rendered-button tests execute
+the real client and check the method, path, payload and owner header.
+
+The local-model selector is a dropdown over reviewed candidates, matching verified install
+records, and the active binding. It marks current, installed and not installed separately and
+shows one candidate's details at a time. Choosing an option is a draft: the current-model/status
+row continues to name the saved engine until **Use this model** succeeds. Switching a verified
+download reuses the existing install-attach endpoint, which rechecks its digest and runtime;
+it neither downloads again nor changes the preferred engine dial. A refused switch keeps the
+previous binding visible. **Refresh status** uses the existing non-generating local probe.
+Busy installs/saves disable the selector and switch action; keyboard focus survives redraws.
+No new shared port, model-target API, arbitrary runtime discovery or Core router is introduced.
+When PPMA cannot remove a model, the settings page omits the redundant ownership/storage block
+and its no-action warning. The current-model selector still identifies the model; verified owned
+downloads retain the existing deletion controls and confirmation.
+
+The home screen's bottom-right token dock adds **Local saved**, marked with `≈` before the value.
+At the owner's request the dock stays compact: Session, Total and Local saved are numeric rows;
+only short unknown/stale indicators appear. No parenthesized estimate label or instructional
+paragraph appears; detailed accounting rules stay in this spec. The value remains an estimate.
+`/_local/status` supplies `inference.local_savings`: `estimated_api_tokens_saved`,
+`local_only_answers`, and `unestimated_answers`. The router only records a direct live local
+answer when an actual HTTP API peer exists and no API attempt was made. API-first answers,
+API-outage backups, local failures followed by API, shadow runs and cassette replay add no savings.
+Single-call reported local input plus output tokens estimate the avoided API work; missing/zero
+usage defaults or multiple-call repair/retry totals add an unestimated answer instead. The dock
+shows that coverage gap and never deducts an estimate from actual Session/Total usage.
+
+These counters start at zero with PPMA and remain cumulative for that process, independent of the
+browser's main-engine session baseline. They are diagnostic metadata only, not business memory,
+calibration, API billing or a quality score. Local/API tokenizers and cache prices differ; an
+avoided-call estimate is not proof of monetary savings. An older/malformed payload hides this row;
+a failed poll keeps the last value visibly stale. Savings use the existing status poll.
+
+### Live local-runtime resources in the home dock (#773)
+
+The same bottom-right dock adds one compact **Local runtime** row: **CPU 12.5% · RAM 1.5 GB**.
+No local binding hides the row. A backend-owned sampler observes the configured loopback Ollama
+listener and all its descendant processes about every two seconds, on a worker thread. On macOS
+and Linux it uses `lsof` for the endpoint's listener and `ps` for process CPU time and RSS; missing
+tools, permissions, an ambiguous listener, or an unsupported provider/platform leave values unknown.
+The observer never starts, stops, loads, probes, generates with or removes a model.
+
+CPU is the summed **CPU-time delta divided by elapsed monotonic time**, with **100% = one logical
+core** (values above 100% are valid). RSS is the sum of measured resident process bytes, including
+the daemon's overhead and loaded runner(s). It is neither the on-disk model size nor a separate GPU
+allocation counter. Shared mappings may be counted in each process; on Apple unified memory, RSS
+is not a complete CPU+GPU memory accounting. A shared Ollama service includes other clients/models;
+these service-level readings cannot truthfully attribute their activity to PPMA's chosen model
+alone. When no runner is loaded, only the daemon's measured overhead remains. The label therefore
+says **Local runtime**, not a claim of isolated per-model resource use.
+
+`GET /_local/metrics/local-runtime` is read-only, loopback/owner-only and outside the north
+contract. It reads the sampler's cache, without running OS work, the heavy status report or any
+inference in the request. Its `local_runtime` object carries `model`, `status`, `cpu_percent`,
+`memory_bytes`, `sampled_at`, `scope: runtime_process_tree`, `cpu_basis: one_core` and
+`memory_basis: rss`. An absent binding/collector returns `null`. First CPU readings and a changed
+process set/identity require a new baseline; a failed observation clears both gauges, and cache
+older than six seconds is stale. Switching/detaching immediately invalidates an old sample, even
+while an OS read is in flight. Nothing persists or changes Core memory, routing policy or ports.
+
+The browser polls this cheap endpoint every two seconds, separately from the existing 30-second
+token/status poll. Missing/invalid/stale values display **—**, never a fabricated zero or a retained
+old reading. A real measured zero remains zero. Requests time out after 1.5 seconds; model changes
+invalidate the UI's old reading, and unmounting cancels requests/timers/listeners. The numeric row
+also works before any tokens are reported. Memory uses binary MB/GB (1024-based). The server starts
+and drains the single sampler with its lifespan. Unit/API/GUI tests use fake OS reads and no model
+calls; real macOS verification is recorded separately from untested platforms.
+
 ### Saved connection summary with Update (#780)
 
 The provider selector is labelled **Backend** and its API choice is **API**. A

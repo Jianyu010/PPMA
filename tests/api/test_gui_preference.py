@@ -282,7 +282,9 @@ def test_the_card_saves_the_whole_number_and_the_switch() -> None:
         {"strictness": 100},
     ]
     # The local model's state is a technical fact, in the owner's words.
-    assert answer["state"] == "Local model Installed by PPMA: Connected, answering as qwen3:4b."
+    assert answer["state"] == (
+        "Current local model Installed by PPMA: Connected, answering as qwen3:4b. Refresh status"
+    )
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
@@ -826,8 +828,8 @@ def test_the_model_page_offers_the_install_flow() -> None:
     """#773 §8.4, §8.5: candidates, one job, and the two actions a job actually has."""
     local = (ASSET / "local.js").read_text(encoding="utf-8")
     for text in (
-        '"Add a local model"',
-        '"PPMA can download and check one for you. Answering from the API engine alone works too."',
+        '"Choose a local model"',
+        '"data-local-model-select"',
         '"data-local-install"',
         '"data-install-candidate"',
         '"data-install-start"',
@@ -868,8 +870,9 @@ def test_a_candidate_is_a_name_with_its_cost_not_a_recommendation() -> None:
       const {{ localCard }} = await import({json.dumps(module)});
       {VIEW}
       const candidates = {json.dumps(TWO_CANDIDATES)};
-      const card = localCard(view, {{ candidates }});
-      const nodes = walk(card);
+      const cards = candidates.candidates.map(candidate =>
+        localCard(view, {{ candidates, selectedModel: candidate.model }}));
+      const nodes = cards.flatMap(card => walk(card));
       const rows = nodes.filter((node) => "data-install-candidate" in node.attrs);
       const starts = nodes.filter((node) => "data-install-start" in node.attrs);
       console.log(JSON.stringify({{
@@ -912,8 +915,10 @@ def test_a_measured_footprint_replaces_the_publishers_figure() -> None:
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
       {VIEW}
-      const card = localCard(view, {{ candidates: {json.dumps(priced)} }});
-      const nodes = walk(card);
+      const candidates = {json.dumps(priced)};
+      const cards = candidates.candidates.map(candidate =>
+        localCard(view, {{ candidates, selectedModel: candidate.model }}));
+      const nodes = cards.flatMap(card => walk(card));
       const rows = nodes.filter((node) => "data-install-candidate" in node.attrs);
       console.log(JSON.stringify({{ rows: rows.map((node) => text(node)) }}));
     """
@@ -1032,12 +1037,11 @@ def test_a_finished_install_does_not_claim_to_be_in_use() -> None:
     # The one lie this card could tell: that a downloaded model answers the owner's questions.
     assert answer["ready"]["text"] == (
         "qwen3:8b · Downloaded and checked It answered the test question in 4.2 s. "
-        "It is not attached to routing yet, so answers still come from your saved preference. "
-        "Install and enable"
+        "It is not attached to routing yet, so answers still come from your saved preference."
     )
     # Not in use yet, and the one action that would make it so is named for what it does.
     assert answer["ready"]["buttons"] == 0
-    assert answer["ready"]["attach"] == ["Install and enable"]
+    assert answer["ready"]["attach"] == ["Use this model"]
     # Once it is the local engine the row says so and offers nothing: the step is not repeatable.
     assert answer["attached"]["text"] == (
         "qwen3:8b · Downloaded and checked It answered the test question in 4.2 s. "
@@ -1145,8 +1149,7 @@ def test_the_card_says_what_the_install_test_found() -> None:
         "qwen3:8b · Downloaded and checked It answered the test question in 1.1 s. "
         "A second answer, with the model already loaded, took 0.2 s. "
         "The long-input test read about 1141 tokens. It works on this machine. "
-        "It is not attached to routing yet, so answers still come from your saved preference. "
-        "Install and enable"
+        "It is not attached to routing yet, so answers still come from your saved preference."
     )
     # What the publisher advertises is shown next to what the check actually read.
     assert "read about 1141 tokens; the publisher advertises 8192." in answer["advertised"]
@@ -1157,8 +1160,7 @@ def test_the_card_says_what_the_install_test_found() -> None:
         "The long-input test read about 1141 tokens. "
         "It works, but a warm answer is slow here. "
         "A lighter model would answer sooner. PPMA downloads another one only if you choose it. "
-        "It is not attached to routing yet, so answers still come from your saved preference. "
-        "Install and enable"
+        "It is not attached to routing yet, so answers still come from your saved preference."
     )
     # A check that did not pass says which one and why; "unproven" is never shown as a pass.
     assert answer["limited"] == (
@@ -1169,8 +1171,7 @@ def test_the_card_says_what_the_install_test_found() -> None:
         "It works, but not for every question. "
         "Another model may suit this machine better. "
         "PPMA downloads one only if you choose it. "
-        "It is not attached to routing yet, so answers still come from your saved preference. "
-        "Install and enable"
+        "It is not attached to routing yet, so answers still come from your saved preference."
     )
     # A job that failed says why once: the checks that did complete still show, and the run gets no
     # verdict on top of the reason it stopped.
@@ -1297,7 +1298,7 @@ def test_the_restart_button_reaches_the_start_route() -> None:
     """The one button on a stopped engine posts the start route, not a probe or a re-save."""
     model = (ASSET / "model.js").read_text(encoding="utf-8")
     assert "onStart: startLocal" in model
-    assert "localInstall.start()" in model
+    assert "localInstall.startLocal()" in model
     client = (ASSET / "client.js").read_text(encoding="utf-8")
     assert '"/_local/routing/local/start"' in client
     zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
@@ -1366,9 +1367,10 @@ def test_deleting_the_model_takes_two_clicks_and_says_what_it_costs() -> None:
         confirmLabel: text(confirm),
         keepLabel: text(keep),
         armedOffersFirst: armed.some((node) => "data-local-delete" in node.attrs),
-        // A model the owner already had never gets a button, and the card says why.
+        // An unavailable action gets no redundant ownership block or warning.
         foreignButton: foreign.some((node) => "data-local-delete" in node.attrs),
         foreignNote: foreign.some((node) => "data-local-foreign" in node.attrs),
+        foreignBlock: foreign.some((node) => "data-local-removable" in node.attrs),
         // Nothing installed means no row at all.
         empty: walk(card({{ deployment_mode: "none", status: "not_installed" }}))
           .some((node) => "data-local-removable" in node.attrs),
@@ -1384,7 +1386,8 @@ def test_deleting_the_model_takes_two_clicks_and_says_what_it_costs() -> None:
     # The armed step replaces the first button rather than adding a second way to delete.
     assert answer["armedOffersFirst"] is False
     assert answer["foreignButton"] is False
-    assert answer["foreignNote"] is True
+    assert answer["foreignNote"] is False
+    assert answer["foreignBlock"] is False
     assert answer["empty"] is False
 
 

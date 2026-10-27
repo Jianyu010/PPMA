@@ -424,6 +424,24 @@ One line per module of `ppma_contracts`:
 
 ## 11. Local operational surface (NOT part of the contract)
 
+The `inference` block of `GET /_local/status` may include `local_savings` (#773):
+`estimated_api_tokens_saved`, `local_only_answers`, and `unestimated_answers`. These are
+process-local diagnostic counts, reset when PPMA restarts. Only direct live local answers with
+an available HTTP API peer and no API attempt qualify; fallback, shadow and replay do not. The
+token estimate uses single-call reported local input/output, and is separate from actual usage
+and billing. Unknown usage or multiple-call totals count as unestimated answers. This remains
+outside the versioned north contract; the GUI tolerates its absence on older installations.
+
+`GET /_local/metrics/local-runtime` (#773) returns `{local_runtime: object | null}` for the
+configured local service's cached CPU/RSS observation, behind the same loopback/owner guards.
+The object carries `model`, `status`, nullable `cpu_percent`/`memory_bytes`/`sampled_at`, and
+`scope: runtime_process_tree`, `cpu_basis: one_core`, `memory_basis: rss`. CPU 100% is one core;
+RSS includes the daemon and descendants, including other clients of a shared runtime, and is
+not disk size or complete GPU memory. No binding returns null; unsupported, first/stale/failed
+readings have unknown gauges rather than invented zeros. This unversioned, read-only route
+does no model calls or OS work itself; the separate sampler is described in
+`docs/specs/hyperagent-runtime-settings.md`. The north contract is unchanged.
+
 Every profile mounts the local operational routes under `/_local` (ADR-0031, ADR-0035),
 next to the GUI's local routes (docs/specs/ppma-app.md). They are **outside the north
 contract**: not in the route table, not versioned, not part of the published spec.

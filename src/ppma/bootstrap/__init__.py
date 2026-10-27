@@ -87,6 +87,7 @@ from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAg
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine, RosterHarness
+from ppma.hyper_agent.adapters.local.resources import LocalResources
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent, AskRequest
 from ppma.hyper_agent.ports.harness import Harness
@@ -385,6 +386,10 @@ def _app(
     engines: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> FastAPI:
     bridge = BridgeProcess(data_dir.path if data_dir else None)
+    resources = None
+    if engine_settings is not None:
+        routing = engine_settings.routing
+        resources = LocalResources(lambda: routing().local)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -418,13 +423,19 @@ def _app(
                     # report that engine's state; the server does not go down over it.
                     logger.warning("engines: could not restore the local runtime", exc_info=True)
             try:
+                if resources is not None:
+                    resources.start()
                 yield
             finally:
                 # Each cleanup is guarded: a Bridge whose teardown fails — a child that will not
                 # stop, a temporary directory it cannot remove — must not strand the Runtime
                 # behind it with its lanes running after the server has gone.
                 try:
-                    await bridge.close()
+                    try:
+                        if resources is not None:
+                            await resources.close()
+                    finally:
+                        await bridge.close()
                 finally:
                     await wired.runtime.stop()
         finally:
@@ -441,6 +452,7 @@ def _app(
             tap=wired.tap,
             activity=wired.activity,
             inference=inference,
+            local_resources=resources.snapshot if resources is not None else None,
             flow=wired.holds,
             exporter=wired.exporter,
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
@@ -753,7 +765,13 @@ def build(
             # off still asks the chain below, S1 included, exactly as before #773 (§17.1).
             api_peer=_api_leg(manager, store, inference),
         )
-    built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
+    built_agent = TallyAgent(
+        inner,
+        mode=inference,
+        cassette=store,
+        cap=cap,
+        local_savings=manager.switch_stats.savings if manager is not None else None,
+    )
     missions: Harness | None = None
     if inference == "live":
         # The dispatch roster (#855): one checked-in engine per dispatch, chosen by the

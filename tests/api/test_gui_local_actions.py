@@ -1,0 +1,151 @@
+"""Local model buttons must send their own requests through the real GUI client (#773)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+
+import pytest
+
+from tests.api.test_gui_preference import ASSET, STUB, TWO_CANDIDATES, _job, _run_node
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+@pytest.mark.parametrize("action", ["install", "restart", "switch", "switch-failed", "probe"])
+def test_download_and_restart_do_not_replace_each_others_client_method(action: str) -> None:
+    """A rendered button uses the real client; route strings alone miss duplicate keys."""
+    model = (ASSET / "model.js").as_uri()
+    client = (ASSET / "client.js").as_uri()
+    attribute = {
+        "install": "data-install-start",
+        "restart": "data-local-start",
+        "switch": "data-local-switch",
+        "switch-failed": "data-local-switch",
+        "probe": "data-local-probe",
+    }[action]
+    switching = action.startswith("switch")
+    local = {
+        "deployment_mode": "none" if action == "install" else "managed",
+        "status": "stopped"
+        if action == "restart"
+        else "not_installed"
+        if action == "install"
+        else "works",
+        "model": None if action == "install" else "llama3.2:3b",
+    }
+    script = f"""
+      {STUB}
+      const timers = new Map();
+      let nextTimer = 0;
+      Object.assign(window, {{
+        location: {{search: ""}},
+        setInterval: (fn, ms) => {{ timers.set(++nextTimer, fn); return nextTimer; }},
+        clearInterval: id => timers.delete(id),
+        setTimeout: () => ++nextTimer, clearTimeout: () => {{}},
+        addEventListener: () => {{}}, removeEventListener: () => {{}},
+      }});
+      const posts = [];
+      const local = {json.dumps(local)};
+      const switching = {json.dumps(switching)};
+      globalThis.fetch = async (path, options = {{}}) => {{
+        const method = options.method ?? "GET";
+        if (method === "POST") posts.push({{
+          path, body: options.body ? JSON.parse(options.body) : null,
+          authenticated: options.headers["X-PPMA-Setup-Token"] === "owner",
+        }});
+        if (path.endsWith("/attach") && {json.dumps(action == "switch-failed")})
+          return new Response(JSON.stringify(
+            {{detail: "Model removed from runtime"}}), {{status: 422}});
+        const replies = {{
+          "/_local/engines": [{{slot: "main", kind: "openai", model: "api", status: "works"}}],
+          "/_local/engines/dispatch": [],
+          "/_local/routing": {{
+            settings: {{enabled: true, strictness: 100}}, local, api_ready: true,
+          }},
+          "/_local/routing/diagnostics": {{}},
+          "/_local/routing/local/candidates": {json.dumps(TWO_CANDIDATES)},
+          "/_local/routing/local/install":
+            method === "POST" ? {json.dumps(_job())}
+              : switching ? [{json.dumps(_job(phase="ready_unprofiled"))}] : [],
+          "/_local/routing/local/install/job-1/attach": {{
+            settings: {{enabled: true, strictness: 100}},
+            local: {{...local, model: "qwen3:8b"}}, api_ready: true,
+          }},
+          "/_local/routing/local/start": {{...local, status: "works"}},
+          "/_local/routing/local/probe": {{...local, status: "works"}},
+        }};
+        if (!(path in replies)) throw new Error("Unexpected request " + path);
+        return new Response(JSON.stringify(replies[path]), {{status: 200}});
+      }};
+      const {{setSetupToken}} = await import({json.dumps(client)});
+      setSetupToken("owner");
+      const {{renderModel}} = await import({json.dumps(model)});
+      const root = new StubNode("root"); root.isConnected = true;
+      renderModel(root);
+      await new Promise(resolve => setImmediate(resolve));
+      if (switching) {{
+        const chooser = walk(root).find(node => "data-local-model-select" in node.attrs);
+        if (!chooser) throw new Error("Model chooser missing");
+        await chooser.events.change[0]({{target: {{value: "qwen3:8b"}}}});
+        if (posts.length) throw new Error("Selecting a draft switched the model");
+      }}
+      const attr = {json.dumps(attribute)};
+      const button = walk(root).find(
+        node => attr in node.attrs && !("disabled" in node.attrs));
+      if (!button) throw new Error("Action not offered: " + text(root));
+      await button.events.click[0]();
+      const current = walk(root).find(node => "data-local-state" in node.attrs);
+      console.log(JSON.stringify({{posts, current: text(current), text: text(root)}}));
+    """
+    result = _run_node(script)
+    posts = result["posts"]
+    if action == "install":
+        assert [post["path"] for post in posts] == ["/_local/routing/local/install"]
+        assert posts[0]["body"]["catalog_id"] == "qwen3-8b"
+        assert posts[0]["body"]["snapshot_id"] == TWO_CANDIDATES["snapshot"]["snapshot_id"]
+        assert posts[0]["body"]["idempotency_key"]
+    elif action == "restart":
+        assert [post["path"] for post in posts] == [
+            "/_local/routing/local/start",
+            "/_local/routing/local/probe",
+        ]
+        assert all(post["body"] is None for post in posts)
+    elif switching:
+        assert [post["path"] for post in posts] == ["/_local/routing/local/install/job-1/attach"]
+        assert (
+            "llama3.2:3b" in result["current"]
+            if action == "switch-failed"
+            else ("qwen3:8b" in result["current"])
+        )
+        if action == "switch-failed":
+            assert "Model removed from runtime" in result["text"]
+    else:
+        assert [post["path"] for post in posts] == ["/_local/routing/local/probe"]
+    assert all(post["authenticated"] for post in posts)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_chooser_keeps_current_models_and_rejects_stale_install_evidence() -> None:
+    """A selected tag is not installation proof; only a matching verified record permits attach."""
+    script = f"""
+      const {{localModelChoices, selectedLocalModel}} = await import(
+        {json.dumps((ASSET / "local-model-choice.js").as_uri())});
+      const choices = localModelChoices(
+        {{local: {{deployment_mode: "external", model: "custom:local"}}}},
+        {json.dumps(TWO_CANDIDATES)},
+        [{json.dumps(_job(phase="ready_unprofiled", digest="sha256:changed"))}]);
+      const chosen = selectedLocalModel(choices);
+      console.log(JSON.stringify({{
+        current: chosen.model,
+        unique: new Set(choices.map(item => item.model)).size === choices.length,
+        changed: choices.find(item => item.model === "qwen3:8b").job,
+        draft: selectedLocalModel(choices, "qwen3:8b").model,
+      }}));
+    """
+    result = _run_node(script)
+    assert result == {
+        "current": "custom:local",
+        "unique": True,
+        "changed": None,
+        "draft": "qwen3:8b",
+    }

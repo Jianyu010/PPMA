@@ -6,6 +6,7 @@
 import { inference } from "./client.js";
 import { fill, h } from "./dom.js";
 import { locale, t } from "./i18n.js";
+import { watchLocalResources } from "./local-resources.js";
 
 const THRESHOLD_KEY = "ppma:usage-warning-tokens:v1";
 const SESSION_KEY = "ppma:usage-session:v1";
@@ -105,6 +106,18 @@ export function completedLiveCalls(snapshot) {
   return count(calls);
 }
 
+// A counterfactual estimate, separate from actual use: only direct live local replies with
+// no API attempt qualify. Older backends and malformed counters are unknown, never zero.
+export function localSavings(snapshot) {
+  const saved = snapshot?.local_savings;
+  if (!saved || typeof saved !== "object") return null;
+  const tokens = count(saved.estimated_api_tokens_saved);
+  const replies = count(saved.local_only_answers);
+  const unknown = count(saved.unestimated_answers);
+  if (tokens === null || replies === null || unknown === null || unknown > replies) return null;
+  return { tokens, replies, unknown };
+}
+
 // #677: Prompt-cache read tokens the live side's engines reported; null when the backend
 // does not report cache use at all (an older backend). input_tokens includes these tokens.
 export function completedLiveCacheRead(snapshot) {
@@ -145,6 +158,7 @@ function liveCounts(tally) {
     output: split?.output ?? null,
     cache_read: completedLiveCacheRead(tally),
     unreported_read: completedLiveCacheUnreportedRead(tally),
+    savings: localSavings(tally),
   };
 }
 
@@ -441,26 +455,25 @@ export function renderUsage({ display = null, warning = null } = {}) {
     if (display) {
       // A failed read keeps the last counts, marked as not current (#838 review F3). The box
       // takes no pointer events (it never blocks the page), so the mark is a visible line, not a
-      // tooltip (F5); with no counts the box is empty and hidden (F6).
+      // tooltip (F5). The independent resource gauge may exist without token counts.
       display.setAttribute("data-stale", stale ? "true" : "false");
-      fill(display, counters === null
-        ? null
-        : [
-            usageRow(t("Session"), counters.session),
-            usageRow(t("Total"), counters.total),
-            (counters.session.split || counters.total.split)
-              // Why cached input is cheap, as a visible line: the dock takes no pointer events,
-              // so a title tooltip would never show (#1051 F1).
-              ? h("div", { class: "usage-display-note" },
-                  t("Cached input is read from the provider's prompt cache, at a small fraction of the price of new input."))
-              : null,
-            counters.unreported_read !== null && counters.unreported_read > 0
-              ? h("div", { class: "usage-display-note" },
-                  t("Cache use not reported for {count} asks since PPMA started: their input is counted as new",
-                    { count: counters.unreported_read.toLocaleString(locale()) }))
-              : null,
-            stale && h("div", { class: "usage-display-note" }, t("Not current: PPMA's usage could not be read just now")),
-          ]);
+      fill(display, [
+        counters && usageRow(t("Session"), counters.session),
+        counters && usageRow(t("Total"), counters.total),
+        lastKnown?.savings && h("div", {
+          class: "usage-display-row usage-display-local", "data-local-savings": "",
+        },
+          h("span", { class: "usage-display-label" }, t("Local saved")),
+          h("span", { class: "usage-display-value" },
+            t(lastKnown.savings.unknown > 0
+              ? "≈{tokens} API tokens · {count} unknown"
+              : "≈{tokens} API tokens", {
+                tokens: formatCompact(lastKnown.savings.tokens),
+                count: formatCompact(lastKnown.savings.unknown),
+              }))),
+        localResources.row(),
+        stale && h("div", { class: "usage-display-note" }, t("Not current")),
+      ]);
     }
     if (!warning) return;
     if (counters !== null && shouldWarn(limit, counters.session.billable, readAcknowledged())) {
@@ -535,9 +548,11 @@ export function renderUsage({ display = null, warning = null } = {}) {
 
   window.addEventListener?.("ppma:usage-threshold", onThresholdChange);
   window.addEventListener?.("ppma:usage-session", onSessionChange);
+  const localResources = watchLocalResources(paint);
   refresh();
   return () => {
     stopped = true;
+    localResources.stop();
     activeController?.abort();
     if (timer !== null) window.clearTimeout(timer);
     window.removeEventListener?.("ppma:usage-threshold", onThresholdChange);
