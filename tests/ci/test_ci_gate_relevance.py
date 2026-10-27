@@ -250,7 +250,7 @@ def test_requests_against_an_earlier_checkpoint_do_not_spend_this_budget(
 ) -> None:
     # F6: three requests that ended in `current` moved the checkpoint; a new episode asks again.
     later = "2026-10-19T06:00:00Z"
-    monkeypatch.setattr("scripts.ci_pr_relevance.checkpoint", lambda gh, pull: later)
+    monkeypatch.setattr("scripts.ci_pr_relevance.checkpoint", lambda gh, pull, **_: later)
     gh = Fake()
     gh.comments = [request_comment(created="2026-10-18T00:00:00Z") for _ in range(3)]
     gh.runs = [run(7)]
@@ -328,3 +328,61 @@ def test_a_request_whose_re_run_never_started_neither_blocks_nor_counts() -> Non
     )
     assert len(gh.posts) == 1
     assert len(gh.reruns) == 1
+
+
+@pytest.mark.parametrize("conclusion", ["skipped", "cancelled"])
+def test_a_run_that_could_not_review_does_not_serve_a_request(conclusion: str) -> None:
+    # #1423 F2: a skipped or cancelled run started after a leftover request re-checked
+    # nothing, so the request neither blocks a retry nor spends the budget.
+    gh = Fake()
+    gh.comments = [request_comment(created="2026-10-19T23:00:00Z") for _ in range(3)]
+    gh.runs = [run(7), run(8, run_started_at="2026-10-19T23:30:00Z", conclusion=conclusion)]
+    assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == (
+        "relevance re-check requested"
+    )
+    assert len(gh.posts) == 1
+    assert len(gh.reruns) == 1
+
+
+def test_an_in_progress_run_after_a_request_serves_it() -> None:
+    gh = Fake()
+    gh.comments = [request_comment(created="2026-10-19T23:00:00Z")]
+    gh.runs = [
+        run(7),
+        run(8, run_started_at="2026-10-19T23:30:00Z", status="in_progress", conclusion=None),
+    ]
+    assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == (
+        "relevance re-check requested"
+    )
+    assert gh.posts == []
+    assert gh.reruns == []
+
+
+class Counting(Fake):
+    """Counts reads of the head's review runs, by either route."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.run_reads = 0
+
+    def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        if key == "workflow_runs":
+            self.run_reads += 1
+            return self.runs
+        return super().pages(path, key, limit)
+
+    def review_runs(self, sha: str) -> list[dict[str, Any]]:
+        self.run_reads += 1
+        return self.runs
+
+
+@pytest.mark.parametrize("comments", [0, 1])
+def test_the_head_s_review_runs_are_read_once(comments: int) -> None:
+    # #1423 F3: checkpoint, the F14 filter and the re-run selection share one read.
+    gh = Counting()
+    gh.comments = [request_comment(created="2026-10-19T23:00:00Z")][:comments]
+    gh.runs = [run(7)]
+    assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == (
+        "relevance re-check requested"
+    )
+    assert gh.run_reads == 1
