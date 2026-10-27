@@ -104,6 +104,45 @@ def _sent(agent: FakeAgent) -> str:
     )
 
 
+def _general(item_id: str, words: int = 300) -> Any:
+    """A long general entry of the diet app: enough of them outgrow decide's slice budget."""
+    text = "Lunch " + " ".join(f"kcal{index}" for index in range(words))
+    return entry(item_id, text, category="fact").model_copy(
+        update={"shaped_by": (MEAL,), "source_app": "diet", "until": None}
+    )
+
+
+@pytest.mark.anyio
+async def test_a_sliced_ask_is_not_refused_over_an_entry_the_slice_leaves_out() -> None:
+    """#1244 review F1: past the slice budget, a health entry the part does not carry must not
+    make every wake refuse and retry: the stamp covers the part, not the whole surface."""
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(
+        state, (health_manifest(), shell_manifest(), _diet_manifest()), usage={HEALTH: "Health."}
+    )
+    general = [_general(f"g{n}") for n in range(120)]
+    # Too long to fit beside the general entries the part packs first, so the slice leaves it out.
+    secret = entry("zz-health", "Sleeps badly " + " ".join(f"note{n}" for n in range(3000)))
+    secret = secret.model_copy(update={"until": None})
+    await seed(state, SPACE, [entry_delta(item) for item in (*general, secret)])
+    engine = FakeAgent({"command.decide": decide(review="Nothing to do.")}, clock=clock)
+    commander = Commander(
+        state,
+        ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)),
+        PluginRegistry(state),
+        clock=clock,
+        ids=ids("plan"),
+        expiry=ExpiryPolicy(),
+    )
+
+    proposal = await commander.wake(SPACE, woke(("surface_change",), ("g0",)))
+
+    assert proposal.skipped is None
+    assert len(engine.requests) == 1
+    assert "zz-health" not in _sent(engine)
+    assert [ref for ref in proposal.basis if ref.kind == "withheld"] == []
+
+
 @pytest.mark.anyio
 async def test_the_decide_ask_goes_again_without_the_health_entries() -> None:
     proposal, agent = await _wake(decide(review="Nothing to do."))

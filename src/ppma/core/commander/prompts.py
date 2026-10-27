@@ -39,7 +39,7 @@ off at the cap is re-asked once, shorter, then the wake is skipped and recorded.
 
 DECIDE_FRAMING = """\
 You decide what PPMA does next for the user, through the user's apps. Something changed
-(`WOKE_BY`). Look at the whole surface and the open work, then decide: issue commands, ask the
+(`WOKE_BY`). Look at the surface and the open work, then decide: issue commands, ask the
 user, hand a larger piece of work to a mission, install or change a plan, or do nothing.
 
 - Act when acting helps the user now; doing nothing is a valid answer, with a reason.
@@ -140,22 +140,41 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
 """  # noqa: RUF001  (the en dash is the prompts doc's text, verbatim)
 """The ``command.decide`` framing (prompts doc §5)."""
 
+DECIDE_SLICE_ADDITION = """\
+The surface is too large to show whole, so you see the part of it closest to this wake: the
+entries it names and the entries they link to, the entries PPMA has work open on or holds from a
+claim, the entries expiring soon, and the profile entries, which take at most half the part. What
+the wake is about is here, and a later wake reaches its own part: decide from the entries you were
+shown, and bind what you decide to them with `about` and `premises`."""
+"""``command.decide``'s slice addition (#1244): the ask carries one part of the external surface.
+
+Appended above ``decide_slice.DECIDE_SLICE_TOKENS`` only. The framing no longer says the ask
+carries the surface whole (#1114 did the same for the stages that create entries), so a wake
+that reads it whole carries exactly what it always did."""
+
 
 def decide_framing(
-    level_line: str, *, dispatch_capabilities: str = "", filters_line: str = ""
+    level_line: str,
+    *,
+    dispatch_capabilities: str = "",
+    filters_line: str = "",
+    sliced: bool = False,
 ) -> str:
     """The stable framing with optional proactivity and vendor-free dispatch capabilities.
 
     The capability line (#861) is supplied by the live roster, not guessed by the Core.
-    Without a roster the original framing is unchanged (fake, record and replay).
+    Without a roster the original framing is unchanged (fake, record and replay). ``sliced`` adds
+    ``DECIDE_SLICE_ADDITION``, so a wake whose surface fits the budget carries the framing it
+    always did (#1244).
     """
-    if not level_line and not dispatch_capabilities and not filters_line:
+    if not level_line and not dispatch_capabilities and not filters_line and not sliced:
         return DECIDE_FRAMING
     level = f"- {level_line}\n" if level_line else ""
     capabilities = (
         f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""
     )
-    return f"{DECIDE_FRAMING}{filters_line}{level}{capabilities}"
+    addition = f"\n\n{DECIDE_SLICE_ADDITION}" if sliced else ""
+    return f"{DECIDE_FRAMING}{filters_line}{level}{capabilities}{addition}"
 
 
 DECIDE_QUESTION = (

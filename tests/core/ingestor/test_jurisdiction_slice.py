@@ -429,7 +429,9 @@ def test_a_handle_id_scores_like_the_entry_id() -> None:
     surfaces = _surface(holder, *_fillers(80))
     named = message(payload={"item": "itm-77"})
 
-    external, internal = closeness.select(surfaces, (named,), budget=JURISDICTION_SLICE_TOKENS)
+    external, internal = closeness.select(
+        surfaces, closeness.queries((named,)), budget=JURISDICTION_SLICE_TOKENS
+    )
     shown = render_surface(external, surfaces.open_work) + render_surface(
         internal, surfaces.open_work
     )

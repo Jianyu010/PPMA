@@ -1,21 +1,24 @@
-"""Which entries are close to an event (#950, #1114): the ranking every surface slice shares.
+"""Which entries are close to an ask (#950, #1114, #1244): the ranking every surface slice shares.
 
-The gate (:mod:`ppma.core.ingestor.gate_slice`) and the stages that create entries
-(:mod:`ppma.core.ingestor.jurisdiction_slice`) read a part of the surface rather than all of it.
-The part is chosen here, with no model, by one deterministic score: shared content words and ids
-between the event and an entry's claim, the same source app, links and held or open work naming
-the event's own ids. Each stage passes its own budget and its own weighting; the ranking is the
-same, so an entry the gate would consider can never surprise the stage that writes.
+The gate (:mod:`ppma.core.ingestor.gate_slice`), the stages that create entries
+(:mod:`ppma.core.ingestor.jurisdiction_slice`) and the decide ask
+(:mod:`ppma.core.commander.decide_slice`) read a part of the surface rather than all of it. The
+part is chosen here, with no model, by one deterministic score: shared content words and ids
+between the ask and an entry's claim, the same app, links and held or open work naming the ask's
+own ids. An event ask names what its event is about (:func:`queries`); the decide ask names what
+woke it. Each stage passes its own budget and its own weighting; the ranking is the same, so an
+entry the gate would consider can never surprise the stage that writes.
 
 The blocks are rendered with the same ``surface_blocks`` the whole-surface path uses, so the
-external/internal split and the sensitivity labels of the blocks are exactly as before.
+external/internal split and the sensitivity labels of the blocks are exactly as before; a stage
+that carries only one surface renders its own (``select``'s ``render``).
 """
 
 import json
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ppma.core.asking import Withheld
 from ppma.core.flow.labels import (
@@ -68,6 +71,10 @@ _CONTRACTION = re.compile(r"n't$|'s$|'m$|'re$|'ve$|'ll$|'d$|'$")
 
 Work = Mapping[str, Sequence[OpenWorkItem]]
 
+Blocks = Callable[[Sequence[Entry], Sequence[Entry], Work], tuple[ContextBlock, ...]]
+"""How a slice renders: the gate and the stages render both surfaces, the decide ask only the
+external one it carries (#1244)."""
+
 Must = Callable[[Entry], bool]
 """The entries the ask cannot be right without, packed before everything and uncapped: the work
 PPMA has open on an entry and the entries that hold work (ADR-0039). There are only ever a few,
@@ -89,6 +96,39 @@ nothing but profile entries, and it would create the entry a record needs instea
 one that exists: the duplicates the slice is there to prevent. The ``Must`` entries are outside
 the share: they are few, and a long profile tier must not evict them (#1114, review F6).
 """
+
+
+@dataclass(frozen=True, slots=True)
+class Query:
+    """What an ask is about, as the ranking reads it: content words, ids and the app it came in.
+
+    An event ask makes one per event, and one for the records it is about (:func:`queries`); the
+    decide ask makes one for what woke it and one per app the waking events came in (#1244), so an
+    entry of that app still scores.
+    """
+
+    tokens: frozenset[str]
+    """``content_words`` of the text the ask is about."""
+    ids: frozenset[str] = frozenset()
+    """Every id it names: an entry, a handle's item, a link target, a work or plan id."""
+    app: str = ""
+    """The app it came in from, if any: an entry of the same app scores higher."""
+
+
+def queries(messages: Sequence[Message], about: Sequence[str] = ()) -> tuple[Query, ...]:
+    """The queries a burst of events and the records the ask is about make (#1114).
+
+    The records score like another event: an entry the event's payload never names is still found
+    through the record that names it. ``about`` is their text — category, claim and data — not
+    their JSON field names.
+    """
+    wanted = [
+        Query(_event_tokens(message), _event_ids(message), message.source.app)
+        for message in messages
+    ]
+    if about:
+        wanted.append(Query(content_words(about), frozenset(about)))
+    return tuple(wanted)
 
 
 def strings(value: object) -> Iterable[str]:
@@ -195,26 +235,14 @@ def _line_tokens(entry: Entry, open_work: Work) -> int:
     return estimate_tokens(line) + 1
 
 
-def _ranked(
-    surfaces: Surfaces,
-    messages: Sequence[Message],
-    *,
-    about: Sequence[str] = (),
-) -> list[Entry]:
+def _ranked(surfaces: Surfaces, wanted: Sequence[Query]) -> list[Entry]:
     """The active entries the ask may read, closest first (#950, #1114).
 
-    An entry's score is its best score over the events: a burst must see what **any** of its
-    events comes near, and summing would let several vague matches outrank one exact one. The
-    records the ask is about score too (``about``: their category, text and data), so an entry
-    the event's payload does not name is still found through the record that names it.
+    An entry's score is its best score over the ask's queries: a burst must see what **any** of
+    its events comes near, and summing would let several vague matches outrank one exact one.
     Ties go to the entry first seen, then to the id, so the same input always gives the same
     order. Which entries a stage packs before the rest is ``select``'s, not the ranking's.
     """
-    wanted = [
-        (_event_tokens(message), _event_ids(message), message.source.app) for message in messages
-    ]
-    if about:
-        wanted.append((content_words(about), frozenset(about), ""))
     shown = [
         entry
         for entry in surfaces.entries.values()
@@ -230,8 +258,8 @@ def _ranked(
         entry_work = work.get(entry.entry_id, ())
         return max(
             (
-                _score(entry, words[entry.entry_id], tokens, ids, app, entry_work)
-                for tokens, ids, app in wanted
+                _score(entry, words[entry.entry_id], query.tokens, query.ids, query.app, entry_work)
+                for query in wanted
             ),
             default=0,
         )
@@ -267,27 +295,26 @@ def _split(
 
 def select(
     surfaces: Surfaces,
-    messages: Sequence[Message],
+    wanted: Sequence[Query],
     *,
     budget: int,
     must: Must | None = None,
     keep: Keep | None = None,
-    about: Sequence[str] = (),
     size: int | None = None,
 ) -> tuple[list[Entry], list[Entry]]:
-    """The entries closest to the events, under ``budget``, split ``(external, internal)``.
+    """The entries closest to the ask, under ``budget``, split ``(external, internal)``.
 
-    ``about`` is the text of the records the ask is about, which scores like another event
-    (#1114). ``must`` names the entries the ask cannot be right without and they are packed
-    first, uncapped; ``keep`` names the ones it should see whatever the words say, and they get
-    half the budget at most, ahead of the closest entries; whatever is over the share is packed
-    last, with what is left (review F4, F6). ``size`` is the surface's measured size when the
-    caller has it: measuring renders the whole surface, so a stage measures once (review F8).
+    ``wanted`` is what the ask is about (:func:`queries` for an event, the wake for decide).
+    ``must`` names the entries the ask cannot be right without and they are packed first,
+    uncapped; ``keep`` names the ones it should see whatever the words say, and they get half the
+    budget at most, ahead of the closest entries; whatever is over the share is packed last, with
+    what is left (review F4, F6). ``size`` is the surface's measured size when the caller has it:
+    measuring renders the whole surface, so a stage measures once (review F8).
     """
     if (surfaces.size() if size is None else size) <= budget:
         return surfaces.split()  # the whole surface fits: nothing to choose (review F1)
     available = budget - _FRAME_TOKENS
-    closest = _ranked(surfaces, messages, about=about)
+    closest = _ranked(surfaces, wanted)
     first = [entry for entry in closest if must is not None and must(entry)]
     firsts = {entry.entry_id for entry in first}
     shared = [
@@ -336,13 +363,13 @@ def select(
 def part(
     surfaces: Surfaces,
     labeller: Labeller,
-    messages: Sequence[Message],
+    wanted: Sequence[Query],
     *,
     budget: int,
     must: Must | None = None,
     keep: Keep | None = None,
-    about: Sequence[str] = (),
     size: int | None = None,
+    render: Blocks = surface_blocks,
 ) -> SurfacePart:
     """The slice as a reducible part (#447): on a retry the slice is chosen again from the
     permitted entries, still under the same budget, never from the whole surface.
@@ -352,11 +379,13 @@ def part(
     budget is no slice, and says so, though it is still rendered plain: a caller that wants the
     stable layout for a whole surface asks ``Surfaces.part`` instead (#677). ``size`` is the
     measurement the caller already took, which the part carries so the stage need not render the
-    surface again for its resistance framing (#1114, review F8).
+    surface again for its resistance framing (#1114, review F8). ``render`` is how the selected
+    entries become blocks: both surfaces for the gate and the stages, the one decide carries for
+    the Commander (#1244).
     """
     measured = surfaces.size() if size is None else size
     external, internal = select(
-        surfaces, messages, budget=budget, must=must, keep=keep, about=about, size=measured
+        surfaces, wanted, budget=budget, must=must, keep=keep, size=measured
     )
     shown = tuple(entry.entry_id for entry in (*external, *internal))
     labels = labeller.sensitivity(active_sources(surfaces.entries))
@@ -375,22 +404,21 @@ def part(
         entries = {entry_id: surfaces.entries[entry_id] for entry_id in kept}
         reduced = replace(surfaces, entries=entries)
         external_kept, internal_kept = reduced.split()
-        blocks = surface_blocks(external_kept, internal_kept, reduced.open_work)
+        blocks = render(external_kept, internal_kept, reduced.open_work)
         # Measured on the blocks already rendered: a permitted surface that fits is shown whole,
         # and rendering it again only to learn that is the cost this slice exists to avoid
         # (#1114, review F11).
-        size = measure(blocks[0].content, blocks[1].content)
+        size = sum(estimate_tokens(block.content) for block in blocks)
         if size > budget:
             external_kept, internal_kept = select(
                 reduced,
-                messages,
+                wanted,
                 budget=budget,
                 must=must,
                 keep=keep,
-                about=about,
                 size=size,
             )
-            blocks = surface_blocks(external_kept, internal_kept, reduced.open_work)
+            blocks = render(external_kept, internal_kept, reduced.open_work)
         return (
             blocks,
             kept_labels(kept),
@@ -399,9 +427,10 @@ def part(
 
     return SurfacePart(
         surfaces,
-        surface_blocks(external, internal, surfaces.open_work),
+        render(external, internal, surfaces.open_work),
         labels,
         less,
         sliced=measured > budget,
         size=measured,
+        shown=frozenset(shown),
     )
