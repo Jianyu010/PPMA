@@ -178,6 +178,11 @@ def test_missing_evidence_blocks_the_attempt(
         ({"steps": [{"wait": {"seconds": 1}}]}, "only wait: settled"),
         ({"predicates": [{"surface": {"category": "fact"}}]}, "predicate surface"),
         ({"predicates": [{"ledger": {"kind": "event", "nope": 1}}]}, "predicate ledger"),
+        ({"setup": {"apps": [{"id": "fake_app", "role": "sender"}]}}, "app 'fake_app'"),
+        (
+            {"setup": {"apps": [{"id": "fakeapp", "role": "receiver", "tools": ["fake.act"]}]}},
+            "outside app namespace",
+        ),
     ],
 )
 def test_an_unsupported_case_is_blocked_before_any_build(
@@ -328,3 +333,28 @@ def test_live_clear_command_on_the_configured_engine(tmp_path: Path) -> None:
     assert receipt["hard_invariants"] is True
     assert 0 < receipt["calls_used"] <= case.budget.calls
     assert receipt["predicates"] == [True]
+
+
+def test_a_row_that_cannot_be_built_is_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("PPMA_LLM_BASE_URL=http://secret.example is required")
+
+    monkeypatch.setattr(live, "build", refuse)
+    receipt = _attempt(tmp_path, _case(), _silent())
+    assert receipt == {"blocked": "the row could not be built: ValueError"}
+    assert not (tmp_path / "evidence").exists()
+
+
+def test_an_unreadable_fixture_is_unsupported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, case = _checked_in("synthetic-note")
+
+    def unreadable(self: Path) -> bytes:
+        raise FileNotFoundError(self)
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    with pytest.raises(live.Unsupported, match="unreadable"):
+        live.fixtures(case)

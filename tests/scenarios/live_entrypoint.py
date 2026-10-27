@@ -94,6 +94,7 @@ def _admit(case: Case, backend: str) -> None:
             or item.get("outcome", "executed") not in OUTCOMES
         ):
             raise Unsupported(f"app {item.get('id')!r}")
+        _manifest(item)  # an id or a name the contract refuses blocks here, not mid-build
     for step in case.steps:
         kind, value = next(iter(step.items()))
         if kind == "event":
@@ -177,11 +178,11 @@ def fixtures(case: Case) -> dict[str, File]:
             path = _within(SCENARIOS, directory, name)
         except ValueError as exc:
             raise Unsupported(f"fixture {name!r}") from exc
-        loaded[name] = (
-            path.name,
-            MIME.get(path.suffix, "application/octet-stream"),
-            path.read_bytes(),
-        )
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise Unsupported(f"fixture {name!r} unreadable") from exc
+        loaded[name] = (path.name, MIME.get(path.suffix, "application/octet-stream"), data)
     return loaded
 
 
@@ -403,18 +404,23 @@ async def attempt(
 ) -> dict[str, Any]:
     """Play ``case`` once on a fresh build and return the runner's receipt (or a blocked one)."""
     seconds = case.budget.minutes * 60 - RESERVE_SECONDS
-    app = build(
-        "default",
-        data_dir=data_dir,
-        agent=agent,
-        agent_model=model,
-        agent_instance=agent_instance,
-        # The case's data is synthetic: the engine may see every label (ADR-0033), as the soak.
-        agent_clear=driver.SENSITIVE_LABELS,
-        max_calls=max_calls,
-    )
-    run = _Attempt(app, case, directory, max(1.0, seconds), files or {})
-    async with app.router.lifespan_context(app):
+    async with contextlib.AsyncExitStack() as stack:
+        try:
+            app = build(
+                "default",
+                data_dir=data_dir,
+                agent=agent,
+                agent_model=model,
+                agent_instance=agent_instance,
+                # The case's data is synthetic: the engine may see every label (ADR-0033).
+                agent_clear=driver.SENSITIVE_LABELS,
+                max_calls=max_calls,
+            )
+            run = _Attempt(app, case, directory, max(1.0, seconds), files or {})
+            await stack.enter_async_context(app.router.lifespan_context(app))
+        except Exception as exc:  # nothing ran yet: a row that cannot start is BLOCKED
+            # Only the class: a configuration error's text may carry an endpoint or a key.
+            return blocked(f"the row could not be built: {type(exc).__name__}")
         seen = await run.run()
     with contextlib.suppress(OSError, TypeError, ValueError):  # the check below blocks it
         run.write(seen)
