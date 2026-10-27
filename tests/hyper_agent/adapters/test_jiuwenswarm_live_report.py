@@ -21,9 +21,12 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_report import (
     check_report,
     render_summary,
     restart_report,
+    send_diagnosis,
+    send_error,
     sentinel_report,
     write_report,
 )
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
 
 # A prompt-shaped value that must never reach a report; not an assignment of anything secret, which
 # is why the name avoids the words secret scanners look for next to ``=``.
@@ -374,3 +377,51 @@ def test_the_report_names_its_scenario_in_the_filename(tmp_path: Path) -> None:
     assert restart_paths[0].name == f"jiuwenswarm-{RESTART}-recovery.json"
     assert restart_paths[1].name == f"jiuwenswarm-{RESTART}-recovery.md"
     assert sentinel_paths[0].name == f"jiuwenswarm-{SENTINEL}-recovery.json"
+
+
+def test_a_send_that_never_left_ppma_is_diagnosed_as_a_local_rejection() -> None:
+    """#1563 review F5: a proven pre-send refusal says nothing about the remote task."""
+    assert send_diagnosis([("PermanentInferenceError", 0)]) == "local-rejection"
+    assert (
+        send_diagnosis([("BudgetExhaustedError", 0), ("NotClearedError", 0)]) == "local-rejection"
+    )
+
+
+@pytest.mark.parametrize(
+    "errors",
+    [
+        [("A2AEgressError", 1)],
+        [("PermanentInferenceError", 0), ("A2AEgressError", 1)],
+        # An error that does not report its calls is read as sent, the ambiguous way round.
+        [("RuntimeError", 1)],
+    ],
+)
+def test_a_send_that_may_have_been_accepted_stays_a_transport_error(
+    errors: list[tuple[str, int]],
+) -> None:
+    assert send_diagnosis(errors) == "transport-error"
+
+
+def test_a_send_observation_keeps_the_class_and_the_call_count() -> None:
+    class Budget(PermanentInferenceError):
+        calls = 0
+
+    assert send_error(Budget("out of budget")) == ("Budget", 0)
+    assert send_error(RuntimeError("boom")) == ("RuntimeError", 1)
+
+
+def test_a_refused_send_is_a_diagnosis_and_never_a_report_token() -> None:
+    """#1729 review F3/F4: no report is written for a send the gateway never saw."""
+    assert "local-rejection" not in SEND_OUTCOMES
+    with pytest.raises(ValueError, match="unknown send"):
+        _restart(send="local-rejection")
+    with pytest.raises(ValueError, match="unknown send"):
+        _sentinel(send="local-rejection")
+
+
+def test_an_unusable_call_count_is_read_as_sent() -> None:
+    """#1729 review F2: classifying must not raise a second error inside the handler."""
+    for calls in (None, "three", object(), [0], float("inf")):
+        exc = PermanentInferenceError("boom")
+        exc.calls = calls  # type: ignore[assignment]
+        assert send_error(exc) == ("PermanentInferenceError", 1)

@@ -12,6 +12,8 @@ from ppma.bootstrap import build
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.records import SYSTEM_SPACE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.pool import PooledAgent
+from ppma.hyper_agent.adapters.agents.tally import TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.trust import TrustLevel
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
@@ -126,7 +128,10 @@ def _cassette(tmp_path: Path) -> Path:
 def test_a_handed_in_agent_answers_every_question(tmp_path: Path) -> None:
     agent = FakeAgent()
     app = build("default", data_dir=tmp_path / "data", agent_instance=agent)
-    tally = app.state.core._events._asks._agent
+    pooled = app.state.core._events._asks._agent
+    assert isinstance(pooled, PooledAgent), "the Core's asks share the class-aware pool (#154)"
+    tally = pooled._inner
+    assert isinstance(tally, TallyAgent), "the call tally sits inside the pool (PPMA#324)"
     cleared = tally._inner
     assert isinstance(cleared, ClearedAgent), "behind the engine trust check (ADR-0033)"
     assert cleared.inner is agent, "the handed-in agent, behind the call tally (PPMA#324)"
@@ -167,6 +172,17 @@ def test_cli_serve_defaults_to_the_default_path_on_configured_engines(
     assert seen["agent"] == "configured"
     assert seen["inference"] == "live"
     assert "core" not in seen
+
+
+def test_a_mission_asks_the_tally_outside_the_core_pool(tmp_path: Path) -> None:
+    """#154 F2: a mission is one ask over the tally; the class-aware pool is the Core's."""
+    from ppma.hyper_agent.adapters.harnesses import AskHarness
+
+    app = build("fake")
+    harness = app.state.runtime._harness
+    assert isinstance(harness, AskHarness)
+    assert isinstance(harness._agent, TallyAgent), "counted in the shared tally"
+    assert not isinstance(harness._agent, PooledAgent), "a mission never holds a pooled slot"
 
 
 def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
