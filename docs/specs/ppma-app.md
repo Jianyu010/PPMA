@@ -147,7 +147,7 @@ mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 | GET | `/_local/feed` | — | `FeedItem[]`, oldest first |
 | GET | `/_local/feed/events` | — | SSE; each `data:` frame is the whole `FeedItem[]` |
 | POST | `/_local/feed/{id}/answer` | `{answer, option_index}` | `FeedItem` (202; 409 if not an open question) |
-| POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` (202; 409 if not an open question) |
+| POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` (202; an open question or a delivered notice or brief, #647; 409 otherwise) |
 | GET | `/_local/feed/{id}/why` | — | `Explanation` (north contract `explain`) |
 | POST | `/_local/requests` | `{text}` (`UserRequestPayload`) | `{id, text}` (202; 422 if `text` is empty or blank) |
 
@@ -171,6 +171,12 @@ FeedItem { id, app, kind: notification | question | brief | request | answer, ti
   on receipt; a `ui.ask` waits: answered → `executed` with the `UiAskResult`, dismissed →
   `dismissed`, still open at `expires_at` → `expired`; any other command is `rejected`. An
   answer wakes the Commander like any app's.
+- Dismissing a delivered notice or brief (#647; *Dismiss* on its card) is the inbox's own UI
+  state, not memory: it already has its one outcome (`executed`), so the inbox keeps the command
+  id in `<data dir>/inbox/dismissed.json` (`api/dismissals.py`, the newest 2000) and the feed
+  reads that item `dismissed`, also after a restart. No event, outcome or commit records it, and
+  PPMA learns nothing from it. The backup copies only the database and `files/`, so a restore
+  brings dismissed notices back.
 - The request box (#653) is the inbox's one event of its own: `POST /_local/requests` (owner-only,
   loopback, like every feed route) has `inbox` post the text, trimmed, as a `user.request` in space
   `me` through the doorbell. The Commander wakes with `came_in: inbox`, so its replies go to the

@@ -16,6 +16,7 @@ import asyncio
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Any, cast
 
 from fastapi import Depends, FastAPI, Request
@@ -25,6 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ppma.api.apps import Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
+from ppma.api.dismissals import Dismissals
 from ppma.api.engine_settings import owner_proof_router, router_for
 from ppma.api.feed import feed_router
 from ppma.api.gui import mount_gui
@@ -595,6 +597,7 @@ def create_app(
     engine_settings: EngineSettings | None = None,
     setup_token: str | None = None,
     apps: Apps | None = None,
+    dismissed: Path | None = None,
 ) -> FastAPI:
     """Build the contract API, mounting handlers onto ``ppma_contracts.http.ROUTES``.
 
@@ -602,6 +605,8 @@ def create_app(
     no OpenAPI of its own (``openapi_url=None``). Runtime start/stop lives in the caller-provided
     ``lifespan`` (see ``ppma.bootstrap``); tests wire their own lifecycle around the app. When
     ``local`` is given, the loopback ``/_local`` observation routes are mounted (owner only).
+    ``dismissed`` is the file the PPMA app's inbox keeps dismissed notices in (#647; memory only
+    when ``None``).
     """
     assert set(HANDLERS) == {route.operation_id for route in ROUTES}, (
         f"HANDLERS drift from the contract route table: "
@@ -609,7 +614,11 @@ def create_app(
     )
 
     # Only where it runs: with no lifespan nothing would start it, and its answers would 409.
-    inbox = Inbox(core, runtime, views) if local is not None and lifespan is not None else None
+    inbox = (
+        Inbox(core, runtime, views, dismissals=Dismissals(dismissed))
+        if local is not None and lifespan is not None
+        else None
+    )
     app = FastAPI(openapi_url=None, lifespan=_with_inbox(lifespan, inbox))
     app.state.runtime = runtime
     app.state.core = core

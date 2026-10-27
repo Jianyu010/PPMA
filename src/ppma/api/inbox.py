@@ -11,6 +11,9 @@ doorbell behind ``POST /v0/spaces/{space}/messages``, as ``inbox``). It **never 
   asked``), a dismissal ``dismissed``; one still open at its ``expires_at`` is ``expired``;
 - anything else (``resources.read``, another app's tool) is ``rejected``: the inbox has nothing.
 
+A delivered notice or brief the owner dismisses is the inbox's own UI state (``dismiss_shown``,
+``api.dismissals``, #647): the feed reads it ``dismissed``; no outcome, event or commit records it.
+
 The owner's request box (#653) and the corrections in "What PPMA knows" (#1032) are the inbox's
 events of its own: ``correct`` posts a ``user.correction`` naming its statement, and ``request``
 posts the text as a ``user.request`` on the same path, so the Commander wakes with
@@ -43,6 +46,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ppma.api.dismissals import Dismissals
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.commit import PPMA_VERSION
 from ppma.core.core import Core
@@ -76,6 +80,9 @@ MANIFEST = AppManifest(app=INBOX_APP, version=PPMA_VERSION, display_name="PPMA")
 """No events, tools or resources: the inbox takes the standard ``ui.*`` commands only."""
 
 SHOWN = (UI_NOTIFY, UI_DELIVER_BRIEF)
+
+DISMISSIBLE = ("notification", "brief")
+"""The feed kinds the owner may clear without an outcome (#647): delivered, so already closed."""
 
 RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0)
 """Seconds between attempts at one command before the inbox logs it and moves on."""
@@ -127,7 +134,13 @@ class Inbox:
     """Follows the ``inbox`` stream of one space and reports each command's outcome."""
 
     def __init__(
-        self, core: Core, runtime: Runtime, views: Views, *, space: str = LOCAL_SPACE
+        self,
+        core: Core,
+        runtime: Runtime,
+        views: Views,
+        *,
+        space: str = LOCAL_SPACE,
+        dismissals: Dismissals | None = None,
     ) -> None:
         self._core = core
         self._runtime = runtime
@@ -143,6 +156,7 @@ class Inbox:
         self._close_listeners: list[Callable[[], None]] = []
         self._closed: dict[str, None] = {}  # ids closed here, oldest first (``CLOSED_IDS_KEPT``)
         self._failed_checked = float("-inf")
+        self._dismissals = dismissals if dismissals is not None else Dismissals()
 
     async def start(self) -> None:
         """Take the ``inbox`` id back from any earlier app, register it, follow the stream."""
@@ -180,6 +194,13 @@ class Inbox:
             command_id,
             CommandOutcomePayload(status=OutcomeStatus.DISMISSED, path=OutcomePath.ASKED),
         )
+
+    async def dismiss_shown(self, command_id: str) -> None:
+        """Clear a delivered notice or brief from the feed (#647): the inbox's own UI state,
+        kept in its store (``api.dismissals``), never an outcome, an event or a commit."""
+        await self._dismissals.add(command_id)
+        for listener in self._close_listeners:
+            listener()
 
     async def request(self, request: UserRequestPayload) -> Message:
         """Post the owner's request as a ``user.request`` from ``inbox``; the recorded message."""
@@ -265,7 +286,10 @@ class Inbox:
         the feed should show (``answered`` with its ``UiAskResult``, ``dismissed`` or ``expired``).
         A remembered id whose listed item is no longer pending, or that is no longer listed, is
         forgotten: the Core caught up. So is one older than ``CLOSING_SHOWN_SECONDS``.
+        A delivered notice or brief the owner dismissed reads ``dismissed`` (#647).
         """
+        if self._dismissals:
+            items = [_shown_dismissed(item, self._dismissals) for item in items]
         if not self._closings:
             return items
         listed = {item["id"]: item for item in items if isinstance(item.get("id"), str)}
@@ -474,3 +498,9 @@ def _check_answer(command: Message, answer: UiAskResult) -> None:
         return
     if command.payload.get("allow_free_text", True) is False and answer.answer not in options:
         raise UnfitAnswer("this question takes one of its options only")
+
+
+def _shown_dismissed(item: dict[str, Any], dismissed: Dismissals) -> dict[str, Any]:
+    """``item`` marked ``dismissed`` when it is a delivered notice or brief the owner cleared."""
+    shown = item.get("kind") in DISMISSIBLE and item.get("status") == "delivered"
+    return item | {"status": "dismissed"} if shown and item.get("id") in dismissed else item
