@@ -831,9 +831,12 @@ class TestScenarioComparison(unittest.TestCase):
     def test_concurrent_import_cannot_mix_case_baseline_counts(self) -> None:
         """A fifth run arriving between cases must not make half a scenario eligible."""
         for index in range(1, 5):
-            assert self._ingest(scenario_run(index, {"respond-once": 100, "recall-once": 300}))[
-                "inserted"
-            ] == 2
+            assert (
+                self._ingest(scenario_run(index, {"respond-once": 100, "recall-once": 300}))[
+                    "inserted"
+                ]
+                == 2
+            )
         original = _compare_from_snapshot
         called = 0
 
@@ -846,31 +849,34 @@ class TestScenarioComparison(unittest.TestCase):
             result = original(candidate, records, reset_info)
             called += 1
             if called == 1:
-                assert self._ingest(
-                    scenario_run(5, {"respond-once": 100, "recall-once": 300})
-                )["inserted"] == 2
+                assert (
+                    self._ingest(scenario_run(5, {"respond-once": 100, "recall-once": 300}))[
+                        "inserted"
+                    ]
+                    == 2
+                )
             return result
 
         with patch(
             "scripts.ci_regression_metrics._compare_from_snapshot",
             side_effect=insert_after_first,
         ):
-            result = self._scenario(
-                scenario_run(7, {"respond-once": 100, "recall-once": 300})
-            )
+            result = self._scenario(scenario_run(7, {"respond-once": 100, "recall-once": 300}))
         assert called == 2
         assert result["state"] == "NO_BASELINE"
         assert [case["baseline_count"] for case in result["cases"]] == [4, 4]
-        assert self._scenario(
-            scenario_run(7, {"respond-once": 100, "recall-once": 300})
-        )["state"] == "OK"
+        assert (
+            self._scenario(scenario_run(7, {"respond-once": 100, "recall-once": 300}))["state"]
+            == "OK"
+        )
 
     def test_concurrent_reset_cannot_mix_case_history(self) -> None:
         """An audited reset between case calculations cannot rewrite a captured view."""
         self._five()
         candidate_run = scenario_run(7, {"respond-once": 100, "recall-once": 300})
         reset_target = next(
-            item for item in extract(candidate_run, SHA)
+            item
+            for item in extract(candidate_run, SHA)
             if item["key"]["case_id"] == "core-confidence/respond-once"
         )
         original = _compare_from_snapshot

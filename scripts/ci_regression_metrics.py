@@ -766,9 +766,7 @@ def _variability(values: list[float]) -> dict[str, float | int]:
 
 def _comparison_snapshot(
     history: Path, keys: list[dict[str, Any]]
-) -> tuple[
-    list[dict[str, Any]], dict[str, tuple[datetime | None, set[str]]]
-]:
+) -> tuple[list[dict[str, Any]], dict[str, tuple[datetime | None, set[str]]]]:
     """Capture validated records and all requested reset markers under one lock."""
     if history.is_symlink():
         raise MetricsError("unsafe metric history path")
@@ -784,9 +782,7 @@ def _comparison_snapshot(
 
 def _comparison_snapshot_unlocked(
     history: Path, keys: list[dict[str, Any]]
-) -> tuple[
-    list[dict[str, Any]], dict[str, tuple[datetime | None, set[str]]]
-]:
+) -> tuple[list[dict[str, Any]], dict[str, tuple[datetime | None, set[str]]]]:
     """Read all comparison inputs while the caller owns the history lock."""
     records = _load_history_unlocked(history)
     resets = {_digest(key): _reset_cutoff(history, key) for key in keys}
