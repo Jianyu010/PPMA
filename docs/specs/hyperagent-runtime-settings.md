@@ -103,7 +103,10 @@ under NFC + casefold. The URL and the model keep the rules above, including the 
 insecure-HTTP consent for a remote plain-HTTP endpoint. Only OpenAI-compatible backends are saved,
 and the save form pre-fills from a draft only while that draft is itself an OpenAI-compatible one:
 a slot the owner has switched to another backend still offers what it has saved, never that
-backend's endpoint or model under a name that would run it as an API connection.
+backend's endpoint or model under a name that would run it as an API connection. The same rule
+covers the remote-HTTP consent: a draft that says nothing about plain HTTP takes the answer the slot
+saved rather than reading the missing field as a refusal, so saving a second time can neither drop a
+consent the owner gave nor invent one they withdrew.
 
 Saving is never using. Creating or revising a connection only adds or changes a named copy: the
 slot keeps running what it ran, and its `EngineView` does not change. Only
