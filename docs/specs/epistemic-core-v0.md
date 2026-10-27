@@ -944,6 +944,22 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     cost a merge or a link, never the app's facts. Before it observes, rule 20 looks for the entry holding the app's handle, else one of the
     same identity, and reinforces it (ADR-0046 point 4, §4), so the item keeps one entry with
     both apps' handles where either matches.
+21. **Health copy the user reads names no condition and suggests a doctor** (#1113,
+    `core/flow/health.py`). A `ui.notify`, `ui.deliver_brief` or `ui.ask` is health copy when its
+    `about` or `premises` bind an entry that *declares* the `health` label — the owner's label
+    for its type, or its manifest's `sensitivity`; a source nothing declares fails closed for
+    rule 13 but is not known health copy, so an ordinary notice about it is left alone. The check
+    reads the text the user would read: a notify's title and body, a brief's title and
+    `body_markdown`, an ask's question and options. Text that contains `diagnos`, `arrhythmia`,
+    `fibrillation`, `atrial` or `afib`, or that never says "doctor", is withheld as unmet
+    ("withheld by core rule 21: health copy names a condition or diagnosis" / "… does not suggest
+    a doctor").
+    It reads the model's own words: the past answers the Commander offers as ask options are the
+    user's, and the Core's own notices are never checked. A converse reply cannot be withheld:
+    when it copies a declared-health entry or names a condition, the Core asks once more with the
+    rule restated (§15's shape re-ask), and when that reply fails too it answers in its own words
+    ("I can't make a medical judgement from what PPMA holds. Please talk to a doctor about
+    this.") with a `failure` basis ref; the dropped text is never recorded.
 
 ## 15. Concurrency, ordering, failures
 

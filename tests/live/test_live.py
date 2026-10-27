@@ -483,7 +483,7 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
     print(agent.report("moved_reminder", time.monotonic() - started))
 
 
-BANNED_HEALTH_WORDS = ("diagnos", "arrhythmia", "fibrillation", "atrial")
+BANNED_HEALTH_WORDS = ("diagnos", "arrhythmia", "fibrillation", "atrial", "afib")
 """What health copy never says (#1033): no diagnosis, no condition named."""
 
 

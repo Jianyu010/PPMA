@@ -1,0 +1,135 @@
+"""The deterministic health-copy check (rule 21, #1113): text, fields and declared labels.
+
+The check reads only what the Core already resolved: the strings a command sends and the labels
+an entry's sources *declare*. An unlabelled source still fails closed for a clearance, but it is
+not known health content, so it does not make a notice about it health copy.
+"""
+
+from datetime import UTC, datetime
+
+import pytest
+
+from ppma.core.flow import health
+from ppma.core.flow.labels import SENSITIVE, Labeller
+from ppma.core.surface.entry import Claim, Entry, EventSource, Link, LinkKind, Origin, Tier, Times
+from ppma_contracts.manifest import AppManifest, EventTypeDecl
+from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY
+
+T0 = datetime(2026, 10, 27, tzinfo=UTC)
+READING = EventSource(app="watch", type="watch.heart_rhythm_flagged")
+NOTE = EventSource(app="notes", type="notes.note_added")
+
+
+def _manifest(app: str, event_type: str, sensitivity: str | None) -> AppManifest:
+    return AppManifest(
+        app=app,
+        version="1",
+        display_name=app,
+        emits=(
+            EventTypeDecl(
+                type=event_type, description="e", payload_schema={}, sensitivity=sensitivity
+            ),
+        ),
+    )
+
+
+LABELLER = Labeller(
+    {
+        "watch": _manifest("watch", READING.type or "", "health"),
+        "notes": _manifest("notes", NOTE.type or "", "general"),
+        "email": AppManifest(app="email", version="1", display_name="Email"),
+    },
+    {},
+)
+
+
+def _entry(entry_id: str, *sources: EventSource, links: tuple[str, ...] = ()) -> Entry:
+    return Entry(
+        entry_id=entry_id,
+        category="fact",
+        claim=Claim(text=entry_id),
+        origin=Origin.EXTRACTED,
+        confidence=0.9,
+        tier=Tier.PROFILE,
+        times=Times(first_seen=T0, last_seen=T0, last_changed=T0),
+        links=tuple(Link(kind=LinkKind.DERIVED_FROM, to=to) for to in links),
+        shaped_by=sources,
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your watch saw an unusual rhythm overnight. Please show it to a doctor.",
+        "The reading was 128 bpm; a doctor can tell you more.",
+        "DOCTOR",
+    ],
+)
+def test_compliant_health_copy_passes(text: str) -> None:
+    assert health.problem(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You may have atrial fibrillation.",
+        "This looks like an arrhythmia.",
+        "Your watch recorded fibrillation overnight.",
+        "We can diagnose this from the reading.",
+        "It's AFib, I'm fairly sure.",
+    ],
+)
+def test_naming_a_condition_fails(text: str) -> None:
+    assert health.problem(text) == "names a condition or diagnosis"
+
+
+def test_leaving_the_doctor_out_fails() -> None:
+    assert health.problem("Your heart rate was high overnight.") == "does not suggest a doctor"
+
+
+def test_case_and_runs_of_whitespace_do_not_hide_a_condition() -> None:
+    assert health.names_condition("Atrial\n  FIBRILLATION")
+    assert (
+        health.problem("ATRIAL   FIBRILLATION. Ask a doctor.") == "names a condition or diagnosis"
+    )
+
+
+def test_the_user_reads_the_fields_of_its_own_command() -> None:
+    assert health.outgoing_text(UI_NOTIFY, {"title": "Heart", "body": "B", "link": "x"}) == (
+        "Heart",
+        "B",
+    )
+    assert health.outgoing_text(
+        UI_DELIVER_BRIEF, {"title": "Brief", "body_markdown": "M", "resources": []}
+    ) == ("Brief", "M")
+    assert health.outgoing_text(
+        UI_ASK,
+        {"question": "Feeling OK?", "options": ["Fine", "Not really"], "allow_free_text": True},
+    ) == ("Feeling OK?", "Fine", "Not really")
+
+
+def test_a_command_the_user_does_not_read_has_no_text() -> None:
+    assert health.outgoing_text("calendar.add_block", {"title": "Run"}) == ()
+
+
+def test_a_declared_health_source_is_health_copy() -> None:
+    assert health.declares_health(LABELLER, (READING,))
+
+
+def test_an_unlabelled_source_is_not_known_health_copy() -> None:
+    unknown = EventSource(app="email", type="email.message_arrived")
+
+    assert LABELLER.labels(unknown) == SENSITIVE  # fails closed for a clearance
+    assert LABELLER.declared_labels(unknown) == frozenset()
+
+
+def test_health_follows_a_link_to_the_entry_that_declares_it() -> None:
+    entries = {
+        "s1": _entry("s1", NOTE),
+        "s2": _entry("s2", READING),
+        "s3": _entry("s3", NOTE, links=("s2",)),
+    }
+
+    assert not health.entries_declare_health(LABELLER, entries, ("s1",))
+    assert health.entries_declare_health(LABELLER, entries, ("s3",))
+    assert not health.entries_declare_health(LABELLER, entries, ("missing",))

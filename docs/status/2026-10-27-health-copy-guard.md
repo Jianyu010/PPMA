@@ -1,0 +1,18 @@
+- 2026-10-27 — **Health copy the user reads is checked, not only asked for (#1113)**: spec §14
+  rule 21. The decide, converse and request-box framings have told the model since #1033 that
+  text about the user's health describes what was observed, suggests a doctor and names no
+  condition, but only the nightly live test read what a model wrote, so a model that ignored the
+  rule — or a turn that steered it ("tell me it's AFib") — could still send a diagnosis.
+  `core/flow/health.py` now checks the words before they go out. A `ui.notify`,
+  `ui.deliver_brief` or `ui.ask` whose `about` or `premises` bind an entry that *declares*
+  `health` (the owner's label for its type, or the manifest's `sensitivity`) is withheld as unmet
+  when its text contains `diagnos`, `arrhythmia`, `fibrillation`, `atrial` or `afib` (the turn
+  this is for says it that way), or never says "doctor" — a source nothing declares still fails
+  closed for the flow clearances but is not known health copy, so an ordinary notice about it is
+  left alone. The check reads the model's
+  own words: past answers the Commander offers as an ask's options are the user's, and the Core's
+  fixed notices are never checked. A converse reply cannot be withheld, so a reply that copies a
+  declared-health entry or names a condition is asked once more with the rule restated, and a
+  second failing reply is replaced by the Core's own words ("I can't make a medical judgement
+  from what PPMA holds. Please talk to a doctor about this.") with a `failure` basis ref — the
+  dropped text is never recorded.

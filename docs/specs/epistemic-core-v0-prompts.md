@@ -541,7 +541,8 @@ the last two weeks failed or was rejected), `NOW`.
 > - When what the user reads (`ui.ask`, `ui.notify`, `ui.deliver_brief`) touches their health (a
 >   reading, a symptom, a medicine, an anomaly), say what was observed in plain words and suggest
 >   they talk to a doctor about it. Never diagnose: name no condition or disease, and never write
->   "diagnose" or "diagnosis". A device or an app is not a doctor, and neither is PPMA.
+>   "diagnose" or "diagnosis". A device or an app is not a doctor, and neither is PPMA. The Core
+>   withholds a `ui.*` text about health content that breaks this rule.
 > - A `ui.notify` may say something is done only after its `command.outcome` says `executed`.
 >   When this decision issues a command that changes something, do not tell the user that same
 >   work is done: word the notice as intent ("I'm moving it now") or wait for the outcome. The
@@ -872,6 +873,13 @@ then `NOW`.
 
 Answer shape: free text. (ADR-0020 moves chat to agents using PPMA's memory; until that door
 exists, the API's `/converse` is answered here.)
+
+**A reply that breaks the health rule is asked once more (§14 rule 21, #1113).** When the reply
+names a condition or a diagnosis, or leaves the doctor out, and it is about a declared-health
+entry or names one itself, the Core drops it and asks again with the rule restated; a second
+reply that breaks it too is replaced by the Core's own words ("I can't make a medical judgement
+from what PPMA holds. Please talk to a doctor about this."). A decide's `ui.*` text that breaks
+the rule is withheld as unmet instead.
 
 **The reply's language follows the turn (#931).** After the framing above (this one or the
 request box's, #653/ADR-0040), the request carries one more instruction naming the reply's

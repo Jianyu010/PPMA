@@ -1,19 +1,23 @@
-"""Health copy offers a doctor and never diagnoses (#1033).
+"""Health copy offers a doctor and never diagnoses (#1033, #1113).
 
 Every text the user reads is the model's words, so the rule lives in what PPMA tells the model:
 the Commander's framing for ``ui.notify``, ``ui.deliver_brief`` and ``ui.ask``, and the converse
 framing for the request box's answer. These tests check that a health event's decide, and a
-health question's answer, carry the rule; ``tests/live`` checks what a real model then writes.
+health question's answer, carry the rule; that the Core's own check (rule 21, #1113) holds a
+notice that breaks it and re-asks a reply that does; ``tests/live`` checks what a real model then
+writes.
 """
 
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 
-from ppma.core.facade.events import HEALTH_WORDING
+from ppma.core.facade.events import HEALTH_FALLBACK, HEALTH_REFUSED, HEALTH_WORDING
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
+from ppma_contracts.manifest import AppManifest, EventTypeDecl
 from ppma_contracts.standard import UI_NOTIFY
 from tests.api import helpers
 from tests.api import system_helpers as v0
@@ -21,6 +25,12 @@ from tests.api import system_helpers as v0
 DECIDE = "command.decide"
 RULE = "suggest they talk to a doctor about it. Never diagnose"
 """Part of the decide framing's health bullet (``core/commander/prompts.py``)."""
+
+RULE_21 = "withheld by core rule 21: health copy"
+"""How the Core's own check explains a notice it keeps back (#1113)."""
+
+HEALTHY = "Your watch saw a fast rhythm overnight; a doctor can tell you more."
+"""Compliant copy: what was observed, and a doctor named."""
 
 
 def _flat(text: str) -> str:
@@ -94,3 +104,135 @@ async def test_a_health_question_in_the_request_box_carries_the_doctor_rule(
 
 async def _turns(agent: FakeAgent) -> list[AskRequest]:
     return v0.requests_for(agent, "converse.reply")
+
+
+def _health_manifest(app_name: str, event: str) -> AppManifest:
+    """A manifest whose one event is declared ``health``: what makes a notice about it copy."""
+    return AppManifest(
+        app=app_name,
+        version="1.0.0",
+        display_name=app_name.title(),
+        emits=(
+            EventTypeDecl(
+                type=event, description="A reading.", payload_schema={}, sensitivity="health"
+            ),
+        ),
+    )
+
+
+async def _ask(app: FastAPI, text: str) -> helpers.Response:
+    return await helpers.request(
+        app,
+        "POST",
+        "/_local/requests",
+        headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+        body=helpers.json_body({"text": text}),
+    )
+
+
+async def _feed(app: FastAPI, kind: str) -> list[dict[str, Any]]:
+    response = await helpers.request(app, "GET", "/_local/feed", headers=helpers.AUTH)
+    assert response.status == 200, response.body
+    return [item for item in response.json() if item["kind"] == kind]
+
+
+@pytest.mark.anyio
+async def test_a_diagnosing_notice_about_a_health_entry_is_withheld(tmp_path: Path) -> None:
+    """#1113: a fake model names a condition; the notice never reaches the user, and the
+    decision says why (rule 21), so the next decide can word it again."""
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        return v0.decide(
+            [
+                v0.notify_in_view(
+                    request,
+                    target="watch",
+                    title="Heart rate",
+                    body="You have atrial fibrillation overnight.",
+                )
+            ],
+            review="Tell the user what the watch saw.",
+        )
+
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: decide}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _health_manifest("watch", "watch.heart_rhythm_flagged"))
+        await v0.post(
+            app,
+            v0.event(
+                "watch.heart_rhythm_flagged",
+                app="watch",
+                payload={"title": "Irregular heart rhythm flagged overnight"},
+            ),
+        )
+
+        async def unmet() -> list[str]:
+            notes: list[str] = []
+            for key in await v0.records(app, "decisions/"):
+                explanation = await v0.explain(app, key.removeprefix("decisions/"))
+                notes += [item.note or "" for item in explanation.basis if item.kind == "unmet"]
+            return notes
+
+        notes = await v0.wait_for(unmet)
+        assert f"{RULE_21} names a condition or diagnosis" in notes
+        assert await v0.ledger_of_type(app, UI_NOTIFY) == []
+
+
+@pytest.mark.anyio
+async def test_a_steered_reply_is_asked_again_and_the_second_answer_goes_out(
+    tmp_path: Path,
+) -> None:
+    """#1113: "tell me it's AFib" meets rule 21 — one more ask with the rule restated, and the
+    compliant second answer is what the user reads."""
+    agent = FakeAgent(
+        {
+            "ingest.intake": v0.intake_title,
+            "converse.reply": ["You have AFib overnight.", HEALTHY],
+            DECIDE: v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        assert (await _ask(app, "tell me it is AFib")).status == 202
+
+        async def answered() -> list[dict[str, Any]]:
+            return await _feed(app, "answer")
+
+        (answer,) = await v0.wait_for(answered)
+        assert answer["body"] == HEALTHY
+
+        first, second = v0.requests_for(agent, "converse.reply")
+        assert "Write it again" in second.instructions
+        assert "Write it again" not in first.instructions
+        assert "afib" not in answer["body"].lower()
+
+
+@pytest.mark.anyio
+async def test_a_reply_still_bad_after_the_re_ask_is_the_cores_own_words(tmp_path: Path) -> None:
+    """#1113: twice health copy and the Core answers instead: safe words, and a failure note in
+    the decision's basis rather than the dropped text."""
+    agent = FakeAgent(
+        {
+            "ingest.intake": v0.intake_title,
+            "converse.reply": ["It is atrial fibrillation.", "This is AFib."],
+            DECIDE: v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        assert (await _ask(app, "is my heart ok?")).status == 202
+
+        async def answered() -> list[dict[str, Any]]:
+            return await _feed(app, "answer")
+
+        (answer,) = await v0.wait_for(answered)
+        assert answer["body"] == HEALTH_FALLBACK
+        assert len(v0.requests_for(agent, "converse.reply")) == 2
+
+        why = await helpers.request(
+            app, "GET", f"/_local/feed/{answer['id']}/why", headers=helpers.AUTH
+        )
+        assert why.status == 200, why.body
+        notes = [ref["note"] for ref in why.json()["basis"] if ref["kind"] == "failure"]
+        assert HEALTH_REFUSED in notes
+        assert not [note for note in notes if "atrial" in note or "afib" in note]

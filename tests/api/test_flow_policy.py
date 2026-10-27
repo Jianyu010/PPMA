@@ -5,6 +5,9 @@ fact from the diet app may go back to the diet app, but a calendar command bound
 until the owner clears health for the calendar; an undecided pair is listed as pending, a denied
 one is not; a ``general`` event needs no clearance; the owner's label wins over the manifest; a
 mission's report shapes entries with the sources its dispatch carried.
+
+Every notice here is bound to a ``health`` entry, so its copy says what was observed and suggests
+a doctor: rule 21 would withhold anything else before rule 13 is read.
 """
 
 import json
@@ -29,6 +32,9 @@ from tests.api import system_helpers as v0
 
 MEAL = "diet.meal_logged"
 BOOK = "calendar.add_block"
+
+HEALTH_COPY = "If any of this worries you, talk to a doctor."
+"""Rule 21 copy: what the notices below say, since the meal entry is health content."""
 
 
 def _manifest(app: str, emits: str, sensitivity: str | None) -> AppManifest:
@@ -67,7 +73,7 @@ def _book_and_tell(request: AskRequest) -> dict[str, Any]:
         "reason": "burn it off",
         "expires_at": None,
     }
-    return v0.decide([book, v0.notify(meals[-1:], target="diet")])
+    return v0.decide([book, v0.notify(meals[-1:], target="diet", body=f"On record. {HEALTH_COPY}")])
 
 
 def _agent() -> FakeAgent:
@@ -304,7 +310,12 @@ def _tell_everyone(request: AskRequest) -> dict[str, Any]:
     if not any("kcal" in text for text in texts):
         return v0.SILENT_DECIDE
     ids = sorted(texts.values())
-    return v0.decide([v0.notify(ids, target="diet"), v0.notify(ids, target="calendar")])
+    return v0.decide(
+        [
+            v0.notify(ids, target="diet", body=f"On record. {HEALTH_COPY}"),
+            v0.notify(ids, target="calendar", body=f"On record. {HEALTH_COPY}"),
+        ]
+    )
 
 
 @pytest.mark.anyio
@@ -340,7 +351,12 @@ def _tell_inbox_and_calendar(request: AskRequest) -> dict[str, Any]:
     meals = [e["id"] for e in v0.surface_entries(request) if "kcal" in str(e["text"])]
     if not meals:
         return v0.SILENT_DECIDE
-    return v0.decide([v0.notify(meals, target=INBOX_APP), v0.notify(meals, target="calendar")])
+    return v0.decide(
+        [
+            v0.notify(meals, target=INBOX_APP, body=f"On record. {HEALTH_COPY}"),
+            v0.notify(meals, target="calendar", body=f"On record. {HEALTH_COPY}"),
+        ]
+    )
 
 
 @pytest.mark.anyio
