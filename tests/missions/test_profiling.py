@@ -14,7 +14,7 @@ import itertools
 from collections.abc import Awaitable, Callable
 from contextvars import Token
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -73,6 +73,8 @@ class SpanRecord:
     span_id: str
     parent_span_id: str | None
     closed: bool = False
+    error: type[BaseException] | None = None
+    """The exception class the span closed with, when it closed as an error."""
 
 
 @dataclass(slots=True)
@@ -112,6 +114,9 @@ class _Scope:
             self._live.discard(str(self._record.trace_id))
         if self._record is not None:
             self._record.closed = True
+        if isinstance(self._record, SpanRecord):
+            # The collector records the closing exception's class, never its text.
+            self._record.error = kind
         if self._token is not None:
             PROFILE_CONTEXT.reset(self._token)
         # Like the collector, a diagnostic scope never swallows a business exception.
@@ -563,6 +568,9 @@ def test_reported_nothing_is_unknown_not_a_measured_zero(tmp_path: Path) -> None
         assert observation.source is UsageSource.EXTERNAL_AGGREGATE
         assert observation.engine_internal_breakdown is False
         assert observation.cost_usd is None
+        # PR #1667 F8: the default zeros must not ride along as if the harness reported them.
+        assert (observation.input_tokens, observation.output_tokens) == (None, None)
+        assert (observation.cache_read_tokens, observation.cache_write_tokens) == (None, None)
 
     asyncio.run(run())
 
@@ -670,5 +678,45 @@ def test_only_declared_names_and_bounded_values_reach_the_profiler(tmp_path: Pat
         dumped = repr(profiler.spans) + repr(profiler.traces) + repr(profiler.usage)
         assert PROMPT_SENTINEL not in dumped
         assert str(tmp_path) not in dumped
+
+    asyncio.run(run())
+
+
+def test_a_failed_or_timed_out_harness_closes_its_span_as_an_error(tmp_path: Path) -> None:
+    """PT F14: the span encloses the harness, so its failure is visible in the profile too.
+
+    Converting the failure inside the span closed it as an ok stage whose *proposal* said FAILED:
+    every timed-out mission looked like a successful, if slow, stage. The class is recorded, and
+    never the message, which can carry a prompt (#1530 §7).
+    """
+
+    async def run() -> None:
+        profiler = RecordingProfiler()
+        failing = StubHarness(_result(DISPATCH), error=RuntimeError(PROMPT_SENTINEL))
+        with profiler.trace("missions.execution"):
+            result = await run_dispatch(
+                failing, _envelope(tmp_path, dispatch_id=DISPATCH), profiling=_wiring(profiler)
+            )
+        assert result.outcome is DispatchOutcome.FAILED
+        stage = profiler.one("missions.harness")
+        assert stage.closed
+        assert stage.error is RuntimeError
+        assert profiler.usage == []
+
+        # A harness that outlives its budget is a timeout, recorded as the class that fired.
+        slow = StubHarness(_result(DISPATCH), delay=5.0)
+        timing = RecordingProfiler()
+        with timing.trace("missions.execution"):
+            timed = await run_dispatch(
+                slow,
+                _envelope(
+                    tmp_path,
+                    dispatch_id=DISPATCH,
+                    deadline=datetime.now(UTC) + timedelta(seconds=0.3),
+                ),
+                profiling=_wiring(timing),
+            )
+        assert timed.outcome is DispatchOutcome.TIMED_OUT
+        assert timing.one("missions.harness").error is TimeoutError
 
     asyncio.run(run())

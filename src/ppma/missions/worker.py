@@ -148,19 +148,24 @@ def _observe_usage(profiling: ProfilingWiring, usage: Usage) -> None:
     profiler = profiling.profiler
     if not profiler.enabled:
         return
+    status = _aggregate_status(usage)
+    # An unknown total reports no measurement: a harness that returned the default ``Usage``
+    # spent something this run cannot see, and writing zeros would claim it spent nothing
+    # (#1530 §8.1, §8.3). The atom still counts its one call, which is what is known.
+    observed = None if status is UsageStatus.UNKNOWN else usage
     profiler.observe_usage(
         UsageObservation(
             mode=profiling.usage_mode,
             source=UsageSource.EXTERNAL_AGGREGATE,
-            status=_aggregate_status(usage),
+            status=status,
             engine_kind=profiling.engine_kind,
             role=profiling.role,
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
-            cache_read_tokens=usage.cache_read_tokens,
-            cache_write_tokens=usage.cache_write_tokens,
+            input_tokens=None if observed is None else observed.input_tokens,
+            output_tokens=None if observed is None else observed.output_tokens,
+            cache_read_tokens=None if observed is None else observed.cache_read_tokens,
+            cache_write_tokens=None if observed is None else observed.cache_write_tokens,
             calls=1,
-            cost_usd=usage.cost_usd if usage.cost_known else None,
+            cost_usd=(observed.cost_usd if observed is not None and observed.cost_known else None),
             engine_internal_breakdown=False,
         )
     )
@@ -193,26 +198,29 @@ async def run_dispatch(
             clock(),
         )
     profiler = profiling.profiler
-    with profiler.span("missions.harness", component=Component.MISSIONS):
-        try:
+    # The failure is converted *outside* the span: a timeout or an exception escaping the harness
+    # must close ``missions.harness`` as an error with its class, not as an ok stage whose
+    # dispatch result happens to say FAILED (#1530 §7, §12).
+    try:
+        with profiler.span("missions.harness", component=Component.MISSIONS):
             result = await _run_with_timeout(harness, envelope, timeout, sleep)
-        except TimeoutError:
-            return _failure(
-                harness.name,
-                envelope.dispatch_id,
-                DispatchOutcome.TIMED_OUT,
-                "dispatch exceeded its wall-clock or deadline budget",
-                clock(),
-            )
-        except Exception as exc:
-            return _failure(
-                harness.name,
-                envelope.dispatch_id,
-                DispatchOutcome.FAILED,
-                f"{type(exc).__name__}: {exc}",
-                clock(),
-            )
-        _observe_usage(profiling, result.usage)
+    except TimeoutError:
+        return _failure(
+            harness.name,
+            envelope.dispatch_id,
+            DispatchOutcome.TIMED_OUT,
+            "dispatch exceeded its wall-clock or deadline budget",
+            clock(),
+        )
+    except Exception as exc:
+        return _failure(
+            harness.name,
+            envelope.dispatch_id,
+            DispatchOutcome.FAILED,
+            f"{type(exc).__name__}: {exc}",
+            clock(),
+        )
+    _observe_usage(profiling, result.usage)
     if result.dispatch_id != envelope.dispatch_id:
         return _failure(
             harness.name,
