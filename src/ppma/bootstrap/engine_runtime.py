@@ -1083,26 +1083,25 @@ class EngineManager:
         """Persist an optional route atomically; subsequent asks see it without restart."""
         if purpose not in PURPOSES:
             raise ValueError("Unknown model purpose")
-        with self._update_lock:
-            with self._guard:
-                if change.slot is None:
-                    if change.effort is not None or change.thinking is not None:
-                        raise ValueError("A default route cannot override effort or thinking")
-                else:
-                    kind = self._config[change.slot]["kind"]
-                    if kind is None:
-                        raise ValueError("Configure the selected model slot first")
-                    if change.thinking is not None and kind != "openai":
-                        raise ValueError("Thinking on/off requires an OpenAI-compatible model")
-                next_purposes = dict(self._purposes)
-                if change.slot is None:
-                    next_purposes.pop(purpose, None)
-                else:
-                    next_purposes[purpose] = change.model_dump(exclude_none=True)
-                self._persist(self._config, self._dispatch, purposes=next_purposes)
-                self._purposes = next_purposes
-                self.agent.set_purpose(purpose, change.slot, change.effort, change.thinking)
-                return next(row for row in self.purposes() if row.purpose == purpose)
+        with self._update_lock, self._guard:
+            if change.slot is None:
+                if change.effort is not None or change.thinking is not None:
+                    raise ValueError("A default route cannot override effort or thinking")
+            else:
+                kind = self._config[change.slot]["kind"]
+                if kind is None:
+                    raise ValueError("Configure the selected model slot first")
+                if change.thinking is not None and kind != "openai":
+                    raise ValueError("Thinking on/off requires an OpenAI-compatible model")
+            next_purposes = dict(self._purposes)
+            if change.slot is None:
+                next_purposes.pop(purpose, None)
+            else:
+                next_purposes[purpose] = change.model_dump(exclude_none=True)
+            self._persist(self._config, self._dispatch, purposes=next_purposes)
+            self._purposes = next_purposes
+            self.agent.set_purpose(purpose, change.slot, change.effort, change.thinking)
+            return next(row for row in self.purposes() if row.purpose == purpose)
 
     def views(self) -> list[EngineView]:
         with self._guard:
