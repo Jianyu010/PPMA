@@ -331,7 +331,8 @@ def test_a_handed_in_agent_records_into_and_replays_from_the_cassette(tmp_path: 
     asyncio.run(recorder.state.core._events._asks._agent.ask(request))
     assert cassette.is_file(), "a handed-in agent's answers are recorded"
     replayed = build("fake", agent_instance=FakeAgent(), inference="replay", cassette=cassette)
-    agent = replayed.state.core._events._asks._agent
+    # The Core's pooled agent keeps the tally under its own class-aware pool (#154).
+    agent = replayed.state.core._events._asks._agent._inner
     asyncio.run(agent.ask(request))
     assert agent.snapshot()["hits"]["asks"] == 1
     assert agent.snapshot()["live"]["asks"] == 0
