@@ -1,7 +1,11 @@
 """Offline producer tests: a run.json exists only when the evidence is complete."""
 
 import json
+import os
+import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -374,6 +378,95 @@ def test_a_failed_write_leaves_no_truncated_envelope() -> None:
         with pytest.raises(MetricsError, match="could not be written"):
             write_run({"bad": object()}, out)
         assert not out.exists()
+
+
+def test_successful_atomic_publish_leaves_only_a_complete_final_file() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        out = directory / "run.json"
+        write_run({"complete": True}, out)
+        assert json.loads(out.read_text()) == {"complete": True}
+        assert not list(directory.glob(".run.json.*.tmp"))
+
+
+def test_a_racing_writer_cannot_be_overwritten(monkeypatch: pytest.MonkeyPatch) -> None:
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        out = directory / "run.json"
+        real_link = os.link
+
+        def racing_link(source: Path, destination: Path) -> None:
+            destination.write_text("the other producer won")
+            real_link(source, destination)
+
+        monkeypatch.setattr(os, "link", racing_link)
+        with pytest.raises(MetricsError, match="could not be written"):
+            write_run({"complete": True}, out)
+        assert out.read_text() == "the other producer won"
+        assert not list(directory.glob(".run.json.*.tmp"))
+
+
+def test_an_interrupted_serialization_never_creates_the_final_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        out = directory / "run.json"
+
+        def interrupt(_value: Any, stream: Any, **_kwargs: Any) -> None:
+            stream.write('{"truncated":')
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(json, "dump", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            write_run({"complete": True}, out)
+        assert not out.exists()
+        assert not list(directory.glob(".run.json.*.tmp"))
+
+
+def test_killed_writer_leaves_no_final_file_and_retry_succeeds() -> None:
+    """An actual terminated child may leave a temp, never a partial run.json."""
+    child = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "import scripts.ci_regression_producer as producer\n"
+        "def stall(_value, stream, **_kwargs):\n"
+        "    stream.write('{\\\"truncated\\\":')\n"
+        "    stream.flush()\n"
+        "    Path(sys.argv[2]).write_text('ready')\n"
+        "    time.sleep(60)\n"
+        "producer.json.dump = stall\n"
+        "producer.write_run({'complete': True}, Path(sys.argv[1]))\n"
+    )
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        out = directory / "run.json"
+        ready = directory / "ready"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child, str(out), str(ready)],
+            cwd=Path(__file__).resolve().parents[2],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline = time.monotonic() + 15
+            while not ready.exists() and time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    _, stderr = proc.communicate()
+                    pytest.fail(f"writer exited before staging: {stderr.decode(errors='replace')}")
+                time.sleep(0.05)
+            assert ready.exists(), "writer never reached the interrupted temporary write"
+            proc.kill()
+            proc.wait(timeout=5)
+            assert not out.exists()
+            assert list(directory.glob(".run.json.*.tmp"))
+            # A stale private temp from the killed writer must not wedge retries.
+            write_run({"complete": True}, out)
+            assert json.loads(out.read_text()) == {"complete": True}
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
 
 
 def test_a_real_trusted_scenario_report_becomes_a_publishable_run() -> None:

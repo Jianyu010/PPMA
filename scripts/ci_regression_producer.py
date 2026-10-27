@@ -18,11 +18,11 @@ instead of becoming a zero.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -289,24 +289,48 @@ def build_run(
 
 
 def write_run(run: Mapping[str, Any], out: Path) -> None:
-    """Write a new run.json without ever replacing an existing file."""
+    """Atomically publish a complete, create-only run.json on the same filesystem.
+
+    A killed writer can leave a private sibling temporary file, but never a
+    truncated final run.json. A later invocation can retry without overwriting
+    another producer's final file. Hard links are required for create-only
+    publication: a filesystem without them fails closed.
+    """
     if out.is_symlink() or out.exists():
         raise MetricsError("run.json output must be a new file")
-    created = False
+    staged: Path | None = None
     try:
-        with out.open("x", encoding="utf-8") as stream:
-            created = True
+        # A sibling temporary file guarantees the final link stays on the same
+        # filesystem. NamedTemporaryFile creates it exclusively and privately.
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=out.parent,
+            prefix=f".{out.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            staged = Path(stream.name)
             json.dump(run, stream, indent=2, sort_keys=True, allow_nan=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
+        # Unlike os.replace/rename, link is atomic AND refuses an existing
+        # destination, including one another writer created during staging.
+        # No reader can ever observe a partially serialized final file.
+        os.link(staged, out)
     except (OSError, TypeError, ValueError) as exc:
-        # Never leave a truncated envelope behind after a full disk or a
-        # failed write; only remove a file this call created.
-        if created:
-            with contextlib.suppress(OSError):
-                out.unlink()
         raise MetricsError(f"run.json could not be written ({type(exc).__name__})") from exc
+    finally:
+        if staged is not None:
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError as exc:
+                # A valid final file may exist; nevertheless the producer must
+                # not claim READY if private staging cleanup failed.
+                raise MetricsError(
+                    f"run.json temporary cleanup failed ({type(exc).__name__})"
+                ) from exc
 
 
 def main(argv: list[str] | None = None) -> int:
