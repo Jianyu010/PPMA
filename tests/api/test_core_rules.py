@@ -138,6 +138,30 @@ async def test_rule_1_user_events_outcomes_and_mission_reports_never_reach_the_g
 
 
 @pytest.mark.anyio
+async def test_rule_2_request_reaches_commander_when_intake_only_records_preferences(
+    tmp_path: Path,
+) -> None:
+    """A preference extracted from a request must not swallow its requested action."""
+    text = "Create an Obsidian note of today's merged PRs and report the write receipt."
+    agent = FakeAgent(
+        {
+            "ingest.intake": v0.intake(
+                v0.record("Report the write receipt", category="preference"),
+                apply=(v0.observe(),),
+            ),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("user.request", app="notes", payload={"text": text}))
+        await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
+        decide = v0.requests_for(agent, "command.decide")[0]
+        assert text in _contents([decide])
+
+
+@pytest.mark.anyio
 async def test_rule_2_a_user_request_is_answered_when_every_stage_is_empty(
     tmp_path: Path,
 ) -> None:

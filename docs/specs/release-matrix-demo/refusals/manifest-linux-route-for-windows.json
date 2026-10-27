@@ -1,0 +1,43 @@
+{
+  "schema": "ppma-release-matrix-v1",
+  "revision": "v1",
+  "policy": {
+    "status": "proposed",
+    "issue": 1288,
+    "decided_by": 1283
+  },
+  "rows": [
+    {
+      "id": "linux-offline-check",
+      "platform": "linux",
+      "backend": "fake",
+      "required": true,
+      "native_display": false,
+      "evidence": {
+        "kind": "e2e-receipt",
+        "route": "offline-check"
+      },
+      "executor": {
+        "session": "headless"
+      },
+      "timeout_seconds": 3600,
+      "max_calls": 0
+    },
+    {
+      "id": "windows-offline-check",
+      "platform": "windows",
+      "backend": "fake",
+      "required": true,
+      "native_display": false,
+      "evidence": {
+        "kind": "e2e-receipt",
+        "route": "offline-check"
+      },
+      "executor": {
+        "session": "headless"
+      },
+      "timeout_seconds": 3600,
+      "max_calls": 0
+    }
+  ]
+}

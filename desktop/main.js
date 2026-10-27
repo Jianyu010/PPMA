@@ -63,6 +63,8 @@ const {
   desktopAgent,
   ownerToken,
   parseConfig,
+  portBusyReason,
+  portHolder,
   serveArgs,
   sidecarPath,
   staleLockReason,
@@ -169,7 +171,7 @@ async function ensurePpma() {
     return {
       ok: false,
       logPath,
-      reason: t('Another program (or an older PPMA without the app) is using port {port}. Stop it, or set "port" in ~/.config/ppma/desktop.json.', { port: PORT }),
+      reason: portBusyReason(PORT, await portHolder(PORT)),
     };
   }
   const command = ppmaCommand();

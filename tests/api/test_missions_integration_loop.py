@@ -479,3 +479,38 @@ async def test_owner_missions_list_ignores_unreadable_records(tmp_path: Path) ->
         )
         assert listing.status == 200
         assert any(row["task_id"] == task["task_id"] for row in listing.json())
+
+
+@pytest.mark.anyio
+async def test_owner_missions_list_keeps_a_task_read_during_a_concurrent_commit(
+    tmp_path: Path,
+) -> None:
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+
+    async with v0.v0_backend(tmp_path, _agent()) as app:
+        task = await _start(app, ControlledHarness())
+        host = app.state.runtime.mission_host
+        messages = host.core._mission_messages
+        read_records = messages._records
+        raced = False
+
+        async def racing_records(space: str) -> Any:
+            # An unrelated commit lands between the snapshot's two version reads (#1608).
+            nonlocal raced
+            found = await read_records(space)
+            if not raced:
+                raced = True
+                await host.core._mission_operations.committer.commit_mission(
+                    space,
+                    MissionCommit(extra=(MissionWrite("mission_tasks/unreadable", {}),)),
+                    trigger="test.concurrent_commit",
+                )
+            return found
+
+        messages._records = racing_records
+        listing = await helpers.request(
+            app, "GET", f"/_local/missions?space={v0.SPACE}", headers=v0.AUTH
+        )
+        assert raced
+        assert listing.status == 200
+        assert [row["task_id"] for row in listing.json()] == [task["task_id"]]

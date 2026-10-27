@@ -172,6 +172,7 @@ export default {
   "Dismiss usage warning": "关闭用量提醒",
   "Dismissed. Waiting for PPMA to close it…": "已忽略，等 PPMA 把它关掉…",
   "Dismissing this question…": "正在忽略这个问题…",
+  "Not dismissed: {error}": "没能忽略：{error}",
   "Dispatch agents": "可委派的智能体",
   "Done": "已完成",
   "Downloaded from {release} and checked against its signature.": "从{release}下载，并已校验签名。",
@@ -728,5 +729,11 @@ export default {
   "Save timezone": "保存时区",
   "Read again: app events": "重新读取：应用事件",
   "Read again: {name}": "重新读取：{name}",
+  "Testing connection for the {slot}…": "正在测试连接：{slot}…",
+  "Saving the {slot}…": "正在保存{slot}…",
+  "Saving what the {engine} may see…": "正在保存{engine}能看到的内容…",
+  "Saving timezone…": "正在保存时区…",
+  "Reading again: app events…": "正在重新读取：应用事件…",
+  "Reading again: {name}…": "正在重新读取：{name}…",
   "Configure app to link your first one": "配置应用，连接你的第一个应用"
 };

@@ -8,8 +8,11 @@ on:
   pull_request_target:
     types: [closed]
   workflow_run:
-    workflows: [E2E evidence]
+    workflows: [Nightly]
     types: [completed]
+    # Only a Nightly that ran on trusted main may be treated as current evidence; any other
+    # branch's head_sha must never reach the comparison in verified_receipts (#988 F5).
+    branches: [main]
   schedule:
     - cron: "37 3 * * *"
 
@@ -34,7 +37,9 @@ jobs:
                   && github.event.pull_request.base.ref == 'main'))
           && (github.event_name != 'issues'
               || github.event.sender.type != 'Bot'
-              || !contains(fromJSON('["labeled", "unlabeled"]'), github.event.action)) }}
+              || !contains(fromJSON('["labeled", "unlabeled"]'), github.event.action))
+          && (github.event_name != 'workflow_run'
+              || github.event.workflow_run.head_branch == 'main') }}
     runs-on: [self-hosted, ppma-gate] # hosted runners are billing-blocked (#342)
     timeout-minutes: 10
     # Job-level, not workflow-level, so a run the guard skips never joins the group at all
@@ -48,7 +53,11 @@ jobs:
       - name: Fetch trusted coordinator scripts at the workflow commit
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.workflow_sha }}
+          # A completed Nightly contributes its own head_sha (main-only, see the trigger filter);
+          # a receipt's tested_sha is the Nightly's start commit, so comparing it against this
+          # event's later main HEAD would mark fresh evidence STALE (#988 F5). Every other
+          # trigger keeps the trusted default-branch workflow commit.
+          REF: ${{ github.event.workflow_run.head_sha || github.workflow_sha }}
         run: |
           set -euo pipefail
           # A fresh per-run directory: the pool is shared, so a fixed path could still hold a
@@ -67,7 +76,7 @@ jobs:
       - name: Reconcile evidence and upsert summaries
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TRUSTED_SHA: ${{ github.workflow_sha }}
+          TRUSTED_SHA: ${{ github.event.workflow_run.head_sha || github.workflow_sha }}
         run: |
           cd "$SOURCE_DIR"
           # Every run reconciles the same full scope. GitHub keeps only one pending run per

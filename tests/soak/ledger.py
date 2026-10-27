@@ -33,26 +33,30 @@ def decided(ledger: Ledger) -> dict[str, list[dict[str, Any]]]:
     return by_ref
 
 
-def import_cover(ledger: Ledger) -> dict[str, str]:
-    """Each event inside an import session → the message id of that session's ``import.finished``.
+def import_cover(ledger: Ledger) -> dict[str, list[str]]:
+    """Each event inside an import session → the message ids of its sessions' ``import.finished``.
 
     The ledger carries no ``correlation_id``, so a session is an app's events between its
-    ``import.started`` and the ``import.finished`` with the same ``import_id``.
+    ``import.started`` and the ``import.finished`` with the same ``import_id``. Sessions are keyed
+    by ``(app, import_id)``: a finish closes only its own session, and an event recorded while
+    several of its app's sessions are open is a member of each (#1509).
     """
-    open_sessions: dict[str, tuple[str, list[str]]] = {}
-    cover: dict[str, str] = {}
+    open_sessions: dict[tuple[str, str], list[str]] = {}
+    cover: dict[str, list[str]] = {}
     for entry in app_events(ledger):
         app = str(entry.get("source_app"))
         payload = entry.get("payload") or {}
         message_id = str(entry.get("message_id"))
+        key = (app, str(payload.get("import_id")))
         if entry.get("type") == "import.started":
-            open_sessions[app] = (str(payload.get("import_id")), [])
-        elif entry.get("type") == "import.finished" and app in open_sessions:
-            import_id, members = open_sessions.pop(app)
-            if payload.get("import_id") == import_id:
-                cover.update(dict.fromkeys(members, message_id))
-        elif app in open_sessions:
-            open_sessions[app][1].append(message_id)
+            open_sessions.setdefault(key, [])
+        elif entry.get("type") == "import.finished" and key in open_sessions:
+            for member in open_sessions.pop(key):
+                cover.setdefault(member, []).append(message_id)
+        else:
+            for (session_app, _), members in open_sessions.items():
+                if session_app == app:
+                    members.append(message_id)
     return cover
 
 
@@ -63,7 +67,7 @@ def undecided_events(ledger: Ledger) -> list[str]:
     missing = []
     for entry in app_events(ledger):
         message_id = str(entry.get("message_id"))
-        if message_id in by_ref or cover.get(message_id) in by_ref:
+        if message_id in by_ref or any(finish in by_ref for finish in cover.get(message_id, ())):
             continue
         missing.append(f"{entry.get('type')} {message_id} got no decision")
     return missing

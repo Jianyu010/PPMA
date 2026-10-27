@@ -181,11 +181,13 @@ async function boot() {
   // Docked, the home beside the sheet stays usable, so the sheet is no modal (#885). A settings
   // sheet docks over the feed without moving it (#1342), so the covered feed is inert until the
   // sheet closes, turns to knows or the window narrows; the orbit beside it stays live (#1346).
-  // The gear in the bottom-left corner is under every open sheet.
+  // The gear in the bottom-left corner is under every open sheet, and so is its menu: a sheet
+  // opened without a click on it (a hash change, the shell's tray callback) closes it (#1352).
   const dock = () => {
     sheet.setAttribute("aria-modal", String(!DOCKED.matches));
     feedRoot.inert = DOCKED.matches && !sheet.hidden && sheet.dataset.page !== "knows";
     gear.inert = !sheet.hidden;
+    if (!sheet.hidden) toggleMenu(false);
   };
   // Narrowing makes an open sheet modal again; take focus off the dimmed home (#1203).
   const onDockChange = () => { dock(); if (!DOCKED.matches && !sheet.hidden && !sheet.contains(document.activeElement)) sheet.querySelector(".icon-btn")?.focus(); };

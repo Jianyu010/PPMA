@@ -753,3 +753,57 @@ def test_human_only_requirement_prevents_a_close_recommendation() -> None:
     assert "**Recommendation:** keep open" in rendered
     assert "left unchanged" in rendered
     assert "agent/human-only requires" in rendered
+
+
+def test_nightly_evidence_uses_exact_real_night_and_artifact_target() -> None:
+    run = _run(name="Nightly", display_title="Nightly", event="schedule")
+    item = reconcile.validate_artifact(_zip(_receipt()), run=run, artifact=_artifact(), repo=REPO)
+    assert (item.issue, item.route, item.result) == (7, "offline", "PASS")
+    for updates in (
+        {"display_title": "Nightly (by hand)"},
+        {"event": "push"},
+        {"head_branch": "test/branch"},
+    ):
+        with pytest.raises(ValueError, match=r"run title|workflow run"):
+            reconcile.validate_artifact(
+                _zip(_receipt()), run={**run, **updates}, artifact=_artifact(), repo=REPO
+            )
+
+
+class NightlyEvidenceApi:
+    """Only a finished trusted real Nightly may supply Stage-B artifacts."""
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+
+    def json(self, path: str) -> Any:
+        self.paths.append(path)
+        if path.startswith("/actions/workflows/nightly.yml/runs?status=completed"):
+            return {
+                "total_count": 1,
+                "workflow_runs": [
+                    _run(
+                        name="Nightly",
+                        display_title="Nightly",
+                        event="workflow_dispatch",
+                        created_at="2026-10-27T00:00:00Z",
+                    )
+                ],
+            }
+        if path == f"/actions/runs/{RUN_ID}/artifacts?per_page=100&page=1":
+            return {"total_count": 1, "artifacts": [{**_artifact(), "id": 99}]}
+        raise AssertionError(path)
+
+
+def test_production_uses_nightly_artifacts_not_old_manual_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api: Any = NightlyEvidenceApi()
+    monkeypatch.setattr(reconcile, "_download_artifact", lambda *_: _zip(_receipt()))
+    evidence, problems = reconcile.collect_evidence(
+        api, REPO, wanted={(7, "offline")}, include_nightly=True
+    )
+    assert problems == {}
+    assert evidence[(7, "offline")].result == "PASS"
+    assert any("nightly.yml/runs" in path for path in api.paths)
+    assert all("e2e-evidence.yml/runs" not in path for path in api.paths)

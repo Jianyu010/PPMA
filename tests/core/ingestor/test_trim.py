@@ -475,3 +475,33 @@ async def test_an_unsliced_trim_counts_departed_entries_its_layout_still_carries
     assert '"removed": true' in _shown(request)
     assert request.sensitivity is not None
     assert "health" in request.sensitivity
+
+
+async def test_an_idle_unsliced_trim_is_not_stamped_with_a_line_its_render_dropped() -> None:
+    """#1393 F2: after an idle gap the trim's render rebases, so the departed health entry's old
+    line is gone from what the ask carries, and its label must not stamp the ask either."""
+    from datetime import timedelta
+
+    from ppma.core.ingestor import prompts
+    from ppma.core.surface.layout import IDLE_REBASE, SURFACE_EXTERNAL, SurfaceLayouts
+    from tests.core.ingestor.helpers import clock
+
+    health = _labelled("h1", "fact", Sensitivity.HEALTH)
+    goals = [_labelled(f"g{n}", "goal", Sensitivity.GENERAL) for n in range(1, 13)]
+    layouts = SurfaceLayouts()
+    earlier = clock() - IDLE_REBASE - timedelta(minutes=1)
+    layouts.render(SPACE, SURFACE_EXTERNAL, (health, *goals), {}, earlier, task=prompts.TRIM)
+    gone = health.model_copy(update={"lifecycle": Lifecycle(state="retired", reason="old")})
+    ingestor, agent, state = build(
+        {"ingest.trim": {"apply": [], "deviations": []}}, layouts=layouts
+    )
+    await seed(state, gone, *goals)
+
+    await ingestor.trim(
+        SPACE, measured=200_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+    )
+
+    (request,) = agent.requests
+    assert '"h1"' not in _shown(request)
+    assert request.sensitivity is not None
+    assert "health" not in request.sensitivity
