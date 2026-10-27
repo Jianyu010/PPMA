@@ -19,7 +19,7 @@ from ppma.core.commander.decide_slice import DECIDE_SLICE_TOKENS, NEAR_UNTIL
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.surface.entry import Entry, Handle, Hold, Link, LinkKind, Tier
+from ppma.core.surface.entry import Entry, EventSource, Handle, Hold, Link, LinkKind, Tier
 from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, estimate_tokens, render_surface
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -44,6 +44,10 @@ from tests.core.commander.helpers import (
 
 pytestmark = pytest.mark.anyio
 
+_GENERAL_SOURCE = EventSource(app="diet", type="diet.meal_logged", owner_label="general")
+_HEALTH_SOURCE = EventSource(app="health", type="health.reading", owner_label="health")
+"""An owner pin resolves to its one label without a manifest (``Labeller.labels``)."""
+
 
 def _body(words: int = 300) -> str:
     """Enough unrelated words to make one entry cost a slice's worth of dozens."""
@@ -67,6 +71,11 @@ def _long(entry_id: str, text: str = "", *, words: int = 3000) -> Entry:
     """An entry as costly as a filler, so ranking last keeps it out of a full slice: no rule of
     its own, no room for it either."""
     return _plain(entry(entry_id, f"{text} {_body(words)}".strip()))
+
+
+def _general(item: Entry) -> Entry:
+    """``item`` shaped by an app event declared ``general``: carried by any engine."""
+    return item.model_copy(update={"shaped_by": (_GENERAL_SOURCE,), "source_app": "diet"})
 
 
 def _profile(entry_id: str, words: int = 3000) -> Entry:
@@ -305,10 +314,11 @@ async def test_a_wake_over_a_large_surface_is_told_it_sees_a_part() -> None:
     assert '"id": "named"' in surface.content
 
 
-async def test_a_wake_over_a_small_surface_carries_the_framing_it_always_did() -> None:
+async def test_a_wake_over_a_small_surface_is_not_told_it_sees_a_part() -> None:
     request = await _wake_over([_plain(entry("named", "A named change"))], layouts=SurfaceLayouts())
 
     assert prompts.DECIDE_SLICE_ADDITION not in request.instructions
+    assert prompts.DECIDE_FRAMING.strip() in request.instructions
     # The whole surface through the stable layout, as before #1244.
     surface = next(block for block in request.context if block.label == "SURFACE_EXTERNAL")
     assert '"id": "named"' in surface.content
@@ -322,5 +332,33 @@ def test_the_budget_stays_under_the_long_context_window() -> None:
 def test_due_names_the_entries_inside_the_window() -> None:
     soon = entry("zz-soon", "Something wrapping up", until=NOW + NEAR_UNTIL)
     later = entry("zz-later", "Something far off", until=NOW + NEAR_UNTIL * 2)
+    past = entry("zz-past", "Something already over", until=NOW - NEAR_UNTIL)
 
-    assert decide_slice.due([soon, later], NOW) == frozenset({"zz-soon"})
+    assert decide_slice.due([soon, later, past], NOW) == frozenset({"zz-soon"})
+
+
+def test_the_stamp_covers_the_part_and_not_the_surface_it_leaves_out() -> None:
+    # A health entry the part does not carry must not be stamped on the ask (#1244 review F1):
+    # the engine would refuse a part that never held it.
+    named = _general(_plain(entry("named", "A named change")))
+    secret = _long("zz-secret").model_copy(update={"shaped_by": (_HEALTH_SOURCE,)})
+    view = _view([named, *(_general(item) for item in _fillers(80)), secret])
+    wake = _wake("named")
+    part = _part(view, wake)
+
+    assert part is not None
+    assert part.sliced is True
+    assert "zz-secret" not in part.shown
+    assert "health" not in call.decide_labels(view, wake, carried=part.shown)
+    assert "health" in call.decide_labels(view, wake), "the whole surface still carries it"
+
+
+def test_a_whole_surface_is_stamped_as_it_was() -> None:
+    view = _view([_plain(entry("named", "A named change")), _plain(entry("other", "Another"))])
+    wake = _wake("named")
+    part = _part(view, wake)
+
+    assert part is not None
+    assert part.sliced is False
+    assert part.shown == {"named", "other"}
+    assert call.decide_labels(view, wake, carried=part.shown) == call.decide_labels(view, wake)

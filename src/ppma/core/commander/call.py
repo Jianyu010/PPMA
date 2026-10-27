@@ -48,7 +48,7 @@ from ppma.core.proactivity import load as load_proactivity
 from ppma.core.records import STREAMS_PREFIX, SYSTEM_SPACE
 from ppma.core.surface.entry import Entry, EventSource
 from ppma.core.surface.layout import SurfaceLayouts
-from ppma.core.surface.render import OpenWorkItem, split
+from ppma.core.surface.render import OpenWorkItem, estimate_tokens, split
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader, StateRecord
 from ppma_contracts.manifest import AppManifest
@@ -213,6 +213,9 @@ class SurfacePart:
     the part again from the permitted entries rather than rendering the whole surface. False for
     a surface decide reads whole — through the stable layout when the Core has one (#677), plain
     otherwise (#1114)."""
+    shown: frozenset[str] = frozenset()
+    """The entries the blocks carry, by id: the ask's stamp covers those, not every external entry
+    the surface holds but the blocks do not (#1244, review F1)."""
 
     def less(
         self, allowed: frozenset[str]
@@ -259,7 +262,11 @@ def surface_part(
     surface either way: its answers are the ask's fixed material, and a refusal over them is
     never reduced away.
     """
-    measured = decide_slice.size(space_view.external, space_view.open_work)
+    plain = prompts.surface_block(space_view.external, space_view.open_work)
+    # Measured on the block the ask would carry, which is then carried as it is: the budget is
+    # about that block, and rendering the whole surface a second time to learn its size is a
+    # cost every wake would pay (#1244, review F4).
+    measured = estimate_tokens(plain.content)
     if measured > decide_slice.DECIDE_SLICE_TOKENS:
         sliced = decide_slice.part(
             space_view.external,
@@ -270,7 +277,13 @@ def surface_part(
             now=now,
             size=measured,
         )
-        return SurfacePart(sliced.blocks, sliced.labels, sliced.less, sliced=sliced.sliced)
+        return SurfacePart(
+            sliced.blocks,
+            sliced.labels,
+            sliced.less,
+            sliced=sliced.sliced,
+            shown=sliced.shown,
+        )
     if layouts is not None:
         return None
     shown = tuple(entry.entry_id for entry in space_view.external)
@@ -294,7 +307,7 @@ def surface_part(
             withheld_of(shown, every(), kept),
         )
 
-    return SurfacePart(_surface_blocks(space_view, now=now, layouts=layouts), labels, less)
+    return SurfacePart((plain,), labels, less, shown=frozenset(shown))
 
 
 def decide_blocks(
@@ -363,6 +376,7 @@ def decide_labels(
     fast: bool = False,
     external: bool = True,
     held: Iterable[str] = (),
+    carried: Iterable[str] | None = None,
 ) -> frozenset[str]:
     """What a ``command.decide`` ask carries (ADR-0033): the external surface, the entries the
     wake names, the entries the open work and the recent asks and failures (``now`` given) hang
@@ -370,9 +384,16 @@ def decide_labels(
     information). ``held`` names what the stable layout still carries with the surface, departed
     entries included (#1387), so their old lines stay covered.
 
+    ``carried`` is the entries the surface block shows when it carries only a part of the surface
+    (#1244): the stamp covers those, not every external entry, so a space holding one entry the
+    engine lacks clearance for does not cost every wake a refusal and a retry over a part that
+    never held it. ``None`` is the whole external surface.
+
     ``external=False`` leaves the surface out: that is the ask's fixed material, what a retry
     with less surface still carries (#447, ``Reduction.fixed``)."""
     refs = [entry.entry_id for entry in space_view.external] if external else []
+    if carried is not None and external:
+        refs = list(carried)
     if external:
         refs.extend(held)
     refs.extend((*woke_by.plain_refs, *woke_by.newly_unplaced))

@@ -432,4 +432,5 @@ def part(
         less,
         sliced=measured > budget,
         size=measured,
+        shown=frozenset(shown),
     )

@@ -35,7 +35,7 @@ from ppma.core.flow.labels import Labeller
 from ppma.core.ingestor import closeness
 from ppma.core.ingestor.surfaces import SurfacePart, Surfaces, Thresholds
 from ppma.core.surface.entry import Entry, EventSource, Tier
-from ppma.core.surface.render import OpenWorkItem, estimate_tokens, render_surface
+from ppma.core.surface.render import OpenWorkItem
 from ppma.hyper_agent.ports.ask import ContextBlock
 
 DECIDE_SLICE_TOKENS = 32_000
@@ -60,12 +60,6 @@ cannot push out the entries the wake names.
 """
 
 Work = Mapping[str, Sequence[OpenWorkItem]]
-
-
-def size(external: Sequence[Entry], open_work: Work) -> int:
-    """The rendered size of the block decide carries, in estimated tokens: the whole external
-    surface, counted like the surface-size check (``render.estimate_tokens``)."""
-    return estimate_tokens(render_surface(external, open_work))
 
 
 def surface(external: Sequence[Entry], open_work: Work) -> Surfaces:
@@ -123,12 +117,19 @@ def apps(woke_by: WokeBy, sources: Iterable[EventSource]) -> tuple[str, ...]:
 
 
 def due(external: Sequence[Entry], now: datetime) -> frozenset[str]:
-    """The entries expiring within ``NEAR_UNTIL`` of ``now``: scored like the ones the wake names
-    (:func:`queries`), since a decision can still act on them before the exit check asks."""
+    """The entries expiring between ``now`` and ``now + NEAR_UNTIL``: scored like the ones the
+    wake names (:func:`queries`), since a decision can still act on them before the exit check
+    asks (§9).
+
+    An entry already past its ``until`` is not one of them (review F3): it is what the ingest's
+    shrink retires and the exit check asks about directly, and a space's stale situations would
+    otherwise keep scoring high for as long as they sit on the surface, crowding out the entries
+    the wake touches that nothing else reads.
+    """
     return frozenset(
         entry.entry_id
         for entry in external
-        if entry.until is not None and entry.until <= now + NEAR_UNTIL
+        if entry.until is not None and now <= entry.until <= now + NEAR_UNTIL
     )
 
 

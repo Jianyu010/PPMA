@@ -121,14 +121,23 @@ class Commander:
         try:
             # A label failure is a contained skipped decision, as before #861.
             # Rendered above: what the stable layout holds now is exactly what this ask carries.
-            # A sliced ask renders plain (``part`` is not None, #1244), so its labels count the
-            # slice alone and no departed entry's old base line is still in view (#1387).
+            # A sliced ask renders plain, so it holds no departed entry's old base line (#1387),
+            # and its stamp counts the entries the part carries, not every external entry
+            # (#1244, review F1): a space with one uncleared entry must not make every wake
+            # refuse a part that never held it.
             held = (
                 self._layouts.held(space, SURFACE_EXTERNAL, prompts.DECIDE_TASK)
                 if self._layouts is not None and part is None
                 else frozenset()
             )
-            labels = call.decide_labels(space_view, woke_by, now=now, fast=fast, held=held)
+            labels = call.decide_labels(
+                space_view,
+                woke_by,
+                now=now,
+                fast=fast,
+                held=held,
+                carried=part.shown if part is not None else None,
+            )
             reduction = (
                 None
                 # Receipts are model-written command arguments from an earlier wake: nothing
