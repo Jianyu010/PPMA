@@ -1,1 +1,0 @@
-- 2026-10-27 — **Weekly's offline gate reads contract tags by API (Part of #1284)**: `cadence-evidence.yml`'s `weekly` job runs on an extracted tarball with no git, so `make check`'s contracts-breaking step failed with "could not list merged contracts-v* tags"; it now fetches them with `scripts/ci_api.py contract-tags` and passes `--tags-dir`, as `ci.yml` does.

@@ -11,12 +11,15 @@ import pytest
 
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.ports.ask import Agent
-from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchOutcome, DispatchResult
+from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult
 from tests.api import system_helpers as v0
 from tests.api.test_missions_integration_loop import ControlledHarness, _agent
 from tests.live.test_live import MISSION_CALL_POLICY, Counting, mission_agent
 from tests.live.test_live import _agent as live_agent
-from tests.scenarios.missions_observation import observe
+from tests.scenarios.missions_observation import (
+    assert_one_completed_real_ask,
+    observe,
+)
 
 pytestmark = [pytest.mark.live, pytest.mark.anyio]
 
@@ -28,11 +31,18 @@ class LiveMissionHarness(ControlledHarness):
         super().__init__()
         self.inner = AskHarness(agent, clock=v0.utcnow)
         self.results: list[DispatchResult] = []
+        # A raised ask (a refused gateway, a timeout) leaves no DispatchResult behind, so the
+        # worker still handles the failure while its own text is kept for the evidence.
+        self.errors: list[str] = []
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         self.envelopes.append(envelope)
         self.started.set()
-        result = await asyncio.wait_for(self.inner.run(envelope), timeout=240)
+        try:
+            result = await asyncio.wait_for(self.inner.run(envelope), timeout=240)
+        except BaseException as exc:
+            self.errors.append(f"{type(exc).__name__}: {exc}")
+            raise
         self.results.append(result)
         return result
 
@@ -61,13 +71,12 @@ async def test_managed_dispatch_with_real_engine_and_core_review(
             )
 
         result = await v0.wait_for(reviewed, timeout=300)
-        assert len(counter.requests) == 1, (
-            "one answered mission ask; only the call policy retries it"
+        assert_one_completed_real_ask(
+            counter,
+            harness.results,
+            harness.errors,
+            max_attempts=MISSION_CALL_POLICY.max_attempts,
         )
-        assert 1 <= counter.started <= MISSION_CALL_POLICY.max_attempts
-        assert counter.requests[0].task == "mission.run"
-        assert harness.results[0].outcome is DispatchOutcome.COMPLETED
-        assert harness.results[0].report.strip()
         tasks = await v0.records(app, "mission_tasks/")
         # A fast engine can complete before a startup observer samples RUNNING. Correlate the
         # durable final task with the envelope instead of requiring that transient state.
