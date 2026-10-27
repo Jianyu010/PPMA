@@ -182,3 +182,32 @@ async def test_a_broken_fallback_observer_cannot_change_the_answer(
     assert (await runtime.ask(_request(system1=True))).provenance.adapter == "main"
     assert "fallback observer failed (RuntimeError)" in caplog.text
     assert "private-provider-credential" not in caplog.text
+
+
+def test_a_fallback_route_exists_only_with_both_slots() -> None:
+    """#161 F1: no System-1 engine means there is no fallback to measure, only a guess."""
+    runtime = RuntimeAgent()
+    routes: list[bool] = []
+    runtime.bind_fallback_route(routes.append)
+    assert routes == [False]  # bound before any slot is configured
+    runtime.replace("main", StubAgent("main"))
+    assert routes == [False, False]  # a main engine alone cannot fall back
+    runtime.replace("system1", StubAgent("s1"))
+    assert routes == [False, False, True]
+    runtime.replace("system1", None)
+    assert routes == [False, False, True, False]
+
+
+def test_a_broken_route_observer_cannot_fail_a_slot_change(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runtime = RuntimeAgent()
+
+    def broken(_available: bool) -> None:
+        raise RuntimeError("private-provider-credential")
+
+    runtime.bind_fallback_route(broken)
+    runtime.replace("main", StubAgent("main"))
+    runtime.replace("system1", StubAgent("s1"))
+    assert "fallback route observer failed (RuntimeError)" in caplog.text
+    assert "private-provider-credential" not in caplog.text

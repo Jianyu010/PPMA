@@ -320,13 +320,15 @@ class TallyAgent:
         """``other`` with its asks counted in this tally (a mission's own agent, #164)."""
         return _Counted(self, CappedAgent(other, self._cap) if self._cap else other)
 
-    def observe_fallbacks(self) -> None:
-        """Note that a runtime agent that can fall back is behind this tally (#161).
+    def observe_fallbacks(self, available: bool = True) -> None:
+        """Note whether a runtime agent that can fall back is behind this tally now (#161).
 
         Without it a class's ``fallbacks``/``fallback_rate`` report ``None``: the take may have
-        had no fallback route at all, so a zero would claim a measurement it never made.
+        had no fallback route at all, so a zero would claim a measurement it never made. The
+        runtime reports changes (``bind_fallback_route``): a System-1 engine connected or
+        cleared later turns the measurement on or off with it.
         """
-        self._observes_fallbacks = True
+        self._observes_fallbacks = available
 
     async def counted(self, agent: Agent, request: AskRequest) -> AskAnswer:
         """Ask ``agent`` and count the answer in this tally."""

@@ -867,8 +867,12 @@ def build(
     if manager is not None:
         # Only the runtime knows a System-1 ask fell back to the main engine; the tally above it
         # sees one answer. Bind it so ``/_local/status`` can report the rate per class (#161).
-        built_agent.observe_fallbacks()
         manager.agent.bind_fallback_observer(built_agent.note_fallback)
+        # The rate is measurable only while the runtime is in the ask path: reply answers from
+        # the cassette and never reaches it (``_with_cassette``). The runtime reports whether
+        # both slots exist, so a deployment with no System-1 engine reports null, not zero.
+        if store is None or inference != "replay":
+            manager.agent.bind_fallback_route(built_agent.observe_fallbacks)
     # The Core's asks share one class-aware pool (#154): a System-2 flood — an extraction or
     # dispatch burst — cannot take the slots a System-1 decision needs, so triage never waits
     # behind work that has no deadline to miss. Missions stay on the tally below, unpooled (the

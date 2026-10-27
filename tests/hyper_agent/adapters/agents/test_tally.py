@@ -718,3 +718,15 @@ def test_a_reported_fallback_counts_in_its_class_and_sets_the_rate() -> None:
     assert classes["system2"]["fallbacks"] == 0
     # Observed but never asked at that class: there is no rate to report.
     assert classes["system2"]["fallback_rate"] is None
+
+
+def test_a_fallback_route_that_goes_away_reports_null_again() -> None:
+    """#161 F1: a System-1 slot cleared later turns the measurement off, never to a zero."""
+    tally = TallyAgent(FakeAgent({}, clock=lambda: FIXED_TIME))
+    tally.observe_fallbacks()
+    asyncio.run(tally.ask(_s1_request()))
+    assert tally.snapshot()["classes"]["system1"]["fallbacks"] == 0
+    tally.observe_fallbacks(False)
+    classes = tally.snapshot()["classes"]
+    assert classes["system1"]["fallbacks"] is None
+    assert classes["system2"]["fallbacks"] is None
