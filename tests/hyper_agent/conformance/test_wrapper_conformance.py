@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -54,13 +54,16 @@ from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports import (
     Agent,
+    AskAnswer,
     AskRequest,
     BudgetExhaustedError,
     EngineTrust,
     JsonShape,
+    ModelProvenance,
     PermanentInferenceError,
     TransientInferenceError,
     TrustLevel,
+    Usage,
 )
 from ppma.hyper_agent.ports.money import MoneyTerms
 from ppma.hyper_agent.ports.shadow import ShadowPolicy, ShadowRecord
@@ -221,37 +224,88 @@ ATTEMPT_CEILING_MICRO_USD = 40_000
 
 
 class _AdmittingLedger:
-    """A ``MonetaryLedger`` that admits every attempt and writes down what it was asked."""
+    """A ``MonetaryLedger`` that admits every attempt and writes down what it was asked to do.
+
+    ``events`` is the shared order of what happened — a reservation, the engine's ask, and how the
+    attempt ended — so a test can see that the edge reserves *before* egress and settles once.
+    """
 
     def __init__(self) -> None:
-        self.reserved: list[tuple[str, int]] = []
+        self.events: list[str] = []
+        self.reserved: list[tuple[MoneyTerms, str, int]] = []
+        self.settled: list[tuple[str, int]] = []
         self.unknown: list[str] = []
+        self.unsent: list[str] = []
 
     async def reserve(
         self, terms: MoneyTerms, attempt_id: str, *, at: datetime, amount_micro_usd: int
     ) -> None:
         """Hold the attempt's ceiling."""
-        self.reserved.append((attempt_id, amount_micro_usd))
+        self.events.append("reserve")
+        self.reserved.append((terms, attempt_id, amount_micro_usd))
 
     async def settle(self, attempt_id: str, *, actual_micro_usd: int) -> None:
         """Replace the reservation with the cost the provider reported."""
+        self.events.append("settle")
+        self.settled.append((attempt_id, actual_micro_usd))
 
     async def mark_unknown(self, attempt_id: str) -> None:
         """Keep a reservation whose egress was not measured."""
+        self.events.append("unknown")
         self.unknown.append(attempt_id)
 
     async def release_unsent(self, attempt_id: str) -> None:
         """Release an attempt proven never sent."""
+        self.events.append("release")
+        self.unsent.append(attempt_id)
+
+
+class _RecordingEngine:
+    """The scripted engine, noting in the ledger's log that an ask reached it."""
+
+    def __init__(self, inner: Agent, ledger: _AdmittingLedger) -> None:
+        self._inner = inner
+        self._ledger = ledger
+
+    @property
+    def name(self) -> str:
+        """The adapter id the wrapped engine reports."""
+        return self._inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """Note the ask, then answer as the scripted engine does."""
+        self._ledger.events.append("ask")
+        return await self._inner.ask(request)
+
+
+@dataclass
+class _MoneyEdge:
+    """The money edge and both halves it sits between, all observable (#161 F2, F5, F6)."""
+
+    agent: MoneyAgent
+    ledger: _AdmittingLedger
+    inner: Agent
+
+
+def _build_edge(script: EngineScript) -> _MoneyEdge:
+    """A ``MoneyAgent`` over the scripted engine, sharing one log with its ledger."""
+    ledger = _AdmittingLedger()
+    inner = _RecordingEngine(fake_agent_factory(script), ledger)
+    return _MoneyEdge(
+        agent=MoneyAgent(
+            inner,
+            ledger,
+            attempt_ceiling_micro_usd=ATTEMPT_CEILING_MICRO_USD,
+            clock=lambda: FIXED_TIME,
+        ),
+        ledger=ledger,
+        inner=inner,
+    )
 
 
 def _money_factory(script: EngineScript) -> MoneyAgent:
-    """The scripted engine at the money edge; a kit ask carries no terms, so nothing is reserved."""
-    return MoneyAgent(
-        fake_agent_factory(script),
-        _AdmittingLedger(),
-        attempt_ceiling_micro_usd=ATTEMPT_CEILING_MICRO_USD,
-        clock=lambda: FIXED_TIME,
-    )
+    """The scripted engine at the money edge; the kit asks with no terms, so nothing is paid."""
+    return _build_edge(script).agent
 
 
 class TestMoneyConformance(AgentConformance):
@@ -259,8 +313,9 @@ class TestMoneyConformance(AgentConformance):
 
     The Core attaches ``MoneyTerms`` to the asks it pays for, so the suite's terms-free asks are
     the pass-through the edge documents: what it judges there is the answer it forwards, rule by
-    rule. The test below reaches the paid path — a reserved attempt answers by R1 too — and
-    admission, refusal and settlement are tested where the money edge is (#157 B2).
+    rule. The three tests below then watch the edge itself — a terms-free ask reaches no ledger, a
+    paid one is reserved before it is sent, and an unreported cost is kept rather than refunded.
+    Admission and refusal are tested where the money edge is (#157 B2).
     """
 
     @pytest.fixture
@@ -313,6 +368,35 @@ R1's shape check before any assertion could pass by coincidence (F1).
 """
 
 
+class _BlockedEngine:
+    """A second engine whose ask waits until the test releases it, so the shadow can be observed."""
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        self._answer = answer
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.requests: list[AskRequest] = []
+
+    @property
+    def name(self) -> str:
+        """The adapter id."""
+        return "blocked"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """Note the ask, signal that the shadow started, and wait to be released."""
+        self.requests.append(request)
+        self.started.set()
+        await self.release.wait()
+        return AskAnswer(
+            text=None,
+            json=self._answer,
+            options=None,
+            calibrated=False,
+            provenance=ModelProvenance(adapter="blocked", model=None, at=FIXED_TIME),
+            usage=Usage(),
+        )
+
+
 def _shadowing_factory(script: EngineScript) -> ShadowAgent:
     """The scripted engine, each probe ask also asked of a different engine, off the live path."""
     return ShadowAgent(
@@ -342,6 +426,28 @@ class TestShadowConformance(AgentConformance):
     def provenance_marks(self) -> Sequence[str]:
         """Shadowing changes nothing the caller can see: the live engine's mark is the answer's."""
         return ("fake", "fake")
+
+
+@pytest.mark.anyio
+async def test_a_shadowed_ask_asks_the_second_engine_off_the_live_path() -> None:
+    """F4: shadowing on means the second engine is asked — and the caller never waits for it."""
+    second = _BlockedEngine(SHADOW_ANSWER)
+    records = _Records()
+    agent = ShadowAgent(
+        fake_agent_factory(EngineScript.ok_json(VALID_JSON)),
+        second,
+        records,
+        policy=_shadow_policy(),
+        clock=lambda: FIXED_TIME,
+    )
+    answer = await agent.ask(_json_request())
+    assert answer.json == VALID_JSON, "the live answer comes back before the shadow answers"
+    await asyncio.wait_for(second.started.wait(), timeout=5.0)
+    assert second.requests, "the sampled question was asked of the second engine"
+    assert second.requests[0].task == PROBE_TASK
+    second.release.set()
+    await agent.aclose()
+    assert records.records, "the finished shadow wrote its joined record"
 
 
 def _json_request() -> AskRequest:
@@ -374,24 +480,39 @@ def _terms() -> MoneyTerms:
     )
 
 
+def test_a_terms_free_ask_reaches_no_ledger() -> None:
+    """F2: an ask the Core did not put money on is forwarded, and never charged."""
+    edge = _build_edge(EngineScript.ok_json(VALID_JSON))
+    answer = asyncio.run(edge.agent.ask(_json_request()))
+    assert answer.json == VALID_JSON
+    assert edge.ledger.events == ["ask"], "the ledger sees nothing but the ask reach the engine"
+    assert edge.ledger.reserved == [], "a terms-free ask reserves nothing"
+
+
 def test_a_paid_ask_answers_by_the_same_rule() -> None:
     """R1 through the money edge: reserving an attempt changes the bookkeeping, not the answer."""
-    ledger = _AdmittingLedger()
-    paid = MoneyAgent(
-        fake_agent_factory(EngineScript.ok_json(VALID_JSON)),
-        ledger,
-        attempt_ceiling_micro_usd=ATTEMPT_CEILING_MICRO_USD,
-        clock=lambda: FIXED_TIME,
-    )
-    answer = asyncio.run(paid.ask(replace(_json_request(), money=_terms())))
+    edge = _build_edge(EngineScript.ok_json(VALID_JSON))
+    answer = asyncio.run(edge.agent.ask(replace(_json_request(), money=_terms())))
     assert answer.json == VALID_JSON
-    assert len(ledger.reserved) == 1, "the attempt was reserved before it was sent"
-    attempt, amount = ledger.reserved[0]
+    assert len(edge.ledger.reserved) == 1, "the attempt was reserved once"
+    terms, attempt, amount = edge.ledger.reserved[0]
+    assert terms == _terms(), "the reservation is the dispatch's own, not a copy of another"
     assert amount == ATTEMPT_CEILING_MICRO_USD * REASK_RESERVE, (
         "the reservation holds the attempt's ceiling for the one re-ask it may make"
     )
-    assert ledger.unknown == [attempt], (
+    assert edge.ledger.unknown == [attempt], (
         "FakeAgent reports no cost, so the reservation is kept, never refunded on a guess"
+    )
+    assert edge.ledger.settled == [], "an unreported cost is never settled at zero"
+    assert edge.ledger.unsent == [], "and never released as if it had not been sent"
+
+
+def test_the_attempt_is_reserved_before_it_is_sent() -> None:
+    """F5: invariant 12 at the edge — the ledger holds the attempt before the engine sees it."""
+    edge = _build_edge(EngineScript.ok_json(VALID_JSON))
+    asyncio.run(edge.agent.ask(replace(_json_request(), money=_terms())))
+    assert edge.ledger.events == ["reserve", "ask", "unknown"], (
+        "the reservation comes first, then the ask, then what became of it"
     )
 
 
