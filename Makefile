@@ -9,7 +9,7 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: scenarios-check check lint fmt types arch test hygiene secrets nightly soak live conformance-profiles conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test dashboard dashboard-collect dashboard-backfill dashboard-test security-suppressions
+.PHONY: scenarios-check workflow-lint check lint fmt types arch test hygiene secrets nightly soak live conformance-profiles conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test dashboard dashboard-collect dashboard-backfill dashboard-test security-suppressions workflow-lint
 
 check: lint types arch test review-tool-test dashboard-test conformance-profiles conformance-linking conformance-connectors contracts-check contracts-breaking security-suppressions ## Full gate = CI
 
@@ -19,7 +19,12 @@ scenarios-check: ## Offline scenario schema, fixtures, floor and nightly-budget 
 security-suppressions: ## Reject blanket nosec escapes in locked workspace source packages
 	$(RUN) python scripts/ci_suppression_gate.py
 
-lint: security-suppressions ## Lint + audited suppression check + formatting (ruff)
+# A workflow file GitHub cannot parse fails every push with a zero-job run and no log (#1546), so
+# it fails here instead. actionlint runs too when it is on PATH (brew/go install; optional).
+workflow-lint: ## Reject workflow files GitHub would refuse: YAML, expressions, inputs per trigger
+	$(RUN) python scripts/ci_workflow_lint.py
+
+lint: security-suppressions workflow-lint ## Lint + suppression and workflow-file checks + formatting (ruff)
 	$(RUN) ruff check .
 	$(RUN) ruff format --check .
 
