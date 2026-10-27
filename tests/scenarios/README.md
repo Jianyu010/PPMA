@@ -146,6 +146,19 @@ The sanitized worker forwards `PPMA_AGENT_MODEL` along with `PPMA_LLM_MODEL`.
 If process-group termination fails, direct worker termination and bounded reap are
 attempted, but the observation remains FAIL because descendants may survive.
 
+### Stable clean install (#1785)
+
+`install-clean/linux-stable` runs `install_entrypoint.py::run_case`: the current stable release's
+own `scripts/install.sh`, into a fresh `HOME`, then the `ppma` its `desktop.json` names, started on
+a fresh data directory with the fake agent (zero model calls) through `scripts/ci_upgrade.py`'s
+`Server`. The child has no GitHub token, so `cadence-evidence.yml`'s `stable` step resolves the
+newest `ppma-vX.Y.0` with `install.sh --print-ref` and fetches its API tarball with the job token,
+plus the checksum-verified Electron zip; the runner forwards only the directory
+(`PPMA_SCENARIO_STABLE_RELEASE`). The entrypoint hands that tree to its installer through the
+installer's own hand-over, so `desktop.json` must record `channel: stable` and the tag. No
+pre-fetch, or one without `release.json`, is BLOCKED; a failed install fails the step and a
+`ppma` that does not start fails the predicate.
+
 ### Missions cadence bridge (#1477, #1492 J/L)
 
 The generic `run` command now exists; newer main also supplies a zero-call fake row.

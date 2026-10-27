@@ -160,6 +160,9 @@ def _case_result(
             "PPMA_AGENT_TIMEOUT",
             "PPMA_LLM_API_KEY",
             "OPENAI_API_KEY",
+            # A directory the workflow pre-fetched the stable release into (#1785); a path,
+            # never a credential: the GitHub token that fetched it stays in the workflow.
+            "PPMA_SCENARIO_STABLE_RELEASE",
         )
         env = {key: os.environ[key] for key in allowed if key in os.environ}
         if backend == "fake":

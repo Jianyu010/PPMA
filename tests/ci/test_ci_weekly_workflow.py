@@ -426,3 +426,31 @@ def test_missions_weekly_uses_the_authenticated_candidate_and_explicit_live_row(
     assert "tarball/$GITHUB_SHA" not in commands
     assert "tests.scenarios.missions_run" in commands
     assert job["permissions"] == {"contents": "read"}
+
+
+def test_stable_release_is_prefetched_for_the_install_case_without_a_token_in_the_child() -> None:
+    """#1785: the job token fetches the stable tag; the scenario step only names the directory."""
+    weekly = _jobs()["weekly"]
+    steps = {step.get("id"): step for step in weekly["steps"] if step.get("id")}
+    order = [step.get("id") for step in weekly["steps"]]
+    stable, scenarios = steps["stable"], steps["scenarios"]
+    assert order.index("tree") < order.index("stable") < order.index("scenarios")
+    # A failed pre-fetch leaves the install case BLOCKED; it does not skip the other cases.
+    assert stable.get("continue-on-error") is True
+    assert stable["env"]["GH_TOKEN"] == "${{ github.token }}"
+    script = stable["run"]
+    assert "set -euo pipefail" in script
+    assert "sh scripts/install.sh --print-ref" in script  # the installer's own channel rule
+    assert "^ppma-v[0-9]+\\.[0-9]+\\.0$" in script
+    assert "--config -" in script
+    assert "tarball/$sha" in script
+    assert "git clone" not in script
+    assert "git ls-remote" not in script
+    # Electron is trusted only when it matches Electron's own checksums on github.com.
+    assert "releases/download/v$version/SHASUMS256.txt" in script
+    assert script.count("sha256sum") >= 2
+    # release.json is the completion marker: written after everything else.
+    assert script.rindex("release.json") > script.rindex('cp "$cache/$zip"')
+    assert scenarios["env"]["PPMA_SCENARIO_STABLE_RELEASE"] == "${{ runner.temp }}/stable-release"
+    assert "GH_TOKEN" not in scenarios.get("env", {})
+    assert "GITHUB_TOKEN" not in scenarios.get("env", {})
