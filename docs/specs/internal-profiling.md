@@ -438,10 +438,10 @@ or a confirmed miss.
 | T06 (mission proxy/inbox/control/executor/worker/stage/stop) | `tests/missions/test_profiling.py` |
 | T07 (old dispatch vs new `MissionExecutor`; no double count) | `tests/missions/test_profiling.py`, `tests/runtime` |
 | T08 (known usage 100/20/60 ⇒ 120, cache is a subset) | `tests/bootstrap/test_profiling.py` |
-| T09 (two calls, repair, retry) | `tests/core/test_asking.py`, `tests/bootstrap/test_profiling.py` |
-| T10 (missing vs default 0 vs explicit 0, partial, unknown cost) | `tests/bootstrap/test_profiling.py` |
+| T09 (two calls, repair, retry) | `tests/core/test_asking.py`, `tests/bootstrap/test_profiling.py`, `tests/hyper_agent/adapters/agents/test_llm_client.py` |
+| T10 (missing vs default 0 vs explicit 0, partial, unknown cost) | `tests/bootstrap/test_profiling.py`, `tests/core/test_asking.py` (an aggregate that reports nothing records no zero) |
 | T11 (replay + live, opaque aggregate, no double count) | `tests/bootstrap/test_profiling.py`, `tests/core/test_asking.py` |
-| T12 (pre-egress refusal, model failure, timeout, cancel) | `tests/core/test_asking.py`, `tests/bootstrap/test_profiling.py` |
+| T12 (pre-egress refusal, model failure, timeout, cancel) | `tests/core/test_asking.py`, `tests/bootstrap/test_profiling.py`, `tests/hyper_agent/adapters/agents/test_llm_client.py` (a POST that failed after egress is one `unknown` atom), `tests/missions/test_profiling.py` (a failed harness closes its span as an error) |
 | T13 (overlapping children, late mission end) | `tests/missions/test_profiling.py` |
 | T14 (ON→OFF→ON mid-request; generation isolation) | `tests/bootstrap/test_profiling.py` |
 | T15 (sentinels never reach the log/status/errors) | `tests/bootstrap/test_profiling.py`, `tests/api/test_profiling.py` |
