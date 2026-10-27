@@ -11,7 +11,8 @@ standalone connectors' login items; Windows starts the connector by hand (README
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from ppma_bridge.sdk import login
@@ -83,10 +84,16 @@ def turn_on(
     home: Path | None = None,
     uid: int | None = None,
     platform: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Path:
-    """Install the agent and (re)start the connector on it."""
+    """Install the agent and (re)start the connector on it (``sleep`` paces the reload)."""
     return login.install(
-        loginagent, home=home, uid=uid, run=run or login.run_command, platform=platform
+        loginagent,
+        home=home,
+        uid=uid,
+        run=run or login.run_command,
+        platform=platform,
+        sleep=sleep,
     )
 
 
