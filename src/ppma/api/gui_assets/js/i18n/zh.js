@@ -542,6 +542,7 @@ export default {
   "Waiting to start": "等待开始",
   "Waiting for you": "等待你",
   "Waiting for your answer to: {what}": "等待你对以下问题的回答：{what}",
+  "Waiting for PPMA to finish: {what}": "等 PPMA 完成：{what}",
   "Warn on the home screen when this session's completed live model calls use this many tokens. A session starts when you save a change to the main Backend.": "本次会话中已完成的模型调用用到这么多 token 时，在主屏幕上提醒你。每次保存对主智能体接入方式的修改，都会开始一次新会话。",
   "warning": "注意",
   "What apps and engines may see": "应用和模型能看到什么",

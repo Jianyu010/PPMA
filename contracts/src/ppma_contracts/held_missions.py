@@ -20,6 +20,13 @@ class HeldMissionWaiting(ContractModel):
         default="",
         description="The question asked, or the read whose answer the mission waits for.",
     )
+    answerable: bool = Field(
+        default=False,
+        description=(
+            "Whether the owner can answer this item: a question they were asked, rather than a "
+            "read PPMA itself is waiting on (#839 F2)."
+        ),
+    )
 
 
 class HeldMissionView(ContractModel):

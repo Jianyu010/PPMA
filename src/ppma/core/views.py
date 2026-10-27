@@ -67,6 +67,31 @@ _ORIGINS: Mapping[Origin, StatementOrigin] = {
 }
 
 
+def _waiting_text(item: WorkRecord, manifests: Mapping[str, AppManifest]) -> str:
+    """What the owner reads for one waiting record (#839 F2): the question, or what is read.
+
+    A query or read has no question the owner could answer, and every command's title is the raw
+    ``type to target`` the Core records for it, so the app's own words for the tool are used —
+    what PPMA is waiting on, not an id — and the app's display name when the tool has none.
+    """
+    if item.question:
+        return item.question
+    target = item.target or ""
+    kind = item.type or ""
+    manifest = manifests.get(target) if target else None
+    tool = (
+        next((tool for tool in manifest.tools if tool.name == kind), None)
+        if manifest is not None
+        else None
+    )
+    if tool is not None and tool.description.strip():
+        return tool.description.strip()
+    if not kind:
+        return item.title
+    app = (manifest.display_name if manifest is not None else "") or target
+    return f"{kind.rsplit('.', 1)[-1].replace('_', ' ')} from {app}"
+
+
 class Views:
     """Snapshot reads: ``about_me`` from the surface, ``explain`` from the skeleton."""
 
@@ -214,10 +239,11 @@ class Views:
             record.key.removeprefix(ENTRIES_PREFIX): Entry.model_validate(record.value)
             for record in await self._state.list(space, prefix=ENTRIES_PREFIX)
         }
+        manifests = await load_manifests(self._state)
         items = [
             view
             for mission in missions.values()
-            if (view := self._held_view(mission, work, entries)) is not None
+            if (view := self._held_view(mission, work, entries, manifests)) is not None
         ]
         items.sort(key=lambda item: item.created_at or _EPOCH, reverse=True)
         return HeldMissionsResponse(space=space, items=items)
@@ -227,6 +253,7 @@ class Views:
         mission: HeldMission,
         work: Mapping[str, WorkRecord],
         entries: Mapping[str, Entry],
+        manifests: Mapping[str, AppManifest],
     ) -> HeldMissionView | None:
         """One held mission as the owner reads it, or ``None`` once nothing waits on it."""
         waiting = [
@@ -241,7 +268,12 @@ class Views:
             title=mission.title or mission.goal[:60],
             about=[entries[ref].claim.text for ref in mission.about if ref in entries],
             waiting_on=[
-                HeldMissionWaiting(id=item.id, what=item.question or item.title) for item in waiting
+                HeldMissionWaiting(
+                    id=item.id,
+                    what=_waiting_text(item, manifests),
+                    answerable=bool(item.question),
+                )
+                for item in waiting
             ],
             created_at=mission.created_at,
         )

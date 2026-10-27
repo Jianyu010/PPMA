@@ -6,8 +6,11 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 ## Unreleased
 Additive (PPMA#839): `GET /v0/spaces/{space}/held-missions` is the owner's read of missions the
 Core has decided but holds for the answers its own decision asked for (#252). It returns
-`HeldMissionsResponse{space, items[{decision_id, title, about[text], waiting_on[{id, what}],
-created_at}]}` until the answer's wake dispatches the mission; no existing model changes.
+`HeldMissionsResponse{space, items[{decision_id, title, about[text], waiting_on[{id, what,
+answerable}], created_at}]}` until the answer's wake dispatches the mission; no existing model
+changes. `answerable` is additive: a waiting item that is a question the owner can answer is
+`true`; a read PPMA itself waits on is `false`, so a reader no longer tells the owner to answer
+a read (#839 F2).
 
 Fix (PPMA#1497, ADR-0024): one rule for a well-formed unknown enum value.
 - `StatementOrigin` and `ToolEffect` share `ENUM_VALUE_PATTERN` (`^[a-z][a-z0-9_]*$`): an

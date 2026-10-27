@@ -337,14 +337,20 @@ function work(item) {
 }
 
 function heldMission(m) {
-  // A mission decided with the question that holds it (#839): what is coming, and what it
-  // waits for. Its first waiting item names the question the owner should answer.
-  const waiting = m.waiting_on?.[0]?.what;
+  // A mission decided with the work that holds it (#839): what is coming, and what it waits
+  // for. A question is the owner's to answer; a read is PPMA's own, so the owner is not told to
+  // answer it (#839 F2).
+  const first = m.waiting_on?.[0];
+  const waiting = first
+    ? t(first.answerable ? "Waiting for your answer to: {what}" : "Waiting for PPMA to finish: {what}", {
+        what: first.what,
+      })
+    : null;
   return h(
     "li",
     { class: "knows-item" },
     h("p", { class: "knows-text" }, m.title || t("A mission")),
-    waiting && h("p", { class: "knows-sub" }, t("Waiting for your answer to: {what}", { what: waiting })),
+    waiting && h("p", { class: "knows-sub" }, waiting),
     h(
       "p",
       { class: "knows-meta" },

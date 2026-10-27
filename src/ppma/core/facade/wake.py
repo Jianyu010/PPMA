@@ -926,13 +926,23 @@ class Wake:
             seen = {record.id: record for record in proposal.work}
             settled = closed(seen.values(), seen, at=now)
             deltas.extend(self._commit.work_delta(record) for record in settled)
-            # A held mission lives only while the work that held it is open (#839): the wake
-            # that settles those records dispatches the mission (or drops it) in this commit.
-            deltas.extend(
-                Delta(held_missions.key(record.decision_id), None)
-                for record in settled
-                if record.decision_id and record.decision_id != decision_id
-            )
+            # A held mission lives only while the work that held it is open (#839): it is
+            # deleted in the wake that leaves nothing of that work waiting. A settled record is
+            # not enough on its own — a decision may hold a mission on several commands, and one
+            # of them settling must not drop the hold the others still justify (#839 F1) — so the
+            # held record's own ``waiting_on`` is what decides.
+            if settled:
+                waiting_open = {
+                    work_id
+                    for work_id, record in seen.items()
+                    if record.status == "open" and work_id not in {done.id for done in settled}
+                }
+                stored = await held_missions.load(self._commit.state, space)
+                deltas.extend(
+                    Delta(held_missions.key(held_id), None)
+                    for held_id, mission in stored.items()
+                    if held_id != decision_id and not waiting_open.intersection(mission.waiting_on)
+                )
             if proposal.held_dispatch is not None and phase != FAST:
                 waiting_on = tuple(
                     aligned[position]
