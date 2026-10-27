@@ -180,11 +180,3 @@ class CommanderAnswer(_Tolerant):
     missions: list[MissionOpAnswer] = Field(default_factory=list)
     unmet: list[str] = Field(default_factory=list)
     silence: str | None = None
-
-
-class ExitAnswer(_Tolerant):
-    """The ``command.exit_check`` answer (prompts doc §6)."""
-
-    verdict: Literal["keep", "act", "let_go"]
-    until: LenientTime = None
-    reason: str = ""

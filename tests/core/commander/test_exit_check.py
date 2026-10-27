@@ -1,14 +1,27 @@
-"""``Commander.exit_check``: the three verdicts and a contained failure."""
+"""``Commander.exit_check``: the closed choice's verdicts, the rule, and a contained failure.
+
+The check asks a System-1 question (#154): one option out of ``prompts.EXIT_OPTIONS``, which
+carries both the verdict and the horizon to look again at. An answer the Core cannot use — an
+abstention, a missed deadline, a failed call — is answered by the deterministic rule, ``keep``
+for ``RECHECK``.
+"""
 
 import asyncio
 import json
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from ppma.core.commander.exit_check import RECHECK, ExitVerdict
+from ppma.core.commander import prompts
+from ppma.core.commander.exit_check import EXIT_SECONDS, KEEP_FOR, RECHECK, ExitVerdict
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
+from ppma.hyper_agent.ports.ask import OptionsShape
+from ppma.hyper_agent.ports.errors import (
+    AnswerShapeError,
+    BudgetExhaustedError,
+    TransientInferenceError,
+)
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import EventTypeDecl
 from tests.core.commander.helpers import (
@@ -43,18 +56,26 @@ async def _check(answer: Any, entry_id: str = "s1") -> tuple[ExitVerdict, FakeAg
     return verdict, agent
 
 
-def test_keep_with_a_new_until() -> None:
-    answer = {"verdict": "keep", "until": at(12).isoformat(), "reason": "ECG still pending"}
-    verdict, agent = asyncio.run(_check(answer))
-    assert verdict.verdict == "keep"
-    assert verdict.until == at(12)
-    assert verdict.reason == "ECG still pending"
-    assert verdict.skipped is None
+def test_the_check_asks_a_closed_choice_with_its_own_deadline() -> None:
+    """The System-1 shape (#154) and the bound that makes a miss a rule answer, not a wait."""
+    _, agent = asyncio.run(_check("keep_hour"))
     request = agent.requests[0]
     assert request.task == "command.exit_check"
-    labels = [block.label for block in request.context]
+    assert isinstance(request.shape, OptionsShape)
+    assert request.shape.options == prompts.EXIT_OPTIONS
+    assert request.shape.abstain == prompts.EXIT_ABSTAIN
+    assert request.deadline == NOW + timedelta(seconds=EXIT_SECONDS)
+
+
+def test_keep_sets_the_horizon_the_option_names() -> None:
+    verdict, agent = asyncio.run(_check("keep_day"))
+    assert verdict.verdict == "keep"
+    assert verdict.until == NOW + KEEP_FOR["keep_day"]
+    assert verdict.reason == "still matters: keep_day"
+    assert verdict.skipped is None
+    labels = [block.label for block in agent.requests[0].context]
     assert labels == ["SURFACE_EXTERNAL", "ENTRY", "NOW"]
-    shown = json.loads(request.context[1].content)
+    shown = json.loads(agent.requests[0].context[1].content)
     assert shown["id"] == "s1"
     assert shown["open_work"][0]["answer"] == {"status": "executed"}
     assert "evidence" not in shown
@@ -66,36 +87,54 @@ def test_keep_with_a_new_until() -> None:
     assert verdict.cost.calls == 1
 
 
-def test_keep_without_a_usable_until_is_rechecked_later() -> None:
-    verdict, _ = asyncio.run(_check({"verdict": "keep", "until": at(-3).isoformat()}))
-    assert verdict.until == NOW + RECHECK
-    assert "no usable until" in verdict.reason
+@pytest.mark.parametrize("option", sorted(KEEP_FOR))
+def test_every_keep_horizon_is_one_of_the_offered_options(option: str) -> None:
+    verdict, _ = asyncio.run(_check(option))
+    assert verdict.until == NOW + KEEP_FOR[option]
+    assert verdict.until is not None
+    assert verdict.until > NOW
 
 
 def test_act_and_let_go() -> None:
-    act, _ = asyncio.run(_check({"verdict": "act", "reason": "do something"}))
+    act, _ = asyncio.run(_check("act"))
     assert act.verdict == "act"
     assert act.until is None
-    let_go, _ = asyncio.run(_check({"verdict": "let_go", "until": at(5).isoformat()}))
+    let_go, _ = asyncio.run(_check("let_go"))
     assert let_go.verdict == "let_go"
     assert let_go.until is None
-    assert let_go.reason == "let_go"
+    assert let_go.reason == "no longer matters: let_go"
 
 
-def test_failed_check_keeps_the_entry_with_skipped_set() -> None:
-    verdict, _ = asyncio.run(_check(AnswerShapeError("bad shape twice")))
+def test_an_abstention_is_kept_by_the_rule_and_is_not_a_failure() -> None:
+    """#155: ``unsure`` is an honest answer, so the entry is kept and no failure is recorded."""
+    verdict, _ = asyncio.run(_check(prompts.EXIT_ABSTAIN))
+    assert verdict.verdict == "keep"
+    assert verdict.until == NOW + RECHECK
+    assert verdict.skipped is None
+    assert prompts.EXIT_ABSTAIN in verdict.reason
+    assert verdict.cost.calls == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        BudgetExhaustedError("no system1 slot before the ask's deadline"),
+        AnswerShapeError("bad shape twice"),
+        TransientInferenceError("timeout"),
+    ],
+)
+def test_a_check_that_could_not_answer_is_kept_by_the_rule(failure: Exception) -> None:
+    """S1 never waits: every way the ask can fail ends in the same rule answer (#154)."""
+    verdict, _ = asyncio.run(_check(failure))
     assert verdict.verdict == "keep"
     assert verdict.until == NOW + RECHECK
     assert verdict.skipped is not None
-    assert "bad shape twice" in verdict.skipped
     assert verdict.cost.calls == 0
-    with pytest.raises(TransientInferenceError):
-        asyncio.run(_check(TransientInferenceError("timeout")))
 
 
 def test_unknown_entry_is_an_error_before_any_ask() -> None:
     with pytest.raises(ValueError, match="no entry"):
-        asyncio.run(_check({"verdict": "act"}, entry_id="ghost"))
+        asyncio.run(_check("act", entry_id="ghost"))
 
 
 def test_the_exit_check_is_stamped_with_the_answers_its_open_work_shows() -> None:
@@ -114,7 +153,7 @@ def test_the_exit_check_is_stamped_with_the_answers_its_open_work_shows() -> Non
             else work_delta("c1", about=("s1",))
         )
         await seed(state, SPACE, [entry_delta(entry("s1", until=at(-1))), work])
-        agent = FakeAgent({"command.exit_check": {"verdict": "let_go", "reason": "x"}}, clock=clock)
+        agent = FakeAgent({"command.exit_check": "let_go"}, clock=clock)
         await commander(state, agent).exit_check(SPACE, "s1")
         return agent.requests[0].sensitivity
 
@@ -162,7 +201,7 @@ def test_a_whole_surface_exit_check_counts_departed_entries_the_layout_carries()
             )
         gone = secret.model_copy(update={"lifecycle": Lifecycle(state="retired", reason="old")})
         await seed(state, SPACE, [entry_delta(item) for item in (gone, target, *general[1:])])
-        agent = FakeAgent({"command.exit_check": {"verdict": "let_go", "reason": "x"}}, clock=clock)
+        agent = FakeAgent({"command.exit_check": "let_go"}, clock=clock)
         checker = Commander(
             state,
             agent,

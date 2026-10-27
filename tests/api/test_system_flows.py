@@ -462,14 +462,14 @@ async def test_the_until_timer_runs_the_exit_check_with_its_three_verdicts(
             )
         )
 
-    def exit_check(request: AskRequest) -> dict[str, Any]:
+    def exit_check(request: AskRequest) -> str:
         entry = v0.block(request, "ENTRY")
         text = str(entry["text"])
         if text == "let go":
-            return {"verdict": "let_go", "until": None, "reason": "over"}
+            return "let_go"
         if text == "keep":
-            return {"verdict": "keep", "until": _iso(timedelta(hours=1)), "reason": "still on"}
-        return {"verdict": "act", "until": None, "reason": "needs a nudge"}
+            return "keep_hour"
+        return "act"
 
     agent = FakeAgent(
         {
@@ -502,7 +502,8 @@ async def test_the_until_timer_runs_the_exit_check_with_its_three_verdicts(
         await v0.wait_for(all_handled)
         entries = await v0.records(app, "surface/entries/")
         by_text = {e["claim"]["text"]: e for e in entries.values()}
-        assert by_text["let go"]["lifecycle"]["reason"] == "over"
+        # A closed answer has no free text: the entry's reason is the option the check chose.
+        assert by_text["let go"]["lifecycle"]["reason"] == "no longer matters: let_go"
         assert "let go" not in await v0.about_me_texts(app)
         assert {"keep", "act"} <= set(await v0.about_me_texts(app))
 
