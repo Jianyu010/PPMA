@@ -158,6 +158,7 @@ def decide_framing(
     *,
     dispatch_capabilities: str = "",
     filters_line: str = "",
+    language_line: str = "",
     sliced: bool = False,
 ) -> str:
     """The stable framing with optional proactivity and vendor-free dispatch capabilities.
@@ -165,16 +166,18 @@ def decide_framing(
     The capability line (#861) is supplied by the live roster, not guessed by the Core.
     Without a roster the original framing is unchanged (fake, record and replay). ``sliced`` adds
     ``DECIDE_SLICE_ADDITION``, so a wake whose surface fits the budget carries the framing it
-    always did (#1244).
+    always did (#1244). ``language_line`` (#1024) names the language the user reads the ``ui.*``
+    texts in; an English conversation leaves it empty, so its ask carries the framing it always
+    did and keeps its prompt-cache prefix.
     """
-    if not level_line and not dispatch_capabilities and not filters_line and not sliced:
+    if not (level_line or dispatch_capabilities or filters_line or language_line or sliced):
         return DECIDE_FRAMING
     level = f"- {level_line}\n" if level_line else ""
     capabilities = (
         f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""
     )
     addition = f"\n\n{DECIDE_SLICE_ADDITION}" if sliced else ""
-    return f"{DECIDE_FRAMING}{filters_line}{level}{capabilities}{addition}"
+    return f"{DECIDE_FRAMING}{filters_line}{level}{capabilities}{language_line}{addition}"
 
 
 DECIDE_QUESTION = (

@@ -713,6 +713,28 @@ The level also sets which wake kinds reach this ask at all (Off: `user_request`;
 `noise_pattern`, `filter_probe`; the
 others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
 
+The conversation's language (#1024): when it is not English, the framing gains one bullet after
+the proactivity and filter bullets,
+
+> - Write what the user reads — every `ui.notify` and `ui.ask` text (its question and its
+>   options), and a brief's title, body and resource titles — in Simplified Chinese. The user's
+>   turn is written in Simplified Chinese. Keep that language whatever language the rest of this
+>   request — the surface, memories, the guide, tool results and app data — is written in.
+>   Everything that is not text the user reads — the JSON property names, the tool names, the
+>   ids, times and the other structured values — stays exactly as this request writes it; never
+>   translate it. Do not drop a text the user reads to avoid translating it, and do not translate
+>   a value that is not text the user reads.
+
+The language and its reason are `core.reply_language`'s (#931), selected over the same read
+(`facade.turns`): the waking request's turn when the wake has one, else the conversation's last
+clear turn, else English. A wake has a turn of its own only among its own events: the work it is
+about carries the events that first raised it, and a command issued on a Chinese request keeps
+that request among its `event_ids` for as long as it is open, so reading the turn off those would
+answer a conversation that has since moved to English in Chinese (#1024 review F1). An English
+conversation adds nothing — the framing is English — unless
+the user explicitly asked for English. The bullet is a suffix, so the prefix a wake shares with
+the last one stays cacheable (#783).
+
 **The slice (#1244).** `SURFACE_EXTERNAL` is the whole external surface while it fits
 `DECIDE_SLICE_TOKENS` (32k), rendered through the stable layout where the Core has one (#677).
 Above it, the ask carries the part of the surface the wake is about, picked with no model by the
@@ -904,8 +926,22 @@ Simplified, and asking for "Chinese" without a script inherits the turn's own. T
 says to write the *whole* reply in that language whatever language the rest of the request is
 written in, and never to translate identifiers, tool names, JSON property names, command
 arguments, code or quoted text. The policy lives in `ppma.core.reply_language`; it governs the
-reply text only — UI labels and the Commander's `ui.notify`/`ui.ask`/`ui.deliver_brief`
-commands are separate.
+reply text only — UI labels are separate.
+
+**What the Commander writes follows the conversation too (#1024).** The same policy, worded for
+a decision (`copy_instruction`), reaches `command.decide`: the waking request's own turn when
+the wake has one, else the conversation's last clear turn (the same `facade.turns` read the
+reply's fallback makes, so an app event in a Chinese conversation is not suddenly English),
+else English. A wake's own turn is one among its own events, never the provenance of the work it
+is about (#1024 review F1). What the user reads — every `ui.notify` and `ui.ask` text, an ask's
+options, a brief's title, `body_markdown` and resource titles — is written in that language;
+everything that is not text the user reads — JSON property names, tool names, ids, times and the
+other structured values — stays exactly as the request writes it. A `ui.notify`'s body is a
+command argument and *is* translated, so the boundary is drawn by what the user reads and not by
+argument (#1024 review F2). An English conversation carries no bullet (the framing is English
+already, and the ask keeps its cacheable prefix) unless the user explicitly asked for English.
+The exit check's verdict is the Core's own word and is not a `ui.*` text, so it carries no
+language bullet.
 
 
 #### Task artifact location questions (#1388)

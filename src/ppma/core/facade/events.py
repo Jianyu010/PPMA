@@ -25,7 +25,7 @@ from ppma.core.commander import mission_ops
 from ppma.core.commander.tools import awaits_answer, holding_tool, load_manifests
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.commander.work import WorkRecord
-from ppma.core.commit import CONVERSE_TURN, refusal_delta
+from ppma.core.commit import refusal_delta
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
@@ -37,6 +37,7 @@ from ppma.core.facade.policy_learning import enrich as learn_policy
 from ppma.core.facade.policy_learning import is_signal as policy_signal
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.facade.streams import newer_stream_deltas
+from ppma.core.facade.turns import recent_turns
 from ppma.core.facade.workers import review_worker
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor import progress as ingest_progress
@@ -118,14 +119,6 @@ REQUEST_BOX_FRAMING = (
 )
 """The converse framing for the PPMA app's request box (ADR-0040): the answer comes first, the
 request's intake and the Commander run beside it."""
-
-RECENT_TURN_WINDOW = 500
-"""How many of the space's newest ledger entries one reply looks back into for the language of
-its turn's conversation (#931): the last clear turn decides the reply's language when the turn
-itself (an "OK") shows none."""
-
-RECENT_TURNS_KEPT = 6
-"""How many of those turns reach the selection: the newest clear one is the one that counts."""
 
 
 def skip_gate(message: Message) -> bool:
@@ -1107,29 +1100,12 @@ class Events:
 
     async def _recent_turns(self, space: str, turn_id: str) -> list[str]:
         """The space's earlier user turns, oldest first, for the reply-language fallback
-        (#931). One bounded read of the ledger's newest window: a turn that shows no language
-        of its own ("OK") is answered in the language of the newest clear one. Only this space
-        is read, so nothing leaks across users, and a read that fails leaves the fallback
-        empty rather than failing the reply."""
-        turns: list[str] = []
-        try:
-            head = await self._ledger.head(space)
-            page = await self._ledger.read(
-                space, after=max(0, head - RECENT_TURN_WINDOW), limit=RECENT_TURN_WINDOW
-            )
-            for entry in page:
-                message = entry.message
-                text = message.payload.get("text")
-                if (
-                    message.id != turn_id
-                    and message.type == CONVERSE_TURN
-                    and message.payload.get("role") == "user"
-                    and isinstance(text, str)
-                ):
-                    turns.append(text)
-        except Exception:
-            logger.warning("could not read the earlier turns for the reply's language")
-        return turns[-RECENT_TURNS_KEPT:]
+        (#931). One bounded read of the ledger's newest window (``facade.turns``, shared with
+        the Commander's own language, #1024): a turn that shows no language of its own ("OK")
+        is answered in the language of the newest clear one. Only this space is read, so
+        nothing leaks across users, and a read that fails leaves the fallback empty rather than
+        failing the reply."""
+        return [text for _, text in await recent_turns(self._ledger, space, exclude=turn_id)]
 
     # ------------------------------------------------------------------ after a commit
     async def after_entries(self, space: str, handled: Handled, *, trigger: str) -> Handled:
