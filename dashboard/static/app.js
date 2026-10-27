@@ -479,6 +479,13 @@
       return `<span class="stage ${CONCLUSION_TONE[job.conclusion] || ''}" title="${esc(`${job.name}: ${CONCLUSION_NAME[job.conclusion] || job.conclusion || '未完成'}`)}">${esc(stageName[job.name] || job.name)} <b>${mark}</b></span>`;
     };
     const proofChip = (label, value) => `<span class="proof ${value === true ? 'good' : value === false ? 'bad' : 'unknown'}"${tip(value === true ? `${label} 已运行并通过` : value === false ? `${label} 没有运行` : `${label} 证据未采集`)}>${esc(label)} ${value === true ? '✓' : value === false ? '未运行' : '未知'}</span>`;
+    // The nightly performance watchdog (#1553) is advisory; its chip links to the perf panel.
+    const perf = snap?.sections?.perf?.data;
+    const PERF_CHIP = { STABLE: ['✓', 'good', '全部指标有可比基线且没有越界'], REGRESSION: ['回归', 'bad', '至少一项指标超过基线上限'], INCOMPLETE: ['不全', 'unknown', '部分指标还没有可比基线；缺的夜晚不算通过'] };
+    const perfChip = () => {
+      const [text, tone, hint] = PERF_CHIP[perf?.state] || ['未知', 'unknown', '本次快照没有可读的性能评估；无法判定'];
+      return `<a class="proof ${tone}" href="#perf"${tip(`夜间真实模型性能：${hint}（建议性，不阻塞发版）`)}>性能 ${esc(text)}</a>`;
+    };
     // The badge has to say what the release panel says. Proof alone is not enough: the
     // backend's candidate is also green, on the default branch and newer than the last
     // stable release, so a failed night with a finished soak must not wear the badge.
@@ -501,7 +508,7 @@
       <h4>Nightly <span class="sub">${latest ? `${shortDateTime(latest.created_at)} · ${ago(latest.created_at)}` : '最近 30 天没有运行'}</span></h4>
       ${latest ? `<div class="morning-line">${conclusionBadge(latest.conclusion || latest.status)}${latest.manual ? badge('手动', 'info') : ''}${link(latest.url, '运行')}<span class="muted">${esc(latest.sha || '')}</span></div>
         <div class="stages">${(latest.jobs || []).length ? latest.jobs.map(stageChip).join('') : badge('job 明细未采集', 'warn')}</div>
-        <div class="evidence">${proofChip('soak', latest.proof?.soak)}${proofChip('live', latest.proof?.live)}${isCandidate(latest, rel) ? badge('可作发版候选', 'good') : ''}</div>
+        <div class="evidence">${proofChip('soak', latest.proof?.soak)}${proofChip('live', latest.proof?.live)}${perfChip()}${isCandidate(latest, rel) ? badge('可作发版候选', 'good') : ''}</div>
         ${(latest.failed_jobs || []).length ? `<ul class="failed-jobs">${latest.failed_jobs.map((j) => `<li>${link(j.url || latest.url, esc(j.name))}${(j.failed_steps || []).length ? ` <span class="muted">${esc(j.failed_steps.join('、'))}</span>` : ''}</li>`).join('')}</ul>` : ''}`
       : `<div class="muted">${esc(nigh.missing ? '计划时间已过，仍没有 Nightly 运行。' : '还没有 Nightly 记录。')}</div>`}
       ${nigh.missing && latest ? `<div class="morning-alert">本期计划 ${shortDateTime(nigh.last_expected)}，最近一次早于计划。</div>` : ''}
@@ -573,6 +580,14 @@
       items.push(['critical', `每日构建最近一次失败（${shortDate(daily.created_at)} ${esc(daily.time)}）${sameRun && why(ci.latest_daily) ? `；失败 job：${why(ci.latest_daily)}` : ''}${runLink(daily)}`, '#ci']);
     }
     else if (lanes.daily && hoursSince(daily?.created_at) > 36) items.push(['warn', daily ? `每日构建已 ${Math.floor(hoursSince(daily.created_at))} 小时没有运行` : '近 30 天没有每日构建运行', '#ci']);
+    // The nightly performance verdict is advisory, so it is a warning even on a regression.
+    const perf = S.perf?.data;
+    if (perf?.state === 'REGRESSION') {
+      const names = (perf.latest?.breaches || []).map((key) => PERF_METRIC[key]?.label || key).join('、');
+      items.push(['warn', `夜间模型性能回归：${esc(names)} 超过基线上限（${esc(perf.latest?.scope?.model || '模型未标注')}，${shortDate(perf.latest?.started_at || perf.latest?.created_at)}）`, '#perf']);
+    } else if (perf?.state === 'MISSING' && perf.window?.nights) {
+      items.push(['warn', `近 ${n(perf.window.nights)} 次 Nightly 没有性能评估产物，夜间模型性能未知`, '#perf']);
+    }
     const releaseURL = `${snap.repo_url}/releases`, latestRelease = releases[0], releaseRun = latestRelease && validation(latestRelease);
     if (latestRelease && !releaseRun) items.push(['warn', `版本 ${esc(latestRelease.tag)} 没有找到提交一致的版本验证运行`, latestRelease.url || releaseURL]);
     else if (releaseRun && releaseRun.status === 'completed' && releaseRun.conclusion !== 'success') items.push(['critical', `版本 ${esc(latestRelease.tag)} 的验证运行${esc(CONCLUSION_NAME[releaseRun.conclusion] || releaseRun.conclusion)}${runLink(releaseRun)}`, releaseRun.url || latestRelease.url || releaseURL]);
@@ -621,6 +636,8 @@
       { label: '开放 Issue', value: n(iss?.open_count), href: '#issues', sub: iss ? `7 天 +${n(iss.counts.opened_7d)} / −${n(iss.counts.closed_7d)} · 陈旧 ${n(iss.stale_count)}` : '—' },
       { label: '主干门禁用例', value: layers.length ? `${n(passed)}<small>/ ${n(planned)}</small>` : '—', href: '#tests', tone: layers.length ? (passed === planned ? 'good' : 'bad') : '', sub: layers.length ? layers.map(([s, r]) => `${s.toUpperCase()} ${n(r.passed)}/${n(r.planned)}`).join(' · ') : '尚未读取到门禁计划' },
       { label: '整仓行覆盖率', value: lines != null ? pct(lines) : '—', href: '#coverage', sub: cov?.current?.kind === 'authoritative' ? '主干完整结果' : cov?.current?.kind === 'incremental' ? '基线 + 主干增量' : cov?.source ? '部分结果' : '暂无覆盖率' },
+      { label: '夜间模型性能', value: perf ? perfState(perf.state).text : '—', href: '#perf', tone: perf ? perfState(perf.state).tone : '',
+        sub: perf?.latest ? `${esc(perf.latest.scope?.model || '模型未标注')} · ${shortDate(perf.latest.started_at || perf.latest.created_at)} · 越界 ${n((perf.latest.breaches || []).length)} 项` : '没有可读的性能评估产物' },
       { label: '最新版本', value: rel ? esc(rel.tag) : '—', href: latestRelease?.url || releaseURL, sub: rel ? `${days(rel.age_days)}前${ops?.releases?.unreleased ? ` · 之后 ${n(ops.releases.unreleased.commits)} 个提交未发布` : ''}` : '尚无 release' },
     ]);
 
@@ -1366,6 +1383,117 @@
     return html;
   }
 
+  // ------------------------------------------------------------ nightly model performance
+  // #1553 writes soak-perf.json into the Nightly's soak artifact; this panel reads only the
+  // aggregate rows it carries. The verdict is advisory: an alert issue, never a blocked night.
+  const PERF_STATE = {
+    STABLE: { text: '稳定', tone: 'good', mark: '✓', hint: '全部指标都有可比基线且没有越界' },
+    REGRESSION: { text: '回归', tone: 'bad', mark: '!', hint: '至少一项指标超过基线上限' },
+    INCOMPLETE: { text: '证据不全', tone: 'warn', mark: '?', hint: '部分指标还没有可比基线；缺的夜晚不算通过' },
+    MISSING: { text: '无评估', tone: '', mark: '·', hint: '最近没有可读的性能评估产物；无法判定' },
+  };
+  const PERF_METRIC = {
+    model_latency_p95_s: { label: '模型延迟 P95', format: (v) => `${Number(v).toFixed(1)}s` },
+    tokens_per_ask: { label: '每次提问 token', format: (v) => n(Math.round(v)) },
+    failed_ask_rate: { label: '提问失败率', format: (v) => pct(Number(v) * 100) },
+  };
+  const perfState = (state) => PERF_STATE[state] || PERF_STATE.MISSING;
+  const perfValue = (rec, name) => rec?.metrics?.[name]?.current ?? rec?.observed?.[name] ?? null;
+  const perfRow = (rec, name) => rec?.metrics?.[name] || {};
+
+  // One 2px line per indicator, 8px dots, and the newest upper limit as a dashed reference.
+  const perfSpark = (records, name) => {
+    const { label, format } = PERF_METRIC[name];
+    const rows = records.slice().reverse()
+      .map((rec) => ({ rec, value: perfValue(rec, name), limit: perfRow(rec, name).limit ?? null }))
+      .filter((row) => row.value != null);
+    if (!rows.length) return '<div class="perf-spark-empty">最近没有这一项的测量值</div>';
+    const w = 260, h = 76, left = 6, right = 6, top = 8, bottom = 18;
+    const lastLimit = rows.reduce((found, row) => (row.limit != null ? row.limit : found), null);
+    const values = rows.map((row) => row.value).concat(lastLimit != null ? [lastLimit] : []);
+    const min = Math.min(...values), max = Math.max(...values);
+    const pad = (max - min) * 0.18 || Math.max(Math.abs(max) * 0.04, 0.5);
+    const lo = min - pad, hi = max + pad;
+    const xAt = (i) => (rows.length === 1 ? (left + w - right) / 2 : left + (i * (w - left - right)) / (rows.length - 1));
+    const yAt = (v) => top + ((hi - v) / (hi - lo)) * (h - top - bottom);
+    const points = rows.map((row, i) => `${xAt(i).toFixed(1)},${yAt(row.value).toFixed(1)}`);
+    const limitLine = lastLimit == null ? '' : `<line class="perf-limit" x1="${left}" x2="${w - right}" y1="${yAt(lastLimit).toFixed(1)}" y2="${yAt(lastLimit).toFixed(1)}"></line><text class="perf-tick" x="${left}" y="${(yAt(lastLimit) - 4).toFixed(1)}">上限 ${format(lastLimit)}</text>`;
+    const dots = rows.map((row, i) => `<circle class="perf-dot${perfRow(row.rec, name).breached ? ' over' : ''}" cx="${xAt(i).toFixed(1)}" cy="${yAt(row.value).toFixed(1)}" r="4"></circle><circle class="perf-hit" cx="${xAt(i).toFixed(1)}" cy="${yAt(row.value).toFixed(1)}" r="10"${tip(`${shortDate(row.rec.started_at || row.rec.created_at)} · ${format(row.value)}${row.limit != null ? ` · 上限 ${format(row.limit)}` : ' · 无基线'}`)}></circle>`).join('');
+    const first = rows[0].rec, last = rows[rows.length - 1].rec;
+    return `<svg class="perf-spark" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}的夜间趋势">${limitLine}${rows.length > 1 ? `<polyline class="perf-line" points="${points.join(' ')}"></polyline>` : ''}${dots}<text class="perf-tick" x="${left}" y="${h - 4}">${shortDate(first.started_at || first.created_at)}</text><text class="perf-tick" x="${w - right}" y="${h - 4}" text-anchor="end">${shortDate(last.started_at || last.created_at)}</text></svg>`;
+  };
+
+  const perfMetricCard = (records, name) => {
+    const { label, format } = PERF_METRIC[name];
+    const row = perfRow(records[0], name), value = perfValue(records[0], name);
+    const delta = row.baseline_median ? ((value - row.baseline_median) / row.baseline_median) * 100 : null;
+    const tone = row.breached ? 'bad' : row.status === 'OK' ? 'good' : '';
+    return card(label, `<div class="perf-headline"><span class="perf-value ${tone}">${value != null ? format(value) : '—'}</span>${row.breached ? badge('越界', 'bad') : row.status === 'OK' ? badge('正常', 'good') : badge('基线不全', 'warn')}</div>
+      ${kv([['基线中位数', row.baseline_median != null ? format(row.baseline_median) : '<span class="muted">还没有可比基线</span>'],
+            ['上限', row.limit != null ? format(row.limit) : '—'],
+            ['较基线', delta == null ? '—' : `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%`]])}
+      ${perfSpark(records, name)}`, { sub: `${n(row.samples || 0)} 个基线夜` });
+  };
+
+  const perfNights = (nights) => `<div class="perf-nights">${nights.slice().reverse().map((night) => {
+    const state = perfState(night.status);
+    const inner = `<b>${state.mark}</b><span>${shortDate(night.created_at)}</span>`;
+    const label = `${shortDate(night.created_at)} · ${state.text}${night.sha ? ` · ${night.sha.slice(0, 12)}` : ''}：${state.hint}`;
+    return night.url && /^https:\/\//.test(night.url)
+      ? `<a class="perf-night ${state.tone}" href="${esc(night.url)}" target="_blank" rel="noopener"${tip(label)}>${inner}</a>`
+      : `<span class="perf-night ${state.tone}"${tip(label)}>${inner}</span>`;
+  }).join('')}</div>`;
+
+  function renderPerf(sec) {
+    const d = sec?.data;
+    let html = sectionState(sec, '夜间性能');
+    if (!d) return html;
+    const latest = d.latest, state = perfState(d.state);
+    const records = d.records || [], nights = d.nights || [], win = d.window || {};
+    const scope = latest?.scope || {}, breaches = latest?.breaches || [];
+    html += sectionHead('夜间真实模型性能', '真实模型 soak 的跨夜对比，数据取自 Nightly 的 soak 产物；建议性监控，回归只开/更新 issue，不阻塞 Nightly 与发版（ADR-0021 修正 16）');
+    html += tiles([
+      { label: '最近判定', value: state.text, tone: state.tone, sub: state.hint },
+      { label: '最近一夜', value: latest ? shortDate(latest.started_at || latest.created_at) : '—', href: latest?.url,
+        sub: latest ? `${shortDateTime(latest.started_at || latest.created_at)}${(latest.attempt || 1) > 1 ? ` · 第 ${latest.attempt} 次尝试` : ''}` : '没有可读的评估产物' },
+      { label: '模型 / 代理', value: scope.model ? esc(scope.model) : '—',
+        sub: [scope.agent && `代理 ${esc(scope.agent)}`, scope.max_calls != null && `上限 ${n(scope.max_calls)} 次调用`, scope.agent_timeout != null && `超时 ${n(scope.agent_timeout)}s`].filter(Boolean).join(' · ') || '—' },
+      { label: '已评估夜晚', value: `${n(win.assessed)}<small>/ ${n(win.nights)}</small>`, tone: win.nights && win.assessed === win.nights ? 'good' : win.nights ? 'warn' : '',
+        sub: `近 ${n(win.nights)} 次主干 Nightly；基线取最近 3 个同配置的通过夜` },
+      { label: '越界指标', value: n(breaches.length), tone: breaches.length ? 'bad' : latest ? 'good' : '',
+        sub: breaches.length ? breaches.map((key) => PERF_METRIC[key]?.label || key).join(' · ') : latest ? '没有指标超过上限' : '无法判定' },
+    ]);
+    if (!latest) {
+      html += `<div class="banner warn"><span class="icon">⏳</span><div><div class="title">还没有可读的性能评估</div><div>最近 ${n(win.nights)} 次 Nightly 都没有留下 soak-perf.json；这不等于性能通过。</div></div></div>`;
+    } else {
+      html += `<div class="perf-metrics" style="margin-top:12px">${Object.keys(PERF_METRIC).map((name) => perfMetricCard(records, name)).join('')}</div>`;
+    }
+    const alerts = d.alerts || [];
+    html += `<div class="grid wide" style="margin-top:12px">
+      ${card('最近夜晚', perfNights(nights) + `<div class="perf-legend">${Object.values(PERF_STATE).map((s) => badge(s.text, s.tone)).join('')}</div><div class="muted small" style="margin-top:8px">每格一次 Nightly，从旧到新；没有评估产物的夜晚标为“无评估”，不按通过计算。</div>`, { sub: `近 ${n(nights.length)} 次主干 Nightly` })}
+      ${card('性能告警 Issue', alerts.length ? `<ul class="checks">${alerts.map((a) => `<li>${a.state === 'open' ? badge('开放', 'bad') : badge('已关闭', 'good')} ${link(a.url, `#${a.number} ${esc(a.title)}`)} <span class="muted">${ago(a.updated_at)}</span></li>`).join('')}</ul>` : empty('没有性能回归告警；回归时由 Nightly 自动开/更新 issue'), { sub: '恢复后由同一脚本自动关闭' })}
+    </div>`;
+    const metricCell = (rec, name) => {
+      const row = perfRow(rec, name), value = perfValue(rec, name), { format } = PERF_METRIC[name];
+      if (value == null) return '<span class="muted">—</span>';
+      return `${format(value)}${row.limit != null ? ` <span class="muted">/ ${format(row.limit)}</span>` : ''}${row.breached ? ` ${badge('越界', 'bad')}` : row.status !== 'OK' ? ` ${badge('基线不全', 'warn')}` : ''}`;
+    };
+    html += sectionHead('每次评估', '上限 = 基线中位数 × 阈值；基线不全的指标不判定，也不显示为通过');
+    html += `<div class="card">${table('t-perf', [
+      { key: 'created_at', label: '夜', render: (r) => `${link(r.url, shortDate(r.started_at || r.created_at))}${(r.attempt || 1) > 1 ? ` <span class="muted">#${r.attempt}</span>` : ''}` },
+      { key: 'status', label: '判定', render: (r) => badge(perfState(r.status).text, perfState(r.status).tone), sort: (r) => ['REGRESSION', 'INCOMPLETE', 'STABLE'].indexOf(r.status) },
+      { key: 'model', label: '模型', render: (r) => esc(r.scope?.model || '—') },
+      { key: 'model_latency_p95_s', label: '延迟 P95', num: true, render: (r) => metricCell(r, 'model_latency_p95_s'), sort: (r) => perfValue(r, 'model_latency_p95_s') },
+      { key: 'tokens_per_ask', label: '每次提问 token', num: true, render: (r) => metricCell(r, 'tokens_per_ask'), sort: (r) => perfValue(r, 'tokens_per_ask') },
+      { key: 'failed_ask_rate', label: '提问失败率', num: true, render: (r) => metricCell(r, 'failed_ask_rate'), sort: (r) => perfValue(r, 'failed_ask_rate') },
+      { key: 'history_nights', label: '基线夜', num: true },
+      { key: 'artifact', label: '产物', render: (r) => `<code>${esc(r.artifact || '—')}</code>`, sortable: false },
+    ], records, { defaultSort: { key: 'created_at', dir: 'desc' }, emptyText: '还没有可读的性能评估' })}</div>`;
+    if ((d.notes || []).length) html += `<div class="card" style="margin-top:12px"><h3>采集说明</h3><ul class="notes">${d.notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul></div>`;
+    html += `<p class="muted small" style="margin-top:12px">数据来源 ${esc(d.source || 'Actions 产物')} · 生成于 ${date(d.generated_at)}</p>`;
+    return html;
+  }
+
   // Directory tree over per-file totals. Directories add up their files; a chain of
   // single directories collapses into one row, like compact folders in an editor.
   // Summaries without per-file totals pass their groups instead: each group is a
@@ -1555,7 +1683,7 @@
     const snap = STATE.snap;
     const render = (id, fn) => { const el = $(`#tab-${id}`); if (el) el.innerHTML = fn(); };
     if (!snap) {
-      ['overview', 'issues', 'prs', 'ci', 'tests', 'coverage'].forEach((id) => render(id, () => `<div class="skeleton">${STATE.status?.refreshing ? '<span class="spinner"></span>采集中…' : '暂无数据'}</div>`));
+      ['overview', 'issues', 'prs', 'ci', 'tests', 'perf', 'coverage'].forEach((id) => render(id, () => `<div class="skeleton">${STATE.status?.refreshing ? '<span class="spinner"></span>采集中…' : '暂无数据'}</div>`));
       return;
     }
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${STATE.tab}`));
@@ -1568,6 +1696,8 @@
     const line = currentLine(snap);
     safe('ci', () => lineBar(snap) + renderCI(lineSection(snap, 'ci'), line));
     safe('tests', () => lineBar(snap) + renderTests(lineSection(snap, 'tests'), line));
+    // The performance watchdog only runs on the default branch, so its panel has one section.
+    safe('perf', () => renderPerf(snap.sections.perf));
     safe('coverage', () => lineBar(snap) + renderCoverage(lineSection(snap, 'tests'), line));
     pinLanes(keep);
     try { if (window.GSBBoard) window.GSBBoard.onSnapshot(snap); } catch (err) { console.error(err); }

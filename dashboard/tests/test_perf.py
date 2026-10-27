@@ -1,0 +1,244 @@
+import io
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+import unittest
+import zipfile
+
+from gsb.config import Config
+from gsb.github import GitHubError
+from gsb.perf import collect, parse_artifact
+
+ROOT = Path(__file__).resolve().parents[1]
+
+REPORT = "soak-20261026T170500123456Z.json"
+
+
+def perf_doc(status="STABLE", metrics=None):
+    return {
+        "status": status,
+        "history_nights": 3,
+        "scope": {"agent": "openai", "model": "DeepSeek-V4.1-Flash", "max_calls": 300, "agent_timeout": None},
+        "metrics": metrics if metrics is not None else {
+            "model_latency_p95_s": {"samples": 3, "baseline_median": 18.0, "current": 21.677, "limit": 23.4, "breached": False},
+            "tokens_per_ask": {"samples": 3, "baseline_median": 5810.5, "current": 5675.85, "limit": 7844.175, "breached": False},
+            "failed_ask_rate": {"samples": 3, "baseline_median": 0.0, "current": 0.0, "limit": 0.15, "breached": False},
+        },
+        "breaches": [],
+    }
+
+
+def soak_report():
+    return {
+        "passed": True,
+        "run": {"started_at": "2026-10-26T17:05:00Z", "finished_at": "2026-10-26T17:40:00Z"},
+        "metrics": {"asks": 12, "events": 500, "model_calls": 301, "tokens_per_ask": 5675.85,
+                    "model_latency_p95_s": 21.677, "model_latency_samples": 300, "failed_ask_rate": 0.0,
+                    "prompt": "PRIVATE PROMPT", "answer": "PRIVATE ANSWER", "log": "/tmp/private.log"},
+    }
+
+
+def archive(files):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as handle:
+        for name, value in files.items():
+            handle.writestr(name, value)
+    return buffer.getvalue()
+
+
+def artifact(ident, name, size=2048, expired=False):
+    return {"id": ident, "name": name, "size_in_bytes": size, "expired": expired}
+
+
+def run(ident, created, *, attempt=1, branch="main", event="schedule", name="Nightly"):
+    return {"id": ident, "name": name, "event": event, "branch": branch, "attempt": attempt,
+            "created_at": created, "url": f"https://github.com/acme/app/actions/runs/{ident}",
+            "sha": "a" * 40, "conclusion": "success"}
+
+
+class ParseArtifactTests(unittest.TestCase):
+    def test_assessment_and_measurements(self):
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc()), REPORT: json.dumps(soak_report())}))
+        self.assertEqual(parsed["status"], "STABLE")
+        self.assertEqual(parsed["scope"]["model"], "DeepSeek-V4.1-Flash")
+        self.assertNotIn("agent_timeout", parsed["scope"])
+        self.assertEqual(parsed["metrics"]["model_latency_p95_s"]["current"], 21.677)
+        self.assertEqual(parsed["observed"]["model_latency_p95_s"], 21.677)
+        self.assertEqual(parsed["observed"]["asks"], 12)
+        self.assertIs(parsed["report_passed"], True)
+        self.assertEqual(parsed["started_at"], "2026-10-26T17:05:00Z")
+
+    def test_prompts_answers_and_logs_never_leave_the_artifact(self):
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc()), REPORT: json.dumps(soak_report())}))
+        self.assertNotIn("PRIVATE", json.dumps(parsed))
+        self.assertNotIn("/tmp/private.log", json.dumps(parsed))
+
+    def test_legacy_stable_without_a_p95_baseline_is_incomplete(self):
+        metrics = perf_doc()["metrics"]
+        metrics["model_latency_p95_s"] = {"samples": 0, "status": "INCOMPLETE"}
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc(metrics=metrics)),
+                                        REPORT: json.dumps(soak_report())}))
+        self.assertEqual(parsed["status"], "INCOMPLETE")
+        self.assertEqual(parsed["metrics"]["model_latency_p95_s"]["status"], "INCOMPLETE")
+        self.assertEqual(parsed["observed"]["model_latency_p95_s"], 21.677)
+
+    def test_a_breach_is_a_regression_whatever_the_label_says(self):
+        metrics = perf_doc()["metrics"]
+        metrics["tokens_per_ask"]["current"] = 9000.0
+        metrics["tokens_per_ask"]["breached"] = True
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc(metrics=metrics))}))
+        self.assertEqual(parsed["status"], "REGRESSION")
+        self.assertEqual(parsed["breaches"], ["tokens_per_ask"])
+
+    def test_a_label_cannot_make_unknown_evidence_green(self):
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc(status="REGRESSION"))}))
+        self.assertEqual(parsed["status"], "INCOMPLETE")
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc(status="PASS"))}))
+        self.assertEqual(parsed["status"], "INCOMPLETE")
+
+    def test_unusable_numbers_degrade_instead_of_printing(self):
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc(metrics={
+            "model_latency_p95_s": {"samples": "3", "baseline_median": "18", "current": None, "limit": 23.4},
+            "tokens_per_ask": {"samples": 3, "baseline_median": 100, "current": 90, "limit": 130},
+            "failed_ask_rate": {"samples": 3, "baseline_median": 0.1, "current": 42, "limit": 0.2},
+        }))}))
+        self.assertEqual(parsed["status"], "INCOMPLETE")
+        for name in ("model_latency_p95_s", "failed_ask_rate"):
+            self.assertEqual(parsed["metrics"][name]["status"], "INCOMPLETE")
+            self.assertNotIn("current", parsed["metrics"][name])
+
+    def test_missing_or_broken_artifacts_are_errors(self):
+        for blob in (b"not a zip", archive({"soak-report.json": "{}"}),
+                     archive({"soak-perf.json": "{"}), archive({"soak-perf.json": "[1, 2]"})):
+            with self.assertRaises(ValueError):
+                parse_artifact(blob)
+
+
+class CollectTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = Config(repo="acme/app")
+        self.blob = archive({"soak-perf.json": json.dumps(perf_doc()), REPORT: json.dumps(soak_report())})
+
+    def collect(self, runs, artifacts=None, blobs=None, issues=None):
+        artifacts, blobs = artifacts or {}, blobs or {1: self.blob}
+
+        class GH:
+            def __init__(self):
+                self.downloads = []
+
+            def paginate(self, path, params=None, *, max_pages=5, key=None):
+                ident = int(path.split("/actions/runs/")[1].split("/")[0])
+                return artifacts.get(ident, [])
+
+            def download_artifact(self, repo, ident, *, max_bytes):
+                self.downloads.append(ident)
+                if ident not in blobs:
+                    raise GitHubError("artifact gone", kind="not_found")
+                return blobs[ident]
+
+        gh = GH()
+        out = collect(gh, self.cfg, runs, {}, "main", datetime(2026, 10, 27, tzinfo=timezone.utc), issues=issues)
+        out["downloads"] = gh.downloads
+        return out
+
+    def test_latest_attempt_of_the_default_branch_is_read(self):
+        runs = [run(1, "2026-10-26T17:00:00Z", attempt=1), run(1, "2026-10-26T17:00:00Z", attempt=2),
+                run(2, "2026-10-25T17:00:00Z"), run(3, "2026-10-24T17:00:00Z", branch="feat/x")]
+        out = self.collect(runs, {
+            1: [artifact(10, "soak-1-1"), artifact(11, "soak-1-2")],
+            2: [],
+            3: [artifact(12, "soak-3-1")],
+        }, blobs={11: self.blob})
+        self.assertEqual(out["downloads"], [11])
+        self.assertEqual(out["state"], "STABLE")
+        self.assertEqual(out["window"], {"nights": 2, "assessed": 1,
+                                         "first": "2026-10-25T17:00:00Z", "last": "2026-10-26T17:00:00Z"})
+        self.assertEqual([night["status"] for night in out["nights"]], ["STABLE", "MISSING"])
+        self.assertEqual(out["latest"]["attempt"], 2)
+        self.assertTrue(any("1 次没有性能评估产物" in note for note in out["notes"]))
+
+    def test_the_exact_attempt_wins_over_a_newer_number(self):
+        out = self.collect([run(1, "2026-10-26T17:00:00Z", attempt=2)],
+                           {1: [artifact(11, "soak-1-2"), artifact(10, "soak-1-1")]}, blobs={11: self.blob})
+        self.assertEqual(out["downloads"], [11])
+
+    def test_a_rerun_without_its_own_artifact_reads_unknown(self):
+        # Attempt 2 died before uploading; attempt 1's artifact must not stand in for it.
+        out = self.collect([run(1, "2026-10-26T17:00:00Z", attempt=2)],
+                           {1: [artifact(10, "soak-1-1")]}, blobs={10: self.blob})
+        self.assertEqual(out["downloads"], [])
+        self.assertEqual(out["state"], "MISSING")
+        self.assertIsNone(out["latest"])
+
+    def test_a_corrupt_member_only_costs_its_own_night(self):
+        corrupt = self.blob.replace(b'"STABLE"', b'"STABLX"')  # CRC mismatch inside the member
+        out = self.collect([run(1, "2026-10-26T17:00:00Z"), run(2, "2026-10-25T17:00:00Z")],
+                           {1: [artifact(10, "soak-1-1")], 2: [artifact(20, "soak-2-1")]},
+                           blobs={10: corrupt, 20: self.blob})
+        self.assertEqual(out["downloads"], [10, 20])
+        self.assertTrue(any("1 的性能产物不可读" in note for note in out["notes"]))
+        self.assertEqual(out["state"], "STABLE")
+        self.assertEqual(out["window"]["assessed"], 1)
+
+    def test_expired_or_oversized_artifacts_are_not_downloaded(self):
+        out = self.collect([run(1, "2026-10-26T17:00:00Z"), run(2, "2026-10-25T17:00:00Z")], {
+            1: [artifact(10, "soak-1-1", expired=True)],
+            2: [artifact(20, "soak-2-1", size=64 * 1024 * 1024)],
+        })
+        self.assertEqual(out["downloads"], [])
+        self.assertEqual(out["state"], "MISSING")
+        self.assertTrue(any("已过期" in note for note in out["notes"]))
+        self.assertTrue(any("超过" in note for note in out["notes"]))
+
+    def test_a_pre_watchdog_artifact_is_skipped_without_noise(self):
+        legacy = archive({REPORT: json.dumps(soak_report())})
+        out = self.collect([run(1, "2026-10-26T17:00:00Z")], {1: [artifact(10, "soak-1-1")]}, blobs={10: legacy})
+        self.assertEqual(out["state"], "MISSING")
+        self.assertFalse(any("不可读" in note for note in out["notes"]))
+
+    def test_a_broken_artifact_is_reported(self):
+        out = self.collect([run(1, "2026-10-26T17:00:00Z")], {1: [artifact(10, "soak-1-1")]}, blobs={10: b"not a zip"})
+        self.assertTrue(any("不可读" in note for note in out["notes"]))
+
+    def test_a_failed_download_is_unknown_not_green(self):
+        out = self.collect([run(1, "2026-10-26T17:00:00Z")], {1: [artifact(10, "soak-1-1")]}, blobs={})
+        self.assertEqual(out["state"], "MISSING")
+        self.assertIsNone(out["latest"])
+        self.assertTrue(any("不可读" in note for note in out["notes"]))
+
+    def test_no_nightly_at_all_is_unknown(self):
+        out = self.collect([])
+        self.assertEqual(out["state"], "MISSING")
+        self.assertEqual(out["window"]["nights"], 0)
+        self.assertTrue(any("没有 Nightly" in note for note in out["notes"]))
+
+    def test_performance_alerts_come_from_issue_titles(self):
+        issues = {"items": [
+            {"number": 7, "title": "Nightly model performance regression (DeepSeek, abc)", "state": "open",
+             "url": "https://github.com/acme/app/issues/7", "updated_at": "2026-10-26T18:00:00Z"},
+            {"number": 8, "title": "Unrelated issue", "state": "open", "updated_at": "2026-10-27T18:00:00Z"},
+        ], "closed_recent": [
+            {"number": 5, "title": "Nightly model performance regression (DeepSeek, old)", "state": "closed",
+             "url": "https://github.com/acme/app/issues/5", "updated_at": "2026-10-20T18:00:00Z"},
+        ]}
+        out = self.collect([], issues=issues)
+        self.assertEqual([alert["number"] for alert in out["alerts"]], [7, 5])
+        self.assertNotIn(8, [alert["number"] for alert in out["alerts"]])
+
+
+class FrontendWiringTests(unittest.TestCase):
+    """The panel is useless if the tab is not wired; the page has no build step to catch it."""
+
+    def test_index_has_the_performance_tab_and_section(self):
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('data-tab="perf"', html)
+        self.assertIn('id="tab-perf"', html)
+
+    def test_the_tab_is_rendered_and_has_a_skeleton(self):
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("safe('perf', () => renderPerf(snap.sections.perf))", script)
+        self.assertIn("'tests', 'perf', 'coverage'", script)
+
+
+if __name__ == "__main__":
+    unittest.main()
