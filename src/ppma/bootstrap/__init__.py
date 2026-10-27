@@ -84,6 +84,7 @@ from ppma.core.observations import Observation
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.pool import PooledAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
@@ -771,6 +772,11 @@ def build(
         # Outermost but the tally, so every other live agent goes through it.
         inner = per_call(inner)
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
+    # The Core's asks share one class-aware pool (#154): a System-2 flood — an extraction or
+    # dispatch burst — cannot take the slots a System-1 decision needs, so triage never waits
+    # behind work that has no deadline to miss. Missions keep the tally below, unpooled: their
+    # lane already bounds them, and they are never System 1.
+    core_agent = PooledAgent(built_agent)
     missions: Harness | None = None
     if inference == "live":
         # The dispatch roster (#855): one checked-in engine per dispatch, chosen by the
@@ -854,7 +860,7 @@ def build(
         store=directory.store if directory is not None else None,
         files=files,
         sleep=sleep,
-        agent=built_agent,
+        agent=core_agent,
         calibrator=calibrator,
         plugins=plugin_files,
         live=live,
