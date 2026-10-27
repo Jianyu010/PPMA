@@ -226,7 +226,11 @@ recorded. The `/_local` observation routes (`api/local.py`: ledger, status, sett
 serve loopback clients and the owner only.
 
 It also serves **PPMA's own GUI** (`api/gui.py`, static files in `api/gui_assets/`) at `/app/`: the
-feed, model setup, linked apps and import. **Import is live** (`api/imports.py`, #354): PPMA keeps
+feed, model setup, linked apps and import. Model setup saves named API connections — a name, base
+URL, model and its own keychain entry per endpoint, listed above each slot and claimed by
+`POST /_local/engines/{slot}/activate-profile`, never by saving (#1464); what a slot runs is read
+back from the server, so the selector is always a draft. **Import is live** (`api/imports.py`,
+#354): PPMA keeps
 uploaded files content-addressed in the data directory (`storage/adapters/files.py`, through
 `Core.store_file`, the Committer's only non-state write) and posts them as one import session of
 the app `files` on the doorbell (`import.item` per file, `files://sha256/<hex>` as its resource).
@@ -909,8 +913,13 @@ retried.
 to an ordered list of purposes, tried until one answers, and an engine that just failed sits out of
 its chains for a cooldown), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
-record/replay per service class (#158), shadow runs (#160), and a
-conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
+record/replay per service class (#158), shadow runs (#160; with the owner's `PPMA_SHADOW` opt-in,
+a sampled System-1 question is asked again of one configured System-2 purpose off the live path,
+under its own daily cap, both answers are recorded under one question id derived from the question's
+content but not from the clock it was asked at, and the command outcome that settles the thing the
+question was about — the event a gate question asks about, the entry an exit check asks about —
+joins it, offered under every name the command answers to — including the entries it serves), and
+a conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
 escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
 The core says *what* it asks (task, schema, structured context); HyperAgent decides *how* to phrase it
 for each engine.

@@ -279,6 +279,10 @@ class Ingestor:
                         ),
                         categories=registered.categories,
                         filters=rows,
+                        # The event this question is about: the command outcome that event
+                        # later settles joins this question's shadow by that name, never by the
+                        # question's own content (#160).
+                        correlation=message.id,
                     )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)
@@ -531,6 +535,10 @@ class Ingestor:
                         ),
                         categories=registered.categories,
                         filters=rows,
+                        # The event this question is about: the command outcome that event
+                        # later settles joins this question's shadow by that name, never by the
+                        # question's own content (#160).
+                        correlation=message.id,
                     )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)

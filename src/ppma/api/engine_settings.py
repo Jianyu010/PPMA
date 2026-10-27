@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
+from ppma.hyper_agent.ports.engine_profiles import ProfileUnavailable
 from ppma.hyper_agent.ports.settings import (
     DispatchAgentView,
     DispatchCheckIn,
@@ -23,6 +24,7 @@ from ppma.hyper_agent.ports.settings import (
     Purpose,
     PurposeRouteUpdate,
     PurposeRouteView,
+    SettingsConflict,
     Slot,
     TrustUpdate,
 )
@@ -30,7 +32,7 @@ from ppma.hyper_agent.ports.settings import (
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
-def _local_only(request: Request, setup_token: str) -> None:
+def local_only(request: Request, setup_token: str) -> None:
     """Require a loopback peer, loopback Host and same-origin browser request.
 
     A desktop deployment must additionally bind the listener to loopback.
@@ -97,7 +99,7 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
     """Bind a Settings port without importing bootstrap or any vendor adapter."""
 
     def authorize(request: Request) -> None:
-        _local_only(request, setup_token)
+        local_only(request, setup_token)
 
     router = APIRouter(dependencies=[Depends(authorize)])
 
@@ -134,6 +136,8 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             return manager.set_purpose(purpose, payload)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except ProfileUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except OSError:
             raise HTTPException(
                 status_code=503, detail="Unable to save purpose model settings"
@@ -155,6 +159,8 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             return manager.set_dispatch(agent_id, payload)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except ProfileUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except OSError:
             raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 
@@ -163,8 +169,15 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         try:
             return manager.update(slot, payload)
+        except SettingsConflict as exc:
+            # A stale ``expected_revision`` is a conflict, not a malformed field: the caller must
+            # re-read the slot instead of fixing its request (#1464 P07).
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except ProfileUnavailable as exc:
+            # A settings file this build could not read is never written over (#1464 F46).
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except (OSError, RuntimeError):
             raise HTTPException(
                 status_code=503, detail="Unable to save engine settings or OS keychain credential"
@@ -178,6 +191,8 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             return manager.set_trust(slot, payload)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except ProfileUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except OSError:
             raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 

@@ -69,6 +69,7 @@ from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
 from ppma.hyper_agent.ports.money import MoneyPolicy
+from ppma.hyper_agent.ports.shadow import OutcomeJoin
 from ppma.hyper_agent.ports.trust import EngineTrust
 from ppma.runtime.ingress.router import Router
 from ppma.storage.ports.read import EventLedgerReader, FileReader, StateReader
@@ -719,6 +720,7 @@ def wire_core(
     files: FileReader | None = None,
     rotation_grace: timedelta = ROTATION_GRACE,
     profiling: ProfilingWiring = NO_PROFILING,
+    join_outcome: OutcomeJoin | None = None,
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
@@ -778,6 +780,7 @@ def wire_core(
         missions_enabled=missions_enabled,
         rotation_grace=rotation_grace,
         profiling=profiling,
+        join_outcome=join_outcome,
     )
     return WiredCore(
         core=core,

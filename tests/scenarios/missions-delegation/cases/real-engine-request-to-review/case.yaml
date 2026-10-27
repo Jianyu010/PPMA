@@ -1,7 +1,7 @@
 id: real-engine-request-to-review
 title: A real engine executes the delegated request and the Core reviews it
 tier: weekly
-status: probation
+status: active
 implementation: in-suite
 differs_by: route
 platforms: [linux]

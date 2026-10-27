@@ -55,6 +55,7 @@ from ppma.bootstrap.missions import mission_repos as approved_repositories
 from ppma.bootstrap.missions import missions_enabled
 from ppma.bootstrap.money import LedgerMonetary, money_policy
 from ppma.bootstrap.profiling import ProfilingController, provider_observer
+from ppma.bootstrap.shadow import with_shadow
 from ppma.bootstrap.suite_guide import load_guide
 from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
@@ -97,8 +98,10 @@ from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine, RosterHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent
+from ppma.hyper_agent.ports.engine_profiles import EngineProfiles
 from ppma.hyper_agent.ports.harness import Harness
 from ppma.hyper_agent.ports.money import MonetaryLedger, MoneyPolicy
+from ppma.hyper_agent.ports.shadow import OutcomeJoin
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
@@ -289,7 +292,8 @@ def _wire(
     missions_inbox: MissionInbox | None = None,
     mission_repos: Mapping[str, Path] | None = None,
     profiling: ProfilingWiring = NO_PROFILING,
-    extra_close: Sequence[Callable[[], Awaitable[None]]] = (),
+    extra_close: tuple[Callable[[], Awaitable[None]], ...] = (),
+    join_outcome: OutcomeJoin | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -324,8 +328,9 @@ def _wire(
         close = (sqlite_ledger.close, sqlite_state.close)
     else:
         ledger, state, boundary = in_memory_storage(clock=clock)
-    # Opened by build() for one run (the money ledger, #157), closed with the stores it shares.
-    close += tuple(extra_close)
+    # Anything build() opened beside the stores (the money ledger, #157; the shadow record log,
+    # #160) closes with them.
+    close = (*close, *extra_close)
     tap = LedgerTap(CursorPool())
     holds = FlowHolds()
     runtime: Runtime | None = None
@@ -377,6 +382,7 @@ def _wire(
         missions_enabled=managed_missions,
         files=file_store,
         profiling=profiling,
+        join_outcome=join_outcome,
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
     activity = ActivityBoard(clock=clock, state=state)
@@ -446,6 +452,7 @@ def _app(
     data_dir: DataDir | None = None,
     inference: Callable[[], Any] | None = None,
     engine_settings: EngineManager | None = None,
+    engine_profiles: EngineProfiles | None = None,
     engines: Callable[[], list[dict[str, Any]]] | None = None,
     profiling: ProfilingController | None = None,
 ) -> FastAPI:
@@ -521,6 +528,7 @@ def _app(
             workers=wired.workers,
         ),
         engine_settings=engine_settings,
+        engine_profiles=engine_profiles,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
         apps=BridgeProxy(bridge.endpoint, running=bridge.running),
         dismissed=data_dir.path / "inbox" / "dismissed.json" if data_dir is not None else None,
@@ -913,7 +921,18 @@ def build(
     # behind work that has no deadline to miss. Missions stay on the tally below, unpooled (the
     # AskHarness at the end of this block, or the roster): their lane already bounds them, and no
     # mission ask is a closed choice.
-    core_agent = PooledAgent(built_agent)
+    # Shadow runs (#160): a sampled gate or exit-check question is asked again of an S2 purpose,
+    # off the live path, and both answers are recorded under one question id. Opt-in only: with
+    # no policy (CI's case) nothing is wrapped and no store is opened.
+    shadowing = with_shadow(
+        PooledAgent(built_agent),
+        fallback=built_agent,
+        runtime=manager.agent if manager is not None else None,
+        store=directory.store if directory is not None else None,
+        environ=os.environ,
+        clock=_utcnow,
+    )
+    core_agent: Agent = shadowing.agent
     missions: Harness | None = None
     if inference == "live":
         # The dispatch roster (#855): one checked-in engine per dispatch, chosen by the
@@ -1021,7 +1040,11 @@ def build(
         missions_inbox=missions_inbox,
         mission_repos=repositories,
         profiling=wiring,
-        extra_close=(budget.close,) if budget is not None else (),
+        # The money ledger (#157) and the shadow record log (#160) close with the stores.
+        extra_close=(
+            (*shadowing.closers, budget.close) if budget is not None else shadowing.closers
+        ),
+        join_outcome=shadowing.join,
     )
     return _app(
         wired,
@@ -1029,6 +1052,7 @@ def build(
         data_dir=directory,
         inference=_tally(built_agent),
         engine_settings=manager,
+        engine_profiles=manager,
         engines=_refusal_engines(
             manager, agent_instance, built_agent, agent, agent_trust, agent_clear
         ),

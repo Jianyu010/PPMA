@@ -37,6 +37,9 @@ class EngineUpdate(BaseModel):
     forget: bool = False
     """With ``kind=None`` only (#1344): also erase the slot's remembered backends, pins and
     API key. A plain ``kind=None`` disconnects and keeps them for the next reconnect."""
+    expected_revision: int | None = Field(default=None, ge=0)
+    """The ``settings_revision`` this save was based on (#1464). A newer slot refuses it with
+    409 instead of silently overwriting another window's change; omitted keeps #289 semantics."""
 
 
 class RememberedEngine(BaseModel):
@@ -80,6 +83,17 @@ class EngineView(BaseModel):
     reviews it (#789): sets the trust again, keeping or changing it. ``None``: nothing to review."""
     remembered: dict[Kind, RememberedEngine] = Field(default_factory=dict)
     """Per backend, its last saved settings in this slot, the current one included (#904)."""
+    settings_revision: int = 0
+    """The slot's persisted settings revision (#1464): it moves only when the settings do, so a
+    health poll never looks like a change. A file written before #1464 starts at 0."""
+    profile_id: str | None = None
+    """The saved connection this slot was last activated from; ``None`` once the owner saves
+    settings by hand, so ``当前`` is never claimed after the slot stopped matching it."""
+    profile_name: str | None = None
+    profile_revision: int | None = None
+    """The saved connection's revision at activation: what this slot is actually running."""
+    profile_outdated: bool = False
+    """That saved connection has since been updated; switch again to apply its new content."""
 
 
 class TrustUpdate(BaseModel):
@@ -125,6 +139,10 @@ class DispatchCheckIn(BaseModel):
     """Explicit CLI-only authorization; omitted preserves it, trust=None removes the pin."""
     model: str | None = Field(default=None, max_length=256)
     """Explicit CLI mission model; omitted preserves it, null restores tier-based selection."""
+
+
+class SettingsConflict(ValueError):
+    """A save was based on a stale ``settings_revision``: re-read the slot, then retry (#1464)."""
 
 
 class PurposeRouteUpdate(BaseModel):
