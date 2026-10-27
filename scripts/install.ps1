@@ -208,20 +208,6 @@ function New-Shortcut([string]$Path, [string]$Target, [string]$Icon) {
     $shortcut.Description = 'Persistent Proactive Management Agent'
     $shortcut.Save()
 }
-function Convert-PngToIcon([string]$PngPath, [string]$IcoPath) {
-    Add-Type -AssemblyName System.Drawing
-    $source = [Drawing.Image]::FromFile($PngPath)
-    $bitmap = New-Object Drawing.Bitmap 256,256
-    $graphics = [Drawing.Graphics]::FromImage($bitmap)
-    try {
-        $graphics.Clear([Drawing.Color]::Transparent)
-        $graphics.DrawImage($source, 0, 0, 256, 256)
-        $handle = $bitmap.GetHicon()
-        $icon = [Drawing.Icon]::FromHandle($handle)
-        $stream = [IO.File]::Open($IcoPath, [IO.FileMode]::Create)
-        try { $icon.Save($stream) } finally { $stream.Dispose(); $icon.Dispose() }
-    } finally { $graphics.Dispose(); $bitmap.Dispose(); $source.Dispose() }
-}
 
 if ($Uninstall) {
     Stop-InstalledPpma
@@ -404,13 +390,15 @@ try {
     Copy-Item (Join-Path $sourceDir 'desktop\*.js') $appDir
     Copy-Item (Join-Path $sourceDir 'desktop\package.json') $appDir
     Copy-Item (Join-Path $sourceDir 'desktop\trayTemplate*.png') $appDir -ErrorAction SilentlyContinue
-    Copy-Item (Join-Path $sourceDir 'desktop\icon.png') (Join-Path $electronDir 'ppma.png')
+    # The window and tray icon, and the shortcuts' .ico: both rendered from the master that
+    # becomes the macOS .icns (desktop/icons.py), never re-encoded here (#850).
+    Copy-Item (Join-Path $sourceDir 'desktop\icon.png') $appDir
+    Copy-Item (Join-Path $sourceDir 'desktop\icon.ico') (Join-Path $electronDir 'ppma.ico')
     Copy-Item (Join-Path $sourceDir 'scripts\install.ps1') (Join-Path $appDir 'install.ps1')
     if (Test-Path $ProgramDir) { Remove-Item -LiteralPath $ProgramDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path (Split-Path $ProgramDir -Parent) | Out-Null
     Move-Item -LiteralPath $electronDir -Destination $ProgramDir
     Rename-Item -LiteralPath (Join-Path $ProgramDir 'electron.exe') -NewName 'PPMA.exe'
-    Convert-PngToIcon (Join-Path $ProgramDir 'ppma.png') (Join-Path $ProgramDir 'ppma.ico')
 
     New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
     $configPath = Join-Path $ConfigDir 'desktop.json'

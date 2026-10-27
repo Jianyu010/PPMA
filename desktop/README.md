@@ -18,7 +18,7 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 | `askpreload.js` | exposes `window.ppmaAsk` = `{ choose(i), text(v), later(), dismiss(), why(), activity() }` to a question window; nothing else |
 | `preload.js` | exposes `window.ppmaShell` = `{ platform, setupToken(), setLanguage(code), backupDisk(location), moveBackup(), pickFolder(), onOpenItem(callback), notifyCheck(), notifyTest(), notifyAnswer(seen), openNotifySettings(), onOpenNotifyCheck(callback) }` to the page (`onOpenItem`: the feed item whose notification was clicked, #629; the `notify*` calls: the notification check, #908); nothing else |
 | `i18n.js`, `i18n-zh.js` | the shell's language (#1042): the one picked in the GUI's Settings → Language, which the page reports at boot (`setLanguage`), kept in `~/.local/share/ppma-desktop/language.json` (0600) so the tray speaks it before a window opens; no pick follows the system. Every string the shell writes itself goes through `t()`, keyed by its English text as in the GUI; `i18n-zh.js` is the Chinese. Plain node, tested by `tests/api/test_desktop_i18n.py` |
-| `icons.py` | draws `icon.png` and the tray template PNGs (stdlib only) |
+| `icons.py` | draws `icon.png`, `icon.ico` (Windows) and the tray template PNGs (stdlib only) |
 
 Config: `~/.config/ppma/desktop.json` (a file that is not a JSON object reads as no settings) (`ppma`, `port`, `auth`, `agent`, optional `agent_model`,
 `agent_trust`, `agent_clear` and `backup_dir`), written by the installer; `PPMA_BIN`, `PPMA_PORT`,

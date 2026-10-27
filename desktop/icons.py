@@ -1,8 +1,10 @@
 """Draw the desktop shell's icons (stdlib only): ``python3 desktop/icons.py``.
 
 Writes ``trayTemplate.png`` / ``trayTemplate@2x.png`` (menu-bar template: black + alpha) and
-``icon.png`` (1024 px app icon, same mark as ``src/ppma/api/gui_assets/icon.svg``). The installer
-turns ``icon.png`` into the macOS ``.icns``. Re-run after changing the mark; commit the PNGs.
+``icon.png`` (1024 px app icon, same mark as ``src/ppma/api/gui_assets/icon.svg``) and ``icon.ico``
+(the same icon in Windows' shell sizes, as 32-bit PNG frames). The macOS installer turns
+``icon.png`` into the ``.icns``; the Windows installer ships ``icon.ico`` as it is, so both come
+from one master (#850). Re-run after changing the mark; commit the PNGs and the ICO.
 """
 
 import math
@@ -15,8 +17,11 @@ HERE = Path(__file__).parent
 Pixel = tuple[int, int, int, int]
 
 
-def png(path: Path, size: int, pixel: Callable[[float, float], Pixel], samples: int = 4) -> None:
-    """Render ``pixel(x, y)`` on a unit square, supersampled, and write an RGBA PNG."""
+ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+
+def png(size: int, pixel: Callable[[float, float], Pixel], samples: int = 4) -> bytes:
+    """Render ``pixel(x, y)`` on a unit square, supersampled, as an RGBA PNG."""
     rows = bytearray()
     for y in range(size):
         rows.append(0)
@@ -40,12 +45,24 @@ def png(path: Path, size: int, pixel: Callable[[float, float], Pixel], samples: 
         return struct.pack(">I", len(data)) + kind + data + crc
 
     header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    path.write_bytes(
+    return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
         + chunk(b"IDAT", zlib.compress(bytes(rows), 9))
         + chunk(b"IEND", b"")
     )
+
+
+def ico(frames: dict[int, bytes]) -> bytes:
+    """Pack PNG frames into an ICO (Windows Vista+ reads PNG-compressed entries)."""
+    header = struct.pack("<HHH", 0, 1, len(frames))
+    offset = len(header) + 16 * len(frames)
+    entries, body = b"", b""
+    for size, data in sorted(frames.items()):
+        entries += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+        body += data
+    return header + entries + body
 
 
 def ring(d: float, radius: float, width: float) -> bool:
@@ -91,6 +108,7 @@ def app_icon(x: float, y: float) -> Pixel:
 
 
 if __name__ == "__main__":
-    png(HERE / "trayTemplate.png", 18, tray)
-    png(HERE / "trayTemplate@2x.png", 36, tray)
-    png(HERE / "icon.png", 1024, app_icon, samples=2)
+    (HERE / "trayTemplate.png").write_bytes(png(18, tray))
+    (HERE / "trayTemplate@2x.png").write_bytes(png(36, tray))
+    (HERE / "icon.png").write_bytes(png(1024, app_icon, samples=2))
+    (HERE / "icon.ico").write_bytes(ico({size: png(size, app_icon) for size in ICO_SIZES}))
