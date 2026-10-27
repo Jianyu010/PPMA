@@ -14,7 +14,10 @@ floor: weekly
 floor_reason: >-
   The fake cases now execute in the D7 report-only lane (EN/ZH, zero model calls, CN tier-1
   pool) but stay probation until a §15 promotion PR walks a green weekly, so the floor remains
-  weekly. A live-model configure → Test → request → feed-answer path cannot run yet: no trusted
+  weekly. That lane runs the scenario at `--tier weekly`, its floor, so the nightly-tier
+  request-box case is still selected there. A `--tier nightly` selection would take only that
+  probation case and, under §9, report the scenario BLOCKED (applicable cases with none
+  counted), so no lane uses one until the promotion makes the case count. A live-model configure → Test → request → feed-answer path cannot run yet: no trusted
   runner has both the pinned Chromium and model credentials, and a feed question has no
   deterministic GUI seed. Electron shell and native question windows stay manual under #1288
   until a desktop runner exists.
