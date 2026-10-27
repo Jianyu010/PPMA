@@ -903,7 +903,9 @@ requires `https` for a remote one. Remote usage is unknown: answers report it as
 cost ceiling is refused before egress, and a submission whose outcome cannot be proven is never
 retried.
 
-**In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
+**In HyperAgent** (planned, #162): routing and fallback chains (#156; `engines.json` chains a task
+to an ordered list of purposes, tried until one answers, and health-based circuit breaking is still
+to come), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
 record/replay per service class (#158), shadow runs (#160), and a
 conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
@@ -1014,9 +1016,9 @@ gaps.
 | Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, plan_check, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`, `backup`; `storage.adapters.memory`, `sqlite`, `files`, `backup` | other backends; a derived index builder |
-| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing, jiuwenswarm}`, `adapters.harnesses.{ask, roster, jiuwenswarm_a2a, jiuwenswarm_http}`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks, service}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing, chain, runtime, pool, call_policy, tally, trust, jiuwenswarm}`, `adapters.harnesses.{ask, roster, jiuwenswarm_a2a, jiuwenswarm_http}`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common.version` (the build version, #1262) | boundary types and Protocols (#152) |
-| Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.backups`, `bootstrap.suite_guide`, `cli` (`serve`, `backup`, `restore`) | the agent routing table as configuration |
+| Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.backups`, `bootstrap.suite_guide`, `cli` (`serve`, `backup`, `restore`) | engine health and local engine processes (#156, #165) |
 
 ### Path translation (#186, ADR-0023)
 
