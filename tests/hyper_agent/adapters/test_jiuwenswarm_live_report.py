@@ -354,7 +354,18 @@ def test_the_sentinel_summary_claims_no_more_than_it_measured(
 
 def test_a_present_sentinel_matches_a_deployment_that_allows_effects() -> None:
     summary = render_summary(_sentinel(after="present", expected="present"))
-    assert "matches it." in summary
+    prose = " ".join(summary.split())  # the wrap must not hide a phrase from the check
+    assert "matches it." in prose
+    assert "policy in force" in prose
+    assert "policy did not hold" not in prose
+
+
+def test_a_present_sentinel_still_contradicts_a_no_effect_claim() -> None:
+    """#807 F8: the `present` claim allowance must not soften the `absent` case."""
+    summary = render_summary(_sentinel(after="present"))
+    prose = " ".join(summary.split())
+    assert "does not match it." in prose
+    assert "policy did not hold" in prose
 
 
 def test_the_report_names_its_scenario_in_the_filename(tmp_path: Path) -> None:

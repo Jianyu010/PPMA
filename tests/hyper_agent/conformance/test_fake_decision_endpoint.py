@@ -94,12 +94,20 @@ def test_a_reply_without_an_option_cannot_answer_a_decision() -> None:
     ids=["missing", "not-a-list", "not-strings", "empty"],
 )
 def test_a_request_without_offered_options_consumes_no_reply(payload: dict[str, Any]) -> None:
-    """A malformed decision proves nothing, so it is refused before the script advances."""
+    """A malformed decision proves nothing, so it is refused before the script advances.
+
+    It is still a physical request: a probe can see that the adapter sent it, and the scripted
+    reply stays available for the next, well-formed ask.
+    """
     with fake_http_engine([EngineReply(option="attend")]) as engine:
         status, _ = _post(engine.base_url, "/decide", payload)
         assert status == 400
-        assert engine.calls == 0
-        assert engine.requests == []
+        assert engine.calls == 1
+        assert engine.requests == [payload]
+
+        status, body = _post(engine.base_url, "/decide", _decision_payload())
+        assert (status, body["option"]) == (200, "attend")
+        assert engine.calls == 2
 
 
 def test_an_unscripted_decision_is_not_answered() -> None:

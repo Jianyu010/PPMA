@@ -28,6 +28,7 @@ from scripts.ci_release import (
     publish,
     pull_titles,
     release_day,
+    release_head,
     section_body,
     set_lock_version,
     set_version,
@@ -473,6 +474,24 @@ def test_publish_tags_the_merged_release_prs_head() -> None:
             },
         )
     ]
+
+
+def test_publish_refuses_a_version_with_no_merged_release_pr() -> None:
+    """Only a merged release PR authorizes a stable tag; never tag main's head instead."""
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.0"),
+        ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
+    }
+    gh = FakeGitHub(files=files)
+    with pytest.raises(ValueError, match="no merged release PR"):
+        publish(Release(gh), dry_run=False)
+    assert gh.writes == []
+
+
+def test_a_merged_release_pr_without_a_head_sha_is_refused() -> None:
+    gh = FakeGitHub(closed=[{"merged_at": "t"}])
+    with pytest.raises(ValueError, match="no head SHA"):
+        release_head(Release(gh), "ppma-v0.1.0")
 
 
 def test_publish_does_nothing_for_a_released_or_unversioned_main() -> None:

@@ -175,14 +175,15 @@ def test_weekly_d8_hard_cap_rejects_overrides_before_paid_work(
         assert "BLOCKED:" in result.stdout or "BLOCKED:" in result.stderr
 
 
-def test_uv_bootstraps_on_self_hosted_runner() -> None:
-    """Do not silently skip uv installation on the only supported runner."""
-    weekly = _jobs()["weekly"]
-    assert "self-hosted" in weekly["runs-on"]
-    setup = next(
-        step for step in weekly["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@")
-    )
-    assert "if" not in setup
+def test_uv_comes_from_the_runner_not_a_download() -> None:
+    """The runner sandboxes carry uv; setup-uv's version fetch hangs there (as in nightly.yml)."""
+    for name in ("weekly", "weekly_fake"):
+        job = _jobs()[name]
+        assert "self-hosted" in job["runs-on"]
+        setup = next(
+            step for step in job["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@")
+        )
+        assert setup["if"] == "${{ runner.environment == 'github-hosted' }}"
 
 
 @pytest.mark.parametrize("valid", [True, False])
