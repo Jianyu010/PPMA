@@ -160,7 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
-          python3 scripts/ci_api.py contract-tags \
+          env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I scripts/ci_api.py contract-tags \
             --head "$CANDIDATE_SHA" --out "$RUNNER_TEMP/contract-tags"
 
       - name: Full offline gate (make check)

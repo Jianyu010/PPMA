@@ -49,6 +49,8 @@ def test_weekly_executes_full_gate_and_fails_closed_without_scenario_runner() ->
     )
     assert "contract-tags" in steps["tags"]["run"]
     assert "set -euo pipefail" in steps["tags"]["run"]
+    assert "python3 -I scripts/ci_api.py" in steps["tags"]["run"]
+    assert "env -u PYTHONPATH" in steps["tags"]["run"]
     order = [step.get("id") for step in weekly["steps"]]
     assert order.index("tags") < order.index("check")
     tags_dir = "$RUNNER_TEMP/contract-tags"
