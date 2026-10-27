@@ -26,7 +26,7 @@ HEADING = "OpenCode review"
 WINDOW_DAYS = 30
 MAX_PRS = 40
 MAX_ROWS = 60
-MAX_REVIEWS = 60
+MAX_REVIEWS = 100  # one GraphQL page; a PR past it is flagged rather than silently undercounted
 FALLBACK_PRS = 8
 
 SEARCH = """
@@ -93,7 +93,8 @@ def _row(node: dict) -> dict | None:
     merged = node.get("mergedAt")
     if not isinstance(number, int) or not merged:
         return None
-    rounds, rejections, first = _rounds((node.get("reviews") or {}).get("nodes"))
+    reviews = (node.get("reviews") or {}).get("nodes") or []
+    rounds, rejections, first = _rounds(reviews)
     additions, deletions = node.get("additions"), node.get("deletions")
     return {
         "number": number,
@@ -104,6 +105,8 @@ def _row(node: dict) -> dict | None:
         "rounds": rounds,
         "rejections": rejections,
         "first_review_at": first,
+        # A full page may hide older commits; the collector says so instead of undercounting silently.
+        "truncated": len(reviews) >= MAX_REVIEWS,
         "additions": additions if isinstance(additions, int) and additions >= 0 else None,
         "deletions": deletions if isinstance(deletions, int) and deletions >= 0 else None,
         "files": node.get("changedFiles") if isinstance(node.get("changedFiles"), int) else None,
@@ -158,7 +161,8 @@ def _rest_fallback(gh, repo: str, query: str, notes: list) -> list[dict]:
         rows.append({"number": number, "title": str(hit.get("title") or "")[:160],
                      "url": hit.get("html_url"), "author": (hit.get("user") or {}).get("login"),
                      "merged_at": merged, "rounds": rounds, "rejections": rejections,
-                     "first_review_at": first, "additions": None, "deletions": None, "files": None})
+                     "first_review_at": first, "truncated": len(reviews) >= 100,
+                     "additions": None, "deletions": None, "files": None})
     notes.append(f"GraphQL 不可用，改读最近 {FALLBACK_PRS} 个合并 PR（REST）")
     return rows
 
@@ -198,5 +202,8 @@ def collect(gh, cfg, now: datetime, *, days: int = WINDOW_DAYS, limit: int = MAX
     reviewed = sum(1 for row in rows if row["rounds"])
     if rows and reviewed < len(rows):
         notes.append(f"{len(rows)} 个合并 PR 中 {len(rows) - reviewed} 个没有 OpenCode 评审记录，不计入平均与 P95")
+    if any(row.get("truncated") for row in rows):
+        numbers = ", ".join(f"#{row['number']}" for row in rows if row.get("truncated"))
+        notes.append(f"{numbers} 的评审超过 {MAX_REVIEWS} 条，更早的轮次没有计入")
     return summarize(rows, days=days, since=since.isoformat().replace("+00:00", "Z"),
                      until=until.isoformat(), source=source, notes=notes)

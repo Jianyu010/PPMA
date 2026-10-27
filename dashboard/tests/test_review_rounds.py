@@ -5,7 +5,7 @@ import unittest
 
 from gsb.config import Config
 from gsb.github import GitHubError
-from gsb.review_rounds import collect, summarize, _rounds
+from gsb.review_rounds import MAX_REVIEWS, collect, summarize, _rounds
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 10, 27, 4, 0, tzinfo=timezone.utc)
@@ -117,6 +117,17 @@ class CollectTests(unittest.TestCase):
         self.assertIn("merged:>=2026-09-27", out["_query"])
         self.assertIn("is:merged", out["_query"])
 
+    def test_a_pr_past_the_review_page_is_flagged_and_says_so(self):
+        reviews = [review(f"{index:07x}") for index in range(MAX_REVIEWS)]
+        out = self.collect([node(1, reviews=reviews)])
+        self.assertTrue(out["rows"][0]["truncated"])
+        self.assertTrue(any("超过 100 条" in note for note in out["notes"]))
+
+    def test_a_pr_below_the_cap_is_not_flagged(self):
+        out = self.collect([node(1, reviews=[review("aaaaaaa")])])
+        self.assertFalse(out["rows"][0]["truncated"])
+        self.assertFalse(any("超过" in note for note in out["notes"]))
+
     def test_a_search_without_results_says_so(self):
         out = self.collect([])
         self.assertEqual(out["window"]["prs"], 0)
@@ -147,7 +158,7 @@ class WiringTests(unittest.TestCase):
     def test_the_pr_tab_renders_the_rounds_panel(self):
         script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("function renderReviewRounds(sec)", script)
-        self.assertIn("renderReviewRounds(snap?.sections?.review_rounds)", script)
+        self.assertIn("renderReviewRounds(STATE.snap?.sections?.review_rounds)", script)
 
     def test_the_project_adds_the_section(self):
         source = (ROOT / "gsb" / "project.py").read_text(encoding="utf-8")

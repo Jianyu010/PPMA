@@ -150,6 +150,9 @@ needed the most.
 - **Sample** — merged PRs of the last 30 days, capped at 40. Statistics are taken over PRs that
   were actually reviewed: a PR merged without an OpenCode review did not take zero rounds, it has
   no round count, and the panel says how many were excluded.
+- **Review page** — the search reads the last 100 reviews of each PR (one GraphQL page). A PR with
+  more reviews than that is flagged, and the panel says which PRs had older rounds cut off, rather
+  than reporting a silently short count.
 - **Percentiles** — nearest-rank, the same definition the soak P95 uses, so P95 of 40 PRs is the
   38th value; the tile says what it means instead of implying a smooth distribution.
 - **Cost** — a single GraphQL search (one request). If GraphQL is unavailable the collector falls

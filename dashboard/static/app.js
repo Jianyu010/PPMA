@@ -868,7 +868,7 @@
       { key: 'merged_at', label: '合并', render: (p) => ago(p.merged_at) },
       { key: 'time_to_merge_h', label: '开到合并', num: true, render: (p) => hours(p.time_to_merge_h) },
     ], d.recent_merged, { limit: 15 })}</div>`;
-    html += renderReviewRounds(snap?.sections?.review_rounds);
+    html += renderReviewRounds(STATE.snap?.sections?.review_rounds);
     return html;
   }
 
