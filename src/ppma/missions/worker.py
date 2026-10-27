@@ -15,6 +15,14 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ppma.common.profiling import (
+    NO_PROFILING,
+    Component,
+    ProfilingWiring,
+    UsageObservation,
+    UsageSource,
+    UsageStatus,
+)
 from ppma.hyper_agent.ports.harness import (
     DispatchEnvelope,
     DispatchOutcome,
@@ -111,12 +119,60 @@ def _failure(
     )
 
 
+def _aggregate_status(usage: Usage) -> UsageStatus:
+    """How much of a harness's whole-run aggregate is a measurement rather than a default.
+
+    The Epistemic Core reads an aggregate answer the same way (#1530 §8.3): a reported cost is a
+    measurement, bare counts without that provenance are partial, and untouched defaults are
+    unknown. An opaque harness reports no breakdown, so this is the honest reading of its total.
+    Missions must not import ``ppma.core`` (invariant 4), so the rule is restated here.
+    """
+    if usage.cost_known:
+        return UsageStatus.REPORTED
+    if usage.input_tokens or usage.output_tokens:
+        return UsageStatus.PARTIAL
+    return UsageStatus.UNKNOWN
+
+
+def _observe_usage(profiling: ProfilingWiring, usage: Usage) -> None:
+    """Record the one atom a whole-run harness aggregate can support (#1530 §8.2, §8.3).
+
+    A harness is opaque: it reports one total for the run and no per-call breakdown, so this is a
+    single ``EXTERNAL_AGGREGATE`` atom for the dispatch, never a running difference of totals. It
+    is recorded only where the harness actually returned a result — the pre-egress budget refusal
+    never reaches here, so a dispatch that spent nothing records nothing.
+    """
+    if profiling.usage_source is UsageSource.PROVIDER:
+        # The transport observer owns the atoms: a second one here would double count.
+        return
+    profiler = profiling.profiler
+    if not profiler.enabled:
+        return
+    profiler.observe_usage(
+        UsageObservation(
+            mode=profiling.usage_mode,
+            source=UsageSource.EXTERNAL_AGGREGATE,
+            status=_aggregate_status(usage),
+            engine_kind=profiling.engine_kind,
+            role=profiling.role,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_read_tokens=usage.cache_read_tokens,
+            cache_write_tokens=usage.cache_write_tokens,
+            calls=1,
+            cost_usd=usage.cost_usd if usage.cost_known else None,
+            engine_internal_breakdown=False,
+        )
+    )
+
+
 async def run_dispatch(
     harness: Harness,
     envelope: DispatchEnvelope,
     *,
     clock: Callable[[], datetime] = _utc_now,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    profiling: ProfilingWiring = NO_PROFILING,
 ) -> DispatchResult:
     """Run ``envelope`` on ``harness`` under its budget and return a staged ``DispatchResult``.
 
@@ -136,24 +192,27 @@ async def run_dispatch(
             "budget exhausted before the dispatch could start",
             clock(),
         )
-    try:
-        result = await _run_with_timeout(harness, envelope, timeout, sleep)
-    except TimeoutError:
-        return _failure(
-            harness.name,
-            envelope.dispatch_id,
-            DispatchOutcome.TIMED_OUT,
-            "dispatch exceeded its wall-clock or deadline budget",
-            clock(),
-        )
-    except Exception as exc:
-        return _failure(
-            harness.name,
-            envelope.dispatch_id,
-            DispatchOutcome.FAILED,
-            f"{type(exc).__name__}: {exc}",
-            clock(),
-        )
+    profiler = profiling.profiler
+    with profiler.span("missions.harness", component=Component.MISSIONS):
+        try:
+            result = await _run_with_timeout(harness, envelope, timeout, sleep)
+        except TimeoutError:
+            return _failure(
+                harness.name,
+                envelope.dispatch_id,
+                DispatchOutcome.TIMED_OUT,
+                "dispatch exceeded its wall-clock or deadline budget",
+                clock(),
+            )
+        except Exception as exc:
+            return _failure(
+                harness.name,
+                envelope.dispatch_id,
+                DispatchOutcome.FAILED,
+                f"{type(exc).__name__}: {exc}",
+                clock(),
+            )
+        _observe_usage(profiling, result.usage)
     if result.dispatch_id != envelope.dispatch_id:
         return _failure(
             harness.name,
@@ -165,7 +224,10 @@ async def run_dispatch(
             result=result,
         )
     try:
-        contained = await asyncio.to_thread(_artifacts_within_workspace, result, envelope.workspace)
+        with profiler.span("missions.artifact_check", component=Component.MISSIONS):
+            contained = await asyncio.to_thread(
+                _artifacts_within_workspace, result, envelope.workspace
+            )
     except (OSError, RuntimeError) as exc:
         return _failure(
             harness.name,
@@ -188,7 +250,8 @@ async def run_dispatch(
         violation = _budget_violation(envelope, result)
         if violation is not None:
             return _budget_exceeded(result, violation)
-    return await asyncio.to_thread(stage, result, envelope.workspace)
+    with profiler.span("missions.stage", component=Component.MISSIONS):
+        return await asyncio.to_thread(stage, result, envelope.workspace)
 
 
 async def _run_with_timeout(

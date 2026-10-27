@@ -16,11 +16,14 @@ from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from ppma.common.profiling import NULL_PROFILER, Component, Profiler
+
 
 class UrgentFirstLock:
     """A mutex whose release prefers urgent waiters; each group is served first come first."""
 
-    def __init__(self) -> None:
+    def __init__(self, profiler: Profiler = NULL_PROFILER) -> None:
+        self._profiler = profiler
         self._held = False
         self._urgent: deque[asyncio.Future[None]] = deque()
         self._other: deque[asyncio.Future[None]] = deque()
@@ -32,7 +35,9 @@ class UrgentFirstLock:
     @asynccontextmanager
     async def hold(self, *, urgent: bool = False) -> AsyncIterator[None]:
         """Hold the lock for the ``async with`` body; ``urgent`` waiters are woken first."""
-        await self._acquire(urgent)
+        # Only the wait is timed: the body is the ingest itself, measured by its own spans.
+        with self._profiler.span("core.lock_wait", component=Component.CORE):
+            await self._acquire(urgent)
         try:
             yield
         finally:

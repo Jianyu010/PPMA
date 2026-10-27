@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.common.version import build_version
 from ppma.core import changeability, records
 from ppma.core.calibration import tally_deltas
@@ -234,7 +235,9 @@ class Committer:
         workers: bool = False,
         worker_settings: WorkerSettings | None = None,
         boundary: BoundaryStore | None = None,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
+        self._profiler = profiling.profiler
         self._ledger = ledger
         self._workers = workers
         self._worker_settings = worker_settings or WorkerSettings()
@@ -547,7 +550,35 @@ class Committer:
         ``confidences[i]`` is the CALIBRATED confidence of ``decision.commands[i]``; its length
         must match the command count or a ``ValueError`` is raised (a draft's raw confidence is
         never emitted — invariant 10).
+
+        One ``core.commit`` span covers the whole logical transaction: the ledger append, the
+        projected state writes and the file writes are one unit here, so profiling measures the
+        commit rather than every adapter call inside it (#1530 §7).
         """
+        with self._profiler.span("core.commit", component=Component.CORE):
+            return await self._apply(
+                space,
+                decision,
+                trigger=trigger,
+                confidences=confidences,
+                dispatch_id=dispatch_id,
+                requested_by=requested_by,
+                causation_id=causation_id,
+                correlation_id=correlation_id,
+            )
+
+    async def _apply(
+        self,
+        space: str,
+        decision: ActivationDecision,
+        *,
+        trigger: str,
+        confidences: Sequence[float] = (),
+        dispatch_id: str | None = None,
+        requested_by: str | None = None,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> Applied:
         if len(confidences) != len(decision.commands):
             raise ValueError(
                 f"expected {len(decision.commands)} calibrated confidences, got {len(confidences)}"

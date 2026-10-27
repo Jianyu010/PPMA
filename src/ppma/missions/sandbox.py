@@ -10,6 +10,8 @@ import re
 import shutil
 from pathlib import Path
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
+
 _DISPATCH_ID_RE = re.compile(r"^[0-9A-Za-z_-]+$")
 
 
@@ -25,8 +27,9 @@ def is_dispatch_id(value: str) -> bool:
 class Sandbox:
     """Own the workspace tree: one private directory per dispatch, keyed by ``dispatch_id``."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, profiling: ProfilingWiring = NO_PROFILING) -> None:
         self._root = root
+        self._profiler = profiling.profiler
 
     def create(self, dispatch_id: str) -> Path:
         """Create and return ``root / dispatch_id`` (private, mode 0o700).
@@ -43,9 +46,10 @@ class Sandbox:
 
         The sandbox outlives a restart for the mission's lifetime (ADR-0029 point 1, #171).
         """
-        path = self.path(dispatch_id)
-        path.mkdir(mode=0o700, exist_ok=True)
-        return path
+        with self._profiler.span("missions.sandbox", component=Component.MISSIONS):
+            path = self.path(dispatch_id)
+            path.mkdir(mode=0o700, exist_ok=True)
+            return path
 
     def workspaces(self) -> tuple[str, ...]:
         """The dispatch ids with a workspace under the root (directories named by a valid id)."""
@@ -61,7 +65,8 @@ class Sandbox:
 
     def remove(self, dispatch_id: str) -> None:
         """Delete the dispatch's workspace tree; a missing workspace is a no-op."""
-        shutil.rmtree(self.path(dispatch_id), ignore_errors=True)
+        with self._profiler.span("missions.sandbox", component=Component.MISSIONS):
+            shutil.rmtree(self.path(dispatch_id), ignore_errors=True)
 
     def path(self, dispatch_id: str) -> Path:
         """Resolve ``dispatch_id`` to a path under the root, rejecting traversal."""

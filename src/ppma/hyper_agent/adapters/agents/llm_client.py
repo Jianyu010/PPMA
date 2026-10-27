@@ -18,17 +18,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from ppma.common.profiling import UsageStatus
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
 )
+
+logger = logging.getLogger(__name__)
 
 PostJson = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
 """Injected transport: one POST returning the decoded JSON object (no vendor SDK)."""
@@ -50,6 +54,29 @@ class LLMTransientError(LLMError, TransientInferenceError):
     It is both an ``LLMError`` (the adapter's own failure type) and a ``TransientInferenceError``
     (the port vocabulary), so HyperAgent's call policy retries it (ADR-0028 §6, #157).
     """
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderUsage:
+    """One real POST's usage exactly as the provider reported it (#1530 §8.2).
+
+    A field the provider did not report is ``None``. The ``Usage`` dataclass defaults to 0 so old
+    counters keep working, so an observer that read that default could not tell "reported zero"
+    from "reported nothing"; this object is built from the raw response block instead, before any
+    default is applied. It carries no prompt, answer, attachment or error text.
+    """
+
+    input_tokens: int | None
+    output_tokens: int | None
+    cache_read_tokens: int | None
+    cache_write_tokens: int | None
+    status: UsageStatus
+    model_label: str | None = None
+    engine_kind: str = "openai"
+
+
+UsageObserver = Callable[[ProviderUsage], None]
+"""Where a host records one real call's atom; the client only hands it bounded numbers."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +184,9 @@ class LLMClient:
         api_key: str | None = None,
         timeout: float = 120.0,
         post: PostJson = post_json,
+        on_usage: UsageObserver | None = None,
     ) -> None:
+        self._on_usage = on_usage
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._api_key = api_key
@@ -259,7 +288,7 @@ class LLMClient:
         usage = raw_usage if isinstance(raw_usage, dict) else {}
         model = payload.get("model")
         request_id = payload.get("id")
-        return Completion(
+        completion = Completion(
             truncated=truncated,
             text=content,
             model=model if isinstance(model, str) else None,
@@ -270,6 +299,42 @@ class LLMClient:
                 cache_read_tokens=_cache_read(usage),
             ),
         )
+        # One real POST, one atom: this is the only place where the provider's own block is
+        # still intact (#1530 §8.2). A broken observer never fails the answer.
+        if self._on_usage is not None:
+            try:
+                self._on_usage(_provider_usage(usage, completion.model))
+            except Exception:
+                logger.exception("usage observer failed")
+        return completion
+
+
+def _provider_usage(usage: dict[str, Any], model: str | None) -> ProviderUsage:
+    """The provider's own numbers, with ``None`` for a field it did not report."""
+    prompt = _optional_count(usage.get("prompt_tokens"))
+    completion = _optional_count(usage.get("completion_tokens"))
+    if prompt is not None and completion is not None:
+        status = UsageStatus.REPORTED
+    elif prompt is not None or completion is not None:
+        status = UsageStatus.PARTIAL
+    else:
+        status = UsageStatus.UNKNOWN
+    return ProviderUsage(
+        input_tokens=prompt,
+        output_tokens=completion,
+        cache_read_tokens=_cache_read(usage),
+        # Chat completions report no cache writes; a future field is read here, never guessed.
+        cache_write_tokens=_optional_count(usage.get("prompt_cache_miss_tokens")),
+        status=status,
+        model_label=model,
+    )
+
+
+def _optional_count(value: Any) -> int | None:
+    """A reported count, or ``None`` when the field is absent or malformed (never a zero)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
 
 
 def _cache_read(usage: dict[str, Any]) -> int | None:

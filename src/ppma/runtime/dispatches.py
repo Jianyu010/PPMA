@@ -28,6 +28,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core import records
 from ppma.core.core import Core, ResumedDispatch
 from ppma.core.decisions import ActivationDecision, DispatchRequest
@@ -75,6 +76,7 @@ class DispatchRunner:
         state: StateReader | None = None,
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._core = core
         self._state = state
@@ -87,6 +89,7 @@ class DispatchRunner:
         self._harness = CheckoutHarness(
             harness, mission_repos or {}, clock=clock, code=mission_code
         )
+        self._profiler = profiling.profiler
 
     async def start_dispatch(
         self, space: str, decision: ActivationDecision, dispatch_id: str
@@ -146,19 +149,20 @@ class DispatchRunner:
         )
         result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
-        review = self._dispatches.submit(
-            LaneItem(
-                trigger=DispatchResultTrigger(
-                    space=space,
-                    dispatch_id=dispatch_id,
-                    decision_id=decision_id,
-                    result=result,
+        with self._profiler.span("dispatch.review", component=Component.DISPATCH):
+            review = self._dispatches.submit(
+                LaneItem(
+                    trigger=DispatchResultTrigger(
+                        space=space,
+                        dispatch_id=dispatch_id,
+                        decision_id=decision_id,
+                        result=result,
+                    )
                 )
             )
-        )
-        # A failed review was logged and recorded by the lane; the record says what is left.
-        with contextlib.suppress(Exception):
-            await review
+            # A failed review was logged and recorded by the lane; the record says what is left.
+            with contextlib.suppress(Exception):
+                await review
         if await self._final(space, dispatch_id):
             await asyncio.to_thread(self._sandbox.remove, dispatch_id)
 

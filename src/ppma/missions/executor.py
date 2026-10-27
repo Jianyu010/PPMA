@@ -6,6 +6,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring, TraceLink
 from ppma.hyper_agent.ports.harness import (
     DispatchOutcome,
     DispatchResult,
@@ -18,6 +19,7 @@ from ppma.missions.execution import (
     StopDisposition,
     StopRequest,
 )
+from ppma.missions.roots import detached_root
 from ppma.missions.task_manager import ExecutionBinding, TaskInput
 from ppma.missions.worker import run_dispatch
 
@@ -50,10 +52,13 @@ class MissionExecutor:
         stop_timeout: float = 30.0,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         on_finished: Callable[[], None] = lambda: None,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         if stop_timeout <= 0:
             raise ValueError("stop_timeout must be positive")
         self._harness = harness
+        self._profiling = profiling
+        self._profiler = profiling.profiler
         self._result_sink = result_sink
         self._input_sink = input_sink
         self._stop_timeout = stop_timeout
@@ -82,7 +87,8 @@ class MissionExecutor:
             raise ValueError("execution binding dispatch ID does not match its envelope")
         self._bindings[key] = binding
         self._states[key] = ExecutionState.RUNNING
-        self._runs[key] = asyncio.create_task(self._run(key, binding))
+        link = self._profiler.capture()
+        self._runs[key] = asyncio.create_task(self._run(key, binding, link))
 
     async def stop(self, request: StopRequest) -> StopAcknowledgement:
         """Cancel the owned run and await its cancellation boundary before confirming stopped."""
@@ -180,26 +186,35 @@ class MissionExecutor:
                 delivered += 1
         return delivered
 
-    async def _run(self, key: AttemptKey, binding: ExecutionBinding) -> None:
-        try:
+    async def _run(
+        self, key: AttemptKey, binding: ExecutionBinding, link: TraceLink | None
+    ) -> None:
+        """Run one attempt inside its own finite root, linked to the control that started it."""
+        with detached_root(self._profiler, "missions.execution", link):
             try:
-                result = await run_dispatch(self._harness, binding.envelope, clock=self._clock)
-            except asyncio.CancelledError:
+                try:
+                    result = await run_dispatch(
+                        self._harness,
+                        binding.envelope,
+                        clock=self._clock,
+                        profiling=self._profiling,
+                    )
+                except asyncio.CancelledError:
+                    self._states[key] = ExecutionState.STOPPED
+                    raise
+                except Exception:
+                    logger.exception("mission attempt ended without a staged dispatch result")
+                    self._states[key] = ExecutionState.UNKNOWN
+                    return
                 self._states[key] = ExecutionState.STOPPED
-                raise
-            except Exception:
-                logger.exception("mission attempt ended without a staged dispatch result")
-                self._states[key] = ExecutionState.UNKNOWN
-                return
-            self._states[key] = ExecutionState.STOPPED
-            try:
-                await self._send_result(binding, result)
-            except PendingResultOverflowError:
-                self._states[key] = ExecutionState.UNKNOWN
-                logger.exception("mission result proposal exceeded the bounded retry queue")
-        finally:
-            self._forget_live_handles(key)
-            self._on_finished()
+                try:
+                    await self._send_result(binding, result)
+                except PendingResultOverflowError:
+                    self._states[key] = ExecutionState.UNKNOWN
+                    logger.exception("mission result proposal exceeded the bounded retry queue")
+            finally:
+                self._forget_live_handles(key)
+                self._on_finished()
 
     async def _report_stopped(self, key: AttemptKey, binding: ExecutionBinding | None) -> None:
         if binding is None:
@@ -240,7 +255,8 @@ class MissionExecutor:
         try:
             # The Host must durably stage the result; model review is a separate obligation.
             # No executor-wide lock is held across this potentially slow external await.
-            await self._result_sink(binding, result)
+            with self._profiler.span("missions.result_submit", component=Component.MISSIONS):
+                await self._result_sink(binding, result)
         except Exception:
             logger.exception("could not submit mission result proposal for Core review")
             return False

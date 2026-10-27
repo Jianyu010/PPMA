@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ppma.common.mission_protocol import MissionInbox
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring, TraceLink
 from ppma.common.trace import TRACE_TOKEN
 from ppma.core import records
 from ppma.core.commander.wakes import WAKE_PREFIX
@@ -242,8 +243,10 @@ class Runtime:
         mission_inbox: MissionInbox | None = None,
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._core = core
+        self._profiler = profiling.profiler
         self.mission_host: MissionHost | None = None
         self._engine_ready = engine_ready
         self._engine_sleep = engine_sleep
@@ -273,6 +276,7 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                profiling=profiling,
             ),
             INTERACTIVE.name: Lane(
                 INTERACTIVE.name,
@@ -282,6 +286,7 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                profiling=profiling,
                 on_retry=self._retry_notice(INTERACTIVE.name),
                 on_retry_end=self._retry_clear if activity is not None else None,
             ),
@@ -293,6 +298,7 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                profiling=profiling,
                 on_retry=self._retry_notice(BACKGROUND.name),
                 on_retry_end=self._retry_clear if activity is not None else None,
             ),
@@ -304,6 +310,7 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                profiling=profiling,
                 on_retry=self._retry_notice(DISPATCHES.name),
                 on_retry_end=self._retry_clear if activity is not None else None,
             ),
@@ -315,6 +322,7 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                profiling=profiling,
             ),
         }
         self._lanes: Lanes = lanes
@@ -328,6 +336,7 @@ class Runtime:
             state=state,
             mission_repos=mission_repos,
             mission_code=mission_code,
+            profiling=profiling,
         )
         # The Host gateway Missions reaches: it validates an envelope, queues it as a typed trigger
         # on the missions lane and reads the Core's committed receipt back. It never commits, so the
@@ -938,6 +947,22 @@ class Runtime:
                 logger.warning("lane %s waiting for its model to recover", profile.name)
                 await self._engine_sleep(30.0)
 
+    async def _start_dispatch(self, space: str, queued: Handled, link: TraceLink | None) -> None:
+        """Start one queued dispatch as its own bounded root, linked to the trigger that asked.
+
+        A dispatch may outlive the interaction that caused it (or a restart's recovery), so it
+        never joins the caller's open trace: a limited root plus ``linked_trace_id`` keeps the
+        cause visible without a parent span that stays open for hours (#1530 §6, §9).
+        """
+        kind = "mission_host.dispatch" if self.mission_host is not None else "dispatch.run"
+        with self._profiler.trace(kind, linked=link):
+            if self.mission_host is not None:
+                assert queued.dispatch_id is not None
+                await self.mission_host.start_dispatch(space, queued.dispatch_id)
+            else:
+                assert queued.dispatch_id is not None
+                await self._dispatches.start_dispatch(space, queued.decision, queued.dispatch_id)
+
     async def _handle_once(
         self,
         trigger: Trigger,
@@ -948,27 +973,31 @@ class Runtime:
         activity = _observe(lambda: board.start(trigger, profile.name)) if board else None
         # Diagnostics only: use the same hashed token as the lane dequeue log.
         # ContextVar confines the token to this asyncio task, including its awaits.
-        trace_scope = TRACE_TOKEN.set(_observe(lambda: _trigger_token(trigger)))
+        token = _observe(lambda: _trigger_token(trigger))
+        trace_scope = TRACE_TOKEN.set(token)
+        profiler = self._profiler
+        # A joined root when the lane already opened one for this item, a new root otherwise.
+        link: TraceLink | None = None
         try:
-            try:
-                handled = await self._core.handle(trigger, profile, on_delta=on_delta)
-            except BaseException:
-                if board is not None and activity is not None:
-                    _observe(lambda: board.finish(activity, None))
-                raise
+            with profiler.trace("runtime.accept", trigger_token=token):
+                try:
+                    with profiler.span("runtime.trigger", component=Component.RUNTIME):
+                        handled = await self._core.handle(trigger, profile, on_delta=on_delta)
+                        # The dispatch tasks below are created after this task's TRACE_TOKEN is
+                        # reset, so the cause is captured here, while the span is open, and
+                        # handed over explicitly instead of relying on inheritance (#1530 §6).
+                        link = profiler.capture()
+                except BaseException:
+                    if board is not None and activity is not None:
+                        _observe(lambda: board.finish(activity, None))
+                    raise
         finally:
             TRACE_TOKEN.reset(trace_scope)
         if board is not None and activity is not None:
             _observe(lambda: board.finish(activity, handled))
         for queued in handled.dispatches():
             assert queued.dispatch_id is not None  # ``dispatches`` keeps only those with one
-            task = asyncio.create_task(
-                self.mission_host.start_dispatch(trigger.space, queued.dispatch_id)
-                if self.mission_host
-                else self._dispatches.start_dispatch(
-                    trigger.space, queued.decision, queued.dispatch_id
-                )
-            )
+            task = asyncio.create_task(self._start_dispatch(trigger.space, queued, link))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         fast_wake = False

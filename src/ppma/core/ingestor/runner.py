@@ -18,6 +18,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core import changeability
 from ppma.core import filters as intake
 from ppma.core.asking import Asks, Cost
@@ -84,9 +85,11 @@ class Runner:
         threshold: float,
         size_base: int,
         layouts: SurfaceLayouts | None = None,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self.state = state
-        self.asks = Asks(agent, clock=clock)
+        self.profiling = profiling
+        self.asks = Asks(agent, clock=clock, profiling=profiling)
         self.registry = registry
         self.clock = clock
         self.ids = ids
@@ -153,14 +156,15 @@ class Runner:
 
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""
-        return await load(
-            self.state,
-            space,
-            thresholds=registered.thresholds,
-            default=self.threshold,
-            size_base=self.size_base,
-            layouts=self.layouts,
-        )
+        with self.profiling.profiler.span("ingest.surface_load", component=Component.INGESTOR):
+            return await load(
+                self.state,
+                space,
+                thresholds=registered.thresholds,
+                default=self.threshold,
+                size_base=self.size_base,
+                layouts=self.layouts,
+            )
 
     async def fresh_surfaces(self, space: str, registered: Registered, fresh: Entries) -> Surfaces:
         """A working copy over entries the facade re-read (``reapply``)."""

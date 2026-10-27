@@ -24,6 +24,14 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ValidationError
 
+from ppma.common.profiling import (
+    NO_PROFILING,
+    Component,
+    ProfilingWiring,
+    UsageObservation,
+    UsageSource,
+    UsageStatus,
+)
 from ppma.common.trace import TRACE_TOKEN
 from ppma.core.decisions import BasisRef
 from ppma.core.user_zone import USER_ZONE, instruction, is_utc, localise
@@ -41,6 +49,7 @@ from ppma.hyper_agent.ports.ask import (
 )
 from ppma.hyper_agent.ports.errors import AnswerShapeError, NotClearedError
 from ppma.hyper_agent.ports.trust import request_labels
+from ppma.hyper_agent.ports.types import Usage
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +240,28 @@ def _reported(count: int | None) -> str:
     return "unknown" if count is None else str(count)
 
 
+def _aggregate_status(usage: Usage | None) -> UsageStatus:
+    """How much of an aggregate answer's usage is a measurement rather than a default.
+
+    ``AskAnswer.usage`` carries no "reported" flag of its own, so the honest reading is:
+    a provider-reported amount (``cost_known``, which an explicit zero satisfies) is reported;
+    bare counts without that provenance are partial; nothing at all is unknown. A default zero
+    is never treated as proof that the provider reported zero (#1530 §8.3).
+    """
+    if usage is None:
+        return UsageStatus.UNKNOWN
+    if usage.cost_known:
+        return UsageStatus.REPORTED
+    if usage.input_tokens or usage.output_tokens:
+        return UsageStatus.PARTIAL
+    return UsageStatus.UNKNOWN
+
+
+def _attempted_calls(exc: BaseException) -> int:
+    """Physical calls known to have been attempted before ``exc``: a pre-egress refusal is 0."""
+    return 0 if isinstance(exc, NotClearedError) else 1
+
+
 @dataclass(frozen=True, slots=True)
 class Withheld:
     """What one reduced ask left out: label and entry names, never content (#447).
@@ -339,46 +370,87 @@ class Asks:
         *,
         clock: Callable[[], datetime],
         sensitivity: frozenset[str] | None = None,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._agent = agent
         self._clock = clock
         self._sensitivity = sensitivity
+        self._profiling = profiling
 
     def labelled(self, sensitivity: Iterable[str]) -> "Asks":
         """The same asks, each request stamped with ``sensitivity``."""
-        return Asks(self._agent, clock=self._clock, sensitivity=frozenset(sensitivity))
+        return Asks(
+            self._agent,
+            clock=self._clock,
+            sensitivity=frozenset(sensitivity),
+            # A derived object keeps the same diagnostics, or half the asks go unrecorded.
+            profiling=self._profiling,
+        )
 
     async def _ask(self, request: AskRequest) -> AskAnswer:
         """Time one agent call without logging prompt, context, attachments or error text."""
         request = in_user_zone(request, self._clock())
         started = time.monotonic()
-        try:
-            answer = await self._agent.ask(request)
-        except (Exception, asyncio.CancelledError) as exc:
-            # Cancellation is BaseException on modern Python; keep its timing without
-            # swallowing the cancellation or trapping process-exit signals.
-            logger.warning(
-                "core ask failed task=%s wall_s=%.3f error_type=%s token=%s",
+        profiling = self._profiling
+        # One logical ask per call, measured as a span: its usage is the rollup of the atoms
+        # recorded under it, so a repair or a retry adds a child atom and never a second total
+        # (#1530 §8). The span and its atom are skipped entirely when collection is off.
+        with profiling.profiler.span("model.ask", component=Component.HYPER_AGENT):
+            try:
+                answer = await self._agent.ask(request)
+            except (Exception, asyncio.CancelledError) as exc:
+                # Cancellation is BaseException on modern Python; keep its timing without
+                # swallowing the cancellation or trapping process-exit signals.
+                logger.warning(
+                    "core ask failed task=%s wall_s=%.3f error_type=%s token=%s",
+                    request.task,
+                    time.monotonic() - started,
+                    type(exc).__name__,
+                    TRACE_TOKEN.get() or "none",
+                )
+                # The call was attempted and reported no usage: unknown, never a free call.
+                self._observe_usage(None, calls=_attempted_calls(exc))
+                raise
+            logger.info(
+                "core ask completed task=%s wall_s=%.3f calls=%d "
+                "input_tokens=%d output_tokens=%d cache_read_tokens=%s cache_write_tokens=%s "
+                "token=%s",
                 request.task,
                 time.monotonic() - started,
-                type(exc).__name__,
+                answer.calls,
+                answer.usage.input_tokens,
+                answer.usage.output_tokens,
+                _reported(answer.usage.cache_read_tokens),
+                _reported(answer.usage.cache_write_tokens),
                 TRACE_TOKEN.get() or "none",
             )
-            raise
-        logger.info(
-            "core ask completed task=%s wall_s=%.3f calls=%d "
-            "input_tokens=%d output_tokens=%d cache_read_tokens=%s cache_write_tokens=%s "
-            "token=%s",
-            request.task,
-            time.monotonic() - started,
-            answer.calls,
-            answer.usage.input_tokens,
-            answer.usage.output_tokens,
-            _reported(answer.usage.cache_read_tokens),
-            _reported(answer.usage.cache_write_tokens),
-            TRACE_TOKEN.get() or "none",
+            self._observe_usage(answer.usage, calls=answer.calls)
+            return answer
+
+    def _observe_usage(self, usage: Usage | None, *, calls: int) -> None:
+        """Record this ask's atom when the transport does not record its own (#1530 §8.2)."""
+        profiling = self._profiling
+        if profiling.usage_source is UsageSource.PROVIDER:
+            # The transport observer owns the atoms: a second one here would double count.
+            return
+        profiler = profiling.profiler
+        if not profiler.enabled:
+            return
+        profiler.observe_usage(
+            UsageObservation(
+                mode=profiling.usage_mode,
+                source=UsageSource.ADAPTER_AGGREGATE,
+                status=_aggregate_status(usage),
+                engine_kind=profiling.engine_kind,
+                role=profiling.role,
+                input_tokens=None if usage is None else usage.input_tokens,
+                output_tokens=None if usage is None else usage.output_tokens,
+                cache_read_tokens=None if usage is None else usage.cache_read_tokens,
+                cache_write_tokens=None if usage is None else usage.cache_write_tokens,
+                calls=max(1, calls),
+                cost_usd=(usage.cost_usd if usage is not None and usage.cost_known else None),
+            )
         )
-        return answer
 
     async def _ask_or_less(
         self,
