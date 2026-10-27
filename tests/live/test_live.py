@@ -1,4 +1,4 @@
-"""Live system tests for ``--core v0`` on headless Claude Code (spec §17, gate 2).
+"""Live-model tests: synthetic app events through a real inference backend (spec §17, gate 2).
 
 Run nightly on hp-laptop after the soak (``nightly.yml`` ``live``, ADR-0021 Amendment 4, #527)
 or by hand, never in PR CI: ``make live`` (``uv run pytest -m live tests/live -s``).
@@ -8,9 +8,12 @@ or by hand, never in PR CI: ``make live`` (``uv run pytest -m live tests/live -s
 ``PPMA_LLM_API_KEY``, as for ``ppma serve --agent openai``). The agent sits behind the same call
 policy as a served one, and ``PPMA_LIVE_MAX_CALLS`` caps each test's engine calls (every attempt
 counted). ``PPMA_AGENT_TIMEOUT`` gives a slow model a longer per-ask wall limit (the same bound
-``ppma serve --agent-timeout`` sets, #564); unset, it is 120 s. The tests check function, not a
-script: entries land, a decision with its cost is recorded, the Commander woke, and failures never
-stop PPMA. Each test prints its calls, tokens and wall time.
+``ppma serve --agent-timeout`` sets, #564); unset, it is 120 s.
+
+The generated meal, user request, reminder and watch records are test fixtures, not events from
+an external app. These tests check real model inference through the PPMA Core, but cannot prove
+real connector -> external app effects (#1708). That requires the separate live-app-e2e evidence
+lane. Each test prints its calls, tokens and wall time.
 """
 
 import asyncio

@@ -9,7 +9,7 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: scenarios-check workflow-lint check lint fmt types arch test hygiene secrets nightly soak live conformance-profiles conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test dashboard dashboard-collect dashboard-backfill dashboard-test security-suppressions workflow-lint
+.PHONY: scenarios-check workflow-lint check lint fmt types arch test hygiene secrets nightly soak live live-model conformance-profiles conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test dashboard dashboard-collect dashboard-backfill dashboard-test security-suppressions workflow-lint
 
 check: lint types arch test review-tool-test dashboard-test conformance-profiles conformance-linking conformance-connectors contracts-check contracts-breaking security-suppressions ## Full gate = CI
 
@@ -84,10 +84,12 @@ nightly: check ## Tier 5 locally: tier 1 on main (the soak and the live tests: `
 soak: ## Live soak: history + parallel operations, recorded; report in .ppma/soak/
 	$(RUN) python -m tests.soak --synthetic $(SOAK_ARGS)
 
-# The live system tests (tests/live, #527): by hand, or nightly after the soak (nightly.yml
-# `live`; never in PR CI). PPMA_LIVE_AGENT picks the agent (claude-code by default, or openai
-# with PPMA_LLM_BASE_URL/PPMA_LLM_MODEL); PPMA_LIVE_MAX_CALLS caps each test's engine calls.
-live: ## Live system tests on a real model (spends model calls)
+# The live-model suite (tests/live, #527, #1708): real-model inference with synthetic
+# event/app fixtures. Not an external-app E2E receipt. Nightly invokes the legacy `make live`
+# entry point; never run in PR CI. The live-app-e2e lane is separate and requires #988.
+live: live-model ## Backward-compatible entry point for Nightly and release evidence
+
+live-model: ## Synthetic events through a real model (spends model calls)
 	$(RUN) pytest -m live tests/live -s
 
 contracts: ## Re-export contracts/generated/ from the Pydantic models
