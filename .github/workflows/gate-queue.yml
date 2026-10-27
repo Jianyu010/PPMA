@@ -187,7 +187,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-      statuses: read
+      statuses: write # the merger's own `merger: …` pending note on a refused green head (#1670)
     steps:
       - name: Fetch main's gate scripts (contents API, not git)
         # One API request per file at a pinned commit, bounded by curl's timeouts and retries (at

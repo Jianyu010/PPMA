@@ -2,9 +2,10 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from ppma.common import mission_protocol as wire
@@ -19,6 +20,7 @@ from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
 from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.harness import ContextItem, DispatchEnvelope, DispatchResult, Harness
+from ppma.missions.checkout import CheckoutHarness
 from ppma.missions.execution import StopRequest
 from ppma.missions.executor import MissionExecutor
 from ppma.missions.inbox import MissionProtocolInbox
@@ -61,12 +63,18 @@ class MissionHost:
         submit: Submit,
         *,
         clock: Callable[[], datetime],
+        mission_repos: Mapping[str, Path] | None = None,
     ) -> None:
         self.core, self.state, self.gateway = core, state, gateway
         self.sandbox, self.submit, self.clock = sandbox, submit, clock
         self.on_change: Callable[[], None] = lambda: None
+        # The checkout is prepared inside the dispatch, so an export that cannot be made reaches
+        # ``run_dispatch`` and becomes a FAILED proposal the Core reviews (#1661 F1).
         self.executor = MissionExecutor(
-            harness, self._result, clock=clock, on_finished=lambda: self.on_change()
+            CheckoutHarness(harness, mission_repos or {}, clock=clock),
+            self._result,
+            clock=clock,
+            on_finished=lambda: self.on_change(),
         )
         self.peers: dict[str, MissionPeer] = {}
         self.controls: dict[tuple[str, str, str], wire.CoreToMission] = {}
@@ -257,6 +265,7 @@ class MissionHost:
             transcript=transcript,
             preferred_engine=request.preferred_engine,
             preferred_trust_generation=request.preferred_trust_generation,
+            work=request.work,
         )
         self.bindings[key] = (message.space, message, envelope)
         return envelope

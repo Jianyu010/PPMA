@@ -89,12 +89,15 @@ class FakeGitHub(GitHub):
         super().__init__("o/r", "t")
         self.pulls = {int(p["number"]): p for p in pulls}
         self.refuse_merge = refuse_merge  # the 405's body for every merge, when set
+        self.refuse_status = False  # a 403 from every status write, when set
         self.comments: dict[int, list[str]] = {}
         self.writes: list[tuple[str, str, Any]] = []
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         if method != "GET":
             self.writes.append((method, path, body))
+            if path.startswith("/statuses/") and self.refuse_status:
+                raise urllib.error.HTTPError(path, 403, "forbidden", Message(), io.BytesIO(b""))
             if path.endswith("/merge") and self.refuse_merge:
                 body_ = io.BytesIO(self.refuse_merge)
                 raise urllib.error.HTTPError(path, 405, "no", Message(), body_)
@@ -120,12 +123,11 @@ class FakeGitHub(GitHub):
                     for name, state in checks.items()
                 ]
             }
-        if path.startswith("/commits/") and "/status?" in path:
+        if path.startswith("/commits/") and "/statuses?" in path:
             sha = path.split("/")[2]
             pull = next(p for p in self.pulls.values() if p["head"]["sha"] == sha)
-            default = [{"context": "merge-gate", "state": pull["gate"]}]
-            statuses = pull.get("statuses", default)
-            return {"statuses": statuses}
+            # The history endpoint answers with a bare list, unlike the combined status.
+            return pull.get("statuses", [{"context": "merge-gate", "state": pull["gate"]}])
         if path.startswith("/pulls/") and path.endswith(("/files?per_page=100&page=1",)):
             number = int(path.split("/")[2])
             return [{"filename": f} for f in self.pulls[number].get("files", ["src/x.py"])]
@@ -140,6 +142,16 @@ class FakeGitHub(GitHub):
             number = int(path.split("/")[2])
             return [{"body": b} for b in self.comments.get(number, [])] if "page=1" in path else []
         raise AssertionError(f"unexpected GET {path}")
+
+
+def _green(updated_at: str = "2026-10-17T10:00:00Z") -> dict[str, Any]:
+    """The gate's own green verdict on a head."""
+    return {
+        "context": "merge-gate",
+        "state": "success",
+        "description": "reviewed, tier 1 and scenario gate passed",
+        "updated_at": updated_at,
+    }
 
 
 def _api_pull(number: int, **extra: Any) -> dict[str, Any]:
@@ -186,7 +198,12 @@ def test_a_green_gate_counts_only_while_tier1_still_passes() -> None:
     reader = FakeGitHub([_api_pull(5), _api_pull(6), _api_pull(7)])
     got = {p.number: p.gate for p in facts(gh, REQUIRED, reader)}
     assert got == {5: "success", 6: "success", 7: "success"}  # check runs come from ``checks``
-    assert _actions(plan(facts(gh, REQUIRED))) == [("merge", 7)]
+    # #1670: the two green heads that are held still say why, instead of keeping a green status.
+    assert _actions(plan(facts(gh, REQUIRED))) == [
+        ("pending", 5),
+        ("pending", 6),
+        ("merge", 7),
+    ]
 
 
 def test_apply_merges_pinned_to_the_head_and_dispatches_the_release() -> None:
@@ -211,6 +228,153 @@ def test_a_refused_merge_is_commented_once_per_head_not_raised() -> None:
     assert len(gh.comments[5]) == 1
     assert "could not merge" in gh.comments[5][0]
     assert "workflows" in gh.comments[5][0]
+
+
+def test_a_refusal_only_the_merger_knows_flips_the_gate_to_pending() -> None:
+    """#1670: a green head the merger will not take must say why, not stay green."""
+    gh = FakeGitHub([_api_pull(5, statuses=[_green()])])
+    pull = Pull(5, _sha(5), frozenset(), False, "pending", refusal="linked Issue #17 changed")
+    steps = plan([pull])
+    assert _actions(steps) == [("pending", 5)]
+    apply(gh, steps, "run")
+    assert gh.writes == [
+        (
+            "POST",
+            f"/statuses/{_sha(5)}",
+            {
+                "state": "pending",
+                "context": "merge-gate",
+                "description": "merger: linked Issue #17 changed",
+                "target_url": "run",
+            },
+        )
+    ]
+
+
+def test_one_refusal_posts_one_status_per_reason() -> None:
+    """The 15-minute sweep must not append a status per run."""
+    statuses = [
+        _green(),
+        {
+            "context": "merge-gate",
+            "state": "pending",
+            "description": "merger: a draft now",
+            "updated_at": "2026-10-17T11:00:00Z",
+        },
+    ]
+    gh = FakeGitHub([_api_pull(5, statuses=statuses)])
+    apply(gh, [Step("pending", 5, _sha(5), "a draft now")], "run")
+    apply(gh, [Step("pending", 5, _sha(5), "a draft now")], "run")
+    assert gh.writes == []
+    apply(gh, [Step("pending", 5, _sha(5), "a new reason")], "run")
+    assert [body["description"] for _, _, body in gh.writes] == ["merger: a new reason"]
+
+
+def test_the_merge_job_may_write_the_merger_note() -> None:
+    """#1670 F1: the note is a commit status, so the merge job needs ``statuses: write``."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/gate-queue.yml").read_text(encoding="utf-8")
+    permissions = workflow.split("\n  merge:\n", 1)[1].split("\n    steps:", 1)[0]
+    assert "statuses: write" in permissions
+    assert "statuses: read" not in permissions
+
+
+def test_a_gate_that_is_no_longer_green_is_never_overlaid() -> None:
+    """#1670 F2: a newer failure or pending keeps its verdict and reason."""
+    for state in ("failure", "pending", "error"):
+        statuses = [
+            _green(),
+            {
+                "context": "merge-gate",
+                "state": state,
+                "description": "a revoke landed",
+                "updated_at": "2026-10-17T11:00:00Z",
+            },
+        ]
+        gh = FakeGitHub([_api_pull(5, statuses=statuses)])
+        ci_merge._post_pending(gh, _sha(5), "`merge-gate` is failure now", "run")
+        assert gh.writes == [], state
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"state": "closed"},
+        {"base": {"ref": "next"}},
+        {"head": {"sha": "0" * 40}},
+        {"gate": "failure"},
+    ],
+)
+def test_a_refusal_is_noted_only_on_the_head_it_was_judged_on(extra: dict[str, Any]) -> None:
+    """#1670 F5: ``plan`` reads a snapshot; the write re-reads before it puts the note down."""
+    gh = FakeGitHub([_api_pull(5, **extra)])
+    apply(gh, [Step("pending", 5, _sha(5), "a finding arrived")], "run")
+    assert gh.writes == []
+
+
+def test_a_status_write_that_fails_does_not_stop_the_run() -> None:
+    """#1670 F3: the note is informational; a 403 must not skip every PR after this one."""
+    gh = FakeGitHub([_api_pull(5), _api_pull(7)])
+    gh.refuse_status = True
+    steps = [
+        Step("pending", 5, _sha(5), "a finding arrived"),
+        Step("merge", 7, _sha(7), "`merge-gate` green"),
+    ]
+    apply(gh, steps, "run")
+    assert ("PUT", "/pulls/7/merge", {"merge_method": "merge", "sha": _sha(7)}) in gh.writes
+
+
+def test_the_merger_reads_its_own_pending_as_the_gates_verdict() -> None:
+    """Otherwise its own write deadlocks a PR only the merger can unblock."""
+    statuses = [
+        {
+            "context": "merge-gate",
+            "state": "success",
+            "description": "reviewed, tier 1 and scenario gate passed",
+            "updated_at": "2026-10-17T10:00:00Z",
+        },
+        {
+            "context": "merge-gate",
+            "state": "pending",
+            "description": "merger: a draft now",
+            "updated_at": "2026-10-17T11:00:00Z",
+        },
+    ]
+    gh = FakeGitHub([_api_pull(5, statuses=statuses)])
+    assert ci_merge.gate_state(gh, _sha(5)) == "success"
+    only_merger = [statuses[1]]
+    assert ci_merge.gate_state(FakeGitHub([_api_pull(6, statuses=only_merger)]), _sha(6)) == (
+        "pending"
+    )
+
+
+def test_the_merger_reads_the_status_history_not_the_combined_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1670: the combined status keeps only the latest per context — the note itself."""
+    gh = FakeGitHub([_api_pull(5)])
+    paths: list[str] = []
+    call = gh.call
+
+    def recording(method: str, path: str, body: Any = None) -> Any:
+        if method == "GET":
+            paths.append(path)
+        return call(method, path, body)
+
+    monkeypatch.setattr(gh, "call", recording)
+    ci_merge.gate_state(gh, _sha(5))
+    assert f"/commits/{_sha(5)}/statuses?per_page=100" in paths
+
+
+def test_facts_says_why_it_downgraded_a_green_gate_but_writes_nothing() -> None:
+    gh = FakeGitHub([_api_pull(5, checks={"check": "in_progress", "hygiene": "success"})])
+    (pull,) = facts(gh, REQUIRED)
+    assert pull.gate == "pending"
+    assert pull.refusal.startswith("tier 1:")
+    assert gh.writes == []
+    already = FakeGitHub([_api_pull(6, gate="pending")])
+    assert facts(already, REQUIRED)[0].refusal == ""
+    assert already.writes == []
 
 
 def test_a_pr_an_earlier_merge_put_in_conflict_is_skipped_quietly() -> None:
@@ -272,21 +436,30 @@ def test_the_newest_gate_status_wins() -> None:
 
 
 @pytest.mark.parametrize(
-    ("pull", "why"),
+    ("pull", "why", "noted"),
     [
-        (_api_pull(5, labels=(HOLD,)), "`pr/hold` added"),
-        (_api_pull(5, draft=True), "a draft now"),
-        (_api_pull(5, gate="pending"), "`merge-gate` is pending now"),
-        (_api_pull(5, state="closed"), "no longer open"),
-        (_api_pull(5, base={"sha": "f" * 40, "ref": "release"}), "its base is no longer `main`"),
+        (_api_pull(5, labels=(HOLD,)), "`pr/hold` added", True),
+        (_api_pull(5, draft=True), "a draft now", True),
+        (_api_pull(5, gate="pending"), "`merge-gate` is pending now", False),
+        (_api_pull(5, state="closed"), "no longer open", False),
+        (
+            _api_pull(5, base={"sha": "f" * 40, "ref": "release"}),
+            "its base is no longer `main`",
+            False,
+        ),
     ],
 )
-def test_each_merge_rereads_its_pr_first(pull: dict[str, Any], why: str) -> None:
+def test_each_merge_rereads_its_pr_first(pull: dict[str, Any], why: str, noted: bool) -> None:
     """F4: one run merges several PRs, so a hold added meanwhile still stops a later one."""
     gh = FakeGitHub([pull])
     assert ci_merge.still_mergeable(gh, 5, _sha(5)) == why
     apply(gh, [Step("merge", 5, _sha(5), "green")], "run")
-    assert gh.writes == []
+    assert [path for method, path, _ in gh.writes if method == "PUT"] == []
+    if not noted:
+        assert gh.writes == []  # #1670: no note where the gate no longer applies or is red
+    else:
+        # #1670: the head still reads green, so the refusal is written where people look.
+        assert [path for method, path, _ in gh.writes] == [f"/statuses/{_sha(5)}"]
 
 
 def test_a_pr_pushed_since_the_plan_is_not_merged() -> None:
@@ -310,7 +483,10 @@ def test_a_tier1_run_failing_since_the_plan_stops_the_merge() -> None:
     """F7: the re-check reads the tier-1 runs, as facts does (#500)."""
     gh = FakeGitHub([_api_pull(5, checks={"check": "failure", "hygiene": "success"})])
     apply(gh, [Step("merge", 5, _sha(5), "green")], "run", required=REQUIRED)
-    assert gh.writes == []
+    assert [path for method, path, _ in gh.writes if method == "PUT"] == []
+    assert [body["state"] for _, path, body in gh.writes if path.startswith("/statuses/")] == [
+        "pending"
+    ]
     assert ci_merge.still_mergeable(gh, 5, _sha(5), required=REQUIRED) == (
         "`check` concluded failure"
     )
@@ -354,7 +530,10 @@ def test_merger_rechecks_a_late_unanswered_review_even_on_a_green_gate(
 
     steps = [Step("merge", 5, sha, "green")]
     apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
-    assert gh.writes == []
+    assert [path for method, path, _ in gh.writes if method == "PUT"] == []
+    # #1670: the refusal is visible as the merger's own pending status.
+    assert gh.writes[0][0] == "POST"
+    assert gh.writes[0][1] == f"/statuses/{sha}"
     replies.append(
         {
             "user": {"login": "dev"},
@@ -363,7 +542,7 @@ def test_merger_rechecks_a_late_unanswered_review_even_on_a_green_gate(
         }
     )
     apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
-    assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": sha})]
+    assert gh.writes[-1] == ("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": sha})
 
 
 @pytest.mark.parametrize(

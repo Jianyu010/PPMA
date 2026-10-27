@@ -1,15 +1,82 @@
 """Offline safety tests for mission checkout preparation."""
 
+import shutil
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
-from ppma.missions.checkout import stage_checkout
+from ppma.hyper_agent.ports.harness import (
+    Budget,
+    DispatchEnvelope,
+    DispatchOutcome,
+    DispatchResult,
+)
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma.missions import checkout
+from ppma.missions.checkout import (
+    MAX_STAGE_SECONDS,
+    CheckoutHarness,
+    repository_key,
+    stage_approved_checkout,
+    stage_checkout,
+    work_repository,
+)
+from ppma.missions.worker import run_dispatch
+from ppma.runtime.mission_host import MissionHost
+
+_NOW = datetime(2026, 10, 27, 6, 0, tzinfo=UTC)
+_WORK = "code://github/owner/repo/issues/1"
 
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def _envelope(
+    workspace: Path,
+    work: str | None = _WORK,
+    *,
+    wall: int = 600,
+    deadline: datetime | None = None,
+) -> DispatchEnvelope:
+    return DispatchEnvelope(
+        dispatch_id="01JGF7V3B6Q0K3M5N7P9R1T2V4",
+        goal="Fix the lock the nightly soak leaves behind",
+        completion_criteria=(),
+        context=(),
+        tool_scope=("Read", "Write", "Edit"),
+        budget=Budget(max_wall_seconds=wall),
+        deadline=deadline,
+        stop_conditions=(),
+        workspace=workspace,
+        work=work,
+    )
+
+
+class _RecordingHarness:
+    """A harness that records the envelopes it saw and completes at once."""
+
+    name = "recording"
+
+    def __init__(self) -> None:
+        self.envelopes: list[DispatchEnvelope] = []
+
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+        self.envelopes.append(envelope)
+        return DispatchResult(
+            dispatch_id=envelope.dispatch_id,
+            outcome=DispatchOutcome.COMPLETED,
+            report="",
+            evidence=(),
+            artifacts=(),
+            log="",
+            proposed_delta=None,
+            usage=Usage(),
+            provenance=ModelProvenance(adapter=self.name, model=None, at=_NOW),
+        )
 
 
 @pytest.fixture
@@ -80,3 +147,179 @@ def test_rejects_invalid_timeout(repository: Path, tmp_path: Path) -> None:
     workspace.mkdir()
     with pytest.raises(ValueError, match="timeout must be positive"):
         stage_checkout(repository, workspace, timeout=0)
+
+
+def test_work_repository_reads_the_github_work_keys() -> None:
+    assert work_repository("code://github/Owner/Repo/issues/12") == "owner/repo"
+    assert work_repository("code://github/owner/repo/pulls/7") == "owner/repo"
+    assert work_repository(None) is None
+    assert work_repository("") is None
+    assert work_repository("code://github/owner/repo/issues/") is None
+    assert work_repository("note://local/item") is None
+    assert work_repository("code://gitlab/owner/repo/issues/1") is None
+
+
+def test_repository_key_rejects_a_non_key() -> None:
+    assert repository_key("Owner/Repo") == "owner/repo"
+    assert repository_key("Org/.github") == "org/.github"
+    with pytest.raises(ValueError, match="owner/name"):
+        repository_key("owner")
+    with pytest.raises(ValueError, match="owner/name"):
+        repository_key("owner/repo/extra")
+    for malformed in (".", "..", "../..", "owner/..", "../repo", "./repo"):
+        with pytest.raises(ValueError, match="owner/name"):
+            repository_key(malformed)
+
+
+def test_a_dot_only_component_names_no_work_repository() -> None:
+    """A malformed key is never a repository approval, so nothing is staged (#1661 F4)."""
+    assert work_repository("code://github/../../issues/1") is None
+    assert work_repository("code://github/owner/../issues/1") is None
+    assert work_repository("code://github/owner/./pulls/1") is None
+
+
+def test_an_interrupted_export_never_becomes_the_checkout(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``repo`` appears only once the export is complete, so a resume never adopts a torn tree."""
+    (repository / "second.txt").write_text("also approved")
+    _git(repository, "add", "second.txt")
+    _git(repository, "commit", "-qm", "second file")
+    copy = shutil.copyfileobj
+    copied: list[Any] = []
+
+    def torn(source: Any, target: Any, *args: Any, **kwargs: Any) -> None:
+        if copied:
+            raise RuntimeError("disk full")
+        copied.append(source)
+        copy(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfileobj", torn)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with pytest.raises(RuntimeError, match="disk full"):
+        stage_checkout(repository, workspace)
+    assert not (workspace / "repo").exists()
+    assert list(workspace.iterdir()) == [], "the export left nothing behind"
+
+
+def test_a_checkout_larger_than_the_bound_is_refused(repository: Path, tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with pytest.raises(ValueError, match="byte bound"):
+        stage_checkout(repository, workspace, max_bytes=16)
+    assert not (workspace / "repo").exists()
+
+
+@pytest.mark.anyio
+async def test_the_wrapper_stages_the_approved_checkout_before_the_harness(
+    repository: Path, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    harness = _RecordingHarness()
+    wrapper = CheckoutHarness(harness, {"owner/repo": repository}, clock=lambda: _NOW)
+    assert wrapper.name == harness.name
+    await wrapper.run(_envelope(workspace))
+    assert harness.envelopes, "the harness ran on the prepared workspace"
+    assert (workspace / "repo" / "tracked.txt").read_text() == "approved"
+    assert not (workspace / "repo" / ".git").exists()
+
+
+@pytest.mark.anyio
+async def test_an_unstageable_checkout_is_reviewed_as_a_failed_run(tmp_path: Path) -> None:
+    """The Core reviews a checkout that cannot be made; the attempt is never left claimed
+    without a dispatch result (#1661 F1)."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    harness = _RecordingHarness()
+    wrapper = CheckoutHarness(harness, {"owner/repo": tmp_path / "gone"}, clock=lambda: _NOW)
+    result = await run_dispatch(wrapper, _envelope(workspace), clock=lambda: _NOW)
+    assert result.outcome is DispatchOutcome.FAILED
+    assert "existing directories" in result.log
+    assert result.provenance.adapter == harness.name
+    assert not harness.envelopes, "the harness never saw a workspace it could not prepare"
+
+
+@pytest.mark.anyio
+async def test_the_export_is_bounded_by_what_the_dispatch_has_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, float] = {}
+
+    def recording_stage(
+        source: Path, workspace: Path, *, revision: str = "HEAD", timeout: float = 0
+    ) -> Path:
+        seen["timeout"] = timeout
+        return workspace / "repo"
+
+    monkeypatch.setattr(checkout, "stage_source", recording_stage)
+    wrapper = CheckoutHarness(_RecordingHarness(), {"owner/repo": tmp_path}, clock=lambda: _NOW)
+    deadline = _NOW + timedelta(seconds=45)
+    await wrapper.run(_envelope(tmp_path, wall=600, deadline=deadline))
+    assert seen["timeout"] == 45.0, "the export stops when the dispatch's deadline does"
+    await wrapper.run(_envelope(tmp_path, wall=600))
+    assert seen["timeout"] == MAX_STAGE_SECONDS
+
+
+@pytest.mark.anyio
+async def test_a_dispatch_without_approved_work_stages_nothing(tmp_path: Path) -> None:
+    harness = _RecordingHarness()
+    wrapper = CheckoutHarness(harness, {"owner/repo": tmp_path}, clock=lambda: _NOW)
+    await wrapper.run(_envelope(tmp_path, "entry:notes"))
+    await wrapper.run(_envelope(tmp_path, "code://github/other/repo/issues/1"))
+    assert len(harness.envelopes) == 2
+    assert not (tmp_path / "repo").exists()
+
+
+def test_a_managed_host_prepares_the_checkout_inside_the_dispatch(tmp_path: Path) -> None:
+    """The managed path installs the same preparing harness as the legacy runner."""
+    harness = _RecordingHarness()
+    host = MissionHost(
+        cast(Any, None),
+        cast(Any, None),
+        cast(Any, None),
+        harness,
+        cast(Any, None),
+        cast(Any, None),
+        clock=lambda: _NOW,
+        mission_repos={"owner/repo": tmp_path},
+    )
+    installed = host.executor._harness
+    assert isinstance(installed, CheckoutHarness)
+    assert installed.name == harness.name
+
+
+def test_approved_checkout_stages_only_an_approved_repository(
+    repository: Path, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    assert stage_approved_checkout("code://github/owner/repo/issues/1", {}, workspace) is None
+    assert not (workspace / "repo").exists()
+    assert (
+        stage_approved_checkout(
+            "code://github/other/repo/issues/1", {"owner/repo": repository}, workspace
+        )
+        is None
+    )
+    assert not (workspace / "repo").exists()
+    staged = stage_approved_checkout(
+        "code://github/Owner/Repo/issues/1", {"owner/repo": repository}, workspace
+    )
+    assert staged == workspace / "repo"
+    assert (staged / "tracked.txt").read_text() == "approved"
+    assert not (staged / "untracked-token").exists()
+
+
+def test_approved_checkout_keeps_a_resumed_checkout(repository: Path, tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "repo").mkdir()
+    (workspace / "repo" / "in-progress.txt").write_text("kept")
+    staged = stage_approved_checkout(
+        "code://github/owner/repo/issues/1", {"owner/repo": repository}, workspace
+    )
+    assert staged == workspace / "repo"
+    assert (staged / "in-progress.txt").read_text() == "kept"
+    assert not (staged / "tracked.txt").exists()

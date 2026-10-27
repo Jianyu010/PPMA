@@ -24,8 +24,9 @@ from ppma.hyper_agent.ports.ask import Agent
 WORKSPACE_FRAMING = (
     f"{FRAMING}\n\n"
     "You work in the current directory, which is this task's private workspace. You may read "
-    "and write files there and must not write anywhere else. Name every file you produced "
-    "under `artifacts`, with its path relative to the current directory."
+    "and write files there and must not write anywhere else. If it holds a `repo` directory, "
+    "it is this task's repository checkout: read and change it in place. Name every file you "
+    "created or changed under `artifacts`, with its path relative to the current directory."
 )
 """The mission framing plus the workspace rule (prompts doc §8)."""
 

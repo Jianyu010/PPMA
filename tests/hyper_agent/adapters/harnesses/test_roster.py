@@ -436,6 +436,7 @@ def _harness(
     *,
     claude_calls: list[tuple[Path, str | None]] | None = None,
     fallback: StubHarness | None = None,
+    repos: tuple[str, ...] = (),
 ) -> tuple[RosterHarness, StubHarness]:
     stub = fallback if fallback is not None else StubHarness()
     calls = claude_calls if claude_calls is not None else []
@@ -451,6 +452,7 @@ def _harness(
         claude=claude,
         cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
         hidden=(),
+        repos=repos,
     )
     return harness, stub
 
@@ -716,6 +718,22 @@ async def test_decide_capabilities_follow_check_in_and_are_vendor_free() -> None
 
     source.candidates = [_cli("codex", checked_in=False)]
     assert "no checked-in engine qualifies" in await harness.capabilities(frozenset({"general"}))
+
+
+@pytest.mark.anyio
+async def test_decide_capabilities_name_the_approved_repositories() -> None:
+    """#862: the decide hint tells the Commander what a mission can check out, and no more."""
+    source = FixedSource([_cli("claude-code")])
+    harness, _ = _harness(source, repos=("owner/repo",))
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "owner-approved repository" in hint
+    assert "`repo/`" in hint
+    assert "owner/repo" in hint
+    assert "cannot commit, push" in hint
+    plain, _ = _harness(FixedSource([_cli("claude-code")]))
+    without = await plain.capabilities(frozenset({"general"}))
+    assert "owner/repo" not in without
+    assert "workspaces start empty" in without
 
 
 @pytest.mark.anyio
