@@ -38,6 +38,8 @@ class FakeGitHub:
         self.calls: list[str] = []
         self.committed = "2026-10-16T00:00:00Z"
         self.edits: dict[int, str] = {}
+        self.bodies: dict[int, list[dict[str, Any]]] = {}
+        self.unreadable_bodies = False
         self.reviews: dict[int, list[dict[str, Any]]] = {}
         self.review_runs: dict[str, list[dict[str, Any]]] = {}
 
@@ -46,7 +48,18 @@ class FakeGitHub:
         if method == "POST" and path.endswith("/graphql"):
             assert body is not None
             number = int(body["variables"]["number"])
-            return {"data": {"repository": {"issue": {"lastEditedAt": self.edits.get(number)}}}}
+            if "userContentEdits" not in str(body["query"]):
+                return {"data": {"repository": {"issue": {"lastEditedAt": self.edits.get(number)}}}}
+            if self.unreadable_bodies:
+                return {"data": {"repository": {"issue": {"userContentEdits": None}}}}
+            nodes = self.bodies.get(number, [])
+            return {
+                "data": {
+                    "repository": {
+                        "issue": {"userContentEdits": {"totalCount": len(nodes), "nodes": nodes}}
+                    }
+                }
+            }
         assert method == "GET"
         if path.startswith("/pulls?state=closed"):
             return self.merges
@@ -316,6 +329,126 @@ def test_missing_graphql_edit_data_blocks_only_affected_pr() -> None:
     gh = Missing()
     gh.issues[17] = {"created_at": OPENED, "updated_at": REVIEWED}
     assert "body-edit evidence unavailable" in relevance_problems(gh, pr())[0]
+
+
+TRACKER = "## Gaps\n\n- [ ] lane A\n- [x] lane B\n"
+TICKED = "## Gaps\n\n- [x] lane A\n- [x] lane B\n"
+EDITED = "2026-10-16T02:00:00Z"
+BEFORE = "2026-10-14T00:00:00Z"  # strictly before the checkpoint, so it can be the baseline
+
+
+def snapshots(before: str, after: str, *, at: str = EDITED) -> list[dict[str, Any]]:
+    """The edit history GraphQL returns: the body after each edit, newest first."""
+    return [
+        {"editedAt": at, "deletedAt": None, "diff": after},
+        {"editedAt": BEFORE, "deletedAt": None, "diff": before},
+    ]
+
+
+def edited_issue(gh: FakeGitHub, bodies: list[dict[str, Any]]) -> None:
+    """An Issue whose body changed after the PR was opened, without a timeline event."""
+    gh.issues[17] = {
+        "created_at": OPENED,
+        "updated_at": "2026-10-16T03:00:00Z",
+        "body": bodies[0]["diff"],  # REST returns the current body, as GraphQL's newest snapshot
+    }
+    gh.events[17] = [issue_event("commented", "2026-10-16T03:00:00Z")]
+    gh.edits[17] = EDITED
+    gh.bodies[17] = bodies
+
+
+def test_a_history_that_does_not_end_at_the_rest_body_fails_closed() -> None:
+    """GraphQL may lag REST; the snapshots then prove nothing about the body the gate read."""
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, TICKED))
+    gh.issues[17]["body"] = TRACKER.replace("lane B", "lane B (rewritten)")
+    assert "requirements edited" in relevance_problems(gh, pr())[0]
+
+
+def test_an_edit_at_the_checkpoint_second_is_compared_not_assumed() -> None:
+    """A requirement change in the checkpoint's own second is not hidden as the baseline."""
+    gh = FakeGitHub()
+    requirement = TRACKER.replace("lane B", "lane B (rewritten)")
+    ticked = requirement.replace("- [ ] lane A", "- [x] lane A")
+    edited_issue(
+        gh,
+        [
+            {"editedAt": EDITED, "deletedAt": None, "diff": ticked},
+            {"editedAt": OPENED, "deletedAt": None, "diff": requirement},
+            {"editedAt": BEFORE, "deletedAt": None, "diff": TRACKER},
+        ],
+    )
+    assert "requirements edited" in relevance_problems(gh, pr())[0]
+
+
+def test_a_tick_at_the_checkpoint_second_is_still_exempt() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, TICKED))
+    gh.bodies[17].insert(1, {"editedAt": OPENED, "deletedAt": None, "diff": TICKED})
+    assert relevance_problems(gh, pr()) == []
+
+
+def test_a_ticked_box_does_not_send_sibling_prs_back_to_review() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, TICKED))
+    assert relevance_problems(gh, pr()) == []
+
+
+def test_unticking_a_box_is_also_progress_not_a_requirement_change() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TICKED, TRACKER))
+    assert relevance_problems(gh, pr()) == []
+
+
+def test_an_edit_with_a_tick_and_a_new_requirement_still_invalidates() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, TICKED.replace("lane B", "lane B (blocked on #18)")))
+    assert "requirements edited" in relevance_problems(gh, pr())[0]
+
+
+def test_a_reordered_or_renamed_line_is_not_checkbox_only() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, "## Gaps\n\n- [ ] lane B\n- [ ] lane A\n"))
+    assert "requirements edited" in relevance_problems(gh, pr())[0]
+
+
+def test_no_snapshot_of_the_body_at_the_checkpoint_fails_closed() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, [{"editedAt": EDITED, "deletedAt": None, "diff": TICKED}])
+    assert "requirements edited" in relevance_problems(gh, pr())[0]
+
+
+def test_a_deleted_edit_between_the_checkpoint_and_now_fails_closed() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, TICKED))
+    gh.bodies[17].insert(
+        1, {"editedAt": "2026-10-16T02:30:00Z", "deletedAt": EDITED, "diff": TICKED}
+    )
+    assert "requirements edited" in relevance_problems(gh, pr())[0]
+
+
+def test_unreadable_edit_snapshots_block_the_pr() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, TICKED))
+    gh.unreadable_bodies = True
+    assert "body-edit evidence unavailable" in relevance_problems(gh, pr())[0]
+
+
+def test_the_edit_snapshots_are_read_once_per_sweep() -> None:
+    gh = FakeGitHub()
+    edited_issue(gh, snapshots(TRACKER, TICKED))
+    history = MergeHistory(gh)
+    assert relevance_problems(gh, pr(), history=history) == []
+    assert relevance_problems(gh, {**pr(), "number": 24}, history=history) == []
+    assert sum(path.endswith("/graphql") for path in gh.calls) == 2
+
+
+def test_an_unedited_issue_costs_no_snapshot_read() -> None:
+    gh = FakeGitHub()
+    gh.issues[17] = {"created_at": OPENED, "updated_at": "2026-10-16T03:00:00Z"}
+    gh.events[17] = [issue_event("commented", "2026-10-16T03:00:00Z")]
+    assert relevance_problems(gh, pr()) == []
+    assert sum(path.endswith("/graphql") for path in gh.calls) == 1
 
 
 def test_dependency_chain_material_change_cycles_and_casual_reference() -> None:
