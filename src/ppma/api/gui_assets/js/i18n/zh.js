@@ -857,6 +857,12 @@ export default {
   "Save timezone": "保存时区",
   "Read again: app events": "重新读取：应用事件",
   "Read again: {name}": "重新读取：{name}",
+  "Testing connection for the {slot}…": "正在测试连接：{slot}…",
+  "Saving the {slot}…": "正在保存{slot}…",
+  "Saving what the {engine} may see…": "正在保存{engine}能看到的内容…",
+  "Saving timezone…": "正在保存时区…",
+  "Reading again: app events…": "正在重新读取：应用事件…",
+  "Reading again: {name}…": "正在重新读取：{name}…",
   "Configure app to link your first one": "配置应用，连接你的第一个应用",
   "The local model and the API engine are the same endpoint and model, so neither backs the other up. Point them at different engines to get a real fallback.": "本地与 API 当前使用同一模型服务，无法相互兜底；请分别配置。"
 };

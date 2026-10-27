@@ -777,6 +777,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 1. `user.*` events, answers to asks, outcomes of PPMA's commands and mission reports are never noise
    (an outcome may still stay on its work record with no entry, §6.1).
 2. A `user.request` reaches the external surface (at least its topic) and gets a user-facing answer.
+   The Commander also sees the original request on its wake, with its event sensitivity, so
+   extracted preferences cannot replace the action the user asked for.
    When the Commander's answer sends nothing user-facing to the requesting app (a `ui.*` command,
    or an effect tool of that app itself, which shows its own result; a query or a claim does not),
    the Core adds a `ui.notify` "About

@@ -141,22 +141,34 @@ async def poll_loop(
         await asyncio.sleep(delay)
 
 
+_BIDI = frozenset([0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)])
+"""Bidi controls reorder what a reader sees without changing the bytes; the question drops them."""
+
+_ESCAPES = str.maketrans(
+    {
+        **{chr(code): f"\\u{code:04x}" for code in _BIDI},
+        "\u0085": "\\u0085",
+        "\u2028": "\\u2028",
+        "\u2029": "\\u2029",
+    }
+)
+
+
 def _one_line(value: object) -> str:
-    """A provider-supplied string as one line: a newline could forge a field of the question."""
-    return " ".join(str(value).split())
-
-
-_UNICODE_BREAKS = str.maketrans({"\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"})
+    """A provider-supplied string as one line: a newline or bidi control could mislead the owner."""
+    text = "".join(char for char in str(value) if ord(char) not in _BIDI)
+    return " ".join(text.split())
 
 
 def _quoted(text: str) -> str:
     """The message as one JSON line a person can read.
 
     ``json.dumps`` escapes ``\\n`` and quotes; ``ensure_ascii=False`` keeps Chinese readable. The
-    Unicode line and paragraph separators are not escaped by either, but a display still breaks a
-    line on them, so they are spelled out too: the text can never pose as a field of the question.
+    Unicode line separators and bidi controls are not escaped by either, but a display breaks or
+    reorders a line on them, so they are spelled out too: the text can never pose as a field of
+    the question or read in a different order than the bytes that are sent.
     """
-    return json.dumps(text, ensure_ascii=False).translate(_UNICODE_BREAKS)
+    return json.dumps(text, ensure_ascii=False).translate(_ESCAPES)
 
 
 def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[str, Any]:
@@ -164,8 +176,9 @@ def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[st
 
     The command's own args should be exactly ``{chat_id, text}``. This adds the context the
     person needs to judge it, without changing what the app will execute: the chat's provider
-    name and id, the workspace the connector is bound to, and the ``personal`` label the
-    manifest declares for everything this connector reads. Nothing in the command is echoed as
+    name and id as separate fields, the workspace that chat belongs to (with any difference from
+    the connector's binding stated), and the ``personal`` label the manifest declares for
+    everything this connector reads. Nothing in the command is echoed as
     a field: the text is one JSON string literal, and an unexpected argument is only reported.
     PPMA has already cleared the command for this target under its flow policy before the app
     sees it.
@@ -173,14 +186,23 @@ def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[st
     chat_id = args.get("chat_id")
     with connector.runtime.transaction() as conn:
         chat = store.chat(conn, chat_id) if isinstance(chat_id, str) else None
-        tenant = store.tenant(conn)
+        stored_tenant = store.tenant(conn)
+        bound = _one_line(stored_tenant) if stored_tenant else ""
+    workspace = bound or "not observed yet"
     if chat is not None:
         name = _one_line(chat["name"]) if chat["name"] else ""
         chat_label = _one_line(chat["chat_id"])
-        destination = f"{name} ({chat_label})" if name else chat_label
-        tenant = tenant or chat["tenant_key"] or None
+        destination = name or "unnamed chat"
+        chat_tenant = _one_line(chat["tenant_key"]) if chat["tenant_key"] else ""
+        if chat_tenant and bound and chat_tenant != bound:
+            # The chat itself says which workspace it is in; never hide a mismatch behind the
+            # connector's own binding (the send is refused later, but the owner should see why).
+            workspace = f"{chat_tenant} (chat differs from bound {bound})"
+        elif chat_tenant or bound:
+            workspace = chat_tenant or bound
     else:
-        destination = _one_line(chat_id) if chat_id is not None else "unknown chat"
+        destination = "unknown chat"
+        chat_label = _one_line(chat_id) if chat_id is not None else "unknown chat"
     declared = next(
         (event for event in manifest().emits if event.type == "feishu.message_received"), None
     )
@@ -188,7 +210,8 @@ def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[st
     text = args.get("text", "")
     shown: dict[str, Any] = {
         "chat": destination,
-        "workspace": _one_line(tenant) if tenant else "not observed yet",
+        "chat_id": chat_label,
+        "workspace": workspace,
         "sensitivity": f"{label} (declared)",
         # A JSON string literal keeps every character of the message — newlines included — on
         # one line, so the text itself cannot forge any of the fields above.
@@ -213,8 +236,9 @@ async def confirm_pending(
         now = datetime.now(UTC).timestamp()
         if confirmation.command_id in seen or not snoozed.due(confirmation.command_id, now):
             continue
-        seen.add(confirmation.command_id)
         tool = manifest().tool(confirmation.tool)
+        # Build the question before marking it seen: a transient store error must not skip this
+        # send's approval for the rest of the process's life.
         question = confirm_question(
             tool.description if tool is not None else confirmation.tool,
             approval_prompt(connector, confirmation.args),
@@ -227,6 +251,7 @@ async def confirm_pending(
             if confirmation.expires_at is None
             else (confirmation.expires_at - datetime.now(UTC)).total_seconds()
         )
+        seen.add(confirmation.command_id)
         try:
             answer = await asker.choose(
                 question.heading,

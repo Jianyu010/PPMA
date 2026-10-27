@@ -63,10 +63,12 @@ start it yourself.
 
 `feishu.send_text` has `effect: send`: **PPMA always asks before running it**, and no learned or
 pinned threshold can lower that (docs/contract.md §6, PPMA#1033). The question is shown in the
-PPMA desktop app (with macOS dialogs as the fallback there) and names the chat and its id, the
-workspace the connector is bound to, the `personal` label this connector declares for everything
-it reads, and the **exact text** as a JSON string literal (so its own newlines cannot pose as
-fields of the question); it also carries the command's deadline. *Don't allow*, letting it
+PPMA desktop app (with macOS dialogs as the fallback there) and names the chat and, as a separate
+field, its id; the workspace that chat belongs to (stating it when that differs from the
+connector's binding); the `personal` label this connector declares for everything it reads; and
+the **exact text** as a JSON string literal, so its own newlines, Unicode line separators and bidi
+controls are spelled out rather than posing as fields or reordering a line. It also carries the
+command's deadline. *Don't allow*, letting it
 expire, or a command that is no longer pending sends nothing. No send ever runs without that
 per-action answer.
 
