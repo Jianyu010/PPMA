@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ppma.common import mission_protocol as wire
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core import records
 from ppma.core.core import Core, Handled
 from ppma.core.mission_control import keys
@@ -66,17 +67,27 @@ class MissionHost:
         clock: Callable[[], datetime],
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self.core, self.state, self.gateway = core, state, gateway
         self.sandbox, self.submit, self.clock = sandbox, submit, clock
+        self._profiler = profiling.profiler
+        self._profiling = profiling
         self.on_change: Callable[[], None] = lambda: None
         # The checkout is prepared inside the dispatch, so an export that cannot be made reaches
         # ``run_dispatch`` and becomes a FAILED proposal the Core reviews (#1661 F1).
         self.executor = MissionExecutor(
-            CheckoutHarness(harness, mission_repos or {}, clock=clock, code=mission_code),
+            CheckoutHarness(
+                harness,
+                mission_repos or {},
+                clock=clock,
+                code=mission_code,
+                profiling=self._profiling,
+            ),
             self._result,
             clock=clock,
             on_finished=lambda: self.on_change(),
+            profiling=self._profiling,
         )
         self.peers: dict[str, MissionPeer] = {}
         self.controls: dict[tuple[str, str, str], wire.CoreToMission] = {}
@@ -113,8 +124,8 @@ class MissionHost:
             async def report(result: TaskControlResult) -> None:
                 await self._control_result(space, result)
 
-            manager = TaskManager(self.executor, report=report)
-            proxy = MissionProxy(manager)
+            manager = TaskManager(self.executor, report=report, profiling=self._profiling)
+            proxy = MissionProxy(manager, profiling=self._profiling)
             self.peers[space] = MissionPeer(
                 manager,
                 proxy,
@@ -124,6 +135,7 @@ class MissionHost:
                     envelope=self._envelope,
                     content=self._content,
                     route_result=self._route_result,
+                    profiling=self._profiling,
                 ),
             )
         return self.peers[space]
@@ -381,6 +393,12 @@ class MissionHost:
                 await self._submit(progress)
 
     async def _result(self, binding: ExecutionBinding, result: DispatchResult) -> None:
+        """The host's own wiring step: one finished run delivered back into Core (#1530 §7)."""
+        with self._profiler.span("mission_host.delivery", component=Component.HOST):
+            await self._deliver(binding, result)
+
+    async def _deliver(self, binding: ExecutionBinding, result: DispatchResult) -> None:
+        """The delivery itself, inside its ``mission_host.delivery`` span."""
         space, request, envelope = self.bindings[(binding.dispatch_id, binding.attempt_id)]
         artifacts = []
         for artifact in result.artifacts:

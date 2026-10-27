@@ -23,6 +23,7 @@ from ppma.common.mission_protocol import (
     SubmitStatus,
     body_digest,
 )
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.common.space import ASK_SPACE
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
@@ -166,7 +167,9 @@ class EpistemicCore:
         files: FileReader | None = None,
         missions_enabled: bool = False,
         rotation_grace: timedelta = ROTATION_GRACE,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
+        self._profiler = profiling.profiler
         self._committer = committer
         self._state = state
         self._clock = clock
@@ -204,6 +207,7 @@ class EpistemicCore:
             fast=fast_events,
             files=files,
             missions_enabled=missions_enabled,
+            profiling=profiling,
         )
         self._wake = Wake(
             commit, commander, ids=ids, ledger=ledger, missions=self._mission_operations
@@ -766,7 +770,10 @@ class EpistemicCore:
         zone = USER_ZONE.set((await self._zones.get(trigger.space)).info())
         space = ASK_SPACE.set(trigger.space)
         try:
-            return await self._route(trigger, profile, on_delta=on_delta)
+            # The Core's single handle boundary: every stage below hangs off this span, so a
+            # slow execution can be read as one tree rather than a list of timings (#1530 §7).
+            with self._profiler.span("core.handle", component=Component.CORE):
+                return await self._route(trigger, profile, on_delta=on_delta)
         finally:
             ASK_SPACE.reset(space)
             USER_ZONE.reset(zone)
@@ -865,8 +872,9 @@ class EpistemicCore:
         lock = self._mission_review_locks.setdefault(key, asyncio.Lock())
         self._mission_review_waiters[key] = self._mission_review_waiters.get(key, 0) + 1
         try:
-            async with lock:
-                return await self._review_mission_locked(trigger, prior, profile)
+            with self._profiler.span("core.mission_review", component=Component.CORE):
+                async with lock:
+                    return await self._review_mission_locked(trigger, prior, profile)
         finally:
             # The map is keyed by attempt, so without release it grows with every reviewed
             # result. The lock lives exactly as long as it has a holder or a waiter.
@@ -999,7 +1007,8 @@ class EpistemicCore:
             while rounds < WAKE_ROUNDS or (space in self._rewake and rounds < 2 * WAKE_ROUNDS):
                 rounds += 1
                 self._rewake.discard(space)
-                result = await self._wake.run(space, trigger=trigger_ref)
+                with self._profiler.span("core.wake", component=Component.CORE):
+                    result = await self._wake.run(space, trigger=trigger_ref)
                 if result is None and space not in self._rewake:
                     break
                 if result is not None:
@@ -1067,7 +1076,7 @@ class EpistemicCore:
         await self._events.owed(space, version=version, trigger=trigger)
 
     def _ingest_lock(self, space: str) -> UrgentFirstLock:
-        return self._ingest_locks.setdefault(space, UrgentFirstLock())
+        return self._ingest_locks.setdefault(space, UrgentFirstLock(profiler=self._profiler))
 
     async def _let_urgent_in(self, space: str) -> None:
         await self._ingest_lock(space).let_urgent_in()

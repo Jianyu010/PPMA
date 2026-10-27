@@ -38,8 +38,22 @@ async def decide(state: StateStore, decision_id: str, *refs: Any) -> None:
     await put(state, f"decisions/{decision_id}", {"kind": "update_state", "basis": basis})
 
 
-def growth(before: int, level: int, after: int, created: int, changed: int) -> str:
-    return f"before={before} level={level} after={after} created={created} changed={changed}"
+def growth(
+    before: int,
+    level: int,
+    after: int,
+    created: int,
+    changed: int,
+    *,
+    model_created: int | None = None,
+    new_reason: int = 0,
+) -> str:
+    """A creating framing's ``size`` ref; ``model_created`` defaults to ``created``."""
+    model = created if model_created is None else model_created
+    return (
+        f"before={before} level={level} after={after} created={created} changed={changed} "
+        f"model_created={model} new_reason={new_reason}"
+    )
 
 
 @pytest.mark.anyio
@@ -72,12 +86,30 @@ async def test_daily_size_levels_trims_and_trigger() -> None:
     assert (yesterday["last_size"], yesterday["max_size"]) == (600, 600)
     assert (yesterday["created"], yesterday["changed"]) == (3, 2)
     assert yesterday["levels"] == [
-        {"level": 0, "proposals": 2, "created": 3, "changed": 2, "add_share": 0.6}
+        {
+            "level": 0,
+            "proposals": 2,
+            "created": 3,
+            "changed": 2,
+            "model_created": 3,
+            "new_reason": 0,
+            "add_share": 0.6,
+            "new_share": 0.0,
+        }
     ]
     assert (today["last_size"], today["max_size"]) == (750, 1100)
     assert report["daily"][1]["trims"] == []
     assert today["levels"] == [
-        {"level": 1, "proposals": 2, "created": 1, "changed": 5, "add_share": 1 / 6}
+        {
+            "level": 1,
+            "proposals": 2,
+            "created": 1,
+            "changed": 5,
+            "model_created": 1,
+            "new_reason": 0,
+            "add_share": 1 / 6,
+            "new_share": 0.0,
+        }
     ]
     assert today["trims"] == [
         {
@@ -89,6 +121,7 @@ async def test_daily_size_levels_trims_and_trigger() -> None:
     ]
     totals = report["totals"]
     assert (totals["created"], totals["changed"], totals["proposals"]) == (4, 7, 4)
+    assert (totals["model_created"], totals["new_reason"], totals["new_share"]) == (4, 0, 0.0)
     assert [row["level"] for row in totals["levels"]] == [0, 1]
     assert (totals["last_size"], totals["max_size"], len(totals["trims"])) == (750, 1100, 1)
     current = report["current"]
@@ -99,6 +132,43 @@ async def test_daily_size_levels_trims_and_trigger() -> None:
     assert current["trigger"] == 1000  # 700 * 1.25 = 875 is below the base
     assert report["malformed"] == 0
     assert "entry-1" not in str(report)
+
+
+@pytest.mark.anyio
+async def test_the_new_reason_share_per_level_and_in_the_totals() -> None:
+    """#697: of the entries a model created, the share justified with ``new:`` per level."""
+    clock = Clock()
+    state = InMemoryStateStore(clock=clock)
+    clock.at = NOW - timedelta(hours=2)
+    await decide(state, "d1", growth(0, 2, 300, 3, 1, new_reason=2))
+    clock.at = NOW - timedelta(hours=1)
+    await decide(state, "d2", "before=300 level=2 after=400 created=2 changed=0")  # legacy ref
+    clock.at = NOW
+    await decide(state, "d3", growth(400, 1, 600, 4, 0, model_created=1, new_reason=1))
+
+    report = await SurfaceGrowth(state, clock=lambda: NOW, base=BASE).snapshot("me", days=1)
+    (today,) = report["daily"]
+    assert (today["model_created"], today["new_reason"], today["new_share"]) == (4, 3, 3 / 4)
+    rows = {row["level"]: row for row in today["levels"]}
+    assert rows[1]["new_share"] == 1.0
+    assert rows[2]["new_share"] == 2 / 3
+    assert report["totals"]["new_share"] == 3 / 4
+
+
+@pytest.mark.anyio
+async def test_a_ref_without_the_admission_counts_reports_no_share_not_zero() -> None:
+    clock = Clock()
+    state = InMemoryStateStore(clock=clock)
+    await decide(state, "d1", "before=0 level=1 after=200 created=1 changed=0")
+    # Half the pair is not the measure: a ref carrying one count counts neither.
+    clock.at = NOW
+    await decide(state, "d2", "before=200 level=1 after=300 created=1 changed=0 model_created=1")
+    report = await SurfaceGrowth(state, clock=lambda: NOW, base=BASE).snapshot("me", days=1)
+    (today,) = report["daily"]
+    assert (today["proposals"], today["created"]) == (2, 2)
+    assert (today["model_created"], today["new_reason"]) == (0, 0)
+    assert today["new_share"] is None
+    assert today["levels"][0]["new_share"] is None
 
 
 @pytest.mark.anyio

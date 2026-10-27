@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from datetime import date as CalendarDate
 from typing import Any, Self
 
@@ -87,6 +87,96 @@ class BlockMove(BaseModel):
         return _instant(record.get("start")) == self.start and (
             _instant(record.get("end")) == self.end
         )
+
+
+FREE_BUSY_DAYS = 62
+"""The longest availability range one read may ask for: a bounded suggestion, not a whole year."""
+
+
+class FreeBusyRange(BaseModel):
+    """One bounded, offset-aware availability window; a naive or inverted range is refused."""
+
+    start: AwareDatetime
+    end: AwareDatetime
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("availability window must end after it starts")
+        if self.end - self.start > timedelta(days=FREE_BUSY_DAYS):
+            raise ValueError(f"availability windows are at most {FREE_BUSY_DAYS} days")
+        return self
+
+
+class BusyWindow(BaseModel):
+    """One provider-reported busy interval; an unreadable or empty one is refused."""
+
+    start: AwareDatetime
+    end: AwareDatetime
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("busy window must end after it starts")
+        return self
+
+
+def _intervals(busy: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """Merge overlapping busy windows so the inferred free time never double-counts a gap."""
+    merged: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(busy):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def freebusy_fact(
+    answer: dict[str, Any], *, calendar_id: str, window: FreeBusyRange, now: datetime
+) -> dict[str, Any]:
+    """The calendar's observed busy windows and the free time inferred between them (#1001).
+
+    Only the selected calendar may appear, and a calendar that reports an error has unknown
+    availability: both are refused, because a missing or partial answer must never read as
+    "free". Busy windows are what the provider observed; free windows are their complement inside
+    the requested range and are labelled as inferred.
+    """
+    calendars = answer.get("calendars")
+    if not isinstance(calendars, dict) or set(calendars) != {calendar_id}:
+        raise ValueError("free/busy names a calendar other than the selected one")
+    entry = calendars[calendar_id]
+    if not isinstance(entry, dict):
+        raise ValueError("free/busy entry is not an object")
+    if entry.get("errors"):
+        raise ValueError("the selected calendar reported an error")
+    raw = entry.get("busy", [])
+    if not isinstance(raw, list):
+        raise ValueError("free/busy busy list is not a list")
+    observed = [BusyWindow.model_validate(item) for item in raw]
+    clipped = [(max(item.start, window.start), min(item.end, window.end)) for item in observed]
+    busy = _intervals([(start, end) for start, end in clipped if end > start])
+    free: list[tuple[datetime, datetime]] = []
+    cursor = window.start
+    for start, end in busy:
+        if start > cursor:
+            free.append((cursor, start))
+        cursor = max(cursor, end)
+    if cursor < window.end:
+        free.append((cursor, window.end))
+
+    def iso(instant: datetime) -> str:
+        return instant.astimezone(UTC).isoformat()
+
+    return {
+        "calendar_id": calendar_id,
+        "range": {"start": iso(window.start), "end": iso(window.end)},
+        "busy": [{"start": iso(start), "end": iso(end)} for start, end in busy],
+        "free": [{"start": iso(start), "end": iso(end)} for start, end in free],
+        "free_is_inferred": True,
+        "source": "google.freebusy",
+        "updated_at": now.astimezone(UTC).isoformat(),
+    }
 
 
 class EventTime(BaseModel):
@@ -188,6 +278,15 @@ def manifest() -> AppManifest:
                 name="Calendar event",
                 description="Read an event from this calendar.",
                 mime_type="application/json",
-            )
+            ),
+            ResourceDecl(
+                uri_template="gcal://freebusy/{start}/{end}",
+                name="Calendar availability",
+                description=(
+                    "Busy windows in a bounded range of the selected calendar, with the gaps"
+                    " between them reported as inferred free time."
+                ),
+                mime_type="application/json",
+            ),
         ],
     )

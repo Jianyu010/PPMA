@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import pytest
 
+from ppma.common.profiling import Component, ProfilingWiring
 from ppma.core.decisions import DispatchRequest
 from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.core.triggers import DispatchResultTrigger
@@ -21,6 +22,7 @@ from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.lanes import LaneItem, Lanes
+from tests.profiling_support import RecordingProfiler
 
 
 class RecordingCore:
@@ -63,13 +65,17 @@ class CapturingHarness:
 class DispatchesLane:
     """The one lane the runner submits a result to; the review settles at once."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, review_fails: bool = False) -> None:
         self.items: list[LaneItem] = []
+        self._review_fails = review_fails
 
     def submit(self, item: LaneItem) -> asyncio.Future[None]:
         self.items.append(item)
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        future.set_result(None)
+        if self._review_fails:
+            future.set_exception(RuntimeError("the review lane refused the result"))
+        else:
+            future.set_result(None)
         return future
 
 
@@ -102,6 +108,45 @@ async def test_the_difficulty_reaches_the_dispatch_envelope(tmp_path: Path) -> N
     assert envelope.answer_schema == MISSION_ANSWER_SCHEMA
     assert [status for _, status, _ in core.statuses] == ["running", "reviewing"]
     assert lane.items, "the result was submitted for review"
+
+
+@pytest.mark.anyio
+async def test_a_review_that_fails_closes_the_review_stage_as_an_error(tmp_path: Path) -> None:
+    """#1530 §7: a failed review is an error stage, not an ok one with only a log line (F25)."""
+    profiler = RecordingProfiler()
+    lane = DispatchesLane(review_fails=True)
+    runner = DispatchRunner(
+        cast(Any, RecordingCore()),
+        CapturingHarness(),
+        sandbox=Sandbox(tmp_path),
+        lanes=cast(Lanes, {"dispatches": lane}),
+        profiling=ProfilingWiring(profiler=profiler),
+    )
+    await runner._run(
+        "me", "dispatch-1", "decision-1", _request(None), workspace=tmp_path, attempt=1
+    )
+    assert lane.items, "the result was still submitted for review"
+    (review,) = [span for span in profiler.spans if span.name == "dispatch.review"]
+    assert review.failed is True, "the failed review must close its span as an error"
+    assert review.component is Component.DISPATCH
+
+
+@pytest.mark.anyio
+async def test_a_review_that_settles_closes_the_review_stage_as_ok(tmp_path: Path) -> None:
+    profiler = RecordingProfiler()
+    lane = DispatchesLane()
+    runner = DispatchRunner(
+        cast(Any, RecordingCore()),
+        CapturingHarness(),
+        sandbox=Sandbox(tmp_path),
+        lanes=cast(Lanes, {"dispatches": lane}),
+        profiling=ProfilingWiring(profiler=profiler),
+    )
+    await runner._run(
+        "me", "dispatch-1", "decision-1", _request(None), workspace=tmp_path, attempt=1
+    )
+    (review,) = [span for span in profiler.spans if span.name == "dispatch.review"]
+    assert review.failed is False
 
 
 def _git(repository: Path, *args: str) -> None:

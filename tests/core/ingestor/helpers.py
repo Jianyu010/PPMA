@@ -198,9 +198,11 @@ def intake(
     }
 
 
-def observe(record_index: int = 0, confidence: float = 0.7, **args: Any) -> dict[str, Any]:
+def observe(
+    record_index: int = 0, confidence: float = 0.7, *, reason: str = "new", **args: Any
+) -> dict[str, Any]:
     return {
         "verb": "observe",
         "args": {"record": record_index, "confidence": confidence, **args},
-        "reason": "new",
+        "reason": reason,
     }
