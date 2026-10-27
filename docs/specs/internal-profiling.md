@@ -170,6 +170,11 @@ Every name in the table is emitted by a production call site, and
 `tests/common/test_profiling.py` reads the tree to keep it that way: a declared name nothing emits
 would be a promise the code does not keep.
 
+A span ends as an error only when its own body raised. A call site whose failure is converted into a
+value (a worker returning a failed `MissionResult` instead of raising) closes its span around the
+part that can raise and records the conversion outside it, so a timed-out harness run is an `error`
+span, not a fast success. The conversion is the caller's business and is not span work.
+
 ## 6. Usage: atoms, totals and what "unknown" means
 
 ### 6.1 Atoms
@@ -222,13 +227,18 @@ Rules that the code enforces and the tests pin:
 
 | `usage_source` | Chosen when | Who records the atom |
 |---|---|---|
-| `provider` | the engine is the OpenAI-compatible adapter reached through `LLMClient`, and inference is not replay | the transport-level `provider_observer` in `bootstrap/profiling.py`, one atom per completed call, *before* any answer-shape validation — so a first response that carries usage but a wrong shape is still counted |
+| `provider` | the engine is the OpenAI-compatible adapter reached through `LLMClient`, and inference is not replay | the transport-level `provider_observer` in `bootstrap/profiling.py`, one atom per real POST, *before* any answer-shape validation — so a response that carries usage but a wrong shape is still counted, and a POST that fails after it left the process (timeout, 4xx/5xx, dropped connection, cancellation) records one `unknown` atom with no numbers rather than vanishing |
 | `adapter_aggregate` | every other case | `core/asking.py`, one atom per logical ask, so an opaque CLI/harness that reports one cumulative number is not multiplied by retries |
 | `external_aggregate` | a mission worker reports one aggregate for a whole sandboxed engine run | `missions/worker.py`, with `engine_internal_breakdown: false`; suppressed when the source is `provider` so the same run is not counted twice |
 
 `Asks` records nothing when the source is `provider`; the observer records nothing when it is not
 configured (no `LLMClient`). That is the whole de-duplication mechanism: one decision, made in the
 composition root, checked by a single `is` comparison at each of the three sites.
+
+An aggregate that reports nothing is one `unknown` atom whose numbers are all `null`, never a row of
+zeros: both aggregate sites read the status first and pass `None` through, so "the engine did not
+say" stays distinguishable from "the engine spent nothing". A `0` on the wire is a measurement
+someone made; a zero nobody measured would be the one thing the log must not invent.
 
 ### 6.3 What the record cannot see
 
@@ -267,13 +277,13 @@ Bounds (all constants, all tested):
 | Bound | Value | Behaviour past it |
 |---|---|---|
 | queue | 4096 records | a new record is refused, counted, and the trace becomes `partial` |
-| one record | 2048 bytes after serialization | dropped and counted; the log is reported incomplete |
+| one record | 2048 bytes after serialization | dropped and counted; the log is reported incomplete. A record that cannot be serialized is a data fault, not a sink fault: it costs that one record and never sets the writer's error state, stops the thread or degrades the switch |
 | live traces | 128 | a new root is refused, counted (`dropped_traces`) |
 | spans per trace | 512 | the trace is marked `truncated`/`partial`; the span count itself stops |
 | log size | 10 MiB active + 4 backups | rotate; the oldest backup is removed |
 | flush | ~1 s or 128 records | the writer batches, so the queue is not the cost |
 | fault line | 1 per category per 60 s | a broken call site cannot flood the ordinary log |
-| shutdown flush | 1 s | `stop()` returns `False`; shutdown never waits longer |
+| shutdown flush | 1 s, one deadline for the whole stop | the closing flag stops new work; pending records are flushed until the deadline; then `stop()` returns `False` and the switch reports `error` rather than waiting longer. A detached writer is never adopted by a later `start()` |
 
 The writer is a daemon thread (`ppma-profile-writer`) with an owner-only (`0600`) file and
 directories. On start it terminates a half-written last line, so a crash mid-write leaves one
@@ -318,7 +328,12 @@ The preference is `<config dir>/profiling.json` beside `engines.json`, written a
 from `engines.json` (an engine-settings update never rewrites it). A corrupt or unreadable file is
 reported as `settings_corrupt`/`settings_unreadable` and left untouched, never silently treated as
 `false`. `--profile fake` writes a throwaway directory instead of the owner's real config or data
-dir.
+dir, and removes it on shutdown.
+
+Collection starts before the Runtime does. `bootstrap`'s lifespan calls `profiling.start()` before
+`wired.runtime.start()`, so nothing the Runtime starts can run before the switch it would record
+under exists; if the Runtime fails to start, that partial start is stopped before the profiler is
+shut down.
 
 `log_path` appears in the status body and nowhere in the JSONL, so the log never records where it
 lives.
@@ -348,7 +363,7 @@ The profiler is a passenger: when it fails, the business path still succeeds.
 |---|---|
 | no writer (collection off, or the log could not be opened) | every record is counted as dropped; nothing is collected |
 | queue full | the record is refused and counted; the trace becomes `partial` |
-| record too large | dropped and counted; the writer reports an incomplete log |
+| record too large | dropped and counted; the writer reports an incomplete log. One bad record never degrades the sink |
 | disk full / permission denied / slow disk | the writer degrades once (fixed code `disk_full`/`permission_denied`/`unwritable`/`write_failed`), keeps draining, counts the loss, never retries per record and never blocks the producer |
 | exception inside a traced body | the span records `error` + the class name and the exception propagates unchanged |
 | cancellation | the span records `cancelled` and `CancelledError` propagates unchanged |
