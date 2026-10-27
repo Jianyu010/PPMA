@@ -12,9 +12,11 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core.asking import Asks, Cost, Reduction, Withheld
 from ppma.core.commander import assemble, call, exit_check, filter_ops, mission_ops, prompts
 from ppma.core.commander.answers import CommanderAnswer
+from ppma.core.commander.call import SpaceView, SurfacePart
 from ppma.core.commander.plans import Plan, Step
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import WokeBy
@@ -24,7 +26,7 @@ from ppma.core.ingestor import prompts as event_prompts
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import EventSource
 from ppma.core.surface.layout import SURFACE_EXTERNAL, SurfaceLayouts
-from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.ask import Agent, ContextBlock
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
@@ -54,9 +56,11 @@ class Commander:
         missions_enabled: bool = False,
         dispatch_capabilities: Callable[[frozenset[str]], Awaitable[str]] | None = None,
         layouts: SurfaceLayouts | None = None,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._state = state
-        self._asks = Asks(agent, clock=clock)
+        self._profiling = profiling
+        self._asks = Asks(agent, clock=clock, profiling=profiling)
         self._registry = registry
         self._clock = clock
         self._ids = ids
@@ -96,42 +100,17 @@ class Commander:
         English conversation, whose framing is unchanged.
         """
         now = self._clock()
-        space_view = await call.view(
-            self._state, self._registry, space, missions_enabled=self._missions_enabled and not fast
-        )
-        space_view = replace(
-            space_view,
-            event_sources=tuple(
-                EventSource(app=event.source.app, type=event.type) for event in events
-            ),
-            waking_requests=tuple(dict.fromkeys(waking_requests)),
-        )
-        part = call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
-        blocks = call.decide_blocks(
-            space_view, woke_by, now=now, fast=fast, layouts=self._layouts, part=part
-        )
-        withheld: list[Withheld] = []
-        if events:
-            event_blocks = tuple(event_prompts.event_block(event) for event in events)
-            blocks = (
-                *blocks,
-                *(
-                    replace(
-                        block,
-                        content=block.content[:16000]
-                        + (
-                            "\n[truncated event; full ingestion retains the original]"
-                            if len(block.content) > 16000
-                            else ""
-                        ),
-                    )
-                    for block in event_blocks
-                ),
+        with self._profiling.profiler.span("commander.context", component=Component.COMMANDER):
+            space_view, part, blocks = await self._context(
+                space,
+                woke_by,
+                now=now,
+                fast=fast,
+                events=events,
+                waking_requests=waking_requests,
+                receipt_text=receipt_text,
             )
-        if receipt_text:
-            from ppma.core.asking import text_block
-
-            blocks = (*blocks, text_block("RESPONSE_RECEIPTS", receipt_text))
+        withheld: list[Withheld] = []
         try:
             # A label failure is a contained skipped decision, as before #861.
             # Rendered above: what the stable layout holds now is exactly what this ask carries.
@@ -178,46 +157,47 @@ class Commander:
                         "or command execution."
                     )
             asks = self._asks.labelled(labels)
-            answer, raw = await asks.json(
-                prompts.DECIDE_TASK,
-                prompts.decide_framing(
-                    space_view.proactivity.framing,
-                    dispatch_capabilities=capabilities,
-                    filters_line=(
-                        ""
-                        if fast
-                        else (filter_ops.FRAMING_LINE if space_view.filters.shown else "")
-                        + (mission_ops.FRAMING if space_view.missions.enabled else "")
-                        + (
-                            filter_ops.REQUEST_LINE
-                            if filter_ops.USER_WAKE_KINDS.intersection(woke_by.kinds)
-                            else ""
-                        )
+            with self._profiling.profiler.span("commander.decide", component=Component.COMMANDER):
+                answer, raw = await asks.json(
+                    prompts.DECIDE_TASK,
+                    prompts.decide_framing(
+                        space_view.proactivity.framing,
+                        dispatch_capabilities=capabilities,
+                        filters_line=(
+                            ""
+                            if fast
+                            else (filter_ops.FRAMING_LINE if space_view.filters.shown else "")
+                            + (mission_ops.FRAMING if space_view.missions.enabled else "")
+                            + (
+                                filter_ops.REQUEST_LINE
+                                if filter_ops.USER_WAKE_KINDS.intersection(woke_by.kinds)
+                                else ""
+                            )
+                        ),
+                        sliced=part is not None and part.sliced,
+                        language_line=language,
                     ),
-                    sliced=part is not None and part.sliced,
-                    language_line=language,
-                ),
-                prompts.DECIDE_QUESTION,
-                CommanderAnswer,
-                context=blocks,
-                budget=(
-                    # A wake-relative deadline (#405) narrows the wall budget the task's own
-                    # output caps (#688) leave in place; without one, the task's budget stands.
-                    replace(
-                        prompts.DECIDE_BUDGET,
-                        max_seconds=max(0.001, (deadline - now).total_seconds()),
-                    )
-                    if deadline is not None
-                    else prompts.DECIDE_BUDGET
-                ),
-                deadline=deadline,
-                attachments=tuple(
-                    attachment
-                    for event in events
-                    for attachment in event_prompts.message_attachments(event)
-                ),
-                reduction=reduction,
-            )
+                    prompts.DECIDE_QUESTION,
+                    CommanderAnswer,
+                    context=blocks,
+                    budget=(
+                        # A wake-relative deadline (#405) narrows the wall budget the task's own
+                        # output caps (#688) leave in place; without one, the task's budget stands.
+                        replace(
+                            prompts.DECIDE_BUDGET,
+                            max_seconds=max(0.001, (deadline - now).total_seconds()),
+                        )
+                        if deadline is not None
+                        else prompts.DECIDE_BUDGET
+                    ),
+                    deadline=deadline,
+                    attachments=tuple(
+                        attachment
+                        for event in events
+                        for attachment in event_prompts.message_attachments(event)
+                    ),
+                    reduction=reduction,
+                )
         except TransientInferenceError:
             raise
         except Exception as exc:
@@ -241,26 +221,77 @@ class Commander:
         )
         if refresh is not None:
             woke_by = await refresh()
-        return assemble.assemble(
-            space_view,
-            woke_by,
-            answer,
-            cost=Cost().plus(raw),
-            settings=settings,
-            withheld=tuple(withheld),
+        with self._profiling.profiler.span("commander.assemble", component=Component.COMMANDER):
+            return assemble.assemble(
+                space_view,
+                woke_by,
+                answer,
+                cost=Cost().plus(raw),
+                settings=settings,
+                withheld=tuple(withheld),
+            )
+
+    async def _context(
+        self,
+        space: str,
+        woke_by: WokeBy,
+        *,
+        now: datetime,
+        fast: bool,
+        events: Sequence[Message],
+        waking_requests: Sequence[str],
+        receipt_text: str,
+    ) -> tuple[SpaceView, SurfacePart | None, tuple[ContextBlock, ...]]:
+        """What the decide ask reads: the view, the rendered surface and the prompt blocks."""
+        space_view = await call.view(
+            self._state, self._registry, space, missions_enabled=self._missions_enabled and not fast
         )
+        space_view = replace(
+            space_view,
+            event_sources=tuple(
+                EventSource(app=event.source.app, type=event.type) for event in events
+            ),
+            waking_requests=tuple(dict.fromkeys(waking_requests)),
+        )
+        part = call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
+        blocks = call.decide_blocks(
+            space_view, woke_by, now=now, fast=fast, layouts=self._layouts, part=part
+        )
+        if events:
+            event_blocks = tuple(event_prompts.event_block(event) for event in events)
+            blocks = (
+                *blocks,
+                *(
+                    replace(
+                        block,
+                        content=block.content[:16000]
+                        + (
+                            "\n[truncated event; full ingestion retains the original]"
+                            if len(block.content) > 16000
+                            else ""
+                        ),
+                    )
+                    for block in event_blocks
+                ),
+            )
+        if receipt_text:
+            from ppma.core.asking import text_block
+
+            blocks = (*blocks, text_block("RESPONSE_RECEIPTS", receipt_text))
+        return space_view, part, blocks
 
     async def exit_check(self, space: str, entry_id: str) -> exit_check.ExitVerdict:
         """One ``command.exit_check`` ask for the entry whose ``until`` passed."""
-        return await exit_check.check(
-            self._asks,
-            self._state,
-            self._registry,
-            space,
-            entry_id,
-            now=self._clock(),
-            layouts=self._layouts,
-        )
+        with self._profiling.profiler.span("commander.exit_check", component=Component.COMMANDER):
+            return await exit_check.check(
+                self._asks,
+                self._state,
+                self._registry,
+                space,
+                entry_id,
+                now=self._clock(),
+                layouts=self._layouts,
+            )
 
     def effect_step(self, plan: Plan, step: Step, at: datetime) -> CommandDraft:
         """The pre-approved command of an effect step due at ``at``; no model call.

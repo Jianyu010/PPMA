@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core.artifacts import MissionArtifacts
 from ppma.core.asking import Asks, Cost, now_block, text_block
 from ppma.core.commander import mission_ops
@@ -306,14 +307,16 @@ class Events:
         files: FileReader | None = None,
         missions_enabled: bool = False,
         fast: bool = False,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._commit = commit
+        self._profiling = profiling
         self._ingestor = ingestor
         self._ledger = ledger
         self._artifacts = MissionArtifacts(commit.state, files)
         self._missions_enabled = missions_enabled
         self._reads = reads if reads is not None else IntakeReads(commit, ingestor)
-        self._asks = Asks(agent, clock=commit.clock)
+        self._asks = Asks(agent, clock=commit.clock, profiling=profiling)
         self._ids = ids
         self._trim_threshold = trim_threshold
         self._trimming: set[str] = set()
@@ -1114,17 +1117,18 @@ class Events:
 
         async def answer_turn(note: str = "") -> str:
             # The turn is the user's own words, unlabelled: it carries every sensitive label.
-            text, answer = await self._asks.labelled(SENSITIVE | missions.labels).text(
-                Task.CONVERSE_REPLY,
-                f"{framing}\n\n{instruction(chosen)}{note}",
-                "Reply to the user's turn.",
-                context=context,
-                deadline=deadline,
-                # The space the turn happened in: the reply is that space's private sample, and a
-                # shadow pair drawn from it may only ever be matched, promoted or counted there
-                # (#773 §18.3, §20 A06). Metadata only: no adapter renders it.
-                space=space,
-            )
+            with self._profiling.profiler.span("core.reply", component=Component.CORE):
+                text, answer = await self._asks.labelled(SENSITIVE | missions.labels).text(
+                    Task.CONVERSE_REPLY,
+                    f"{framing}\n\n{instruction(chosen)}{note}",
+                    "Reply to the user's turn.",
+                    context=context,
+                    deadline=deadline,
+                    # The space the turn happened in: the reply is that space's private sample,
+                    # and a shadow pair drawn from it may only ever be matched, promoted or counted
+                    # there (#773 §18.3, §20 A06). Metadata only: no adapter renders it.
+                    space=space,
+                )
             # What it cost and which agent wrote it, like every decision (#367, #368).
             basis.extend(Cost().plus(answer).refs())
             return text

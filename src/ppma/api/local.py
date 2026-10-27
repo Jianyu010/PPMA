@@ -399,7 +399,8 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
         """UTC daily surface size and growth from decision records, including empty days (#953).
 
         Per day: the last and largest size, entries created and changed (split by resistance
-        level) and the trims; ``current`` holds the latest size and the next trim trigger.
+        level), of the entries a model created the share justified with ``new:`` (#697), and the
+        trims; ``current`` holds the latest size and the next trim trigger.
         """
         growth = _local(request).surface
         if growth is None:

@@ -13,6 +13,7 @@ limit (neither CLI takes an output-token cap).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -21,12 +22,17 @@ import pytest
 
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
+from ppma.hyper_agent.ports import AnswerShapeError, JsonShape
 from tests.hyper_agent.conformance.kit import (
+    INVALID_JSON,
+    SCHEMA,
+    VALID_JSON,
     AgentConformance,
     EngineBehaviour,
     EngineScript,
     ScriptedAgentFactory,
     UnsupportedScript,
+    _request,
 )
 
 FIXED_TIME = datetime(2026, 10, 16, 8, 0, 0, tzinfo=UTC)
@@ -112,6 +118,38 @@ def _cli_factory(kind: Kind) -> ScriptedAgentFactory:
         )
 
     return build
+
+
+def _counting_cli(kind: Kind, script: EngineScript) -> tuple[CliAgent, ScriptedRunner]:
+    """A ``CliAgent`` whose seam is kept, so a test can count the CLI turns it really ran."""
+    runner = ScriptedRunner(script, kind)
+    agent = CliAgent(
+        kind,
+        clock=lambda: FIXED_TIME,
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    return agent, runner
+
+
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+def test_a_repaired_answer_is_exactly_two_cli_turns(kind: Kind) -> None:
+    """R2 (``calls == 2``) is checked on the seam, not on the adapter's own count (#1722 F1)."""
+    agent, runner = _counting_cli(kind, EngineScript.invalid_then_valid(INVALID_JSON, VALID_JSON))
+    answer = asyncio.run(agent.ask(_request(JsonShape(SCHEMA))))
+    assert answer.json == VALID_JSON
+    assert answer.calls == 2
+    assert runner.calls == 2
+
+
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+def test_a_twice_invalid_answer_stops_after_two_cli_turns(kind: Kind) -> None:
+    """The second invalid answer is permanent: no third turn, and no answer is returned."""
+    agent, runner = _counting_cli(kind, EngineScript.invalid_twice(INVALID_JSON))
+    with pytest.raises(AnswerShapeError):
+        asyncio.run(agent.ask(_request(JsonShape(SCHEMA))))
+    assert runner.calls == 2
 
 
 class TestCodexConformance(AgentConformance):

@@ -1,4 +1,4 @@
-"""The owner's expanded local scope, API-only end and longer wait (#773, ADR-0048)."""
+"""The owner's expanded local scope, API-only end and longer wait (#773, ADR-0049)."""
 
 from dataclasses import replace
 from datetime import timedelta

@@ -419,7 +419,7 @@ errors are translated to it server-side.
   `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
   `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are
   delivered on `/stream`, never inline.
-- Core selects the read-only conversation view before asking a model (#1649, ADR-0048):
+- Core selects the read-only conversation view before asking a model (#1649, ADR-0049):
   standalone greetings omit memory, recent file artifacts and Mission listings. Clearly targeted
   factual replies may use complete relevant records with explicit partial-view framing; broad,
   temporal or unmatched turns retain the complete memory view. This changes no request/frame
@@ -810,7 +810,7 @@ clause and rejects presentation completion percentages/first drafts as full comp
 ### Optional local inference observations (#773)
 
 Local task admission, API-only operation, 120-second interactive bounds and native performance
-observations are specified by [ADR-0048](adr/0048-optional-local-model-task-routing.md) and
+observations are specified by [ADR-0049](adr/0049-optional-local-model-task-routing.md) and
 [the runtime settings spec](specs/hyperagent-runtime-settings.md). They use the existing south
 `ask` boundary and owner-only local settings/metrics routes; no published north-contract endpoint,
 message routing or Core commit authority changes.

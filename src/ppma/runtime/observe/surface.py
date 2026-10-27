@@ -2,12 +2,18 @@
 
 The surface has no size limit; growth meets resistance that rises with size. Whether that
 resistance works is read here, from what the Core already records on every decision: a creating
-framing's proposal names ``BasisRef("size", "before=… level=… after=… created=… changed=…")``
-and a trim names ``BasisRef("size", "before=… after=… threshold=…")`` (``after`` is missing when
-the trim changed nothing). A trim's ``before`` is a size the Core measured too, so it counts
-toward the day's largest size, and a trim that changed nothing left the surface at ``before``.
-Days are UTC cohorts of the decision record's commit time, including days with no
-activity. The current trigger comes from ``surface/size``, the last trim's result.
+framing's proposal names ``BasisRef("size", "before=… level=… after=… created=… changed=…
+model_created=… new_reason=…")`` and a trim names
+``BasisRef("size", "before=… after=… threshold=…")`` (``after`` is missing when the trim changed
+nothing). A trim's ``before`` is a size the Core measured too, so it counts toward the day's
+largest size, and a trim that changed nothing left the surface at ``before``. Days are UTC
+cohorts of the decision record's commit time, including days with no activity. The current
+trigger comes from ``surface/size``, the last trim's result.
+
+``model_created`` / ``new_reason`` (#697) count the entries model-written verbs created and how
+many of those gave the ``new:`` reason the top resistance level asks for; refs written before
+that field existed carry neither key and count in neither, which the report says in its
+``limitations`` rather than reading as an unjustified creation.
 
 The scan reads every decision record of the space once, O(decisions), never O(``days``): the
 latest size is reported even when it was measured before the window. A ref that does not parse
@@ -31,6 +37,10 @@ from ppma.storage.ports.read import StateReader, StateRecord
 _DECISIONS = "decisions/"
 _GROWTH = ("before", "level", "after", "created", "changed")
 _TRIM = ("before", "threshold")
+_COUNTS = ("proposals", "created", "changed", "model_created", "new_reason")
+"""The counters of a day or a level, summed over the refs it holds."""
+_LEVEL_ZERO = dict.fromkeys(_COUNTS, 0)
+"""A level's counters before any of its refs is added."""
 
 
 def _day(at: datetime) -> str:
@@ -65,18 +75,38 @@ def _parse(ref: Any) -> tuple[str, dict[str, int]] | None:
 
 def _empty() -> dict[str, Any]:
     return {
+        **_LEVEL_ZERO,
         "last_size": None,
         "max_size": None,
-        "proposals": 0,
-        "created": 0,
-        "changed": 0,
         "levels": {},
         "trims": [],
     }
 
 
+def _admission(fields: dict[str, int]) -> tuple[int, int]:
+    """A growth ref's ``(model_created, new_reason)`` pair, or ``(0, 0)`` when it carries neither.
+
+    A ref written before #697 carries neither key; a ref carrying only one would make the share
+    look known when it is not, so the pair is counted whole or not at all.
+    """
+    if "model_created" in fields and "new_reason" in fields:
+        return fields["model_created"], fields["new_reason"]
+    return 0, 0
+
+
+def _new_share(counts: dict[str, int]) -> float | None:
+    """Of the entries a model created, the share whose reason began with ``new:`` (#697).
+
+    ``None`` when no model-created entry was counted — no creating run, a ref written before
+    the count existed, or an empty cohort — so an unknown share never reads as a bad one.
+    """
+    created = counts["model_created"]
+    return counts["new_reason"] / created if created else None
+
+
 def _level_rows(levels: dict[int, dict[str, int]]) -> list[dict[str, Any]]:
-    """One row per resistance level seen, with the share of touched entries that were new."""
+    """One row per resistance level seen: the share of touched entries it added, and of the
+    entries the model created, the share it justified with ``new:``."""
     rows = []
     for level, counts in sorted(levels.items()):
         touched = counts["created"] + counts["changed"]
@@ -85,6 +115,7 @@ def _level_rows(levels: dict[int, dict[str, int]]) -> list[dict[str, Any]]:
                 "level": level,
                 **counts,
                 "add_share": counts["created"] / touched if touched else None,
+                "new_share": _new_share(counts),
             }
         )
     return rows
@@ -95,6 +126,7 @@ def _finish(counts: dict[str, Any]) -> dict[str, Any]:
     return {
         **counts,
         "add_share": counts["created"] / touched if touched else None,
+        "new_share": _new_share(counts),
         "levels": _level_rows(counts["levels"]),
     }
 
@@ -122,12 +154,15 @@ def _add(counts: dict[str, Any], kind: str, fields: dict[str, int], at: datetime
     counts["proposals"] += 1
     counts["created"] += fields["created"]
     counts["changed"] += fields["changed"]
-    level = counts["levels"].setdefault(
-        fields["level"], {"proposals": 0, "created": 0, "changed": 0}
-    )
+    model_created, new_reason = _admission(fields)
+    counts["model_created"] += model_created
+    counts["new_reason"] += new_reason
+    level = counts["levels"].setdefault(fields["level"], dict(_LEVEL_ZERO))
     level["proposals"] += 1
     level["created"] += fields["created"]
     level["changed"] += fields["changed"]
+    level["model_created"] += model_created
+    level["new_reason"] += new_reason
 
 
 class SurfaceGrowth:
@@ -184,12 +219,10 @@ class SurfaceGrowth:
                 _add(daily[_day(record.updated_at)], kind, fields, record.updated_at)
         total = _empty()
         for counts in daily.values():
-            for key in ("proposals", "created", "changed"):
+            for key in _COUNTS:
                 total[key] += counts[key]
             for level, level_counts in counts["levels"].items():
-                into = total["levels"].setdefault(
-                    level, {"proposals": 0, "created": 0, "changed": 0}
-                )
+                into = total["levels"].setdefault(level, dict(_LEVEL_ZERO))
                 for key, value in level_counts.items():
                     into[key] += value
             total["trims"].extend(counts["trims"])
@@ -218,6 +251,11 @@ class SurfaceGrowth:
                 "Sizes are estimated tokens of both rendered surfaces, as the Core measures them.",
                 "Only creating framings and trims record a size; other commits do not.",
                 "Days are the commit time of the decision record, in UTC.",
+                "model_created counts entries a model-written verb created; created also counts "
+                "entries the Core's own rules create (rule 2, rule 12, rule 18, holding).",
+                "new_reason counts creations whose reason began with 'new:'; the top resistance "
+                "level is where the framing asks for it, and refs written before 2026-10-27 "
+                "carry neither count, so their new_share is null rather than zero.",
             ],
             "totals": _finish(total),
             "daily": [{"date": day, **_finish(counts)} for day, counts in daily.items()],

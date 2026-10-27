@@ -369,7 +369,7 @@ def test_a_dial_position_outside_zero_to_one_hundred_is_refused(
 def test_the_interactive_bound_accepts_at_most_120_seconds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: float
 ) -> None:
-    """The owner-confirmed bound cannot exceed 120 seconds from acceptance (ADR-0048)."""
+    """The owner-confirmed bound cannot exceed 120 seconds from acceptance (ADR-0049)."""
     with pytest.raises(ValidationError):
         RoutingUpdate(interactive_deadline_seconds=value)
 

@@ -26,6 +26,7 @@ file tools (``wiring.mission_harness``, #164). Record and replay keep ``AskHarne
 cassette sees the mission's ask.
 """
 
+import asyncio
 import logging
 import math
 import os
@@ -48,10 +49,11 @@ from ppma.bootstrap.backups import backup_root, refuse_interrupted_restore
 from ppma.bootstrap.bridge import BridgeProcess
 from ppma.bootstrap.cassettes import check_record_path, default_cassette
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
-from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
+from ppma.bootstrap.engine_runtime import DEFAULT_PATH, EngineManager, SecretStore
 from ppma.bootstrap.missions import mission_code as mission_code_enabled
 from ppma.bootstrap.missions import mission_repos as approved_repositories
 from ppma.bootstrap.missions import missions_enabled
+from ppma.bootstrap.profiling import ProfilingController, provider_observer
 from ppma.bootstrap.suite_guide import load_guide
 from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
@@ -76,6 +78,7 @@ from ppma.bootstrap.wiring import (
     workers_enabled,
 )
 from ppma.common.mission_protocol import MissionInbox
+from ppma.common.profiling import NO_PROFILING, ProfilingWiring, UsageMode, UsageSource
 from ppma.core.calibration import Calibrator, FixedCalibrator, LearnedCalibrator, Learning
 from ppma.core.commit import Committer
 from ppma.core.core import Core
@@ -83,7 +86,7 @@ from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
-from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, UsageObserver
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.adapters.agents.replay import (
     ReplayAgent,
@@ -155,13 +158,17 @@ re-ask), with about 90 s of waiting (PPMA#200, #331).
 _CONNECTION_TEST = CallPolicy(max_attempts=2)
 
 
-def build_llm_client(agent_timeout: float | None = None) -> LLMClient:
+def build_llm_client(
+    agent_timeout: float | None = None, *, on_usage: UsageObserver | None = None
+) -> LLMClient:
     """Build the live LLM client from the environment; ``PPMA_LLM_BASE_URL`` is required.
 
     Config: ``PPMA_LLM_BASE_URL`` (required), ``PPMA_LLM_API_KEY`` (optional),
     ``PPMA_LLM_MODEL`` (default ``DeepSeek-V4.1-Flash-1017``) and ``PPMA_LLM_TIMEOUT`` (seconds).
     ``agent_timeout`` (``--agent-timeout``) raises the client's own transport timeout when the
     configured per-ask limit is longer, so the transport never cuts an ask first (#564).
+    ``on_usage`` receives each real call's raw usage block (#1530 §8.2); it is a diagnostics
+    observer and never changes what the client returns.
     """
     base_url = os.environ.get("PPMA_LLM_BASE_URL")
     if not base_url:
@@ -171,6 +178,7 @@ def build_llm_client(agent_timeout: float | None = None) -> LLMClient:
         model=os.environ.get("PPMA_LLM_MODEL", DEFAULT_LLM_MODEL),
         api_key=os.environ.get("PPMA_LLM_API_KEY") or None,
         timeout=max(_llm_timeout(), agent_timeout or 0.0),
+        on_usage=on_usage,
     )
 
 
@@ -282,6 +290,7 @@ def _wire(
     engine_ready: Callable[[], bool] | None = None,
     missions_inbox: MissionInbox | None = None,
     mission_repos: Mapping[str, Path] | None = None,
+    profiling: ProfilingWiring = NO_PROFILING,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -296,6 +305,8 @@ def _wire(
     ``mission_repos`` is the owner's approved checkout map; ``None`` reads
     ``PPMA_MISSION_REPOS`` (#862). ``PPMA_MISSION_CODE=on`` lets a mission in an approved
     checkout run commands and commit locally (never push); the default reads and edits only.
+    ``profiling`` is the internal profiler's injected capability (#1530): the host's collector
+    plus how model usage is sourced, or the stateless no-op when nothing was configured.
     """
     managed_missions = missions_enabled(os.environ, injected_peer=missions_inbox is not None)
     repositories = approved_repositories(os.environ) if mission_repos is None else mission_repos
@@ -341,6 +352,7 @@ def _wire(
         workers=workers_enabled(os.environ),
         worker_settings=worker_settings(os.environ),
         boundary=boundary,
+        profiling=profiling,
     )
     wired = wire_core(
         committer,
@@ -363,6 +375,7 @@ def _wire(
         rotation_grace=rotation_grace(os.environ),
         missions_enabled=managed_missions,
         files=file_store,
+        profiling=profiling,
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
     activity = ActivityBoard(clock=clock, state=state)
@@ -371,7 +384,7 @@ def _wire(
         wired.router,
         ledger,
         wired.harness,
-        Sandbox(sandbox_root),
+        Sandbox(sandbox_root, profiling=profiling),
         clock=clock,
         sleep=parking,
         retry_sleep=default_sleep,
@@ -389,6 +402,7 @@ def _wire(
         mission_inbox=missions_inbox if managed_missions else None,
         mission_repos=repositories,
         mission_code=code_missions,
+        profiling=profiling,
     )
     if managed_missions and missions_inbox is None:
         from ppma.runtime.mission_host import MissionHost
@@ -399,11 +413,12 @@ def _wire(
                 state,
                 runtime.missions,
                 wired.harness,
-                Sandbox(sandbox_root),
+                Sandbox(sandbox_root, profiling=profiling),
                 runtime.submit_mission_operation,
                 clock=clock,
                 mission_repos=repositories,
                 mission_code=code_missions,
+                profiling=profiling,
             ),
             committer,
         )
@@ -431,6 +446,7 @@ def _app(
     inference: Callable[[], Any] | None = None,
     engine_settings: EngineManager | None = None,
     engines: Callable[[], list[dict[str, Any]]] | None = None,
+    profiling: ProfilingController | None = None,
 ) -> FastAPI:
     bridge = BridgeProcess(data_dir.path if data_dir else None)
     resources = None
@@ -462,9 +478,16 @@ def _app(
                 raise
         try:
             try:
+                if profiling is not None:
+                    # Before the Runtime: ``Runtime.start`` re-queues owed work and resumes
+                    # dispatches, and those recovery runs are exactly what is hard to observe.
+                    # A refused writer is a status, never a failed boot.
+                    await profiling.start()
                 await wired.runtime.start()
             except BaseException:
                 await wired.runtime.stop()  # a half-started Runtime: stop it and close the stores
+                if profiling is not None:
+                    await asyncio.to_thread(profiling.shutdown)
                 raise
             if engine_settings is not None:
                 # §8.1: a restart restores the saved local choice and, after the ownership check,
@@ -492,7 +515,15 @@ def _app(
                     finally:
                         await bridge.close()
                 finally:
-                    await wired.runtime.stop()
+                    try:
+                        if profiling is not None:
+                            # Before the Runtime stops: open traces close as incomplete and the
+                            # queue drains for at most a second, so shutdown cannot lose silently.
+                            await asyncio.to_thread(profiling.shutdown)
+                    finally:
+                        # Even a profiler that fails to close must not strand the Runtime with
+                        # its lanes running after the server has gone (F23).
+                        await wired.runtime.stop()
         finally:
             if data_dir is not None:
                 data_dir.release()
@@ -522,6 +553,7 @@ def _app(
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
         apps=BridgeProxy(bridge.endpoint, running=bridge.running),
         dismissed=data_dir.path / "inbox" / "dismissed.json" if data_dir is not None else None,
+        profiling=profiling,
     )
 
 
@@ -559,6 +591,45 @@ def _open_cassette(
             "(--cassette-reuse) to reuse them (each reuse is reported as a hit)"
         )
     return store
+
+
+def _profiling(
+    engine_settings_path: Path | None,
+    directory: DataDir | None,
+    profile: str,
+) -> ProfilingController:
+    """Build the profiler switch with paths that never reach a real install from ``fake`` (#1530).
+
+    The preference sits beside ``engines.json`` (the owner's config), so it survives a data-dir
+    reset and is never rewritten by an engine update. ``fake`` never reads or writes that file,
+    with or without a data directory: its switch must not depend on — or change — the owner's
+    real preference. The log sits in the data directory, or, when a build has none, in a
+    throwaway directory of its own, which the controller removes when the app closes. Nothing
+    here starts collection: the saved preference decides at lifespan.
+    """
+    scratch = (
+        None if directory is not None else tempfile.TemporaryDirectory(prefix="ppma-profiling-")
+    )
+    scratch_path = None if scratch is None else Path(scratch.name)
+    if profile == "fake":
+        # A fake app's switch is as disposable as its store, and never the owner's: an explicit
+        # engine-settings path names where the *engines* live, which is not a reason to read or
+        # rewrite the owner's real profiling preference from a throwaway run (F6, F22).
+        if directory is not None:
+            settings_path = directory.path / "profiling.json"
+        else:
+            assert scratch_path is not None
+            settings_path = scratch_path / "profiling.json"
+    elif engine_settings_path is not None:
+        settings_path = engine_settings_path.with_name("profiling.json")
+    else:
+        settings_path = DEFAULT_PATH.with_name("profiling.json")
+    if directory is not None:
+        log_path = directory.logs / "profile.jsonl"
+    else:
+        assert scratch_path is not None
+        log_path = scratch_path / "logs" / "profile.jsonl"
+    return ProfilingController(settings_path=settings_path, log_path=log_path, scratch=scratch)
 
 
 def build(
@@ -691,9 +762,6 @@ def build(
         store.path if store is not None else "-",
         len(store) if store is not None else "-",
     )
-    client = (
-        build_llm_client(agent_timeout) if agent == "openai" and inference != "replay" else None
-    )
     directory: DataDir | None = None
     files: InMemoryFileStore | DiskFileStore
     if profile == "fake":
@@ -708,6 +776,24 @@ def build(
             backup_root(backup_dir, directory), interval=backup_interval, location=backup_dir
         )
         if backup_dir is not None and directory is not None
+        else None
+    )
+    profiling = _profiling(engine_settings_path, directory, profile)
+    wiring = ProfilingWiring(
+        profiler=profiling.profiler,
+        # The transport observer below records one atom per real call. Every other engine path (a
+        # configured slot, a CLI harness) can only report a finished answer's total (#1530 §8.2).
+        usage_source=(
+            UsageSource.PROVIDER
+            if agent == "openai" and inference != "replay"
+            else UsageSource.ADAPTER_AGGREGATE
+        ),
+        usage_mode=UsageMode.REPLAY if inference == "replay" else UsageMode.LIVE,
+        engine_kind=agent,
+    )
+    client = (
+        build_llm_client(agent_timeout, on_usage=provider_observer(wiring))
+        if wiring.usage_source is UsageSource.PROVIDER
         else None
     )
     manager = (
@@ -767,6 +853,7 @@ def build(
                 if agent_trust is not None or agent_clear is not None
                 else None
             ),
+            profiling=wiring,
         )
     )
     sandbox_root = (
@@ -786,6 +873,7 @@ def build(
                 engine,
                 clock=_utcnow,
                 ask_seconds=agent_timeout if agent_timeout is not None else DEFAULT_ASK_SECONDS,
+                profiling=wiring,
             )
             if live
             else engine
@@ -797,7 +885,11 @@ def build(
 
     def test_retry(engine: Agent) -> Agent:
         # The owner's connection test rides out one blip (a 429), then answers within seconds.
-        return CallPolicyAgent(engine, clock=_utcnow, policy=_CONNECTION_TEST) if live else engine
+        return (
+            CallPolicyAgent(engine, clock=_utcnow, policy=_CONNECTION_TEST, profiling=wiring)
+            if live
+            else engine
+        )
 
     if manager is not None:
         # Configured engines retry inside the runtime agent, so only a failure that outlasts the
@@ -927,6 +1019,7 @@ def build(
         engine_ready=(lambda: _engine_ready(manager)) if manager else None,
         missions_inbox=missions_inbox,
         mission_repos=repositories,
+        profiling=wiring,
     )
     return _app(
         wired,
@@ -937,6 +1030,7 @@ def build(
         engines=_refusal_engines(
             manager, agent_instance, built_agent, agent, agent_trust, agent_clear
         ),
+        profiling=profiling,
     )
 
 

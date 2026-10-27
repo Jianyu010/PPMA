@@ -84,7 +84,7 @@ door will be the second. The south and east ports stay internal and unversioned.
 | **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `missions/` (scope: ADR-0029, #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
 | **Storage** | Thin translation layer to storage backends: ledger, state, files, index; mechanical guarantees only | `storage/` (`ports/` + `adapters/`) | Built (memory, SQLite) |
 | **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `hyper_agent/` (`ports/` + `adapters/`) | Ports and first adapters built; tracker #162, ADR-0028 |
-| **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (`version`; the rest with #152) | Build version built (#1262); the rest planned (#152) |
+| **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (`profiling`, `trace`, `version`; the rest with #152) | Build version built (#1262); the profiling port built (#1530); the rest planned (#152) |
 
 Also in this repo, outside `src/ppma`: `contracts/` (the published north contract), `conformance/`
 (black-box contract tests against any backend URL), the `bridge/` package
@@ -160,6 +160,14 @@ Core ─────► Storage     read ports (everyone reads); write ports fro
 Runtime ──► Storage     read ports (ledger follow for /stream, timer reconciliation)
 ```
 
+**Diagnostics ride along.** One capability crosses these arrows without adding an arrow: `bootstrap`
+builds a single `ProfilingWiring` (the `Profiler` Protocol from `common/profiling.py` plus the
+usage-provenance choice) and hands the same value to Runtime, Core, HyperAgent and Missions. A
+component calls the Protocol it was handed and never imports the collector; the default is
+`NO_PROFILING`, so a component built anywhere else pays one attribute read. This breaks no layer:
+`common` still imports nothing, and no component imports another (#1530, ADR-0048,
+`docs/specs/internal-profiling.md`).
+
 ### 2.4 Processes
 
 **One process today.** `ppma serve` runs API, Runtime, Epistemic Core, Missions, HyperAgent's side
@@ -197,6 +205,7 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 | A raw photo or file | The owning app; PPMA keeps a `ResourceRef` |
 | When something runs | Runtime: lanes and scheduler, driven by committed timer intents |
 | A new storage backend | Storage: an adapter behind the existing ports |
+| A measurement of how long a stage took, or what one real call spent | `common/profiling.py`'s port called at the stage's own entry, one name from `SPAN_NAMES`; `bootstrap` owns the collector, the log and the switch (ADR-0048) |
 
 ## 3. Components
 
@@ -373,9 +382,10 @@ ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `pp
 versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
 and the files its events name (`docs/specs/export-format.md`). `SurfaceGrowth` (#953) reads the
 `size` refs of decision records into UTC daily cohorts (`GET /_local/surface?days=N`): the last
-and largest surface size, entries created and changed split by resistance level, the trims with
-their before and after, and the current size, level and trim trigger (`surface/size`). None of
-them writes state.
+and largest surface size, entries created and changed split by resistance level, of the entries a
+model created the share whose reason began `new:` (#697, null when none was counted), the trims
+with their before and after, and the current size, level and trim trigger (`surface/size`). None
+of them writes state.
 
 **Inference timing (#688).** The Core's common `Asks` boundary logs `core ask completed`
 with task key, monotonic wall seconds, physical call count, input/output tokens, and an
@@ -978,6 +988,22 @@ implementations together. Inside a component, modules form a star (one orchestra
 import only `common` and the component's own `_common`). Until then, CI enforces the layer order in
 §11.
 
+**Internal profiling (#1530, ADR-0048).** `common.profiling` is the diagnostic port: the `Profiler`
+Protocol (`trace`, `span`, `capture`, `attach`, `enqueue`, `adopt`, `observe_usage`, `enabled`), its
+`ProfileScope`/`TraceScope`/`ProfilerControl` Protocols, the frozen `TraceLink`, `QueueHandle`,
+`UsageObservation` and `ProfileStatus` values, the closed 44-name `SPAN_NAMES` vocabulary, and the
+stateless `NULL_PROFILER`/`NO_PROFILING` an unwired component gets by default. It imports nothing
+and does no work: with profiling off every call is one attribute read and returns a shared null
+scope whose `__exit__` is `False`, so exceptions and cancellations propagate unchanged. The
+implementation is the composition root's: `bootstrap/profile_collector.py` (traces, spans, atoms,
+bounds), `bootstrap/profile_records.py` (fixed record shapes, `UsageTally`), `bootstrap/profile_writer.py`
+(bounded queue, daemon thread, rotation, torn-line repair, degrade) and `bootstrap/profiling.py` (the
+switch: `profiling.json` beside `engines.json`, generations, states). `bootstrap` decides once where
+usage atoms come from (transport `provider`, logical `adapter_aggregate`, opaque `external_aggregate`)
+so one call is counted once; totals are sums of those atoms only, never a delta of a running tally.
+`docs/specs/internal-profiling.md` has the coverage table, the token rules, the bounds and the known
+gaps.
+
 ### Code map
 
 | Component | Built modules | Planned |
@@ -1336,6 +1362,17 @@ Gate verdict); the ledger tap projects it with a combined summary. `/_local/stat
 `failed_dispatches`, without treating terminal failures as waiting work. No diagnostic text is
 accepted as an effect, and the published dispatch event schema remains unchanged.
 
+Internal profiling (#1530, ADR-0048) is a side channel, not a state change: records go to
+`<data_dir>/logs/profile.jsonl` only, no Core judgment, calibration, budget, route, permission,
+clearance or mission lifecycle reads them, and nothing here writes PPMA state (invariant 3). It is
+off by default and, while off, takes one attribute read and no clock, id, context variable, dict,
+serialization or queue. Its totals are sums of atomic `model_usage` records — a parent's number is
+an inclusive rollup, a replay lists its recorded tokens with zero spend, and an unreported call is
+`unknown` rather than `0`; no running tally is ever subtracted. Everything it holds is bounded
+(queue, record size, live traces, spans per trace, file size and rotations) and every loss is
+counted, so a slow or full disk degrades the diagnostics and never the business path. No prompt,
+answer, path, URL, key or exception message can enter a record (§9 of the spec).
+
 | # | Invariant | Enforced by |
 |---|---|---|
 | 1 | Apps report facts; PPMA decides. Apps never send commands to PPMA. | contract (`/messages` rejects commands) |
@@ -1383,7 +1420,7 @@ independent of token/status polling. Measurements cover the listener's process t
 work included), not model file size or isolated GPU allocations; unknown/stale gauges stay unknown.
 No new ask port, Core state, model call or durable write is involved.
 
-Local routing details are recorded in [ADR-0048](docs/adr/0048-optional-local-model-task-routing.md):
+Local routing details are recorded in [ADR-0049](docs/adr/0049-optional-local-model-task-routing.md):
 HyperAgent admits conversation, event gating and extraction; exit checks, jurisdiction, intake,
 Commander decisions and mission execution retain their existing chain. Native Ollama uses bounded
 async streaming, a RAM-sized per-request context, and runtime generation counters for tokens/s.
@@ -1426,7 +1463,7 @@ and explicit/linked/oversized relevant sources remain complete. The framing mark
 broad/temporal/unmatched turns retain the full view. Selection changes neither stored memory nor
 action authority. HyperAgent only admits the complete
 result against its model window, now up to the reviewed 40,960 native choice when RAM permits.
-See ADR-0048 Amendment 1 for evidence, privacy/deadline constraints and test requirements.
+See ADR-0049 Amendment 1 for evidence, privacy/deadline constraints and test requirements.
 
 ### Local-first coverage and live observation (#1672)
 

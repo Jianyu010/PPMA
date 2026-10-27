@@ -1,4 +1,4 @@
-"""Content-free native generation speed; one binding's measured counters (ADR-0048)."""
+"""Content-free native generation speed; one binding's measured counters (ADR-0049)."""
 
 from __future__ import annotations
 

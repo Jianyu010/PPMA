@@ -34,7 +34,11 @@ from ppma.hyper_agent.ports.ask import (
     OptionsShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.errors import EngineUnavailableError, ProviderUnavailableError
+from ppma.hyper_agent.ports.errors import (
+    EngineUnavailableError,
+    NotClearedError,
+    ProviderUnavailableError,
+)
 from ppma.hyper_agent.ports.settings import DispatchCheckIn, EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -79,6 +83,23 @@ class ReplyAgent:
         )
 
 
+class RefusingAgent:
+    """An S1 engine that refuses a label: the refusal is preflight, so nothing is sent."""
+
+    @property
+    def name(self) -> str:
+        return "system1"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        raise NotClearedError(
+            "The system-1 engine is not cleared for this label",
+            engine="system1",
+            level="cloud",
+            missing=frozenset({"health"}),
+            task=request.task,
+        )
+
+
 def _ask(*, s1: bool = False) -> AskRequest:
     return AskRequest(
         task="test",
@@ -110,6 +131,22 @@ def test_runtime_switch_and_system1_fallback() -> None:
     assert asyncio.run(switch.ask(_ask())).provenance.adapter == "main-v2"
     switch.replace("system1", None)
     assert asyncio.run(switch.ask(_ask(s1=True))).provenance.adapter == "main-v2"
+
+
+def test_a_fallback_answer_is_main_and_never_calibrated() -> None:
+    """#155: when S1 refuses, main answers; the answer names main and says ``calibrated=False``.
+
+    The core trusts both fields to tell an S1 decision from a fallback one (invariant 10), so a
+    fallback that came back looking like a calibrated S1 answer would break the escalation rule.
+    """
+    switch = RuntimeAgent()
+    switch.replace("main", ReplyAgent("main-v1"))
+    switch.replace("system1", RefusingAgent())
+    answer = asyncio.run(switch.ask(_ask(s1=True)))
+    assert answer.provenance.adapter == "main-v1"
+    assert answer.calibrated is False
+    assert answer.options is not None
+    assert answer.text is None
 
 
 @pytest.mark.anyio

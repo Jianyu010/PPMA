@@ -15,6 +15,7 @@ import anyio
 
 from ppma.bootstrap.wiring import wire_core
 from ppma.common.mission_protocol import MissionInbox
+from ppma.common.profiling import NO_PROFILING, ProfilingWiring
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.core.expiry import ExpiryPolicy
@@ -118,6 +119,7 @@ def build_runtime(
     worker_settings: WorkerSettings | None = None,
     parking: bool = False,
     missions_inbox: MissionInbox | None = None,
+    profiling: ProfilingWiring = NO_PROFILING,
 ) -> Built:
     """Wire the real Core + Runtime over fresh in-memory stores and the fake agent.
 
@@ -128,7 +130,8 @@ def build_runtime(
     ``parking`` sleeps timers on a ``ParkingSleep`` as the bootstrap does, so ``settle`` treats a
     command's pending expiry as idle. ``missions_inbox`` is the Missions peer the outbox sends
     through; without one the Runtime composes no outbox sender, exactly as the bootstrap does
-    when no peer is wired (§15), so ``runtime.mission_delivery`` is ``None``.
+    when no peer is wired (§15), so ``runtime.mission_delivery`` is ``None``. ``profiling`` is the
+    diagnostics wiring the Runtime hands to every component; off by default.
     """
     ledger, state, boundary = in_memory_storage(clock=clock)
     committer = Committer(
@@ -165,6 +168,7 @@ def build_runtime(
         parked=parked,
         mission_committer=committer,
         mission_inbox=missions_inbox,
+        profiling=profiling,
     )
     return Built(
         runtime=runtime,

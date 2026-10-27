@@ -17,7 +17,7 @@ StrictPercentage = Annotated[int, Field(strict=True, ge=0, le=100)]
 """The preference dial's position: an integer 0-100, never a bool, a float or a string.
 
 The owner's saved value never grants a data clearance (#773, ADR-0033). Zero is local-first
-with API backup; 100 prohibits local inference, fallback and shadow (ADR-0048).
+with API backup; 100 prohibits local inference, fallback and shadow (ADR-0049).
 ``strict=True`` refuses ``True``/``50.0``/``"50"`` outright; nothing is clamped silently.
 """
 StrictFlag = Annotated[bool, Field(strict=True)]
@@ -294,7 +294,7 @@ class LocalEngineView(BaseModel):
     record that has no measurement still holds an ask against the window.
     """
     request_context_tokens: int | None = None
-    """Native per-request num_ctx selected from reviewed geometry/RAM (ADR-0048).
+    """Native per-request num_ctx selected from reviewed geometry/RAM (ADR-0049).
 
     Separate from the installation's loaded window and measured input room. The router reserves
     output/framing inside this window; it must not present this request as a measurement.

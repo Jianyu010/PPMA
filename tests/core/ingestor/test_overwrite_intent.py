@@ -1,5 +1,7 @@
 """#697: identity reinforcement must not discard overwrite intent or temporal scope."""
 
+from typing import Any
+
 import pytest
 
 from ppma.core.surface.entry import LinkKind, Origin, Tier
@@ -26,7 +28,7 @@ OLD_TEXT = "Prefers morning runs"
 NEW_TEXT = "Prefers evening runs"
 
 
-def _scripts(**observe_args: object) -> dict[str, object]:
+def _scripts(**observe_args: Any) -> dict[str, object]:
     return {
         "ingest.intake": intake(
             record(

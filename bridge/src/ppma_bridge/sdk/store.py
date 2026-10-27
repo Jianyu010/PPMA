@@ -241,6 +241,38 @@ class Store:
         self.enqueue_message(conn, outcome_id, space, outcome_json)
         return True
 
+    def insert_terminal_if_absent(
+        self,
+        conn: sqlite3.Connection,
+        space: str,
+        command_id: str,
+        type_: str,
+        command_json: str,
+        expires_at: str | None,
+        outcome_id: str,
+        outcome_json: str,
+    ) -> bool:
+        """Insert an already-terminal command row on ``conn``, without committing or enqueueing.
+
+        For a command handled outside this store (an earlier app version, #1725): a redelivery
+        replays the stored outcome. Returns ``False``, writing nothing, when the row exists.
+        """
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO commands (space, command_id, type, state, command_json, "
+            "expires_at, outcome_id, outcome_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                space,
+                command_id,
+                type_,
+                CommandState.TERMINAL.value,
+                command_json,
+                expires_at,
+                outcome_id,
+                outcome_json,
+            ),
+        )
+        return cursor.rowcount == 1
+
     def commands_in_state(self, state: CommandState) -> list[CommandRecord]:
         """Return every command currently in ``state``, oldest first."""
         rows = self._conn.execute(

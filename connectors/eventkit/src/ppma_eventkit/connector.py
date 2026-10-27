@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ppma_bridge.client import ContractClient
-from ppma_bridge.sdk import AppRuntime, CommandState, ImportItem
+from ppma_bridge.sdk import AppRuntime, ImportItem
 from ppma_bridge.sdk.confirmations import Confirmer
 from ppma_bridge.sdk.dialogs import (
     Asker,
@@ -28,7 +28,7 @@ from ppma_bridge.sdk.dialogs import (
 )
 from ppma_bridge.sdk.pairing import NativePairing
 
-from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.envelope import Message
 from ppma_contracts.write_scope import WriteTargetInfo
 from ppma_eventkit import tools
 from ppma_eventkit.local_state import (
@@ -120,8 +120,8 @@ class Connector:
             self.runtime, MANIFEST, data_dir / "app.db", address, kind="connector"
         )
         self.runtime.on_new_install(self._reset_sensing)
-        tools.register(self.runtime, store, self.state, self.asker)
         self.lock = asyncio.Lock()
+        tools.register(self.runtime, store, self.state, self.asker, self.lock)
         self.confirmer = Confirmer(self.runtime, self.asker, now=self.clock)
         self.pairing.confirmer = self.confirmer  # the Feed lists what the window asks (#1650)
         self._generation = 0
@@ -199,49 +199,20 @@ class Connector:
         """Record the earlier install's commands as handled, each with its saved outcome.
 
         The SDK's at-most-once store starts empty, so without this a command the earlier install
-        ran but whose outcome never reached PPMA would run again when PPMA redelivers it. Written
-        straight into the SDK's ``commands`` table as terminal rows (the shape ``_replay`` reads:
-        a redelivered command re-posts its outcome, same id); the command itself is gone, so its
-        row carries a stand-in command naming it. The SDK's #554 hook covers a move to another
-        PPMA install; nothing in it records a foreign outcome, so this stays.
+        ran but whose outcome never reached PPMA would run again when PPMA redelivers it. The
+        SDK's ``record_handled`` keeps each one terminal with its saved outcome (#1725): a
+        redelivered command re-posts that outcome, same id.
         """
         for raw in legacy.outcomes:
             try:
                 outcome = Message.model_validate(raw)
-                command_id = outcome.causation_id
-                if command_id is None:
+                if outcome.causation_id is None:
                     continue
-                stand_in = Message(
-                    id=command_id,
-                    kind=Kind.COMMAND,
-                    type=f"{APP}.migrated_command",
-                    space=outcome.space,
-                    source=Source(app="ppma", app_version="0"),
-                    target=APP,
-                    occurred_at=outcome.occurred_at,
-                    expires_at=outcome.occurred_at + timedelta(seconds=1),
-                    confidence=0.0,
-                    rationale="Handled by an earlier version of this connector.",
-                    decision_id=command_id,
-                    payload={},
-                )
-            except Exception as exc:  # an unreadable saved outcome: nothing to carry over
+                self.runtime.record_handled(conn, outcome)
+            except ValueError as exc:  # unreadable, or not this app's: nothing to carry over
+                # A store error is no ValueError: it aborts the migration, which runs again
+                # on the next start, so no handled command is lost (review F1).
                 logger.warning("Dropped an unreadable saved outcome from state.json (%s).", exc)
-                continue
-            conn.execute(
-                "INSERT OR IGNORE INTO commands (space, command_id, type, state, command_json, "
-                "expires_at, outcome_id, outcome_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    outcome.space,
-                    command_id,
-                    stand_in.type,
-                    CommandState.TERMINAL.value,
-                    stand_in.model_dump_json(),
-                    stand_in.expires_at.isoformat() if stand_in.expires_at else None,
-                    outcome.id,
-                    outcome.model_dump_json(),
-                ),
-            )
 
     def close(self) -> None:
         """Close the runtime's durable store."""

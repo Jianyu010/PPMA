@@ -92,7 +92,12 @@ def _shape_identity(request: AskRequest) -> dict[str, Any]:
     if isinstance(shape, JsonShape):
         return {"kind": "json", "schema": dict(shape.schema)}
     if isinstance(shape, OptionsShape):
-        return {"kind": "options", "options": list(shape.options)}
+        identity: dict[str, Any] = {"kind": "options", "options": list(shape.options)}
+        if shape.abstain is not None:
+            # Two asks that differ only in which option means "no choice" are different asks;
+            # absent, the key is unchanged, so cassettes recorded before #155 still match.
+            identity["abstain"] = shape.abstain
+        return identity
     return {"kind": "text"}
 
 
@@ -243,6 +248,7 @@ def _payload(answer: AskAnswer) -> AskPayload:
             usage=usage_payload(answer.usage),
             provenance=provenance_payload(answer.provenance),
             calls=answer.calls,
+            abstained=answer.abstained,
         )
     except ValidationError as exc:
         raise CassetteError(f"inner answer is not recordable: {exc}") from exc
@@ -363,6 +369,7 @@ class ReplayAgent:
             provenance=provenance_from_payload(payload.provenance),
             usage=usage_from_payload(payload.usage),
             calls=payload.calls,
+            abstained=payload.abstained,
         )
 
 

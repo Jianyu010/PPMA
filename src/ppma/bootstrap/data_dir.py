@@ -11,6 +11,7 @@ It holds a person's memory, so it is private: the directories are ``0700`` and t
   files/         imported files, content-addressed (#354)
   sandbox/       dispatch workspaces (Missions)
   cassettes/     ``--inference record`` cassettes when ``--cassette`` is unset (#463)
+  logs/          the internal profiler's JSONL log when the owner turns it on (#1530)
 ```
 
 The automatic backup lives outside it, in ``<data dir>-backup`` (``bootstrap.backups``, #461).
@@ -66,6 +67,15 @@ class DataDir:
     def sandbox(self) -> Path:
         """Dispatch workspaces."""
         return self.path / "sandbox"
+
+    @property
+    def logs(self) -> Path:
+        """Diagnostic logs, notably the internal profiler's ``profile.jsonl`` (#1530).
+
+        Created on demand by whatever writes there, so an installation that never turns the
+        profiler on has no empty directory to explain.
+        """
+        return self.path / "logs"
 
     def prepare(self) -> None:
         """Create the layout owner-only, before any store opens it (idempotent)."""
