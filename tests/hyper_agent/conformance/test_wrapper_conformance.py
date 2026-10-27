@@ -34,17 +34,21 @@ import pytest
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.chain import ChainAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.pool import PooledAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports import (
     Agent,
     AskRequest,
     BudgetExhaustedError,
+    EngineTrust,
     JsonShape,
     PermanentInferenceError,
     TransientInferenceError,
+    TrustLevel,
 )
 from tests.hyper_agent.conformance.factories import FIXED_TIME, fake_agent_factory
 from tests.hyper_agent.conformance.kit import (
@@ -161,6 +165,41 @@ class TestCappedConformance(AgentConformance):
     def provenance_marks(self) -> Sequence[str]:
         """The capped engine answers and names itself."""
         return ("fake", "fake")
+
+
+def _cleared_factory(script: EngineScript) -> ClearedAgent:
+    """The scripted engine behind a trust check that clears every label (``local``)."""
+    return ClearedAgent(fake_agent_factory(script), EngineTrust.of(TrustLevel.LOCAL))
+
+
+class TestClearedConformance(AgentConformance):
+    """The kit against ``ClearedAgent`` over ``FakeAgent``."""
+
+    @pytest.fixture
+    def agent_factory(self) -> ScriptedAgentFactory:
+        return _cleared_factory
+
+    @pytest.fixture
+    def provenance_marks(self) -> Sequence[str]:
+        """The trust check is not an engine: the answer keeps the wrapped engine's mark."""
+        return ("fake", "fake")
+
+
+def _pooled_factory(script: EngineScript) -> PooledAgent:
+    """The scripted engine behind the service-class pool, with room for both probe asks."""
+    return PooledAgent(fake_agent_factory(script))
+
+
+class TestPooledConformance(AgentConformance):
+    """The kit against ``PooledAgent`` over ``FakeAgent``.
+
+    Sequentially the probe asks always find a slot, so the suite judges the answer; the pool's
+    own queueing and its deadline refusal are tested where the pool is (#154).
+    """
+
+    @pytest.fixture
+    def agent_factory(self) -> ScriptedAgentFactory:
+        return _pooled_factory
 
 
 def _json_request() -> AskRequest:
