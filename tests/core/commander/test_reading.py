@@ -28,6 +28,7 @@ from ppma.core.surface.layout import (
     SURFACE_DETAILS_EXTERNAL,
     SURFACE_EXTERNAL,
     SURFACE_MENU_EXTERNAL,
+    SurfaceLayouts,
 )
 from ppma.core.surface.menu import PREVIEW_CHARS
 from ppma.core.surface.render import OpenWorkItem, estimate_tokens, render_surface
@@ -322,7 +323,13 @@ def test_reading_is_a_pure_rendering_of_what_it_was_given() -> None:
     assert first.coverage == second.coverage
 
 
-async def _request(entries: Sequence[Entry], *, menu_reading: bool) -> AskRequest:
+async def _request(
+    entries: Sequence[Entry],
+    *,
+    menu_reading: bool,
+    layouts: SurfaceLayouts | None = None,
+) -> AskRequest:
+    """One wake's decide request; a given ``layouts`` is the store that ask renders through."""
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health."})
     await seed(state, SPACE, [entry_delta(item) for item in entries])
@@ -334,6 +341,7 @@ async def _request(entries: Sequence[Entry], *, menu_reading: bool) -> AskReques
         clock=clock,
         ids=ids("plan"),
         expiry=ExpiryPolicy(),
+        layouts=layouts,
         menu_reading=menu_reading,
     )
     await commander.wake(SPACE, woke(refs=("named",)))
@@ -377,6 +385,47 @@ async def test_menu_reading_on_carries_a_menu_and_its_details() -> None:
 def _request_block(request: AskRequest, label: str) -> str:
     """One block of the request the engine was actually given, as it reached it."""
     return next(block.content for block in request.context if block.label == label)
+
+
+async def test_switching_to_a_menu_reading_and_back_leaves_the_surface_as_it_was() -> None:
+    # A18: the representation belongs to the ask, not to the space. A menu wake renders no layout,
+    # so the menu cannot become this task's base; switching the format back renders exactly what
+    # the last plain wake rendered, as a store that never saw either also does. What makes a cache
+    # hit possible is the prefix staying byte-identical, so the same format read twice renders the
+    # same text - the menu's own lines as well as the surface a plain wake builds.
+    entries = [_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))]
+    layouts = SurfaceLayouts()
+    assert len(layouts) == 0, "a fresh Core holds no layout yet"
+
+    before = await _request(entries, menu_reading=False, layouts=layouts)
+    plain_before = _request_block(before, SURFACE_EXTERNAL)
+    assert len(layouts) == 1, "the plain wake is what creates this task's one layout"
+
+    menu = await _request(entries, menu_reading=True, layouts=layouts)
+    labels = [block.label for block in menu.context]
+    assert SURFACE_MENU_EXTERNAL in labels
+    assert SURFACE_DETAILS_EXTERNAL in labels
+    assert SURFACE_EXTERNAL not in labels, "the menu replaces the surface for this ask"
+    assert len(layouts) == 1, "a menu block is a label, never a layout key of its own"
+
+    menu_text = _request_block(menu, SURFACE_MENU_EXTERNAL)
+    details_text = _request_block(menu, SURFACE_DETAILS_EXTERNAL)
+    again = await _request(entries, menu_reading=True, layouts=layouts)
+    assert _request_block(again, SURFACE_MENU_EXTERNAL) == menu_text
+    assert _request_block(again, SURFACE_DETAILS_EXTERNAL) == details_text, (
+        "a second menu ask reads the same prefix, so its cache can be hit"
+    )
+
+    after = await _request(entries, menu_reading=False, layouts=layouts)
+    assert _request_block(after, SURFACE_EXTERNAL) == plain_before, (
+        "the menu wake wrote nothing over the base this task shares"
+    )
+    assert len(layouts) == 1, "rolling back reuses that base instead of starting a second"
+
+    cold = await _request(entries, menu_reading=False, layouts=SurfaceLayouts())
+    assert _request_block(cold, SURFACE_EXTERNAL) == plain_before, (
+        "the base is a function of the entries, so a menu wake cost it nothing"
+    )
 
 
 async def test_the_request_carries_the_menu_and_exactly_the_ids_it_expanded() -> None:
