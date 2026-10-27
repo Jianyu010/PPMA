@@ -215,6 +215,16 @@ class CollectTests(unittest.TestCase):
         self.assertTrue(out["latest_is_current"])
         self.assertEqual([record["run_id"] for record in out["records"]], [2, 1])
 
+    def test_two_runs_created_in_the_same_second_pick_the_same_newest_night(self):
+        # GitHub timestamps are second-resolution: ties must break by run id in both
+        # `nights` and `records`, or the newest night looks unassessed (#1738 F6).
+        out = self.collect([run(1, "2026-10-27T17:00:00Z"), run(2, "2026-10-27T17:00:00Z")],
+                           {1: [artifact(10, "soak-1-1")], 2: [artifact(20, "soak-2-1")]},
+                           blobs={10: self.blob, 20: self.blob})
+        self.assertEqual(out["nights"][0]["run_id"], 2)
+        self.assertEqual(out["latest"]["run_id"], 2)
+        self.assertTrue(out["latest_is_current"])
+
     def test_a_corrupt_member_only_costs_its_own_night(self):
         corrupt = self.blob.replace(b'"STABLE"', b'"STABLX"')  # CRC mismatch inside the member
         out = self.collect([run(1, "2026-10-26T17:00:00Z"), run(2, "2026-10-25T17:00:00Z")],

@@ -259,7 +259,10 @@ def collect(gh, cfg, runs, rules, default_branch: str, now: datetime, issues=Non
         raise ValueError("perf needs a config")
     nights = [run for run in nightly_runs(runs or (), rules)
               if run.get("branch") in (None, "", default_branch)]
-    nights = sorted(nights, key=lambda run: run.get("created_at") or "", reverse=True)[:MAX_NIGHTS]
+    # Break `created_at` ties by run id exactly like `records` does below, so the
+    # newest night and the newest assessment can never name different runs (#1738 F6).
+    nights = sorted(nights, key=lambda run: (run.get("created_at") or "", run.get("id") or 0),
+                    reverse=True)[:MAX_NIGHTS]
     repo = cfg.repo
     records, notes = [], []
     # Stable, non-sensitive reason codes let the board distinguish pre-watchdog
