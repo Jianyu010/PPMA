@@ -201,14 +201,37 @@ def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[st
     return shown
 
 
+def unlabelled_prompt(args: dict[str, Any]) -> dict[str, Any]:
+    """The approval when the chat cannot be read: the same escaped fields, minus the context.
+
+    :func:`approval_prompt` needs the store; when that fails, the shared loop would fall back to
+    ``key: value`` over the raw arguments, showing the opaque chat id and the message with its
+    newlines unescaped (#1651 F5). This keeps the one-line JSON text and the plain chat id, so a
+    store error never costs #1524's guarantee that the message cannot forge a field.
+    """
+    chat_id = args.get("chat_id")
+    text = args.get("text", "")
+    return {
+        "chat": "could not read this chat just now",
+        "chat_id": _one_line(chat_id) if chat_id is not None else "unknown chat",
+        "workspace": "not available; Allow still sends to the chat above",
+        "text": _quoted(text if isinstance(text, str) else str(text)),
+    }
+
+
 def describer(connector: FeishuConnector) -> Describe:
     """The SDK loop's wording for an asked send: chat, workspace, label and exact text (#1524)."""
 
     def describe(item: Confirmation) -> Confirm:
         tool = manifest().tool(item.tool)
+        try:
+            shown = approval_prompt(connector, item.args)
+        except Exception:
+            logger.exception("Reading the chat for an approval failed; showing it unlabelled.")
+            shown = unlabelled_prompt(item.args)
         return confirm_question(
             tool.description if tool is not None else item.tool,
-            approval_prompt(connector, item.args),
+            shown,
             rationale=item.rationale,
             decision_id=item.decision_id,
             space=item.space,

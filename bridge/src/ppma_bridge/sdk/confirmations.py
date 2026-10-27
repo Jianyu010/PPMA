@@ -21,7 +21,7 @@ import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from ppma_bridge.sdk.decisions import accept, reject
+from ppma_bridge.sdk.decisions import Decision, accept, reject
 from ppma_bridge.sdk.dialogs import (
     ALLOW,
     DONT_ALLOW,
@@ -44,6 +44,10 @@ MAX_DIALOG = 3600.0
 
 Describe = Callable[[Confirmation], Confirm | None]
 """An app's own wording for one confirmation; ``None`` falls back to :func:`confirm_question`."""
+
+
+class _Settled(Exception):
+    """The runtime no longer lists this confirmation: it expired, or was answered elsewhere."""
 
 
 class Confirmer:
@@ -92,7 +96,7 @@ class Confirmer:
             shown += 1
             try:
                 answer = await self._ask(item)
-            except KeyError:
+            except _Settled:
                 # It expired, or was answered elsewhere, while the window was open.
                 logger.info("Confirmation %s was no longer pending.", item.command_id)
                 continue
@@ -150,10 +154,19 @@ class Confirmer:
             # Timed out (a window waits at most an hour) or no windows here: nobody answered.
             return None
         if answer == ALLOW:
-            await self.runtime.confirm(item.command_id, accept)
+            await self._record(item, accept)
         elif answer == DONT_ALLOW:
-            await self.runtime.confirm(item.command_id, reject)
+            await self._record(item, reject)
         return answer
+
+    async def _record(self, item: Confirmation, decision: Decision) -> None:
+        """Tell the runtime how the person decided; a command settled meanwhile raises."""
+        try:
+            await self.runtime.confirm(item.command_id, decision)
+        except KeyError as exc:
+            # Only the runtime's "no longer pending" is a settled command: a KeyError from the
+            # asker above is a failure to ask, and must be asked again rather than silenced.
+            raise _Settled from exc
 
     def _seconds_left(self, expires_at: datetime | None) -> float:
         """Seconds until the command's deadline, capped at an hour, never below one."""

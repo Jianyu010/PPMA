@@ -384,13 +384,13 @@ async def test_bidi_controls_cannot_reorder_the_approval(
 async def test_a_failed_prompt_build_still_asks_before_the_send(
     tmp_path: Path, upstream: tuple[FakeFeishu, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A store error while wording the approval falls back to the plain question (#1524, #1607)."""
+    """A store error while wording the approval keeps the escaping, losing only the context."""
     fake, base = upstream
     fake.receive(CHAT, "Hello")
     linked = link(tmp_path / "app.db", North(), fake, base)
     try:
         assert await linked.connector.sync()
-        request = command()
+        request = command("standup\nworkspace: tk_elsewhere")
         await linked.runtime._handle_command(request)
 
         def failing(connector: Any, args: dict[str, Any]) -> dict[str, Any]:
@@ -399,13 +399,13 @@ async def test_a_failed_prompt_build_still_asks_before_the_send(
         monkeypatch.setattr(main_module, "approval_prompt", failing)
         asker = CapturingAsker()
         confirmer = main_module.confirmer(linked.connector, asker)
-        # The shared loop logs the failure and asks with the raw arguments: a store error never
-        # skips the approval, and nothing leaves while nobody has answered.
         assert await confirmer.confirm_pending() == 1
-        assert asker.prompt.splitlines() == [
-            f"chat_id: {CHAT}",
-            "text: Standup moved to 10:00",
-        ]
+        lines = asker.prompt.splitlines()
+        # The message is still one quoted line: a store error must not let it forge a field, and
+        # the approval still happens, so nothing leaves while nobody has answered (#1651 F5).
+        assert "workspace: tk_elsewhere" not in lines
+        assert 'text: "standup\\nworkspace: tk_elsewhere"' in lines
+        assert f"chat_id: {CHAT}" in lines
         assert request.id not in confirmer.shown  # nobody answered: asked again on a later pass
         assert fake.sent == []
         assert linked.runtime.recorded_outcome(request.id) is None

@@ -6,13 +6,15 @@ and vault, and for an update shows a bounded diff against what is on disk now. T
 reviewed is remembered: if the note changes before they press *Allow*, the update is refused
 rather than replacing an edit nobody saw (``VaultWriter.update``). An update whose note cannot be
 read when it is asked fails closed: the question says so and offers no *Allow*, and an Allow that
-still arrives writes nothing (#1651 F1).
+still arrives writes nothing (#1651 F1). A create whose path or vault cannot be checked is shown
+bounded and escaped, never through the generic question with the raw body (#1651 F4).
 """
 
 from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 
 from ppma_bridge.sdk import Confirmation, Refused
 from ppma_bridge.sdk.dialogs import ALLOW, DONT_ALLOW, Choice, Confirm, Why
@@ -30,6 +32,11 @@ def _bounded(text: str) -> str:
     if len(text) <= PREVIEW_CHARS:
         return text
     return f"{text[:PREVIEW_CHARS]}\n… ({len(text) - PREVIEW_CHARS} more characters not shown)"
+
+
+def _quoted(value: object) -> str:
+    """``value`` as one JSON line: argument text cannot forge another line of the question."""
+    return json.dumps(str(value), ensure_ascii=False)
 
 
 def _why(item: Confirmation) -> Why:
@@ -55,9 +62,9 @@ class Describer:
             if item.tool == "obsidian.create_note":
                 return self._create(item, CreateNote.model_validate(item.args))
         except (Refused, OSError, ValueError):
-            # The write itself will refuse for the same reason; the generic question says what
-            # PPMA asked for, and the outcome says why it could not be done.
-            return None
+            # The write itself refuses for the same reason, so Allow reports why. Still never the
+            # generic question: it would print the whole body unbounded and raw (#1651 F4).
+            return self._unchecked_create(item)
         return None
 
     def _unshown(self, item: Confirmation) -> Confirm:
@@ -69,6 +76,24 @@ class Describer:
                 "this and PPMA asks again with the note shown."
             ),
             choices=(_NO,),
+            why=_why(item),
+        )
+
+    def _unchecked_create(self, item: Confirmation) -> Confirm:
+        """A create whose path or vault cannot be checked: bounded, escaped, still answerable."""
+        path = _quoted(item.args.get("path", ""))
+        content = item.args.get("content", "")
+        return Confirm(
+            heading=f"PPMA wants to: create the note {path}, which it could not check",
+            prompt=(
+                "This note's path or vault could not be checked, so PPMA cannot show where it "
+                "would go. Allowing it tries the write, and the outcome says why it failed.\n\n"
+                + _bounded(_quoted(content))
+            ),
+            choices=(
+                Choice(ALLOW, "PPMA tries to create the note now; it fails if the vault refuses."),
+                _NO,
+            ),
             why=_why(item),
         )
 
