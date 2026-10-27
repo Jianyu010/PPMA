@@ -2,7 +2,8 @@
 
 One process is one App. ``NATIVE_APP_ID`` (default ``health``) names it and ``NATIVE_APP_PORT``
 its port. It pairs through ``NativePairing`` as a real connector does, reports
-``<app>.weight_recorded`` from ``POST /<app>/weight``, and answers the ``<app>.project_weight``
+``<app>.weight_recorded`` from ``POST /<app>/weight`` and ``<app>.note`` from ``POST /<app>/note``
+(the scenario runner's synthetic fact, #1785), and answers the ``<app>.project_weight``
 query tool. Its store lives under ``PPMA_SUITE_DATA``. It is only for linking conformance and
 the bridge smoke; nothing ships it.
 """
@@ -32,6 +33,12 @@ Every answer echoes ``NATIVE_APP_NONCE``, so a runner can tell its own App from 
 that took the same port first."""
 
 
+class Note(BaseModel):
+    """One synthetic note, as a scenario case sends it."""
+
+    text: str = Field(min_length=1)
+
+
 class Weight(BaseModel):
     """One weighing, as the user records it in the App."""
 
@@ -40,7 +47,7 @@ class Weight(BaseModel):
 
 
 def manifest(app: str) -> AppManifest:
-    """One event and one query tool, both named for ``app``."""
+    """Two events and one query tool, all named for ``app``."""
     return AppManifest(
         app=app,
         version=VERSION,
@@ -56,6 +63,16 @@ def manifest(app: str) -> AppManifest:
                         "measured_at": {"type": "string", "format": "date-time"},
                     },
                     "required": ["kg", "measured_at"],
+                    "additionalProperties": False,
+                },
+            ),
+            EventTypeDecl(
+                type=f"{app}.note",
+                description="The user wrote a short note.",
+                payload_schema={
+                    "type": "object",
+                    "properties": {"text": {"type": "string", "minLength": 1}},
+                    "required": ["text"],
                     "additionalProperties": False,
                 },
             ),
@@ -124,6 +141,11 @@ def create_app(app_id: str, port: int, nonce: str = "") -> FastAPI:
     @app.post(f"/{app_id}/weight", status_code=201)
     async def record(weight: Weight) -> dict[str, str]:
         message = await runtime.emit(f"{app_id}.weight_recorded", weight.model_dump())
+        return {"id": message.id}
+
+    @app.post(f"/{app_id}/note", status_code=201)
+    async def note(note: Note) -> dict[str, str]:
+        message = await runtime.emit(f"{app_id}.note", note.model_dump())
         return {"id": message.id}
 
     return app
