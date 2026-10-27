@@ -31,6 +31,8 @@ from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delt
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.bursts import TAKEN, Bursts, Member
 from ppma.core.facade.commits import Commit, decision, decision_kind, label_delta
+from ppma.core.facade.converse_context import SLICE_FRAMING
+from ppma.core.facade.converse_context import build as reply_context
 from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.policy_learning import enrich as learn_policy
@@ -53,7 +55,7 @@ from ppma.core.records import (
 )
 from ppma.core.reply_language import instruction, needs_recent, select
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
-from ppma.core.surface.render import render_surface, split
+from ppma.core.surface.render import split
 from ppma.core.surface.size import SIZE_KEY, failed_record, retry_at, trigger_of
 from ppma.core.triggers import ContinuationTrigger, TimerTrigger
 from ppma.hyper_agent.ports.ask import Agent
@@ -1009,7 +1011,7 @@ class Events:
         ``on_delta`` (the API's streamed reply) receives the reply text before the commit; the
         reply is also the decision's ``reply``. ``deadline`` is the interactive bound this reply
         inherited from the request's arrival (#773 §15): the ask is cut at it rather than at a
-        bound of its own, so a turn that waited in the queue does not get a fresh 30 seconds.
+        bound of its own, so a turn that waited in the queue does not get a fresh 120 seconds.
         """
         entries = await self._commit.entries(space)
         work = await load_open_work(self._commit.state, space)
@@ -1017,6 +1019,16 @@ class Events:
         basis = [BasisRef("converse", turn_id)]
         rationale = "Answered in conversation"
         framing = REQUEST_BOX_FRAMING if request.app == INBOX_APP else CONVERSE_FRAMING
+        memory = reply_context(external, request.text)
+        if memory.partial:
+            framing += f"\n\n{SLICE_FRAMING}"
+        logger.info(
+            "converse context: greeting=%s entries=%d/%d surface_tokens=%d",
+            memory.greeting,
+            memory.shown,
+            memory.total,
+            memory.tokens,
+        )
         # The reply follows the turn's language (#931): an explicit request wins, else the
         # turn itself, else the conversation's last clear turn — never the surface's English.
         # The ledger is read only for a turn that shows no language of its own (review F3).
@@ -1025,7 +1037,9 @@ class Events:
             recent=await self._recent_turns(space, turn_id) if needs_recent(request.text) else (),
         )
         artifact_rows = (
-            await self._artifacts.recent(space, request.text) if request.app == INBOX_APP else []
+            await self._artifacts.recent(space, request.text)
+            if request.app == INBOX_APP and not memory.greeting
+            else []
         )
         artifact_context = []
         if artifact_rows:
@@ -1048,7 +1062,7 @@ class Events:
         missions = await mission_ops.load(
             self._commit.state,
             space,
-            enabled=self._missions_enabled and request.app == INBOX_APP,
+            enabled=self._missions_enabled and request.app == INBOX_APP and not memory.greeting,
         )
         mission_context = [missions.block()] if missions.enabled else []
         if missions.enabled:
@@ -1069,7 +1083,7 @@ class Events:
                 "Reply to the user's turn.",
                 context=[
                     now_block(self._commit.clock()),
-                    text_block("SURFACE_EXTERNAL", render_surface(external, {})),
+                    *memory.blocks,
                     *artifact_context,
                     *mission_context,
                     text_block("TURN", request.text),
