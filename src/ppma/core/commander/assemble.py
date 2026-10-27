@@ -139,7 +139,7 @@ from ppma.core.commander.holding import (
 )
 from ppma.core.commander.plan_ops import validate_op
 from ppma.core.commander.plans import PlanOp
-from ppma.core.commander.proposal import CommandProposal
+from ppma.core.commander.proposal import CommandProposal, HeldDispatch
 from ppma.core.commander.tools import (
     awaits_answer,
     changes_item,
@@ -413,6 +413,8 @@ class _Assembly:
         self.commands: list[CommandDraft] = []
         self.unmet: list[str] = []
         self.unmet_refs: list[BasisRef] = []
+        self.held_dispatch: HeldDispatch | None = None
+        """The mission held for this decision's queries or asks (#252, #839)."""
         self.about: list[str] = []
         self.notes: list[str] = []
         self.accounted = asked.accounted_entries(space_view.asked)
@@ -1238,17 +1240,28 @@ class _Assembly:
         if seconds <= 0:
             self.miss("dispatch", f"deadline {deadline.isoformat()} already passed")
             return None
-        pending = [
-            f"{d.target}.{d.type}"
-            for d in self.commands
-            if awaits_answer(d.target, d.type, self._view.manifests)
+        waiting = [
+            index
+            for index, draft in enumerate(self.commands)
+            if awaits_answer(draft.target, draft.type, self._view.manifests)
             # an already expired query is withheld at issue: no answer would ever wake us
-            and (d.expires_at is None or d.expires_at > now)
+            and (draft.expires_at is None or draft.expires_at > now)
         ]
-        if pending:
+        if waiting:
+            pending = ", ".join(
+                f"{self.commands[index].target}.{self.commands[index].type}" for index in waiting
+            )
+            # Nothing is dispatched yet, but the owner still reads the mission as work in line
+            # (#839): keep what the held record needs — goal, entries and waiting positions.
+            self.held_dispatch = HeldDispatch(
+                title=answered.goal[:60],
+                goal=answered.goal,
+                about=self.bind((*answered.about, *copied)),
+                waiting=tuple(waiting),
+            )
             self.miss(
                 "dispatch",
-                f"held until the answers to {', '.join(pending)} are in; dispatch on that wake",
+                f"held until the answers to {pending} are in; dispatch on that wake",
             )
             return None
         held = self._effect_note(answered.about)
@@ -1908,6 +1921,7 @@ def assemble(
         commands=tuple(work.commands),
         unmet=tuple(work.unmet),
         dispatch=dispatch,
+        held_dispatch=work.held_dispatch,
         plans=plans,
         filters=filter_ops,
         missions=missions,

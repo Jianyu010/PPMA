@@ -76,6 +76,7 @@ from ppma_contracts.flow import (
     LabelSetting,
     Sensitivity,
 )
+from ppma_contracts.held_missions import HeldMissionsResponse
 from ppma_contracts.holding import HoldingPolicy, TakeOpenRequest, TakeOpenSetting
 from ppma_contracts.http import ROUTES
 from ppma_contracts.ingest import IngestResult, MessageBatch
@@ -191,6 +192,7 @@ OWNER_ONLY = frozenset(
         "list_dispatches",
         "get_dispatch",
         "list_plans",
+        "list_held_missions",
         "explain_decision",
         "get_flow_policy",
         "set_clearance",
@@ -418,6 +420,13 @@ async def list_plans(
     return await views.plans(space)
 
 
+async def list_held_missions(
+    space: str,
+    views: Annotated[Views, Depends(_get_views)],
+) -> HeldMissionsResponse:
+    return await views.held_missions(space)
+
+
 async def explain_decision(
     space: str,
     decision_id: str,
@@ -522,6 +531,7 @@ HANDLERS: dict[str, Callable[..., Any]] = {
     "list_dispatches": list_dispatches,
     "get_dispatch": get_dispatch,
     "list_plans": list_plans,
+    "list_held_missions": list_held_missions,
     "explain_decision": explain_decision,
     "get_flow_policy": get_flow_policy,
     "set_clearance": set_clearance,
