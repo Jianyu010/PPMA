@@ -6,7 +6,8 @@
   and the merge commit's own gate passed: `make check` **10065 passed, 26 skipped, 17 deselected**
   in 355.43s, exit 0, mypy clean over 1212 source files. The branch now contains every commit on
   `main`: `git rev-list --left-right --count origin/main...HEAD` reads `0 222` on the merge commit
-  itself (`0 223` with this entry's commit on top). The base also moved on its own while this ran —
+  itself (`0 223` with this entry's commit on top). The base also moved on its own while this
+  ran —
   #1604 ("route local ingestion and document the design") landed as `eb5fa6de`, so the sync was
   rebuilt on that tip rather than pushed over it, and #1603's paused-download row is still in place
   (`local.js`'s `shownJob` keeps `installResumable`, and `tests/api/test_gui_preference.py` is 32
