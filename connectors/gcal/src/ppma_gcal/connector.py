@@ -8,8 +8,10 @@ import sqlite3
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import unquote
 
 from ppma_bridge.connector_specs import IncompleteSync
+from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, Clock, Refused, SystemClock, ToolCall
 from ppma_bridge.sync import read_value, stable_id, write_value
@@ -17,7 +19,7 @@ from ppma_bridge.sync import read_value, stable_id, write_value
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeStatus
 from ppma_gcal.api import CalendarAPI
-from ppma_gcal.models import Block, BlockMove, CalendarEvent
+from ppma_gcal.models import Block, BlockMove, CalendarEvent, FreeBusyRange, freebusy_fact
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -97,6 +99,7 @@ class CalendarConnector:
         runtime.reconcile("gcal.move_block")(self.reconcile_move)
         runtime.tool("gcal.move_block")(self.move_block)
         runtime.resource("gcal://event/{id}")(self.resource)
+        runtime.resource("gcal://freebusy/{start}/{end}")(self.freebusy)
         self._purge_decided_moves()
 
     def _reset_sensing(self, conn: sqlite3.Connection) -> None:
@@ -163,6 +166,12 @@ class CalendarConnector:
         }
         try:
             record = await self.api.insert(body)
+        except AuthorizationError as exc:
+            # A revoked or refused grant is an explained no-write, not a retried request the
+            # provider keeps rejecting (#1001).
+            raise Refused(
+                "Google Calendar authorization was refused; no block was created."
+            ) from exc
         except ProviderError as exc:
             if exc.status not in {409, 500, 502, 503, 504}:
                 raise
@@ -190,6 +199,11 @@ class CalendarConnector:
             self._purge_decided_moves()
             try:
                 current = await self.api.get(move.upstream_id)
+            except AuthorizationError as exc:
+                # A revoked scope is an explained no-write, never a silent retry (#1001).
+                raise Refused(
+                    "Google Calendar authorization was refused; nothing was moved."
+                ) from exc
             except ProviderError as exc:
                 # A block deleted before the move starts answers 404 or 410 depending on the
                 # provider; that is an explained no-write outcome, not a bare provider error
@@ -208,6 +222,12 @@ class CalendarConnector:
             read_back = False
             try:
                 record = await self.api.update(move.upstream_id, move.record(), etag=etag)
+            except AuthorizationError as exc:
+                # Google rejects a refused write before applying it, so this is a no-write too;
+                # a read-back here would only repeat the same refusal (#1001).
+                raise Refused(
+                    "Google Calendar authorization was refused; nothing was moved."
+                ) from exc
             except ProviderError as exc:
                 if exc.status == 412:
                     # The block changed after the read: the user's edit wins, nothing is moved.
@@ -412,6 +432,35 @@ class CalendarConnector:
     async def resource(self, uri: str) -> Any:
         record = self._event(await self.api.get(uri.removeprefix("gcal://event/")))
         return {"text": json.dumps(record.fact()), "mime_type": "application/json"}
+
+    async def freebusy(self, uri: str) -> Any:
+        """Busy windows in one bounded range, with the gaps between them inferred free (#1001).
+
+        Only the selected calendar is read. A refused or unreadable answer raises rather than
+        returning an empty list: the caller must not mistake an unavailable calendar for a free
+        afternoon, and no busy window may be guessed at.
+        """
+        parts = uri.removeprefix("gcal://freebusy/").split("/")
+        if len(parts) != 2:
+            raise ValueError("availability URI needs a start and an end")
+        try:
+            window = FreeBusyRange(
+                start=unquote(parts[0]),
+                end=unquote(parts[1]),
+            )
+        except ValueError as exc:
+            raise ValueError("invalid availability window") from exc
+        answer = await self.api.freebusy(window.start.isoformat(), window.end.isoformat())
+        try:
+            fact = freebusy_fact(
+                answer,
+                calendar_id=self.api.calendar_id,
+                window=window,
+                now=self.clock.now(),
+            )
+        except ValueError as exc:
+            raise ProviderError(502, "Calendar free/busy could not be read.") from exc
+        return {"text": json.dumps(fact), "mime_type": "application/json"}
 
     def _echo(self, record: dict[str, Any], event: CalendarEvent) -> Message | None:
         extended = record.get("extendedProperties", {})

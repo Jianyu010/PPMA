@@ -12,6 +12,34 @@ from typing import Any
 import httpx
 
 FAKE_TOKEN = "offline-calendar-upstream-token"
+
+
+def _instant(value: Any) -> datetime | None:
+    """An offset-aware instant from a free/busy range field, or ``None`` when unreadable."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _edge(value: Any) -> datetime | None:
+    """A record's time field: ``dateTime``, or an all-day ``date`` read as that UTC midnight."""
+    if not isinstance(value, dict):
+        return None
+    if (instant := _instant(value.get("dateTime"))) is not None:
+        return instant
+    day = value.get("date")
+    if not isinstance(day, str):
+        return None
+    try:
+        return datetime.fromisoformat(day).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
 FAKE_CONTROL = "offline-calendar-control-key"
 FAKE_WEBHOOK = "offline-calendar-webhook-key"
 
@@ -31,6 +59,10 @@ class FakeCalendar:
         self.drop_update_response = False
         self.crash_after_update = False
         self.unavailable: int | None = None
+        self.freebusy_extra: dict[str, dict[str, Any]] = {}
+        """Extra calendars an answer names, to prove only the selected one may appear."""
+        self.freebusy_errors: list[dict[str, Any]] = []
+        """An error entry for the selected calendar: unknown availability, never free time."""
         self.server: ThreadingHTTPServer | None = None
         self.worker: threading.Thread | None = None
         self.restart_bridge: Callable[[], None] | None = None
@@ -78,6 +110,53 @@ class FakeCalendar:
         with self._lock:
             return self._respond(request)
 
+    def _freebusy(self, request: httpx.Request) -> httpx.Response:
+        """One calendar's busy intervals: observed events, never an inferred free answer."""
+        body = json.loads(request.content)
+        start = _instant(body.get("timeMin"))
+        end = _instant(body.get("timeMax"))
+        if start is None or end is None or end <= start:
+            return httpx.Response(400, json={"error": "invalid free/busy range"})
+        calendars: dict[str, Any] = {}
+        for item in body.get("items", []):
+            identifier = item.get("id") if isinstance(item, dict) else None
+            if identifier != "primary":
+                calendars[str(identifier)] = {"errors": [{"reason": "notFound"}]}
+                continue
+            busy = [
+                {"start": window["start"].isoformat(), "end": window["end"].isoformat()}
+                for window in self._busy(start, end)
+            ]
+            entry: dict[str, Any] = {"busy": busy}
+            if self.freebusy_errors:
+                entry["errors"] = list(self.freebusy_errors)
+            calendars[identifier] = entry
+        calendars.update(copy.deepcopy(self.freebusy_extra))
+        return httpx.Response(
+            200,
+            json={
+                "kind": "calendar#freeBusy",
+                "timeMin": body.get("timeMin"),
+                "timeMax": body.get("timeMax"),
+                "calendars": calendars,
+            },
+        )
+
+    def _busy(self, start: datetime, end: datetime) -> list[dict[str, datetime]]:
+        """The fake's own events clipped to the range, cancelled and transparent ones excluded."""
+        windows: list[dict[str, datetime]] = []
+        for record in self.records.values():
+            if record.get("status") == "cancelled" or record.get("transparency") == "transparent":
+                continue
+            beginning = _edge(record.get("start"))
+            finish = _edge(record.get("end"))
+            if beginning is None or finish is None:
+                continue
+            opening, closing = max(beginning, start), min(finish, end)
+            if closing > opening:
+                windows.append({"start": opening, "end": closing})
+        return sorted(windows, key=lambda window: window["start"])
+
     def _respond(self, request: httpx.Request) -> httpx.Response:
         self.requests.append((request.method, request.url.path))
         if request.headers.get("Authorization") != f"Bearer {FAKE_TOKEN}":
@@ -85,6 +164,8 @@ class FakeCalendar:
         if self.unavailable is not None:
             return httpx.Response(self.unavailable, json={"error": "offline fault"})
         path = request.url.path
+        if path == "/calendar/v3/freeBusy" and request.method == "POST":
+            return self._freebusy(request)
         root = "/calendar/v3/calendars/primary/events"
         if path == root and request.method == "POST":
             data = json.loads(request.content)
