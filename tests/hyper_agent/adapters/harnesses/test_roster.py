@@ -16,6 +16,7 @@ from ppma.hyper_agent.adapters.harnesses.roster import (
     choose,
     engine_of,
 )
+from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma.hyper_agent.ports.harness import (
     Budget,
@@ -437,6 +438,7 @@ def _harness(
     claude_calls: list[tuple[Path, str | None]] | None = None,
     fallback: StubHarness | None = None,
     repos: tuple[str, ...] = (),
+    code: bool = False,
 ) -> tuple[RosterHarness, StubHarness]:
     stub = fallback if fallback is not None else StubHarness()
     calls = claude_calls if claude_calls is not None else []
@@ -453,6 +455,7 @@ def _harness(
         cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
         hidden=(),
         repos=repos,
+        code=code,
     )
     return harness, stub
 
@@ -734,6 +737,38 @@ async def test_decide_capabilities_name_the_approved_repositories() -> None:
     without = await plain.capabilities(frozenset({"general"}))
     assert "owner/repo" not in without
     assert "workspaces start empty" in without
+
+
+@pytest.mark.anyio
+async def test_code_capabilities_advertise_local_commits_but_no_push() -> None:
+    """#1466: the hint follows the owner's opt-in; read-only checkout stays the default."""
+    source = FixedSource([_cli("claude-code")])
+    harness, _ = _harness(source, repos=("owner/repo",), code=True)
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "shallow clone" in hint
+    assert "run commands and make local commits" in hint
+    assert "cannot push" in hint
+
+    read_only, _ = _harness(FixedSource([_cli("claude-code")]), repos=("owner/repo",))
+    plain = await read_only.capabilities(frozenset({"general"}))
+    assert "no command execution" in plain
+    assert "cannot commit, push" in plain
+    assert "run commands and make local commits" not in plain
+
+
+@pytest.mark.anyio
+async def test_code_capabilities_name_the_fallback_as_command_capable() -> None:
+    harness = RosterHarness(
+        FixedSource([]),
+        WorkspaceHarness(lambda workspace: RecordingAgent("x"), clock=lambda: datetime.now(UTC)),
+        clock=lambda: datetime.now(UTC),
+        claude=lambda workspace, model: RecordingAgent("claude-code"),
+        cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
+        repos=("owner/repo",),
+        code=True,
+    )
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "in an approved repository, run commands and commit locally" in hint
 
 
 @pytest.mark.anyio

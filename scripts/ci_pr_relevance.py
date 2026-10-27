@@ -310,9 +310,10 @@ def _checkbox_only(
     every PR that links it back through the relevance review (#1671). The body the review saw is
     the newest snapshot strictly before ``since`` — one edit at the checkpoint second is ambiguous
     and counts as an edit to compare, not as the baseline — and it is compared with ``body``, the
-    current body as REST returned it. Any gap — no such snapshot, a history that does not end at
-    ``body``, a deleted edit, an unreadable body — is not checkbox-only, so the caller keeps its
-    refusal (fail closed).
+    current body as REST returned it. Every edit in between is judged against the edit before it,
+    not just the two endpoints: a requirement change that a later edit reverts still changed a
+    requirement. Any gap — no such snapshot, a history that does not end at ``body``, a deleted
+    edit, an unreadable body — is not checkbox-only, so the caller keeps its refusal (fail closed).
     """
     snapshots = _edit_snapshots(gh, number, history)
     if not snapshots:
@@ -334,7 +335,16 @@ def _checkbox_only(
         # GraphQL's history lags REST, or an edit it does not surface changed the body: the two
         # disagree, so the snapshots prove nothing about ``body``.
         return False
-    return _unticked(str(baseline["diff"])) == now
+    # Walk the edits oldest first, each against the body it started from. Comparing only the
+    # baseline with ``body`` would let a requirement edit that was later reverted pass as a tick.
+    previous = _unticked(str(baseline["diff"]))
+    since_baseline = [e for e in snapshots if str(e["editedAt"]) > str(baseline["editedAt"])]
+    for edit in reversed(since_baseline):
+        this = _unticked(str(edit["diff"]))
+        if this != previous:
+            return False
+        previous = this
+    return True
 
 
 class MergeHistory:

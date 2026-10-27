@@ -25,8 +25,12 @@ WORKSPACE_FRAMING = (
     f"{FRAMING}\n\n"
     "You work in the current directory, which is this task's private workspace. You may read "
     "and write files there and must not write anywhere else. If it holds a `repo` directory, "
-    "it is this task's repository checkout: read and change it in place. Name every file you "
-    "created or changed under `artifacts`, with its path relative to the current directory."
+    "it is this task's repository checkout: read and change it in place. If that checkout has "
+    "a `.git` directory, you may run shell commands inside it (tests, linters, git) and commit "
+    "locally on the branch it started on. Never push, never add or change a remote, and never "
+    "rewrite its history: PPMA decides after review whether the work reaches GitHub. Name "
+    "every file you created or changed under `artifacts`, with its path relative to the "
+    "current directory."
 )
 """The mission framing plus the workspace rule (prompts doc §8)."""
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ppma.bootstrap.missions import mission_repos
+from ppma.bootstrap.missions import mission_code, mission_repos
 
 
 def _repository(tmp_path: Path) -> Path:
@@ -46,3 +46,15 @@ def test_rejects_the_same_repository_twice(tmp_path: Path) -> None:
     setting = json.dumps({"Owner/Repo": str(source), "owner/repo": str(source)})
     with pytest.raises(ValueError, match="listed twice"):
         mission_repos({"PPMA_MISSION_REPOS": setting})
+
+
+def test_code_mode_is_off_unless_the_owner_opts_in() -> None:
+    """#1466: commands and local commits are opt-in; an unset or explicit off stays read-only."""
+    assert mission_code({}) is False
+    assert mission_code({"PPMA_MISSION_CODE": "off"}) is False
+    assert mission_code({"PPMA_MISSION_CODE": "on"}) is True
+
+
+def test_code_mode_rejects_an_unreadable_setting() -> None:
+    with pytest.raises(ValueError, match="PPMA_MISSION_CODE"):
+        mission_code({"PPMA_MISSION_CODE": "yes"})

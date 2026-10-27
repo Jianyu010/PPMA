@@ -248,9 +248,16 @@ async def test_the_export_is_bounded_by_what_the_dispatch_has_left(
     seen: dict[str, float] = {}
 
     def recording_stage(
-        source: Path, workspace: Path, *, revision: str = "HEAD", timeout: float = 0
+        source: Path,
+        workspace: Path,
+        *,
+        revision: str = "HEAD",
+        timeout: float = 0,
+        code: bool = False,
+        branch: str = "",
     ) -> Path:
         seen["timeout"] = timeout
+        seen["code"] = float(code)
         return workspace / "repo"
 
     monkeypatch.setattr(checkout, "stage_source", recording_stage)
@@ -323,3 +330,127 @@ def test_approved_checkout_keeps_a_resumed_checkout(repository: Path, tmp_path: 
     assert staged == workspace / "repo"
     assert (staged / "in-progress.txt").read_text() == "kept"
     assert not (staged / "tracked.txt").exists()
+
+
+def _output(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout
+
+
+def test_code_checkout_is_a_self_contained_clone_with_no_remote(
+    repository: Path, tmp_path: Path
+) -> None:
+    """#1466: code mode gives a local `.git` and a branch, never a path or URL back to the owner."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    staged = stage_approved_checkout(
+        _WORK,
+        {"owner/repo": repository},
+        workspace,
+        code=True,
+        branch="mission/dispatch-1",
+    )
+    assert staged is not None
+    assert (staged / ".git").is_dir()
+    assert (staged / "tracked.txt").read_text() == "approved"
+    assert not (staged / "untracked-token").exists()
+    assert _output(staged, "remote").strip() == "", "no remote, so no push destination"
+    assert _output(staged, "branch", "--show-current").strip() == "mission/dispatch-1"
+    config = (staged / ".git" / "config").read_text(encoding="utf-8")
+    assert str(repository) not in config, "the source work tree is not recorded"
+
+    (staged / "tracked.txt").write_text("fixed")
+    _git(staged, "add", "-A")
+    _git(staged, "commit", "-qm", "fix the lock")
+    assert "fix the lock" in _output(staged, "log", "--oneline")
+
+
+def test_code_checkout_rejects_a_branch_git_would_refuse(repository: Path, tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with pytest.raises(ValueError, match="invalid mission branch"):
+        stage_approved_checkout(
+            _WORK, {"owner/repo": repository}, workspace, code=True, branch="bad branch"
+        )
+    assert not (workspace / "repo").exists()
+
+
+def test_mission_branch_is_stable_and_safe() -> None:
+    assert checkout.mission_branch("01JGF7V3B6Q0K3M5N7P9R1T2V4") == (
+        "mission/01JGF7V3B6Q0K3M5N7P9R1T2V4"
+    )
+    assert checkout.mission_branch("a b/c?") == "mission/a-b-c"
+    assert checkout.mission_branch("") == "mission/workspace"
+
+
+class _EditingHarness:
+    """A harness that edits and commits in the staged checkout, as a code mission would."""
+
+    name = "editing"
+
+    def __init__(self, *, commit: bool = True) -> None:
+        self.commit = commit
+
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+        repository = envelope.workspace / "repo"
+        (repository / "tracked.txt").write_text("fixed")
+        (repository / "new-file.txt").write_text("new")
+        if self.commit:
+            _git(repository, "add", "-A")
+            _git(repository, "commit", "-qm", "fix the lock")
+        return DispatchResult(
+            dispatch_id=envelope.dispatch_id,
+            outcome=DispatchOutcome.COMPLETED,
+            report="fixed",
+            evidence=(),
+            artifacts=(),
+            log="",
+            proposed_delta=None,
+            usage=Usage(),
+            provenance=ModelProvenance(adapter=self.name, model=None, at=_NOW),
+        )
+
+
+@pytest.mark.anyio
+async def test_code_harness_collects_commits_and_diff(repository: Path, tmp_path: Path) -> None:
+    """The agent's local commits and diff reach the Core as PPMA-collected artifacts."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    wrapper = CheckoutHarness(
+        _EditingHarness(), {"owner/repo": repository}, clock=lambda: _NOW, code=True
+    )
+    result = await wrapper.run(_envelope(workspace))
+    paths = {artifact.path for artifact in result.artifacts}
+    assert paths == {Path("mission.patch"), Path("mission-commits.txt")}
+    patch = (workspace / "mission.patch").read_text(encoding="utf-8")
+    assert "-approved" in patch
+    assert "+fixed" in patch
+    assert "new-file.txt" in patch, "untracked work is part of the collected diff"
+    assert "fix the lock" in (workspace / "mission-commits.txt").read_text(encoding="utf-8")
+    assert any("local commit" in item for item in result.evidence)
+
+
+@pytest.mark.anyio
+async def test_code_harness_collects_an_uncommitted_diff(repository: Path, tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    wrapper = CheckoutHarness(
+        _EditingHarness(commit=False), {"owner/repo": repository}, clock=lambda: _NOW, code=True
+    )
+    result = await wrapper.run(_envelope(workspace))
+    assert {artifact.path for artifact in result.artifacts} == {Path("mission.patch")}
+    assert "+fixed" in (workspace / "mission.patch").read_text(encoding="utf-8")
+
+
+@pytest.mark.anyio
+async def test_archive_checkout_collects_nothing(repository: Path, tmp_path: Path) -> None:
+    """Without code mode the workspace has no `.git`, so there is nothing PPMA can collect."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    wrapper = CheckoutHarness(
+        _EditingHarness(commit=False), {"owner/repo": repository}, clock=lambda: _NOW
+    )
+    result = await wrapper.run(_envelope(workspace))
+    assert result.artifacts == ()
+    assert not (workspace / "mission.patch").exists()

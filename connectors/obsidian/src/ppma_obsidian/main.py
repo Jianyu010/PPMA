@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import json
 import logging
+import os
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -81,7 +83,10 @@ def build(
     if allow_writes and asker is None:
         raise ValueError("writes need an asker: an asked write would otherwise wait unseen")
     data_dir.mkdir(parents=True, exist_ok=True)
-    active_manifest = manifest(allow_writes=allow_writes)
+    active_manifest = manifest(
+        allow_writes=allow_writes,
+        vaults=[(scanner.vault_id, scanner.root.name) for scanner in scanners],
+    )
     placeholder = ContractClient(
         "http://127.0.0.1:8765",
         "unpaired",
@@ -152,6 +157,56 @@ def build(
     return app
 
 
+def login_command(args: argparse.Namespace) -> None:
+    """``--login on|off|refresh``: run the selected vaults at every login on macOS.
+
+    ``on`` saves exactly this command (vaults, limits and flags) as a LaunchAgent and starts it;
+    ``refresh`` restarts the saved command on new code, or this one when vaults are given again;
+    ``off`` stops the connector and removes the agent. The data directory and the link stay.
+    """
+    from ppma_bridge.sdk.login import LoginError
+
+    from ppma_obsidian import login
+
+    try:
+        if args.login == "off":
+            removed = login.turn_off()
+            print("Stopped; it no longer starts at login." if removed else "It was not on.")
+            return
+        if args.login == "refresh" and not args.vault:
+            agent = login.saved()
+            if agent is None:
+                print("Not set to start at login; nothing to refresh.")
+                return
+        else:
+            _scanners(args)  # every vault must exist, and differ, before anything is written
+            if args.poll <= 0:
+                raise ValueError("--poll must be positive")
+            agent = login.agent(
+                Path(sys.executable),
+                vaults=[Path(os.path.abspath(vault.expanduser())) for vault in args.vault],
+                port=args.port,
+                data_dir=Path(os.path.abspath(args.data_dir.expanduser())),
+                poll=args.poll,
+                max_files=args.max_files,
+                max_note_bytes=args.max_note_bytes,
+                excludes=args.exclude,
+                include_excerpts=args.include_excerpts,
+                allow_writes=args.allow_writes,
+                no_dialogs=args.no_dialogs,
+                log=login.LOG.expanduser(),
+            )
+        login.turn_on(agent)
+    except LoginError as error:
+        sys.exit(f"Could not set the connector to start at login: {error}")
+    vaults = sum(1 for argument in agent.arguments if argument == "--vault")
+    writes = "writes enabled" if "--allow-writes" in agent.arguments else "read-only"
+    print(
+        f"Started; it watches {vaults} vault(s) ({writes}) at every login. "
+        f"Stop with --login off. Log: {agent.log}"
+    )
+
+
 def main() -> None:
     """Run a bounded local watcher; --check counts eligible files without starting the app."""
     parser = argparse.ArgumentParser(prog="ppma-obsidian", description=__doc__)
@@ -194,9 +249,20 @@ def main() -> None:
         action="store_true",
         help="count eligible Markdown files only; do not start, emit events, or contact a network",
     )
+    parser.add_argument(
+        "--login",
+        choices=["on", "off", "refresh"],
+        help="on: run this exact command at every login (macOS LaunchAgent); off: stop; "
+        "refresh: restart the saved command if on",
+    )
     args = parser.parse_args()
+    if args.login and args.check:
+        parser.error("--login and --check do not go together")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
+        if args.login:
+            login_command(args)
+            return
         scanners = _scanners(args)
         if args.check:
             print(

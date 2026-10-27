@@ -14,9 +14,10 @@ dependencies = [
 ppma-obsidian = "ppma_obsidian.main:main"
 
 # A standalone App SDK connector; vault selection is explicit and writes are separately opt-in.
+# It starts at login only on the command the owner saved with `--login on` (#1686).
 [tool.ppma-connector]
 kind = "standalone"
-login = "manual"
+login = "saved"
 
 [tool.uv.sources]
 ppma-bridge = { path = "../../bridge", editable = true }

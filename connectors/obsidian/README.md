@@ -35,6 +35,12 @@ while the question is open, Allow writes nothing and the outcome says the note c
 reviewed it. Without the desktop app (or with `--no-dialogs`) on Windows nobody is asked, and the
 write expires unrun.
 
+PPMA learns which vaults it may write into from the connector itself (#1691): with writes
+enabled, each write tool names the selected vaults as `label = vault_id`, `vault_id` may be
+omitted when exactly one vault is selected and a vault's label is accepted in its place, and
+every note event carries the vault's `vault_label`. PPMA never needs to ask you which vault
+you selected, and cannot pick one you did not.
+
 When `obsidian.create_note` or `obsidian.update_note` actually finishes, its command outcome
 returns the selected vault label and vault-relative `.md` path, SHA-256 content hash and
 `verified_on_disk: true` **only after a bounded read-back of the landed file**. The receipt
@@ -82,6 +88,26 @@ ignore file that declares it, and either form may contain globs. Ignore negation
 path.
 An unreadable directory or an exceeded file-count bound fails the whole scan without advancing the
 cursor, rather than producing mass false deletions.
+
+## Run on macOS
+
+Install the connector as its own tool with PPMA's installer, then turn it on for the vault you
+choose (#1686):
+
+~~~bash
+PPMA_CONNECTORS=obsidian sh scripts/install.sh
+ppma-obsidian --vault ~/Documents/"Obsidian Vault" --allow-writes --login on
+~~~
+
+`--login on` saves exactly that command (vaults, limits, `--allow-writes`, `--no-dialogs`) as a
+per-user LaunchAgent, `~/Library/LaunchAgents/com.ppma.connector.obsidian.login.plist`, and starts
+it now, at every login and again whenever it stops; its log is `~/Library/Logs/ppma-obsidian.log`.
+Nothing is implied: a flag is in the saved command only because you put it there, and a vault
+that does not exist is refused before anything is written. `--login off` stops the connector and
+removes the command; `--login refresh` restarts the saved command on new code, which a PPMA
+upgrade (`sh scripts/install.sh`) does for you. Then link it in PPMA's *Link your apps*; with
+`--allow-writes` the linked app is called *Obsidian* and a write PPMA is not sure enough about
+opens PPMA's question window on this Mac, as below.
 
 ## Privacy and data flow
 

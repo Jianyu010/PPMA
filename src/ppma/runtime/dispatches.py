@@ -73,6 +73,7 @@ class DispatchRunner:
         sleep: Sleeper = default_sleep,
         state: StateReader | None = None,
         mission_repos: Mapping[str, Path] | None = None,
+        mission_code: bool = False,
     ) -> None:
         self._core = core
         self._state = state
@@ -82,7 +83,9 @@ class DispatchRunner:
         self._sleep = sleep
         # The approved checkout is staged inside the dispatch, under its own budget, and a
         # checkout that cannot be staged is a FAILED proposal like any other failed run (#1661).
-        self._harness = CheckoutHarness(harness, mission_repos or {}, clock=clock)
+        self._harness = CheckoutHarness(
+            harness, mission_repos or {}, clock=clock, code=mission_code
+        )
 
     async def start_dispatch(
         self, space: str, decision: ActivationDecision, dispatch_id: str
