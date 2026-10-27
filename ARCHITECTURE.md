@@ -907,8 +907,10 @@ retried.
 to an ordered list of purposes, tried until one answers, and health-based circuit breaking is still
 to come), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
-record/replay per service class (#158), shadow runs (#160), and a
-conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
+record/replay per service class (#158), shadow runs (#160; with the owner's `PPMA_SHADOW` opt-in,
+a sampled System-1 question is asked again of one configured System-2 purpose off the live path,
+under its own daily cap, and both answers are recorded under one content-derived question id), and
+a conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
 escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
 The core says *what* it asks (task, schema, structured context); HyperAgent decides *how* to phrase it
 for each engine.
