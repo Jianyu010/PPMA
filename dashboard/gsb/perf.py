@@ -1,0 +1,314 @@
+"""Nightly real-model performance monitor, projected from Actions artifacts.
+
+``scripts/ci_nightly_perf.py`` writes ``soak-perf.json`` into the night's
+``soak-<run>-<attempt>`` artifact (docs/specs/nightly-model-performance.md,
+#1553). This module reads that bounded assessment back for the board:
+
+- only the aggregate rows the watchdog writes, never prompts, answers or logs;
+- the raw soak report beside it contributes current values for indicators whose
+  baseline is still incomplete (a legacy report has no P95 to compare against);
+- a missing, expired or malformed artifact is *unknown*, never green.
+
+The assessment is advisory by owner policy (ADR-0021 Amendment 16): a
+regression opens/updates an issue and blocks neither the Nightly nor a release.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from io import BytesIO
+import json
+import math
+import re
+import zipfile
+
+from .github import GitHubError
+from .morning import nightly_runs
+
+ALERT_TITLE = "Nightly model performance regression"
+PERF_NAME = "soak-perf.json"
+PERF_MEMBER = re.compile(re.escape(PERF_NAME))
+ARTIFACT_NAME = re.compile(r"^soak-(\d+)-(\d+)$")
+REPORT_NAME = re.compile(r"^soak-\d{8}T\d{12}Z\.json$")
+METRICS = ("model_latency_p95_s", "tokens_per_ask", "failed_ask_rate")
+OBSERVED = ("asks", "events", "model_calls", "input_tokens", "output_tokens",
+            "tokens_per_ask", "failed_ask_rate", "failed_asks", "retries",
+            "model_latency_p95_s", "model_latency_samples", "wall_seconds")
+MAX_NIGHTS = 14
+MAX_REPORT_BYTES = 2 * 1024 * 1024
+MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
+
+
+class NoAssessment(ValueError):
+    """A soak artifact that predates the watchdog, so it holds no assessment."""
+
+
+def _number(value) -> float | None:
+    """A finite, non-negative number; booleans and numeric strings never count."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value) if value >= 0 else None
+
+
+def _count(value, *, maximum: int = 1000) -> int | None:
+    number = _number(value)
+    return int(number) if number is not None and number <= maximum and number == int(number) else None
+
+
+def _text(value, limit: int = 80) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = " ".join(value.split())
+    return value[:limit] or None
+
+
+def _when(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _member(archive: zipfile.ZipFile, pattern: re.Pattern, limit: int) -> bytes | None:
+    """The shallowest archive member whose basename matches ``pattern``, size-bounded."""
+    found = [info for info in archive.infolist() if pattern.fullmatch(info.filename.rsplit("/", 1)[-1])]
+    if not found:
+        return None
+    info = min(found, key=lambda item: (item.filename.count("/"), len(item.filename)))
+    if info.file_size > limit:
+        return None
+    return archive.read(info)
+
+
+def _json_member(archive: zipfile.ZipFile, pattern: re.Pattern, limit: int):
+    payload = _member(archive, pattern, limit)
+    if payload is None:
+        return None
+    try:
+        return json.loads(payload.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return None
+
+
+def _required_json(archive: zipfile.ZipFile, pattern: re.Pattern, limit: int):
+    payload = _member(archive, pattern, limit)
+    if payload is None:
+        raise NoAssessment("the artifact has no " + PERF_NAME)
+    try:
+        return json.loads(payload.decode("utf-8"))
+    except (UnicodeError, ValueError) as error:
+        raise ValueError("unreadable " + PERF_NAME) from error
+
+
+def _row(name: str, raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    samples = _count(raw.get("samples"), maximum=99) or 0
+    row: dict = {"samples": samples}
+    numbers = {}
+    for key in ("baseline_median", "current", "limit"):
+        value = _number(raw.get(key))
+        if value is not None:
+            numbers[key] = round(value, 4)
+            row[key] = numbers[key]
+    if name == "failed_ask_rate":
+        # A ratio outside 0..1 is not a rate; refuse it instead of printing nonsense.
+        for key in list(numbers):
+            if numbers[key] > 1:
+                row.pop(key, None)
+                numbers.pop(key)
+    if raw.get("status") == "INCOMPLETE" or len(numbers) < 3:
+        row["status"] = "INCOMPLETE"
+        row["breached"] = False
+    else:
+        row["status"] = "OK"
+        row["breached"] = raw.get("breached") is True
+    return row
+
+
+def _scope(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    scope = {}
+    for key in ("agent", "model"):
+        value = _text(raw.get(key))
+        if value:
+            scope[key] = value
+    for key in ("max_calls", "agent_timeout"):
+        value = _number(raw.get(key))
+        if value is not None:
+            scope[key] = int(value) if value == int(value) else round(value, 3)
+    return scope
+
+
+def _observed(report) -> dict:
+    """Only numeric synchronous aggregates; the report's prompts/answers stay behind."""
+    raw = (report or {}).get("metrics") if isinstance(report, dict) else None
+    raw = raw if isinstance(raw, dict) else {}
+    observed = {}
+    for key in OBSERVED:
+        value = _number(raw.get(key))
+        if value is not None:
+            observed[key] = round(value, 4)
+    if "failed_ask_rate" in observed and observed["failed_ask_rate"] > 1:
+        observed.pop("failed_ask_rate")
+    return observed
+
+
+def parse_artifact(blob: bytes) -> dict:
+    """Return the bounded assessment (+ current measurements) from one soak ZIP."""
+    try:
+        archive = zipfile.ZipFile(BytesIO(blob))
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as error:
+        raise ValueError("artifact is not a readable ZIP") from error
+    with archive:
+        perf = _required_json(archive, PERF_MEMBER, MAX_REPORT_BYTES)
+        if not isinstance(perf, dict):
+            raise ValueError("soak-perf.json is not an object")
+        report = _json_member(archive, REPORT_NAME, MAX_REPORT_BYTES)
+        if not isinstance(report, dict):
+            report = None
+    scope = _scope(perf.get("scope"))
+    metrics = {name: _row(name, (perf.get("metrics") or {}).get(name)) for name in METRICS}
+    breaches = [name for name in METRICS if metrics[name]["breached"]]
+    complete = all(metrics[name]["status"] == "OK" for name in METRICS)
+    history_nights = _count(perf.get("history_nights"), maximum=99) or 0
+    # Derive the verdict from the rows rather than trusting a contradictory label:
+    # a breach is a regression, a fully baselined quiet night is stable, everything
+    # else (including a legacy "STABLE" without P95) is incomplete, never healthy.
+    status = "REGRESSION" if breaches else ("STABLE" if complete else "INCOMPLETE")
+    label = perf.get("status")
+    # A label never turns unknown evidence green: a regression the rows do not show, or a
+    # fully baselined night the watchdog does not call stable, stays incomplete.
+    if label == "REGRESSION" and not breaches:
+        status = "INCOMPLETE"
+    elif status == "STABLE" and label != "STABLE":
+        status = "INCOMPLETE"
+    started = finished = None
+    passed = None
+    if isinstance(report, dict):
+        passed = report.get("passed") if isinstance(report.get("passed"), bool) else None
+        run = report.get("run") if isinstance(report.get("run"), dict) else {}
+        started, finished = _when(run.get("started_at")), _when(run.get("finished_at"))
+    return {
+        "status": status,
+        "history_nights": history_nights,
+        "scope": scope,
+        "metrics": metrics,
+        "breaches": breaches,
+        "observed": _observed(report),
+        "report_passed": passed,
+        "started_at": started,
+        "finished_at": finished,
+    }
+
+
+def _artifact_for(run: dict, artifacts: list[dict]) -> dict | None:
+    found = []
+    for artifact in artifacts:
+        match = ARTIFACT_NAME.match(str(artifact.get("name") or ""))
+        if match and int(match.group(1)) == run["id"]:
+            found.append((int(match.group(2)), artifact))
+    if not found:
+        return None
+    exact = [artifact for attempt, artifact in found if attempt == (run.get("attempt") or 1)]
+    return exact[0] if exact else max(found, key=lambda item: item[0])[1]
+
+
+def _alerts(issues) -> list[dict]:
+    rows = []
+    seen = set()
+    for key in ("items", "closed_recent"):
+        for item in (issues or {}).get(key) or []:
+            title = str(item.get("title") or "")
+            number = item.get("number")
+            if not title.startswith(ALERT_TITLE) or number in seen:
+                continue
+            seen.add(number)
+            rows.append({"number": number, "title": title[:160], "url": item.get("url"),
+                         "state": item.get("state"), "updated_at": item.get("updated_at")})
+    rows.sort(key=lambda row: row.get("updated_at") or "", reverse=True)
+    return rows[:5]
+
+
+def collect(gh, cfg, runs, rules, default_branch: str, now: datetime, issues=None) -> dict:
+    """Read up to ``MAX_NIGHTS`` nightly assessments; every failure stays local."""
+    if cfg is None:
+        raise ValueError("perf needs a config")
+    nights = [run for run in nightly_runs(runs or (), rules)
+              if run.get("branch") in (None, "", default_branch)]
+    nights = sorted(nights, key=lambda run: run.get("created_at") or "", reverse=True)[:MAX_NIGHTS]
+    repo = cfg.repo
+    records, notes = [], []
+    for run in nights:
+        base = f"/repos/{repo}/actions/runs/{run['id']}"
+        try:
+            artifacts = gh.paginate(base + "/artifacts", key="artifacts", max_pages=1)
+        except GitHubError as error:
+            notes.append(f"运行 {run['id']} 的产物列表读取失败（{error.kind}）")
+            continue
+        artifact = _artifact_for(run, artifacts)
+        if artifact is None:
+            continue
+        if artifact.get("expired"):
+            notes.append(f"运行 {run['id']} 的性能产物已过期")
+            continue
+        if (artifact.get("size_in_bytes") or 0) > MAX_ARTIFACT_BYTES:
+            notes.append(f"运行 {run['id']} 的性能产物超过 {MAX_ARTIFACT_BYTES // 1024 // 1024} MB，未读取")
+            continue
+        try:
+            blob = gh.download_artifact(repo, artifact["id"], max_bytes=MAX_ARTIFACT_BYTES)
+            record = parse_artifact(blob)
+        except NoAssessment:
+            # The night predates the watchdog. That is the normal shape of history,
+            # not an error; the summary note already counts unassessed nights.
+            continue
+        except (GitHubError, ValueError) as error:
+            kind = getattr(error, "kind", type(error).__name__)
+            notes.append(f"运行 {run['id']} 的性能产物不可读（{kind}）")
+            continue
+        record.update({
+            "run_id": run["id"], "attempt": run.get("attempt") or 1,
+            "created_at": run.get("created_at"), "url": run.get("url"),
+            "sha": run.get("sha"), "conclusion": run.get("conclusion"),
+            "artifact": str(artifact.get("name") or "")[:120],
+        })
+        records.append(record)
+    records.sort(key=lambda row: (row.get("started_at") or row.get("created_at") or "", row.get("run_id") or 0),
+                 reverse=True)
+    by_run = {record["run_id"]: record for record in records}
+    latest = records[0] if records else None
+    nights_view = [{
+        "run_id": run["id"], "attempt": run.get("attempt") or 1,
+        "created_at": run.get("created_at"), "url": run.get("url"),
+        "sha": run.get("sha"), "conclusion": run.get("conclusion"),
+        "status": (by_run.get(run["id"]) or {}).get("status", "MISSING"),
+    } for run in nights]
+    if not nights:
+        notes.append("最近没有 Nightly 运行，性能没有可判定的夜")
+    elif not records:
+        notes.append("最近 %d 次 Nightly 都没有可读的性能评估产物；不能据此判定通过" % len(nights))
+    if records and len(records) < len(nights):
+        notes.append("近 %d 次 Nightly 中 %d 次没有性能评估产物；缺的夜晚不是通过" % (len(nights), len(nights) - len(records)))
+    return {
+        "latest": latest,
+        "state": (latest or {}).get("status", "MISSING"),
+        "records": records,
+        "nights": nights_view,
+        "window": {"nights": len(nights), "assessed": len(records),
+                   "first": nights[-1].get("created_at") if nights else None,
+                   "last": nights[0].get("created_at") if nights else None},
+        "alerts": _alerts(issues),
+        # The page can explain the one thing a reader must not misread: this is advisory.
+        "advisory": True,
+        "source": "Actions artifact:" + PERF_NAME,
+        "generated_at": now.isoformat(),
+        "notes": notes[:6],
+    }
+
+
+def build_perf(gh, cfg, runs, rules, default_branch: str, now: datetime, issues=None) -> dict:
+    return collect(gh, cfg, runs, rules, default_branch, now, issues=issues)
