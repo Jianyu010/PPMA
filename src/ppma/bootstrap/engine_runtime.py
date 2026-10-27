@@ -2176,6 +2176,10 @@ class EngineManager:
                 self._request_failed[slot] = False
                 self._failure_reported[slot] = False
                 self._cli_observation_id[slot] += 1
+                # A slot that was disconnected or saved by hand dropped its purpose routes from
+                # the runtime while _purposes kept them; publishing the connection's engine has to
+                # put them back, or purposes() would name a route nothing follows (#1464 F44).
+                self._apply_purposes()
                 previous = self.agent.selected(slot)
                 self.agent.replace(slot, replacement)
                 _retire_sessions(previous)

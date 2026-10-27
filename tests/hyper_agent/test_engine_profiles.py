@@ -37,6 +37,7 @@ from ppma.hyper_agent.ports.engine_profiles import (
 from ppma.hyper_agent.ports.settings import (
     DispatchCheckIn,
     EngineUpdate,
+    PurposeRouteUpdate,
     SettingsConflict,
     TrustUpdate,
 )
@@ -1610,3 +1611,41 @@ def test_f42_an_entry_this_build_cannot_parse_is_carried_through_the_next_write(
     journal.settle("profile:01A:credential:01B")
     written = json.loads(journal.path.read_text(encoding="utf-8"))
     assert written["pending"] == [unknowable], "the entry it cannot read is kept verbatim"
+
+
+# -- Review round 11: F44 ---------------------------------------------------------------
+
+
+def test_f44_activating_a_connection_restores_the_purpose_route_the_slot_lost(
+    tmp_path: Path,
+) -> None:
+    """A route kept across a Disconnect comes back when a connection fills the slot (#1464 F44).
+
+    ``update()`` clears the runtime route while the slot has no engine and ``_purposes`` keeps it
+    for the reconnect; activating a saved connection is the other way back, so it has to put the
+    route back too, or the panel would name a route nothing follows.
+    """
+    instance = manager(tmp_path, MemorySecrets())
+    instance.update(
+        "system1", EngineUpdate(kind="openai", base_url="https://s1.test/v1", model="m")
+    )
+    instance.set_purpose("extract", PurposeRouteUpdate(slot="system1", effort="low"))
+    assert instance.agent._purpose_routes["extract"] == ("system1", "low", None)
+    instance.update("system1", EngineUpdate(kind=None))
+    assert "extract" not in instance.agent._purpose_routes, "a disconnected slot routes nothing"
+    assert instance._purposes["extract"]["slot"] == "system1", (
+        "the route is still saved for the reconnect"
+    )
+    saved = instance.create_profile(create("Later", base_url="https://s1.test/v1", model="m"))
+    current = next(item for item in instance.views() if item.slot == "system1")
+    instance.activate_profile(
+        "system1",
+        ProfileActivation(
+            profile_id=saved.id,
+            expected_profile_revision=1,
+            expected_slot_revision=current.settings_revision,
+        ),
+    )
+    assert instance.agent._purpose_routes["extract"] == ("system1", "low", None), (
+        "the connection gave the slot an engine, so the saved route applies again"
+    )

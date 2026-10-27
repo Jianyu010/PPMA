@@ -120,7 +120,11 @@ save takes, so the slot runs the connection's URL, model and key and its status 
 `untested`. The slot's own keychain entry receives a copy of the connection's key bound to that URL
 (#936), and that copy is what later probes, draft tests and health checks hand out; the connection
 keeps its own. Activation bumps `settings_revision` like a save, so a form filled before the switch
-cannot reuse an expected revision or copy a key to a URL it was not read for.
+cannot reuse an expected revision or copy a key to a URL it was not read for. It also republishes
+the per-purpose routes the way a save does: a slot that was disconnected kept its saved route for
+the reconnect while the runtime stopped following it, so the switch — the other way back into a
+slot — puts the route in force again rather than leaving the Advanced panel naming a route nothing
+follows.
 
 `GET /_local/engine-profiles` returns the connections plus, per slot, the one it runs and whether
 that one changed after the slot started it. `EngineView` carries the same three facts
