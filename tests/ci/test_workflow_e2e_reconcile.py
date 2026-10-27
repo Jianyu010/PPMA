@@ -18,7 +18,7 @@ def test_workflow_has_every_required_reconciliation_trigger() -> None:
         "workflow_run",
         "schedule",
     }
-    assert triggers["workflow_run"]["workflows"] == ["E2E evidence"]
+    assert triggers["workflow_run"]["workflows"] == ["Nightly"]
     assert "github.event.pull_request.merged == true" in source
     assert "github.event.pull_request.base.ref == 'main'" in source
     assert "github.ref == 'refs/heads/main'" in source
