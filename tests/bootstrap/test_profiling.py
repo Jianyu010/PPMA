@@ -1061,6 +1061,26 @@ def test_a_short_write_is_finished_rather_than_installed_truncated(
     assert target.read_bytes() == payload
 
 
+def test_a_write_that_makes_no_progress_fails_instead_of_spinning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``os.write`` returning 0 must end the loop with an error, not spin holding the lock (F28).
+
+    A device that accepts nothing would otherwise loop forever inside the switch lock, and the
+    GUI's enable/disable call would never answer. A zero (or negative) count is a failure like the
+    writer's own, so the controller can report ``settings_unwritable`` and let the owner retry.
+    """
+    monkeypatch.setattr("ppma.bootstrap.profiling.os.write", lambda fd, data: 0)
+    target = tmp_path / "payload.bin"
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with pytest.raises(OSError, match="no progress"):
+            _write_all(fd, b'{"a":1}')
+    finally:
+        os.close(fd)
+    assert target.read_bytes() == b"", "nothing was claimed as written"
+
+
 def test_a_second_start_keeps_the_one_writer_it_has(tmp_path: Path) -> None:
     """Two starts over an enabled preference share one writer, and its records still land (F17).
 
@@ -1129,6 +1149,22 @@ def test_a_fake_install_with_a_data_dir_still_keeps_its_switch_throwaway(tmp_pat
     assert controller.settings_path == tmp_path / "data" / "profiling.json"
     assert DEFAULT_PATH not in controller.settings_path.parents
     assert controller.log_path == tmp_path / "data" / "logs" / "profile.jsonl"
+
+
+def test_a_fake_install_ignores_an_explicit_engine_settings_path(tmp_path: Path) -> None:
+    """An explicit engines path says where the engines live, not where the switch lives (F22).
+
+    ``--engines``/``engine_settings_path`` points at the owner's real ``engines.json``. A fake
+    app that derived its switch from it would read the owner's real preference and, worse, write
+    it back on the first toggle, changing what the real install collects after the test run.
+    """
+    engines = tmp_path / "config" / "engines.json"
+    controller = _profiling(engines, None, "fake")
+    assert controller.settings_path.name == "profiling.json"
+    assert controller.settings_path.parent != engines.parent
+    assert DEFAULT_PATH not in controller.settings_path.parents
+    # And the throwaway switch it does use is removed with the scratch space.
+    assert controller.settings_path.parent == controller.log_path.parent.parent
 
 
 def test_the_preference_sits_beside_the_engine_settings_and_the_log_in_the_data_dir(
@@ -1202,6 +1238,48 @@ def test_a_full_queue_cannot_hold_shutdown_past_its_bound(
     assert writer.state == "stopped"
     # The thread closed its own descriptor; a stopped writer accepts nothing more.
     assert writer.submit({"schema_version": 1, "event": "span_end"}) is False
+
+
+@pytest.mark.anyio
+async def test_a_profiler_that_fails_to_close_does_not_strand_the_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A profiler teardown that raises must not skip ``Runtime.stop`` (F23).
+
+    The cleanups run in a chain because each one must happen; without its own guard a failure in
+    the profiler would skip the Runtime, leaving lanes running after the server had gone.
+    """
+    order: list[str] = []
+    made: list[ProfilingController] = []
+    real_profiling = bootstrap_module._profiling
+    real_shutdown = ProfilingController.shutdown
+    real_stop = Runtime.stop
+
+    def capture(*args: object, **kwargs: object) -> ProfilingController:
+        controller = real_profiling(*args, **kwargs)  # type: ignore[arg-type]
+        made.append(controller)
+        return controller
+
+    def failing_shutdown(self: ProfilingController) -> bool:
+        raise OSError("the log could not be closed")
+
+    async def runtime_stop(self: Runtime) -> None:
+        order.append("stop")
+        await real_stop(self)
+
+    monkeypatch.setattr(bootstrap_module, "_profiling", capture)
+    monkeypatch.setattr(ProfilingController, "shutdown", failing_shutdown)
+    monkeypatch.setattr(Runtime, "stop", runtime_stop)
+
+    app = bootstrap_module.build("fake", auth="dev")
+    (controller,) = made
+    try:
+        with pytest.raises(OSError, match="could not be closed"):
+            async with app.router.lifespan_context(app):
+                pass
+        assert order == ["stop"], "the Runtime stopped even though the profiler failed"
+    finally:
+        real_shutdown(controller)  # the scratch directory is not left behind
 
 
 @pytest.mark.anyio

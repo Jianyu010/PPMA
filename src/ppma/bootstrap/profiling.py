@@ -343,11 +343,14 @@ def _write_all(fd: int, payload: bytes) -> None:
     ``os.write`` on a regular file may write less than asked. A truncated payload would be
     chmod-ed and renamed into place as the owner's preference, and the next start would report
     ``settings_corrupt`` with the previous good file already gone, so the loop is the difference
-    between a retryable failure and silent loss.
+    between a retryable failure and silent loss. A write that reports no progress would spin here
+    forever while holding the switch lock, so it is a failure like the writer's own (F28).
     """
     view = memoryview(payload)
     while view:
         written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("profiling settings write made no progress")
         view = view[written:]
 
 

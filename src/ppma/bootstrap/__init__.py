@@ -479,11 +479,15 @@ def _app(
                 try:
                     await bridge.close()
                 finally:
-                    if profiling is not None:
-                        # Before the Runtime stops: open traces close as incomplete and the
-                        # queue drains for at most a second, so shutdown cannot lose silently.
-                        await asyncio.to_thread(profiling.shutdown)
-                    await wired.runtime.stop()
+                    try:
+                        if profiling is not None:
+                            # Before the Runtime stops: open traces close as incomplete and the
+                            # queue drains for at most a second, so shutdown cannot lose silently.
+                            await asyncio.to_thread(profiling.shutdown)
+                    finally:
+                        # Even a profiler that fails to close must not strand the Runtime with
+                        # its lanes running after the server has gone (F23).
+                        await wired.runtime.stop()
         finally:
             if data_dir is not None:
                 data_dir.release()
@@ -570,14 +574,17 @@ def _profiling(
         None if directory is not None else tempfile.TemporaryDirectory(prefix="ppma-profiling-")
     )
     scratch_path = None if scratch is None else Path(scratch.name)
-    if engine_settings_path is not None:
+    if profile == "fake":
+        # A fake app's switch is as disposable as its store, and never the owner's: an explicit
+        # engine-settings path names where the *engines* live, which is not a reason to read or
+        # rewrite the owner's real profiling preference from a throwaway run (F6, F22).
+        if directory is not None:
+            settings_path = directory.path / "profiling.json"
+        else:
+            assert scratch_path is not None
+            settings_path = scratch_path / "profiling.json"
+    elif engine_settings_path is not None:
         settings_path = engine_settings_path.with_name("profiling.json")
-    elif directory is not None and profile == "fake":
-        # A fake app's switch is as disposable as its store: keep it with that store.
-        settings_path = directory.path / "profiling.json"
-    elif profile == "fake":
-        assert scratch_path is not None
-        settings_path = scratch_path / "profiling.json"
     else:
         settings_path = DEFAULT_PATH.with_name("profiling.json")
     if directory is not None:
