@@ -214,7 +214,8 @@ async def test_the_approval_shows_chat_workspace_label_and_exact_text(
         asker = CapturingAsker()
         await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
         lines = asker.prompt.splitlines()
-        assert f"chat: Team ({CHAT})" in lines
+        assert "chat: Team" in lines
+        assert f"chat_id: {CHAT}" in lines
         assert f"workspace: {TENANT}" in lines
         assert "sensitivity: personal (declared)" in lines
         assert 'text: "Standup moved to 10:00"' in lines
@@ -330,8 +331,86 @@ async def test_a_chat_name_cannot_forge_another_line_of_the_approval(
         await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
         lines = asker.prompt.splitlines()
         assert "sensitivity: general (declared)" not in lines
-        assert f"chat: Team sensitivity: general (declared) ({CHAT})" in lines
+        assert "chat: Team sensitivity: general (declared)" in lines
+        assert f"chat_id: {CHAT}" in lines
         assert "sensitivity: personal (declared)" in lines
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_chat_in_another_workspace_is_shown_as_such(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """The question names the destination's own workspace, not just the connector's binding."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        with linked.runtime.transaction() as conn:
+            store.remember_chats(
+                conn, [{"chat_id": "oc_other", "name": "Other", "tenant_key": "tk_other"}]
+            )
+        shown = main_module.approval_prompt(linked.connector, {"chat_id": "oc_other", "text": "hi"})
+        assert shown["workspace"] == f"tk_other (chat differs from bound {TENANT})"
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_bidi_controls_cannot_reorder_the_approval(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """A name's bidi override is dropped and the text spells it out, so neither reorders a line."""
+    fake, base = upstream
+    fake.chats[CHAT]["name"] = "Team\u202eoc_fake"
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command("hi\u202ework")
+        await linked.runtime._handle_command(request)
+        asker = CapturingAsker()
+        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        assert "\u202e" not in asker.prompt
+        assert "chat: Teamoc_fake" in asker.prompt.splitlines()
+        assert 'text: "hi\\u202ework"' in asker.prompt.splitlines()
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_failed_prompt_build_is_retried_on_the_next_pass(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient store error while asking must not skip this send's approval for good (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command()
+        await linked.runtime._handle_command(request)
+        original = main_module.approval_prompt
+        calls: list[int] = []
+
+        def flaky(connector: Any, args: dict[str, Any]) -> dict[str, Any]:
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("transient store error")
+            return original(connector, args)
+
+        monkeypatch.setattr(main_module, "approval_prompt", flaky)
+        asker = CapturingAsker()
+        seen: set[str] = set()
+        with pytest.raises(RuntimeError):
+            await main_module.confirm_pending(linked.connector, asker, seen, Snooze())
+        assert request.id not in seen
+        await main_module.confirm_pending(linked.connector, asker, seen, Snooze())
+        # The second pass rebuilds the question and asks; the first failure skipped nothing.
+        assert len(calls) == 2
+        assert asker.prompt
     finally:
         await linked.close()
 
