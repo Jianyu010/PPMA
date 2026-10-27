@@ -73,6 +73,7 @@ class Commander:
         *,
         fast: bool = False,
         events: Sequence[Message] = (),
+        waking_requests: Sequence[str] = (),
         receipt_text: str = "",
         language: str = "",
         deadline: datetime | None = None,
@@ -87,6 +88,9 @@ class Commander:
         ``fast`` is an early wake (#405): the ask is offered the restricted ``TOOLS`` block and
         answers for it, so it is never asked for a command the allowlist would withhold.
 
+        ``waking_requests`` names the ``user.request`` events among ``events`` that woke this
+        decision (#1695): each resolves as a premise of the commands it answers.
+
         ``language`` is the framing bullet that makes what the user reads follow the
         conversation's language (#1024), already worded by ``core.reply_language``; empty for an
         English conversation, whose framing is unchanged.
@@ -100,6 +104,7 @@ class Commander:
             event_sources=tuple(
                 EventSource(app=event.source.app, type=event.type) for event in events
             ),
+            waking_requests=tuple(dict.fromkeys(waking_requests)),
         )
         part = call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
         blocks = call.decide_blocks(
