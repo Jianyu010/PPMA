@@ -74,6 +74,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import platform
 import re
@@ -733,11 +734,18 @@ async def run_root(arm: Arm, kind: str, index: int) -> tuple[float, int]:
 
 
 def percentile(values: Sequence[float], fraction: float) -> float:
-    """The nearest-rank percentile of ``values`` (0-100 style ``fraction`` in 0..1)."""
+    """The nearest-rank percentile of ``values`` (0-100 style ``fraction`` in 0..1).
+
+    The rank is ``ceil(fraction * n)`` clamped to the sample, which is what nearest-rank means.
+    Adding a half and rounding selected the *next* rank whenever ``fraction * n`` was an odd
+    integer, so p50 of six samples was the fourth rather than the third (F26). For the 1000 and
+    200 sample sizes this script uses, every fraction lands on an integer and no recorded number
+    changes.
+    """
     if not values:
         return 0.0
     ordered = sorted(values)
-    rank = max(1, min(len(ordered), round(fraction * len(ordered) + 0.5)))
+    rank = max(1, min(len(ordered), math.ceil(fraction * len(ordered))))
     return ordered[rank - 1]
 
 
@@ -1705,8 +1713,13 @@ async def run(args: argparse.Namespace, out: Path) -> dict[str, Any]:
             "structural": _verdict(report["structural"]),
             "sustained": _sustained_verdict(sustained_result),
         }
+        # A gate that did not run is not a gate that failed: ``--sustained-seconds 0`` leaves the
+        # sustained block "skipped", and calling that an overall failure made ``--fail-on-gate``
+        # exit 1 on a run where nothing failed (F29).
         report["gates"]["overall"] = (
-            "pass" if all(value == "pass" for value in report["gates"].values()) else "fail"
+            "pass"
+            if all(value in {"pass", "skipped"} for value in report["gates"].values())
+            else "fail"
         )
         (out / "summary.json").write_text(
             json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
