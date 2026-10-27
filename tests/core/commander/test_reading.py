@@ -372,6 +372,37 @@ async def test_menu_reading_on_carries_a_menu_and_its_details() -> None:
     assert menu["menu"]["details_shown"] == 1
 
 
+def _request_block(request: AskRequest, label: str) -> str:
+    """One block of the request the engine was actually given, as it reached it."""
+    return next(block.content for block in request.context if block.label == label)
+
+
+async def test_the_request_carries_the_menu_and_exactly_the_ids_it_expanded() -> None:
+    # Handoff §13.3.7: what the acceptance turns on is provable from the fake request itself -
+    # ``surface = menu`` and ``details_ids`` are the ids that were looked up, not a count in a
+    # header. A saving nobody can trace to a selection is not this design.
+    entries = [_plain(entry("named", "A named change")), *_long_fillers(6)]
+
+    request = await _request(entries, menu_reading=True)
+
+    labels = [block.label for block in request.context]
+    assert SURFACE_EXTERNAL not in labels, "the menu replaces the surface, it does not join it"
+    assert SURFACE_MENU_EXTERNAL in labels
+    assert SURFACE_DETAILS_EXTERNAL in labels
+    parsed = json.loads(_request_block(request, SURFACE_MENU_EXTERNAL))
+    assert parsed["menu"]["format"] == MENU_FORMAT, "the block says in its own header what it is"
+    assert parsed["menu"]["visible_total"] == len(entries)
+
+    details = json.loads(_request_block(request, SURFACE_DETAILS_EXTERNAL))
+    expanded = [item["id"] for item in details]
+    assert expanded == ["named"], "exactly the wake's own entry, and nothing to fill a budget"
+    listed = [line["id"] for line in parsed["entries"]]
+    assert set(expanded) <= set(listed), "nothing is in full that has no line to point at it"
+    # A filler's 3000-word body reaches no block: its line is a preview, which is the deal.
+    for label in (SURFACE_MENU_EXTERNAL, SURFACE_DETAILS_EXTERNAL):
+        assert "errand2990" not in _request_block(request, label)
+
+
 def test_coverage_is_read_from_the_blocks_that_were_rendered() -> None:
     """A read set is built from rendered text, so its two halves cannot describe a third thing."""
     view = _view([_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))])
