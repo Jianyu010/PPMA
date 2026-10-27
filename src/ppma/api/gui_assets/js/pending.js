@@ -18,6 +18,14 @@ export function busyLabel(busy, idle, working) {
   return busy ? [spinner(), working] : idle;
 }
 
+/**
+ * A scoped button's accessible name (#1507): `working` and aria-busy while busy, else `idle`. A
+ * static aria-label would hide the busy text busyLabel shows, so it changes with it.
+ */
+export function busyName(busy, idle, working) {
+  return busy ? { "aria-label": working, "aria-busy": "true" } : { "aria-label": idle };
+}
+
 /** Props for a button that is busy: disabled, marked busy, and kept readable (not faded). */
 export function busyProps(busy) {
   return busy ? { disabled: true, "aria-busy": "true" } : {};

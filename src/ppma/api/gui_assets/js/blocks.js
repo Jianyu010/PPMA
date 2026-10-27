@@ -10,7 +10,7 @@
 import { appEvents, engines, imports, refusals } from "./client.js";
 import { ago, fill, h } from "./dom.js";
 import { listOf, t, tn } from "./i18n.js";
-import { busyLabel } from "./pending.js";
+import { busyLabel, busyName } from "./pending.js";
 
 const POLL_MS = 15_000;
 const STATUS_MS = 8_000;
@@ -135,7 +135,7 @@ export function renderBlocks(root, { openPrivacy }) {
             ? t("{n} app event(s) from the last 7 days ({m} more still being re-read)", { n: eventCount, m: pendingCount })
             : t("{n} app event(s) from the last 7 days", { n: eventCount }),
         ),
-        h("button", { class: "btn", type: "button", "aria-label": t("Read again: app events"), disabled: readingEvents, onclick: readEventsAgain },
+        h("button", { class: "btn", type: "button", ...busyName(readingEvents, t("Read again: app events"), t("Reading again: app events…")), disabled: readingEvents, onclick: readEventsAgain },
           busyLabel(readingEvents, t("Read again"), t("Reading again…"))),
       ),
       again.map((job) =>

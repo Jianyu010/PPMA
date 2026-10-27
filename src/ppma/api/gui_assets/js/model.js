@@ -7,7 +7,7 @@
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
 import { t } from "./i18n.js";
-import { busyLabel, spinner, track } from "./pending.js";
+import { busyLabel, busyName, spinner, track } from "./pending.js";
 import {
   usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS,
   beginUsageSession, backendSettingsChanged,
@@ -726,7 +726,7 @@ export function renderModel(root) {
             class: "btn", type: "button",
             disabled: state.busy !== null || !isTestable(slot),
             "data-engine-test": slot,
-            "aria-label": t("Test connection for the {slot}", { slot: SLOT_NAME[slot] }),
+            ...busyName(state.busy === `test-${slot}`, t("Test connection for the {slot}", { slot: SLOT_NAME[slot] }), t("Testing connection for the {slot}…", { slot: SLOT_NAME[slot] })),
             onclick: () => test(slot),
           }, busyLabel(state.busy === `test-${slot}`, t("Test connection"), t("Testing…"))),
         ),
@@ -750,7 +750,7 @@ export function renderModel(root) {
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn btn-primary", type: "button", "aria-label": t("Save the {slot}", { slot: SLOT_NAME[slot] }), disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, t("Save"), t("Saving…"))),
+        h("button", { class: "btn btn-primary", type: "button", ...busyName(state.busy === `save-${slot}`, t("Save the {slot}", { slot: SLOT_NAME[slot] }), t("Saving the {slot}…", { slot: SLOT_NAME[slot] })), disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, t("Save"), t("Saving…"))),
         // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
         // the read-only summary without saving (#818 F1).
         editing[slot] && editingSaved[slot] && h("button", {
@@ -773,7 +773,7 @@ export function renderModel(root) {
           class: "btn", type: "button",
           disabled: state.busy !== null || !isTestable(slot),
           "data-engine-test": slot,
-          "aria-label": t("Test connection for the {slot}", { slot: SLOT_NAME[slot] }),
+          ...busyName(state.busy === `test-${slot}`, t("Test connection for the {slot}", { slot: SLOT_NAME[slot] }), t("Testing connection for the {slot}…", { slot: SLOT_NAME[slot] })),
           onclick: () => test(slot),
         }, busyLabel(state.busy === `test-${slot}`, t("Test connection"), t("Testing…"))),
       ),
