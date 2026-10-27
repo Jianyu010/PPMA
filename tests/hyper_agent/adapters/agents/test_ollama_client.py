@@ -69,6 +69,44 @@ async def test_native_context_budget_usage_and_exact_generation_speed(
     assert metrics.snapshot()["generating"] is False
 
 
+@pytest.mark.anyio
+async def test_an_explicit_thinking_switch_wins_over_the_low_effort_heuristic() -> None:
+    """``enable_thinking`` is Ollama's ``think``: an explicit choice is sent, not re-derived (#857).
+
+    The heuristic only ever turns thinking off for a low-effort ``qwen3:`` ask. An explicit
+    choice must reach the body for any model, and must not be overridden by that heuristic.
+    """
+    bodies: list[dict[str, object]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=_finished())
+
+    def client_for(model: str) -> OllamaClient:
+        return OllamaClient(
+            base_url="http://127.0.0.1:11434",
+            model=model,
+            context_tokens=4096,
+            transport=httpx.MockTransport(respond),
+        )
+
+    # On, for a model the low-effort heuristic would otherwise silence.
+    await client_for("qwen3:8b").complete(
+        "command.decide", [], json_mode=False, reasoning_effort="low", enable_thinking=True
+    )
+    assert bodies[0]["think"] is True
+
+    # Off, for a model the heuristic never touches.
+    await client_for("llama3.2:3b").complete(
+        "command.decide", [], json_mode=False, enable_thinking=False
+    )
+    assert bodies[1]["think"] is False
+
+    # Absent: the heuristic keeps its own behaviour, and no switch is invented.
+    await client_for("llama3.2:3b").complete("command.decide", [], json_mode=False)
+    assert "think" not in bodies[2]
+
+
 @pytest.mark.parametrize("url", ["https://127.0.0.1", "http://example.org", "http://a:b@127.0.0.1"])
 def test_only_loopback_native_endpoints_are_accepted(url: str) -> None:
     with pytest.raises(ValueError, match="loopback"):

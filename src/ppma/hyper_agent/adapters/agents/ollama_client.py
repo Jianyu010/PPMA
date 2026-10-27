@@ -132,6 +132,7 @@ class OllamaClient(LLMClient):
         json_mode: bool,
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        enable_thinking: bool | None = None,
         temperature: float = 0.0,
         timeout: float | None = None,
         max_cost_usd: float | None = None,
@@ -149,7 +150,12 @@ class OllamaClient(LLMClient):
         }
         if json_mode:
             body["format"] = "json"
-        if reasoning_effort == "low" and self._model.startswith("qwen3:"):
+        if enable_thinking is not None:
+            # Ollama spells this switch ``think``: it is the same feature on this engine, so an
+            # explicit choice wins over the low-effort heuristic below, and a model without
+            # thinking refuses at the server instead of answering as if it had thought.
+            body["think"] = enable_thinking
+        elif reasoning_effort == "low" and self._model.startswith("qwen3:"):
             body["think"] = False
         final: dict[str, Any] | None = None
         observed = False
