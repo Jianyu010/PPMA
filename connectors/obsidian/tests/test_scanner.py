@@ -43,6 +43,7 @@ def test_initial_scan_unicode_tags_and_link_provenance(tmp_path: Path) -> None:
     assert _types(changes) == ["obsidian.note_observed"]
     payload = changes[0].payload
     assert payload["path"] == "机器学习.md"
+    assert payload["vault_label"] == "学习 Vault"  # the name PPMA can use for the vault (#1691)
     assert changes[0].occurred_at.isoformat() == payload["modified_at"]
     assert payload["title"] == "机器学习"
     assert payload["tags"] == ["study"]

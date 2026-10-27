@@ -98,6 +98,81 @@ def test_writes_are_absent_by_default_and_explicitly_enabled() -> None:
         assert schema["properties"]["verified_on_disk"]["const"] is True
 
 
+def test_write_tools_name_the_selected_vaults() -> None:
+    """The Commander can only issue a vault id it was told (#1691)."""
+    one = manifest(allow_writes=True, vaults=[("a" * 24, "Notes")])
+    create, update = one.tools
+    for tool in (create, update):
+        assert "'Notes' = " + "a" * 24 in tool.description
+        assert "vault_id may be omitted" in tool.description
+        assert tool.input_schema["properties"]["vault_id"]["enum"] == ["a" * 24]
+        assert "vault_id" not in tool.input_schema["required"]
+    two = manifest(allow_writes=True, vaults=[("a" * 24, "Notes"), ("b" * 24, "Work")])
+    for tool in two.tools:
+        assert "Selected vaults (label = vault_id): 'Notes' = " + "a" * 24 in tool.description
+        assert tool.input_schema["properties"]["vault_id"]["enum"] == ["a" * 24, "b" * 24]
+        assert "vault_id" in tool.input_schema["required"]
+    none = manifest(allow_writes=True)
+    assert "No vault is selected yet" in none.tools[0].description
+    assert "enum" not in none.tools[0].input_schema["properties"]["vault_id"]
+
+
+def test_create_defaults_to_the_only_vault_and_takes_its_label(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    (vault / "PPMA").mkdir(parents=True)
+    with _writer_for(vault) as (runtime, connector, scanner):
+        writer = register(runtime, connector)
+        unnamed = writer.create(CreateNote(path="PPMA/a.md", content="a\n"), "cmd-a")
+        assert unnamed["vault_id"] == scanner.vault_id
+        assert unnamed["vault_label"] == "vault"
+        by_label = writer.create(
+            CreateNote(vault_id="Vault", path="PPMA/b.md", content="b\n"), "cmd-b"
+        )
+        assert by_label["vault_id"] == scanner.vault_id
+        with pytest.raises(Refused, match="not selected"):
+            writer.create(
+                CreateNote(vault_id="elsewhere", path="PPMA/c.md", content="c\n"), "cmd-c"
+            )
+        assert sorted(p.name for p in (vault / "PPMA").iterdir()) == ["a.md", "b.md"]
+
+
+def test_a_vault_must_be_named_when_several_are_selected(tmp_path: Path) -> None:
+    first = tmp_path / "notes"
+    second = tmp_path / "work" / "notes"  # the same label twice: only the id tells them apart
+    first.mkdir()
+    second.mkdir(parents=True)
+    client = ContractClient(
+        "http://127.0.0.1:8765",
+        "unpaired",
+        space="me",
+        app=APP,
+        app_version=VERSION,
+        trust_env=False,
+    )
+    scanners = [Scanner(first), Scanner(second)]
+    runtime = AppRuntime(
+        manifest(allow_writes=True, vaults=[(s.vault_id, s.root.name) for s in scanners]),
+        client,
+        tmp_path / "data" / "app.db",
+        clock=ManualClock(NOW),
+    )
+    try:
+        writer = register(runtime, Connector(runtime, scanners))
+        with pytest.raises(Refused, match="Several"):
+            writer.create(CreateNote(path="a.md", content="a\n"), "cmd-a")
+        with pytest.raises(Refused, match="several selected vaults"):
+            writer.create(CreateNote(vault_id="notes", path="a.md", content="a\n"), "cmd-b")
+        landed = writer.create(
+            CreateNote(vault_id=scanners[1].vault_id, path="a.md", content="a\n"), "cmd-c"
+        )
+        assert landed["vault_id"] == scanners[1].vault_id
+        assert (second / "a.md").exists()
+        assert not (first / "a.md").exists()
+    finally:
+        runtime.close()
+        asyncio.run(client.aclose())
+
+
 def test_create_and_update_are_bounded_and_causally_sensed(tmp_path: Path) -> None:
     asyncio.run(_create_and_update_are_bounded_and_causally_sensed(tmp_path))
 
