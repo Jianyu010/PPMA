@@ -989,5 +989,7 @@ tag, and a lower pointer value after a higher one. None of these rules enables a
 4. The hygiene rule in report-only mode, the PR template line (#1292), the reservoir index (#1285).
    Manual cases and `distill` (#1291); the `gui:` step and GUI seeds (#1293).
 5. `weekly.yml`, promotion PRs, rollback tags (#1284).
-6. Biweekly rows and sign-offs (#1288).
+6. Biweekly rows and sign-offs (#1288): the report-only `release-matrix-v1` manifest and its
+   offline validator exist (`docs/specs/release-matrix.md`); wiring a lane to it, tag or release
+   permissions is still pending.
 7. Soak migration (§12).

@@ -1,0 +1,83 @@
+{
+  "schema": "ppma-release-matrix-v1",
+  "revision": "v1",
+  "policy": {
+    "status": "proposed",
+    "issue": 1288,
+    "decided_by": 1283
+  },
+  "rows": [
+    {
+      "id": "linux-offline-check",
+      "platform": "linux",
+      "backend": "fake",
+      "required": true,
+      "native_display": false,
+      "evidence": {
+        "kind": "e2e-receipt",
+        "route": "offline-check"
+      },
+      "executor": {
+        "session": "headless"
+      },
+      "timeout_seconds": 3600,
+      "max_calls": 0
+    },
+    {
+      "id": "linux-synthetic-soak",
+      "platform": "linux",
+      "backend": "openai-compat",
+      "required": true,
+      "native_display": false,
+      "evidence": {
+        "kind": "e2e-receipt",
+        "route": "synthetic-soak"
+      },
+      "executor": {
+        "session": "headless"
+      },
+      "timeout_seconds": 2700,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "windows-semester-trace",
+      "platform": "windows",
+      "backend": "openai-compat",
+      "required": true,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "core-confidence/semester-long-trace",
+        "case_hash": "81aab4d836fba150f0a53b6987e01204f0f2697b8eebd1e1caeb6af873096f84"
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "macos-semester-trace",
+      "platform": "macos",
+      "backend": "openai-compat",
+      "required": false,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "core-confidence/semester-long-trace",
+        "case_hash": "81aab4d836fba150f0a53b6987e01204f0f2697b8eebd1e1caeb6af873096f84"
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    }
+  ]
+}
