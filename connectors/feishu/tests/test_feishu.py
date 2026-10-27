@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sqlite3
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
+import keyring
 import pytest
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock, accept, reject
@@ -28,7 +31,8 @@ from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.manifest import PolicyEntry, ToolEffect, should_auto_execute
 from ppma_feishu import connector as connector_module
-from ppma_feishu import store
+from ppma_feishu import credentials, store
+from ppma_feishu import main as main_module
 from ppma_feishu.api import AuthError, FeishuAPI, ProviderError, RateLimited, RefusedError
 from ppma_feishu.connector import FeishuConnector, TenantMismatch
 from ppma_feishu.credentials import Credentials
@@ -442,3 +446,99 @@ def test_the_connector_binds_one_workspace() -> None:
     assert store.bind_tenant(conn, TENANT) is True
     assert store.bind_tenant(conn, "tk_other") is False
     assert store.tenant(conn) == TENANT
+
+
+def test_saving_each_credential_half_keeps_the_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The two documented setup commands complete one identity on a fresh keyring (#1581 F1)."""
+    box: dict[str, str] = {}
+    monkeypatch.setattr(keyring, "get_password", lambda service, account: box.get(account))
+    monkeypatch.setattr(
+        keyring, "set_password", lambda service, account, value: box.__setitem__(account, value)
+    )
+    monkeypatch.delenv(credentials.APP_ID_ENV, raising=False)
+    monkeypatch.delenv(credentials.APP_SECRET_ENV, raising=False)
+
+    for app_id_first in (True, False):
+        box.clear()
+        order = [(True, APP_ID), (False, APP_SECRET)]
+        if not app_id_first:
+            order.reverse()
+        for app_id, value in order:
+            monkeypatch.setattr(sys, "stdin", io.StringIO(f"{value}\n"))
+            main_module._save(app_id, "--set-app-id" if app_id else "--set-app-secret")
+        assert credentials.get() == Credentials(APP_ID, APP_SECRET)
+
+
+@pytest.mark.anyio
+async def test_a_refused_chat_is_forgotten_and_the_others_still_sync(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One chat's lost permission must not stop ingestion for every other chat (#1581 F2)."""
+    fake, base = upstream
+    refused = "oc_a_refused"
+    fake.add_chat(refused, "Refused")
+    fake.receive(refused, "never read")
+    fake.receive(CHAT, "still read")
+    north = North()
+    linked = link(tmp_path / "app.db", north, fake, base)
+    original = linked.api.messages
+
+    async def messages(chat_id: str, *, after_ms: int, page_token: str | None = None) -> Any:
+        if chat_id == refused:
+            raise RefusedError(403, "Feishu refused this chat for the app.")
+        return await original(chat_id, after_ms=after_ms, page_token=page_token)
+
+    monkeypatch.setattr(linked.api, "messages", messages)
+    try:
+        assert await linked.connector.sync()
+        with linked.runtime.transaction() as conn:
+            assert store.chat(conn, refused) is None
+        await linked.runtime.deliver_outbox()
+        assert [item["text"] for item in events(north)] == ["still read"]
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_chat_the_provider_no_longer_lists_is_forgotten(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """The provider's membership list is authoritative; a removed chat is not polled again (F2)."""
+    fake, base = upstream
+    fake.add_chat("oc_removed", "Removed")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        with linked.runtime.transaction() as conn:
+            assert store.chat(conn, "oc_removed") is not None
+        fake.chats.pop("oc_removed")
+        assert await linked.connector.sync()
+        with linked.runtime.transaction() as conn:
+            assert store.chat(conn, "oc_removed") is None
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_reconciliation_ignores_a_later_message_with_the_same_text(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """A never-sent command is not named after a later, unrelated message (#1581 F3)."""
+    fake, base = upstream
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        fake.receive(
+            CHAT,
+            "Lost message",
+            sender=BOT["id"],
+            sender_type="app",
+            create_time=NOW + timedelta(minutes=5),
+        )
+        attempt_id = new_ulid()
+        with linked.runtime.transaction() as conn:
+            store.start_send(conn, attempt_id, CHAT, "Lost message", _ms(NOW))
+        payload = await linked.connector.reconcile(command("Lost message", id=attempt_id))
+        assert payload.status.value == "failed"
+        assert fake.sent == []
+    finally:
+        await linked.close()

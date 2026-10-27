@@ -333,24 +333,24 @@ def login_command(args: argparse.Namespace, data_dir: Path) -> None:
 
 
 def _save(app_id: bool, flag: str) -> None:
-    """Read one credential from stdin and save it; the other half must already be set."""
+    """Read one credential from stdin and save it, keeping the other half already in the keyring."""
     value = sys.stdin.readline().strip()
     if not value:
         sys.exit(f"Nothing on stdin; echo the value into `ppma-feishu {flag}`.")
-    current = credentials.get()
+    stored_id, stored_secret = credentials.stored()
     try:
         if app_id:
-            credentials.save(value, current.app_secret if current else "")
+            credentials.save(value, stored_secret or "")
         else:
-            credentials.save(current.app_id if current else "", value)
+            credentials.save(stored_id or "", value)
     except KeyringError as exc:
         sys.exit(f"Could not save it: no usable keyring ({type(exc).__name__}).")
-    full = credentials.get()
-    if full is None:
+    stored_id, stored_secret = credentials.stored()
+    if not stored_id or not stored_secret:
         other = "--set-app-secret" if app_id else "--set-app-id"
         print(f"Saved. Set the other half too: ppma-feishu {other}.")
     else:
-        print(f"Saved the app credentials for {full.app_id}.")
+        print(f"Saved the app credentials for {stored_id}.")
 
 
 def main() -> None:
@@ -380,6 +380,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.login and (args.check or args.set_app_id or args.set_app_secret):
         parser.error("--login goes with neither --check nor the credential options")
+    if args.set_app_id and args.set_app_secret:
+        parser.error("pass one of --set-app-id or --set-app-secret at a time")
 
     if args.set_app_id or args.set_app_secret:
         _save(args.set_app_id, "--set-app-id" if args.set_app_id else "--set-app-secret")

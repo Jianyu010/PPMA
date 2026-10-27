@@ -168,7 +168,10 @@ class FeishuConnector:
             for item in page.items:
                 if not _is_app_sender(item):
                     continue
-                if int(item.get("create_time") or 0) < started_at - SKEW_MS:
+                created = int(item.get("create_time") or 0)
+                # Bound the window on both sides: a later message with the same text (another
+                # command, or a reconcile long after a restart) must never stand in for this one.
+                if not started_at - SKEW_MS <= created <= started_at + SKEW_MS:
                     continue
                 if store.digest(_text(item)) != digest:
                     continue
@@ -189,7 +192,16 @@ class FeishuConnector:
             store.remember_chats(conn, chats)
             known = store.chats(conn)
         for chat in known[:MAX_CHATS]:
-            await self._sync_chat(chat["chat_id"], chat["name"])
+            try:
+                await self._sync_chat(chat["chat_id"], chat["name"])
+            except RefusedError as exc:
+                # One chat's permission is gone (removed, deleted, revoked): forget it and keep
+                # reading the others instead of failing every poll on the same stale row.
+                logger.info(
+                    "Chat %s is no longer readable (%s); forgetting it.", chat["chat_id"], exc
+                )
+                with self.runtime.transaction() as conn:
+                    store.forget_chat(conn, chat["chat_id"])
         return True
 
     async def _sync_chat(self, chat_id: str, chat_name: str) -> None:

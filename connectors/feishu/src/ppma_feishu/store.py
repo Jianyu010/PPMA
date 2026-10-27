@@ -61,11 +61,17 @@ def prepare(conn: sqlite3.Connection) -> None:
 
 
 def remember_chats(conn: sqlite3.Connection, chats: list[dict[str, Any]]) -> None:
-    """Record the chats the app is a member of, with the workspace each belongs to."""
+    """Record the chats the app is a member of, and forget those the provider no longer lists.
+
+    The provider's membership list is authoritative: a chat the app was removed from must not
+    stay in ``feishu_chats``, or every later poll would read it and be refused forever.
+    """
+    listed: set[str] = set()
     for chat in chats:
         chat_id = chat.get("chat_id")
         if not isinstance(chat_id, str) or not chat_id:
             continue
+        listed.add(chat_id)
         name = chat.get("name")
         tenant = chat.get("tenant_key")
         conn.execute(
@@ -79,6 +85,17 @@ def remember_chats(conn: sqlite3.Connection, chats: list[dict[str, Any]]) -> Non
                 tenant if isinstance(tenant, str) else "",
             ),
         )
+    stale = [
+        row[0]
+        for row in conn.execute("SELECT chat_id FROM feishu_chats").fetchall()
+        if row[0] not in listed
+    ]
+    conn.executemany("DELETE FROM feishu_chats WHERE chat_id=?", [(chat_id,) for chat_id in stale])
+
+
+def forget_chat(conn: sqlite3.Connection, chat_id: str) -> None:
+    """Stop reading one chat after the provider refused it; its cursor stays for a re-add."""
+    conn.execute("DELETE FROM feishu_chats WHERE chat_id=?", (chat_id,))
 
 
 def chat(conn: sqlite3.Connection, chat_id: str) -> dict[str, Any] | None:

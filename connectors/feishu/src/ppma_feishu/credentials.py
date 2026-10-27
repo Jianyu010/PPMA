@@ -44,15 +44,30 @@ class Credentials:
         return cls(app_id=app_id.strip(), app_secret=app_secret.strip())
 
 
-def _read(account: str, env: str) -> str | None:
-    from_env = os.environ.get(env)
-    if from_env:
-        return from_env
+def _stored(account: str) -> str | None:
+    """One keyring entry as stored; the environment override does not apply here."""
     try:
         return keyring.get_password(SERVICE, account)
     except KeyringError as exc:
         logger.warning("No usable keyring backend (%s); no app credentials.", type(exc).__name__)
         return None
+
+
+def _read(account: str, env: str) -> str | None:
+    from_env = os.environ.get(env)
+    if from_env:
+        return from_env
+    return _stored(account)
+
+
+def stored() -> tuple[str | None, str | None]:
+    """The two keyring halves as they are, without the env override or the both-or-nothing rule.
+
+    ``--set-app-id`` and ``--set-app-secret`` run as separate commands against a fresh keyring;
+    each must preserve the other half already saved. ``get()`` cannot do that: it returns
+    ``None`` until both halves exist.
+    """
+    return _stored(APP_ID_ACCOUNT), _stored(APP_SECRET_ACCOUNT)
 
 
 def get() -> Credentials | None:
