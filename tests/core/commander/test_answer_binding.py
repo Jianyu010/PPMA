@@ -761,6 +761,33 @@ def test_a_refusal_of_one_name_does_not_withhold_the_one_it_prefixes() -> None:
     assert issued.args["to"] == "samantha@example.com"
 
 
+def test_a_refusal_of_a_short_name_withholds_the_one_the_question_names() -> None:
+    """A different exact namesake does not capture the refusal (#111 review F18).
+
+    With both Sam and Samantha active, "Yes, but not Sam" to "Should I invite Samantha?" refuses
+    the person the question named: the exact "Sam" is not someone that question named, so the
+    refusal still resolves to Samantha by her prefix.
+    """
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send("samantha@example.com")]),
+            said="Yes, but not Sam",
+            question="Should I invite Samantha?",
+            contacts=(
+                ("sam", "Sam", SAM),
+                ("samantha", "Samantha", "samantha@example.com"),
+            ),
+        )
+    )
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert "samantha@example.com" in note
+
+
 def test_a_coalesced_wake_keeps_the_recipient_its_own_mission_named() -> None:
     """Two missions report on one wake: an effect bound to one of them keeps its recipient (F15).
 

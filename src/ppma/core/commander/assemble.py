@@ -2269,7 +2269,9 @@ def _answer_shown(
     form withholds the entry the question names by another — "Yes, but not Sam" against a question
     about "Samantha", "not Jordan" against "jordan@example.com" (#111 review F14) — and with the
     same exact-wins rule, so a refusal of "Sam" does not withhold a "Samantha" it does not name
-    while a "Sam" is active (#111 review F16).
+    while a "Sam" is active (#111 review F16) — applied among the entries the question named, so a
+    short form refused while a different exact namesake is active still withholds the person the
+    question named (#111 review F18).
     """
     texts = [ask.answer] if ask.answer else []
     record = work.get(ask.id)
@@ -2297,18 +2299,33 @@ def _answer_shown(
         return shown
     if any(asked.refuses(text) for text in texts):
         return shown
+    asked_words = {folded for _, folded in _answer_words(ask.question)}
+    asked_named = {entry_id for entry_id, claim in words.items() if claim & asked_words}
     withheld: set[str] = set()
     for text in texts:
         for raw, folded in _refused_words(text):
             exact = {entry_id for entry_id, claim in words.items() if folded in claim}
-            if exact:
+            # A refusal is resolved within what the question named: "Yes, but not Sam" against
+            # "Should I invite Samantha?" withholds her even though another contact is claimed
+            # "Sam", because that exact "Sam" is not someone the question named (#111 review
+            # F18). Exact-wins still decides among the entries the question did name (#111
+            # review F16); the space-wide set only matters when it named none of them.
+            named_exact = exact & asked_named
+            if named_exact:
+                withheld.update(named_exact)
+                continue
+            prefixed = {
+                entry_id
+                for entry_id in (asked_named or set(words))
+                for name in (names[entry_id],)
+                if raw[:1].isupper()
+                and len(folded) >= 3
+                and any(word.startswith(folded) for word in name if len(word) > len(folded))
+            }
+            if prefixed:
+                withheld.update(prefixed)
+            elif not asked_named:
                 withheld.update(exact)
-            elif raw[:1].isupper() and len(folded) >= 3:
-                withheld.update(
-                    entry_id
-                    for entry_id, name in names.items()
-                    if any(word.startswith(folded) for word in name if len(word) > len(folded))
-                )
     shown.update(
         entry_id
         for entry_id, claim in words.items()
