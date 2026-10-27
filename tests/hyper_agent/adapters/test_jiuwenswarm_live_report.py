@@ -252,8 +252,50 @@ def test_unreadable_restart_listing_cannot_certify_a_lost_task(
     report = _restart(after_listing=unreadable, after_get_task="remote-error")
     _, path = write_report(tmp_path, report)
     summary = path.read_text(encoding="utf-8")
-    assert "does not match it." in summary
-    assert "The deployment's claim was `lost` and the measurement matches it." not in summary
+    assert "does not settle it." in summary
+    assert "matches it." not in summary
+
+
+@pytest.mark.parametrize("expected", sorted(RESTART_EXPECTATIONS))
+@pytest.mark.parametrize("unreadable", ["remote-error", "malformed", "unreachable"])
+def test_a_listed_task_with_an_unread_state_is_not_a_refutation_of_kept(
+    expected: str, unreadable: str
+) -> None:
+    """#807: the verdict must not refute `kept` while the consequence says the task survived."""
+    summary = render_summary(
+        _restart(expected=expected, after_listing="task-listed", after_get_task=unreadable)
+    )
+    prose = " ".join(summary.split())  # the wrap must not hide a phrase from the check
+    assert "its state stays unknown" in prose
+    if expected == "kept":
+        assert "only partly confirms it." in prose
+        assert "does not match it." not in prose
+    else:
+        assert "does not match it." in prose
+
+
+@pytest.mark.parametrize("expected", sorted(RESTART_EXPECTATIONS))
+@pytest.mark.parametrize("unreadable", ["malformed", "unreachable"])
+def test_an_empty_listing_with_an_unread_lookup_never_says_get_task_answered(
+    expected: str, unreadable: str
+) -> None:
+    """#807: `GetTask` did not answer, so the summary must not claim that it still does."""
+    summary = render_summary(
+        _restart(expected=expected, after_listing="empty", after_get_task=unreadable)
+    )
+    prose = " ".join(summary.split())
+    assert "still answers" not in prose
+    assert "could not be read" in prose
+    assert "does not settle it." in prose
+
+
+def test_a_listed_task_with_a_readable_state_confirms_kept() -> None:
+    summary = render_summary(
+        _restart(expected="kept", after_listing="task-listed", after_get_task="TASK_STATE_WORKING")
+    )
+    prose = " ".join(summary.split())
+    assert "matches it." in prose
+    assert "survived the restart" in prose
 
 
 @pytest.mark.parametrize(

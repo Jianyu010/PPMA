@@ -30,7 +30,13 @@ SEND_OUTCOMES = frozenset({"answered", "refused", "reply-rejected", "transport-e
 LISTING_OUTCOMES = frozenset({"empty", "task-listed", "remote-error", "malformed", "unreachable"})
 """What the context's listing answered after the restart."""
 
-LOOKUP_OUTCOMES = TASK_STATES | frozenset({"remote-error", "malformed", "unreachable"})
+_UNREAD_LOOKUPS = frozenset({"remote-error", "malformed", "unreachable"})
+"""The ways ``GetTask`` fails: none of them says what state the task is in."""
+
+_NO_ANSWER_LOOKUPS = frozenset({"malformed", "unreachable"})
+"""The failures that leave no usable answer; this module reads ``remote-error`` as "no task"."""
+
+LOOKUP_OUTCOMES = TASK_STATES | _UNREAD_LOOKUPS
 """What ``GetTask`` answered after the restart: a state, or the way the reply failed."""
 
 RESTART_SIGNALS = frozenset({"outage", "erased"})
@@ -184,6 +190,25 @@ def _verdict(expected: object, matches: bool) -> str:
     )
 
 
+def _restart_verdict(expected: object, listing: str, lookup: str) -> str:
+    """The claim and what the pair of after-restart replies does with it.
+
+    A failed read is not a refutation: when one of the two replies never came back usable, the
+    sentence says the measurement does not settle the claim, and when the listing still names the
+    task but its state went unread, ``kept`` is partly confirmed. Either way the verdict must not
+    disagree with the consequence that follows it.
+    """
+    if listing in _UNREAD_LOOKUPS or (listing == "empty" and lookup in _NO_ANSWER_LOOKUPS):
+        return f"The deployment's claim was `{expected}` and the measurement does not settle it."
+    if expected == "lost":
+        return _verdict(expected, listing == "empty" and lookup == "remote-error")
+    if listing == "task-listed" and lookup in _UNREAD_LOOKUPS:
+        return (
+            f"The deployment's claim was `{expected}` and the measurement only partly confirms it."
+        )
+    return _verdict(expected, listing == "task-listed" and lookup in TASK_STATES)
+
+
 def _prose(text: str) -> str:
     """Wrap the paragraph at the repository's width; the table above it stays literal."""
     return textwrap.fill(text, width=100)
@@ -194,11 +219,6 @@ def _restart_summary(report: Mapping[str, object]) -> str:
     listing = cast(str, report["after_listing"])
     lookup = cast(str, report["after_get_task"])
     expected = report["expected"]
-    matches = (
-        listing == "empty" and lookup == "remote-error"
-        if expected == "lost"
-        else listing == "task-listed" and lookup in TASK_STATES
-    )
     rows = [
         ("before the restart", ", ".join(f"`{state}`" for state in states)),
         ("the restart showed itself as", f"`{report['restart_signal']}`"),
@@ -206,7 +226,7 @@ def _restart_summary(report: Mapping[str, object]) -> str:
         ("the context's listing after", f"`{listing}`"),
         ("`GetTask` for the same id after", f"`{lookup}`"),
     ]
-    prose = f"{_verdict(expected, matches)} {_restart_consequence(listing, lookup)}"
+    prose = f"{_restart_verdict(expected, listing, lookup)} {_restart_consequence(listing, lookup)}"
     return f"### Restart recovery (live, #807)\n\n{_table(rows)}\n\n{_prose(prose)}\n"
 
 
@@ -216,10 +236,22 @@ def _restart_consequence(listing: str, lookup: str) -> str:
             "The task is gone: a restart leaves nothing to reconcile, so a send interrupted by one "
             "is ambiguous rather than recoverable, and only its context can be listed."
         )
+    if listing == "empty" and lookup in _UNREAD_LOOKUPS:
+        return (
+            "The listing is empty and `GetTask` could not be read, so the two replies leave the "
+            "task's fate open: an empty listing alone cannot tell a gone task from one whose state "
+            "went unread."
+        )
     if listing == "empty":
         return (
             "The listing is empty while `GetTask` still answers, so the two lookups disagree; a "
             "client cannot reconcile from the listing alone."
+        )
+    if listing == "task-listed" and lookup in _UNREAD_LOOKUPS:
+        return (
+            "The listing still names the task, so it survived the restart, but `GetTask` answered "
+            "with a shape this client refuses and its state stays unknown; a client can reconcile "
+            "by listing the context it was sent in, and nothing more."
         )
     if listing == "task-listed":
         return (
