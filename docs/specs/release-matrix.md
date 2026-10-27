@@ -81,6 +81,9 @@ row without evidence is `BLOCKED` or `NOT_RUN`, never assumed:
 | macOS EventKit calendar/reminders tools | `README.md`, `ppma-eventkit` | no v1 row and no automated proof | not claimed |
 | `claude-code`, `codex`, `opencode` providers | `README.md`, `scripts/serve-windows-cli.ps1` | no v1 row; every manual row pins `openai-compat` | not yet in the matrix |
 | Upgrades and history import | `scripts/ci_upgrade.py`, `history-import-then-operate` | no v1 row; other lanes cover them | not yet in the matrix |
+| `jiuwenswarm` A2A backend (opt-in) | `docs/plans/2026-10-19-jiuwenswarm-a2a-integration.md`, #807 | no v1 row; its live evidence is opt-in and needs a provisioned gateway | not yet in the matrix |
+| Native app linking through the real bridge | `linking-native-app` scenario, `README.md` | only the Windows checklist's app-linking step; no automated row | manual only |
+| Missions lifecycle, dispatch kinds and delegation | `missions-*` scenarios | no v1 row names a Mission scenario; a receipt's `source_digest` pins whatever the lane ran | not yet in the matrix |
 | Fixtures and scenarios behind a row | `tests/scenarios` | receipt `source_digest` (#988), manual `case_hash` (§5.4) | inherited |
 
 Linux runners, headless sessions and shims cannot stand in for a desktop claim, which is why v1 has
