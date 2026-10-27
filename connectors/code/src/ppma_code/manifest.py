@@ -278,6 +278,18 @@ MANIFEST = AppManifest(
             threshold=0.0,
         ),
         _tool(
+            "issue_status",
+            "An issue's title, description, state, labels and assignees with the linked "
+            "account's access. Give its work URI or repo and number. The description is cut "
+            "at 8000 characters and marked truncated; a pull request is refused (use "
+            "pr_status).",
+            _WORK,
+            [],
+            ToolEffect.NONE,
+            threshold=0.0,
+            any_of=[["work"], ["repo", "number"]],
+        ),
+        _tool(
             "list_repository_files",
             "List one GitHub repository directory with the linked account's access, "
             "including authorized private repositories. path defaults to the root; "

@@ -188,6 +188,12 @@ AppManifest {
   `truncated` (with zero-based metadata only for an empty file). Directory
   traversal, binary/oversize contents and missing or unauthorized repos fail as tool outcomes.
   This does not assert that a dispatched mission's worktree has been cloned.
+- **Issue reads (#862):** `code.issue_status` (the issue's work URI, or repo and number) is a tool
+  with `effect: none` returning an issue's title, description, state, labels, assignees and author
+  through the linked account's access. The sensor reports an item's title and comments but never
+  its description, so this is how a delegation learns what an issue asks for. The description is
+  cut at 8000 characters with `truncated` saying so; a pull request's number is refused
+  (`code.pr_status` reads those), and the tool writes nothing.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no
