@@ -613,6 +613,50 @@ def test_a_harness_that_times_out_records_one_unknown_atom(tmp_path: Path) -> No
     asyncio.run(run())
 
 
+def test_a_profiler_that_fails_while_recording_usage_does_not_fail_the_dispatch(
+    tmp_path: Path,
+) -> None:
+    """F1: the profiler is a passenger — a broken recorder must not become the outcome (§10)."""
+
+    class ExplodingProfiler(RecordingProfiler):
+        def observe_usage(self, observation: UsageObservation) -> None:
+            raise RuntimeError("the collector is gone")
+
+    async def run() -> None:
+        envelope = _envelope(tmp_path, dispatch_id=DISPATCH)
+        plain = await run_dispatch(StubHarness(_result(DISPATCH)), envelope)
+        exploding = ExplodingProfiler()
+        with exploding.trace("missions.execution"):
+            profiled = await run_dispatch(
+                StubHarness(_result(DISPATCH)), envelope, profiling=_wiring(exploding)
+            )
+        # The dispatch still completes, with the same proposal the unprofiled run produced.
+        assert plain.outcome is DispatchOutcome.COMPLETED
+        assert profiled.outcome is DispatchOutcome.COMPLETED
+        assert (profiled.report, profiled.evidence, profiled.log) == (
+            plain.report,
+            plain.evidence,
+            plain.log,
+        )
+        assert profiled.usage == plain.usage
+        assert "collector" not in profiled.log  # the diagnosis stays in the profiler's log
+        # The span still closes as the ok stage it was: the recorder failed, not the run.
+        assert exploding.one("missions.harness").closed
+        assert exploding.one("missions.harness").error is None
+
+        # And a timed-out run is still TIMED_OUT, not FAILED by the recorder's exception.
+        timing = ExplodingProfiler()
+        with timing.trace("missions.execution"):
+            timed_out = await run_dispatch(
+                StubHarness(_result(DISPATCH), delay=10.0),
+                _envelope(tmp_path, dispatch_id=DISPATCH, budget=Budget(max_wall_seconds=1)),
+                profiling=_wiring(timing),
+            )
+        assert timed_out.outcome is DispatchOutcome.TIMED_OUT
+
+    asyncio.run(run())
+
+
 def test_without_profiling_behaviour_results_and_exceptions_are_unchanged(
     tmp_path: Path,
 ) -> None:

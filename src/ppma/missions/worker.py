@@ -9,6 +9,7 @@ invariant 4).
 """
 
 import asyncio
+import logging
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -31,6 +32,8 @@ from ppma.hyper_agent.ports.harness import (
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions.staging import stage
+
+logger = logging.getLogger(__name__)
 
 
 def _utc_now() -> datetime:
@@ -135,6 +138,20 @@ def _aggregate_status(usage: Usage) -> UsageStatus:
 
 
 def _observe_usage(profiling: ProfilingWiring, usage: Usage) -> None:
+    """Record one aggregate atom, and never let recording it change the dispatch (#1758 F1).
+
+    The call sits inside ``missions.harness`` so the atom is attributed to the stage that spent
+    it, which also puts it inside the ``try`` that converts a failure into a FAILED proposal. A
+    collector fault, a custom profiler or an unexpected value must not turn a completed mission
+    into a failed one, so anything escaping is caught here: the profiler is a passenger (§10).
+    """
+    try:
+        _record_usage_atom(profiling, usage)
+    except Exception:  # diagnostics must never break the business path
+        logger.warning("profiling: the mission's usage atom could not be recorded")
+
+
+def _record_usage_atom(profiling: ProfilingWiring, usage: Usage) -> None:
     """Record the one atom a whole-run harness aggregate can support (#1530 §8.2, §8.3).
 
     A harness is opaque: it reports one total for the run and no per-call breakdown, so this is a
