@@ -135,6 +135,9 @@ def execute(case: Case, directory: Path, *, live: bool) -> dict[str, Any]:
             process.wait(timeout=10)
             return {"verdict": "FAIL", "reason": "entrypoint_timeout"}
     if returncode or not junit_passed(directory / "junit.xml"):
+        if (observation.parent / (observation.name + ".rate_limited")).exists():
+            # Infrastructure, not code: the gateway's 429 stopped the only ask (#1284).
+            return {"verdict": "BLOCKED", "reason": "model_gateway_rate_limited"}
         return {"verdict": "FAIL", "reason": "entrypoint_failed_or_skipped"}
     try:
         facts = json.loads(observation.read_text(encoding="utf-8"))
@@ -215,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         "evidence_kind": "in-suite diagnostic, not release attestation",
     }
     (args.output / "run.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    return 0 if rows and all(row["verdict"] == "PASS" for row in rows) else 1
+    return 0 if rows and all(row["verdict"] == "PASS" for row in rows) else 1  # BLOCKED is not PASS
 
 
 if __name__ == "__main__":
