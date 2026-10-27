@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import shutil
 import socket
 import tempfile
 import unittest
@@ -20,16 +22,45 @@ from scripts.ci_release_matrix import (
     main,
     parse_manifest,
 )
-from tests.scenarios.manual import load_manual_cases
+from tests.scenarios.manual import load_manual_cases, load_signoff, signoff_state
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = ROOT / "docs/specs/release-matrix-v1.json"
+DEMO = ROOT / "docs/specs/release-matrix-demo"
+DEMO_SHA = "deadbeef" * 5
+DEMO_FROZEN = "2026-11-02T00:00:00Z"
+SIGNOFF_REL = "signoffs/core-confidence/semester-long-trace/windows-openai-compat.yaml"
 SHA = "a" * 40
 OTHER = "b" * 40
 DIGEST = "d" * 64
 CASE = "core-confidence/semester-long-trace"
 FROZEN = datetime.fromisoformat("2026-11-01T00:00:00+00:00")
 POLICY = {"status": "proposed", "issue": 1288, "decided_by": 1283}
+RECEIPT_KEYS = frozenset(
+    {
+        # The keys `scripts/ci_e2e_evidence.py::_write_receipt` writes, so the demonstration cannot
+        # drift into a receipt #988 would never produce.
+        "schema",
+        "issue",
+        "route",
+        "result",
+        "reason",
+        "tested_sha",
+        "acceptance_fingerprint",
+        "source_digest",
+        "dependency_refs",
+        "runner",
+        "workflow_url",
+        "budget",
+        "exit_code",
+        "assertions",
+        "check_digest",
+        "artifact_files",
+        "artifact_digest",
+        "issue_acceptance_verified",
+        "created_at",
+    }
+)
 
 
 def e2e_row(**changes: Any) -> dict[str, Any]:
@@ -151,6 +182,19 @@ def judge(
 
 def statuses(report: Any) -> dict[str, str]:
     return {row.id: row.status for row in report.rows}
+
+
+def demo_digest(value: Any) -> str:
+    """The #988 canonical digest (``ci_e2e_evidence._canonical``): demo evidence must recompute."""
+    text = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def run_cli(*args: str) -> tuple[int, str]:
+    output = io.StringIO()
+    with redirect_stdout(output):
+        code = main(list(args))
+    return code, output.getvalue()
 
 
 class ManifestTests(unittest.TestCase):
@@ -497,10 +541,7 @@ class EvidenceTests(unittest.TestCase):
 
 class CommandLineTests(unittest.TestCase):
     def _run(self, *args: str) -> tuple[int, str]:
-        output = io.StringIO()
-        with redirect_stdout(output):
-            code = main(list(args))
-        return code, output.getvalue()
+        return run_cli(*args)
 
     def test_the_cli_writes_a_report_only_pass_from_the_nested_layout(self) -> None:
         """Spec §7.3 nests sign-offs by scenario/case: a flat-only reader would find nothing."""
@@ -577,3 +618,171 @@ class CommandLineTests(unittest.TestCase):
             )
             assert code == 0
             assert "BLOCKED" in text
+
+
+class DemonstrationTests(unittest.TestCase):
+    """The #1288 acceptance demonstration: one synthetic candidate, end to end from files."""
+
+    def _run_demo(self, root: Path, out: Path) -> dict[str, Any]:
+        code, text = run_cli(
+            "--manifest",
+            str(MANIFEST_PATH),
+            "--candidate",
+            DEMO_SHA,
+            "--receipts",
+            str(root / "receipts"),
+            "--signoffs",
+            str(root / "signoffs"),
+            "--frozen-at",
+            DEMO_FROZEN,
+            "--out",
+            str(out),
+        )
+        assert code == 0, text
+        return cast(dict[str, Any], json.loads(out.read_text(encoding="utf-8")))
+
+    def test_the_checked_in_demo_report_matches_a_fresh_run(self) -> None:
+        """A green candidate with an absent optional macOS row: §13 D10 in one report."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "demo"
+            shutil.copytree(DEMO, root)
+            out = Path(tmp) / "report.json"
+            report = self._run_demo(root, out)
+            # Same bytes apart from the checkout's line endings (`core.autocrlf` on Windows).
+            assert out.read_text(encoding="utf-8").replace("\r\n", "\n") == (
+                DEMO / "report.json"
+            ).read_text(encoding="utf-8").replace("\r\n", "\n")
+        assert report["verdict"] == {
+            "state": "PASS",
+            "reason": "every required row is PASS on this candidate",
+        }
+        assert report["report_only"] is True
+        assert report["release_allowed"] is False
+        rows = {row["id"]: row for row in report["rows"]}
+        assert {key: row["status"] for key, row in rows.items()} == {
+            "linux-offline-check": "PASS",
+            "linux-synthetic-soak": "PASS",
+            "windows-semester-trace": "PASS",
+            "macos-semester-trace": "BLOCKED",
+        }
+        assert rows["macos-semester-trace"]["required"] is False
+        assert rows["macos-semester-trace"]["reason"] == "the manual sign-off is missing"
+        assert report["unmatched_evidence"] == []
+
+    def test_the_demo_evidence_is_real_evidence_in_shape(self) -> None:
+        """The demo is synthetic in content only: a #988 receipt and a §6 sign-off in shape."""
+        receipts = sorted(DEMO.glob("receipts/**/*.json")) + sorted(
+            DEMO.glob("refusals/receipt-*.json")
+        )
+        assert len(receipts) == 3
+        for path in receipts:
+            with self.subTest(receipt=path.name):
+                document = json.loads(path.read_text(encoding="utf-8"))
+                assert set(document) == RECEIPT_KEYS
+                assert document["schema"] == "ppma-e2e-evidence-v1"
+                assert document["runner"]["environment"] == "self-hosted"
+                assert document["artifact_digest"] == demo_digest(document["artifact_files"])
+                assert document["check_digest"] == demo_digest(document["assertions"])
+                assert not contains_secret(document)
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        row = next(row for row in manifest["rows"] if row["id"] == "windows-semester-trace")
+        signoff = load_signoff(DEMO / SIGNOFF_REL)
+        assert signoff.tester == "@demo-tester"
+        assert signoff.candidate_sha == DEMO_SHA
+        assert signoff.checked == [1, 2, 3, 4]
+        assert signoff.platform.os == "windows"
+        # The demo sign-off also passes the other implementation of the same spec (§6, D10).
+        assert (
+            signoff_state(
+                signoff,
+                case_id=row["evidence"]["case"],
+                case_hash=row["evidence"]["case_hash"],
+                candidate_sha=DEMO_SHA,
+                backend=row["backend"],
+                agent=row["agent"],
+                model=row["model"],
+            )
+            == "CURRENT"
+        )
+
+    def test_every_refusal_fixture_turns_the_demo_candidate_red(self) -> None:
+        """Each refusal is shown end to end: the row, the candidate and the audited reason."""
+        witnessed = (
+            # A second SHA's receipt lands beside the current one and never turns the row green.
+            (
+                "receipt-another-sha.json",
+                "receipts/synthetic-soak/previous.json",
+                "linux-synthetic-soak",
+                "STALE",
+                "another candidate SHA",
+            ),
+            (
+                "signoff-before-freeze.yaml",
+                SIGNOFF_REL,
+                "windows-semester-trace",
+                "STALE",
+                "predates the candidate freeze",
+            ),
+            (
+                "signoff-without-tester.yaml",
+                SIGNOFF_REL,
+                "windows-semester-trace",
+                "BLOCKED",
+                "names no tester",
+            ),
+            (
+                "signoff-with-credential.yaml",
+                SIGNOFF_REL,
+                "windows-semester-trace",
+                "BLOCKED",
+                "carries a credential",
+            ),
+        )
+        for fixture, target, row_id, status, reason in witnessed:
+            with (
+                self.subTest(fixture=fixture),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                root = Path(tmp) / "demo"
+                shutil.copytree(DEMO, root)
+                shutil.copyfile(DEMO / "refusals" / fixture, root / target)
+                report = self._run_demo(root, Path(tmp) / "report.json")
+                rows = {row["id"]: row for row in report["rows"]}
+                assert rows[row_id]["status"] == status
+                assert reason in rows[row_id]["reason"]
+                assert report["verdict"]["state"] == status
+                assert report["release_allowed"] is False
+                if fixture == "signoff-with-credential.yaml":
+                    assert "demonstrationonly" not in json.dumps(report)
+
+    def test_a_manifest_without_windows_or_with_a_linux_route_is_refused(self) -> None:
+        refused = {
+            "manifest-no-windows-row.json": "no required Windows row is declared",
+            "manifest-linux-route-for-windows.json": (
+                "windows-offline-check: route offline-check runs on another platform"
+            ),
+        }
+        for fixture, reason in refused.items():
+            with self.subTest(fixture=fixture), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "demo"
+                shutil.copytree(DEMO, root)
+                out = Path(tmp) / "report.json"
+                code, text = run_cli(
+                    "--manifest",
+                    str(DEMO / "refusals" / fixture),
+                    "--candidate",
+                    DEMO_SHA,
+                    "--receipts",
+                    str(root / "receipts"),
+                    "--signoffs",
+                    str(root / "signoffs"),
+                    "--frozen-at",
+                    DEMO_FROZEN,
+                    "--out",
+                    str(out),
+                )
+                assert code == 0, text
+                report = json.loads(out.read_text(encoding="utf-8"))
+                assert report["verdict"] == {"state": "BLOCKED", "reason": reason}
+                assert report["rows"] == []
+                assert report["release_allowed"] is False
