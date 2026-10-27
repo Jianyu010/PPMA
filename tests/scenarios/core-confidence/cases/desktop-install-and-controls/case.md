@@ -27,9 +27,10 @@ trace covers a long unscripted run, while this checklist covers the buttons arou
    is never touched.
 4. Have one app fixture ready to link (the synthetic calendar or notes fixture) and a pinned
    `openai-compat` model with its URL, key and id to hand.
-5. Have a second machine — or a fresh VM of the same OS — with no PPMA installed, and the
-   **previous** build (same major version) available as its own artifact. The upgrade step runs
-   there, so this machine never carries the previous build.
+5. Have a second machine — or a fresh VM of the same OS — with no PPMA installed, the
+   **previous** build (same major version) available as its own artifact, and the same app fixture
+   and pinned model credentials as step 4, so the upgrade can link the identical fixture. The
+   upgrade step runs on the second machine; the first machine stays candidate-only.
 
 ## Steps
 
@@ -53,11 +54,12 @@ trace covers a long unscripted run, while this checklist covers the buttons arou
    the pinned model, link the app fixture, produce one feed entry, then quit. Install the candidate
    over it, keeping that data directory. Confirm the saved model, linked app and feed history are
    all still there, that a new request still works, and that no second profile was created.
-9. Uninstall/restart, back on the first machine — uninstall the way the OS expects, then reinstall
-   or relaunch. Record what the uninstaller removed and what it left behind, and whether a fresh
-   start still works. Check the OS's own autostart mechanism concretely — Windows startup entries
-   and Task Scheduler, or macOS Login Items and `~/Library/LaunchAgents` — for any PPMA entry, and
-   check that no PPMA process is still running.
+9. Uninstall/restart, back on the first machine — uninstall the way the OS expects. Record what the
+   uninstaller removed and what it left behind. **Before reinstalling**, confirm no PPMA process is
+   still running and check the OS's own autostart mechanism — Windows startup entries and Task
+   Scheduler, or macOS Login Items and `~/Library/LaunchAgents` — for any PPMA entry; a reinstall
+   legitimately recreates those, so the check belongs between the two. Then reinstall and confirm a
+   fresh start works.
 
 ## Pass when
 
