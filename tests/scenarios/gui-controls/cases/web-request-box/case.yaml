@@ -1,9 +1,9 @@
 id: web-request-box
 title: Request box submits a synthetic user request
 # The nightly main-path core of #1293 (D12, #1283): the owner's words reach the ledger through
-# /app/. A nightly-tier case is still selected by the weekly run, so it keeps running there while
-# probation lasts. Live-model configure/Test/feed-answer coverage is a separate main-path case
-# and is not claimed here.
+# /app/. `nightly.yml`'s gui-fake job runs gui-report.yml's `tests.scenarios run --tier weekly`,
+# so a nightly-tier case is still selected there while probation lasts. Live-model
+# configure/Test/feed-answer coverage is a separate main-path case and is not claimed here.
 tier: nightly
 status: probation
 # Executed by the D7 report-only fake lane in both languages with zero model calls; probation is
