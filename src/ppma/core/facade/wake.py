@@ -92,7 +92,11 @@ from ppma_contracts.standard import UI_ASK, USER_REQUEST
 logger = logging.getLogger(__name__)
 
 RERUNS = 3
-"""How often a wake reruns its ask because a relied-on key changed meanwhile (spec §15)."""
+"""How often a wake reruns its ask because a relied-on key changed meanwhile (spec §15).
+
+Past it the wake neither asks again nor decides on what it read: it records that the surface
+kept changing and consumes its records (``Wake._kept_changing``), so a writer active throughout
+every ask costs one recorded outcome instead of an unbounded run of asks."""
 
 COMMAND_EXPIRY = "command_expiry"
 
@@ -340,8 +344,13 @@ class Wake:
         read. It is offered a restricted tool set, its commands pass the Core's allowlist, its
         effects get a durable receipt, and its work records carry the phase.
         """
+        # The last attempt's records and answer, for the terminal record: a wake whose relied-on
+        # keys change on every attempt ends by recording that, never by raising (``RERUNS``).
+        last_wakes: Sequence[StateRecord] = ()
+        last_proposal: CommandProposal | None = None
         for _ in range(RERUNS):
             wakes = await self.due(space)
+            last_wakes = wakes
             if not wakes and not extra.kinds:
                 return None
             fast_wakes = [wake for wake in wakes if FAST_WAKE in wake.value.get("kinds", [])]
@@ -465,6 +474,7 @@ class Wake:
                     review="Retired a stale Mission decision request without asking the Commander"
                 )
             )
+            last_proposal = proposal
             snapshot: dict[str, int | None] = dict(missions.versions)
             for key in proposal.relied_on:
                 if key in snapshot:
@@ -496,7 +506,9 @@ class Wake:
                 )
             except ReliedOnChanged:
                 logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
-        raise AssertionError("unreachable")
+        return await self._kept_changing(
+            space, last_wakes, last_proposal, trigger=trigger, extra=extra
+        )
 
     async def _late_answers(
         self,
@@ -1299,6 +1311,51 @@ class Wake:
             )
 
         logger.info("v0 wake on %s held: %s", trigger, rationale)
+        return await self._commit.apply(space, build, trigger=trigger)
+
+    async def _kept_changing(
+        self,
+        space: str,
+        wakes: Sequence[StateRecord],
+        proposal: CommandProposal | None,
+        *,
+        trigger: str,
+        extra: WakeInput,
+    ) -> Handled:
+        """Record a wake whose relied-on keys changed on every attempt, and stop asking.
+
+        ``RERUNS`` bounds how often one wake reruns its ask (spec §15): a change to an entry or a
+        work record the decision relied on discards that decision and the wake asks again on the
+        newer surface. An owner - or an app catching up - writing throughout every ask would
+        otherwise rerun without end, and the wake had no outcome to report when the bound ran out:
+        it raised, and the lane recorded that as a failure with nothing the owner could read. The
+        last attempt is recorded instead. Its wake records are consumed so the same ones cannot
+        drive the asks again, no command is issued, and no failure event is written: nothing
+        failed, the surface was never still. A change still pending wakes the Commander again on
+        its own trigger; this record never re-asks by itself.
+        """
+        decision_id = self._ids()
+        reason = f"the surface kept changing while PPMA was reading it ({RERUNS} attempts)"
+        rationale = f"could not decide on {trigger} because {reason}; nothing was published"
+        basis: tuple[BasisRef, ...] = (
+            *(proposal.basis if proposal is not None else ()),
+            BasisRef("surface", trigger, reason),
+        )
+        deltas = (
+            *extra.deltas,
+            *(Delta(key=record.key, value=None) for record in wakes),
+        )
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale=rationale,
+                basis=basis,
+                deltas=deltas,
+                expected_version=version,
+            )
+
+        logger.warning("v0 wake on %s: %s; recording it instead of asking again", trigger, reason)
         return await self._commit.apply(space, build, trigger=trigger)
 
     async def _record_failure(
