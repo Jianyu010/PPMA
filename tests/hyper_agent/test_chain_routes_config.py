@@ -67,3 +67,24 @@ def test_another_setting_keeps_the_configured_chains(tmp_path: Path) -> None:
     manager.update("main", EngineUpdate(kind="claude-code"))
     manage = EngineManager(path=path, secrets=MemorySecrets())
     assert manage._chains == {"ingest.extract": ("extract",)}, "a slot change erased the chain"
+
+
+def test_a_write_after_a_failed_chain_load_keeps_the_table_on_disk(tmp_path: Path) -> None:
+    malformed = {"ingest.extract": []}
+    path = tmp_path / "engines.json"
+    _write(path, malformed)
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    assert manager.views()[0].status == "failing"
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    assert on_disk["chains"] == malformed, "repairing a typo must not erase the routing table"
+
+
+def test_a_write_after_an_earlier_failed_section_keeps_the_table(tmp_path: Path) -> None:
+    chains = {"ingest.extract": ["extract"]}
+    path = tmp_path / "engines.json"
+    _write(path, chains, slots={"main": "nonsense"})
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    assert on_disk["chains"] == chains, "an unrelated section's failure must not erase the table"
