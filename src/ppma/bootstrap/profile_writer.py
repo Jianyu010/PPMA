@@ -164,6 +164,15 @@ class ProfileWriter:
         return thread is not None and thread.is_alive()
 
     @property
+    def stopping(self) -> bool:
+        """Whether a ``stop`` was already asked for, so the thread leaves once it drains.
+
+        A caller must never hand new records to such a writer (#1667 F32): its loop ends on this
+        flag, so it would accept a few and then refuse every later one.
+        """
+        return self._closing.is_set()
+
+    @property
     def last_error_code(self) -> str | None:
         """A fixed code for the last write failure, never an exception message."""
         with self._lock:

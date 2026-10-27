@@ -112,6 +112,10 @@ class ConformanceClient:
         """``GET /v0/spaces/{space}/plans`` (the Commander's plans; owner only)."""
         return self._client.get(self._path("list_plans", space=space))
 
+    def list_held_missions(self, space: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/held-missions`` (missions held for the owner; owner only)."""
+        return self._client.get(self._path("list_held_missions", space=space))
+
     def explain_decision(self, space: str, decision_id: str) -> httpx.Response:
         """``GET /v0/spaces/{space}/decisions/{decision_id}/explain`` (decision basis)."""
         return self._client.get(

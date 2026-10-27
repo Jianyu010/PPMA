@@ -878,9 +878,11 @@ def build(
         # The dispatch roster (#855): one checked-in engine per dispatch, chosen by the
         # difficulty the Core judged. Record and replay keep AskHarness, so the cassette sees
         # the mission's ask. A mission's own agent is counted in the same tally as every other
-        # ask, behind the call policy (ADR-0028 §6) like the main one.
+        # ask, behind the call policy (ADR-0028 §6) like the main one — and behind the same
+        # profiling wiring, so a mission engine call reports ``engine.attempt`` and its retry
+        # waits like every other real call (#1667 F33).
         def mission_wrap(agent: Agent) -> Agent:
-            return built_agent.over(CallPolicyAgent(agent, clock=_utcnow))
+            return built_agent.over(CallPolicyAgent(agent, clock=_utcnow, profiling=wiring))
 
         engine_home = mission_engine_home(sandbox_root)
         roster_claude = mission_agent_for(

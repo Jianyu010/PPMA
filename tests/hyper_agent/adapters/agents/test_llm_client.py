@@ -565,6 +565,19 @@ def test_no_content_without_the_limit_is_still_an_error() -> None:
         _budgeted(_client(FakeTransport([empty])))
 
 
+@pytest.mark.parametrize(
+    ("header", "expected"), [("12", 12.0), ("0", 0.0), ("soon", None), ("-3", None), (None, None)]
+)
+def test_a_429_carries_its_retry_after_seconds(header: str | None, expected: float | None) -> None:
+    headers = email.message.Message()
+    if header is not None:
+        headers["Retry-After"] = header
+    limited = urllib.error.HTTPError("http://x/v1/chat/completions", 429, "err", headers, None)
+    with pytest.raises(LLMTransientError) as info:
+        _complete(_client(FakeTransport([limited])))
+    assert info.value.retry_after == expected
+
+
 def test_a_call_that_fails_after_the_post_is_counted_as_unknown() -> None:
     """A POST that left the process spent tokens nobody can see: count it as an unknown call.
 

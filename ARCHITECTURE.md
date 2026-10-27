@@ -656,7 +656,7 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   agent can run tests and linters and commit locally, but still holds no credentials and cannot
   push. Its work reaches the Core as PPMA-collected artifacts — `mission.patch` (the whole work
   tree against the clone's base) and `mission-commits.txt` — collected by `CheckoutHarness` after
-  the run, not named by the agent, so the result remains a proposal (ADR-0029 decision 3, ADR-0048).
+  the run, not named by the agent, so the result remains a proposal (ADR-0029 decision 3, ADR-0047).
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions, the Worker key the dispatch runs on. The Core decides it; the Runtime assembles it.
   Missions get context as data in the envelope and never read memory.
@@ -908,8 +908,8 @@ cost ceiling is refused before egress, and a submission whose outcome cannot be 
 retried.
 
 **In HyperAgent** (planned, #162): routing and fallback chains (#156; `engines.json` chains a task
-to an ordered list of purposes, tried until one answers, and health-based circuit breaking is still
-to come), vendor translation, strict
+to an ordered list of purposes, tried until one answers, and an engine that just failed sits out of
+its chains for a cooldown), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
 record/replay per service class (#158), shadow runs (#160), and a
 conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
@@ -1022,7 +1022,7 @@ gaps.
 | Storage | `storage.ports.read`, `write`, `backup`; `storage.adapters.memory`, `sqlite`, `files`, `backup` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks, service}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing, chain, runtime, pool, call_policy, tally, trust, jiuwenswarm}`, `adapters.harnesses.{ask, roster, jiuwenswarm_a2a, jiuwenswarm_http}`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common.version` (the build version, #1262) | boundary types and Protocols (#152) |
-| Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.backups`, `bootstrap.suite_guide`, `cli` (`serve`, `backup`, `restore`) | engine health and local engine processes (#156, #165) |
+| Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.backups`, `bootstrap.suite_guide`, `cli` (`serve`, `backup`, `restore`) | local engine processes (#165) |
 
 ### Path translation (#186, ADR-0023)
 

@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ppma.core import records
+from ppma.core.commander import held as held_missions
+from ppma.core.commander.work import WorkRecord
 from ppma.core.commit import Committer
 from ppma.core.decisions import (
     ActivationDecision,
@@ -30,7 +32,8 @@ from ppma.storage.ports.read import CommitProvenance, StateRecord
 from ppma.storage.ports.write import StateChange
 from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
 from ppma_contracts.explain import Explanation
-from ppma_contracts.manifest import AppManifest
+from ppma_contracts.held_missions import HeldMissionsResponse
+from ppma_contracts.manifest import AppManifest, ToolDecl, ToolEffect
 from ppma_contracts.memory import MemoryView, StatementOrigin
 from tests.api import helpers
 from tests.core.surface.helpers import T0, at
@@ -464,3 +467,75 @@ def test_every_event_of_a_batch_waits_for_the_wake_its_intake_left() -> None:
         return await Views(state).decided_on("me", ["req1", "req2"])
 
     assert asyncio.run(run()) == set()
+
+
+def _waiting_store() -> tuple[InMemoryStateStore, list[StateChange], list[StateChange]]:
+    """A space holding one mission, held on a question and on a read PPMA runs itself (#839)."""
+    state = InMemoryStateStore(clock=_fixed_clock)
+    manifest = AppManifest(
+        app="health",
+        version="1.0.0",
+        display_name="Health",
+        tools=[
+            ToolDecl(
+                name="health.project_weight",
+                description="Read your latest weight.",
+                input_schema={"type": "object", "properties": {}},
+                effect=ToolEffect.NONE,
+                reversible=True,
+            )
+        ],
+    )
+    ask = WorkRecord(
+        kind="command",
+        id="ask1",
+        target="notes",
+        type="ui.ask",
+        title="ui.ask to notes",
+        issued_at=_NOW,
+        decision_id="d1",
+        question="Which Saturday?",
+    )
+    read = WorkRecord(
+        kind="command",
+        id="cmd1",
+        target="health",
+        type="health.project_weight",
+        title="health.project_weight to health",
+        issued_at=_NOW,
+        decision_id="d1",
+    )
+    held = held_missions.delta(
+        "d1",
+        goal="Plan recovery runs",
+        title="Plan recovery runs",
+        about=(),
+        waiting_on=("ask1", "cmd1"),
+        at=_NOW,
+    )
+    return (
+        state,
+        [StateChange(records.manifest_key("health"), manifest.model_dump(mode="json"))],
+        [
+            StateChange(ask.key, ask.model_dump(mode="json")),
+            StateChange(read.key, read.model_dump(mode="json")),
+            StateChange(held.key, held.value),
+        ],
+    )
+
+
+def test_a_held_mission_tells_a_question_from_a_read_it_waits_on_itself() -> None:
+    """The question is the owner's to answer; the read is named in the app's words (#839 F2)."""
+
+    async def scenario() -> HeldMissionsResponse:
+        state, system, changes = _waiting_store()
+        provenance = CommitProvenance(actor="test", trigger="t", decision_id="d1", basis=(), at=T0)
+        await state.commit(records.SYSTEM_SPACE, system, provenance)
+        await state.commit(_SPACE, changes, provenance)
+        return await Views(state).held_missions(_SPACE)
+
+    response = asyncio.run(scenario())
+    (mission,) = response.items
+    ask, read = mission.waiting_on
+    assert (ask.what, ask.answerable) == ("Which Saturday?", True)
+    assert (read.what, read.answerable) == ("Read your latest weight.", False)

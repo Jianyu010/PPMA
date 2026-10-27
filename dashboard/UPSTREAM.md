@@ -67,6 +67,12 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
     row carries `cadence_days` (1 / 7 / 14) that the lane head turns into "N days expected, K days
     with a run" — day counts over the days the lane reached, not a cron-slot audit.
 
+13. `gsb/collection_health.py` (new), `gsb/project.py`, `static/app.js`, and
+    `tests/test_collection_health.py`: #1739 exports explicitly partial/unknown
+    collection evidence (historical sync stop reasons and dates, Actions lane windows,
+    and most recently observed GitHub API rate-limit headers). The overview exposes
+    these without treating missing rate/coverage as healthy or leaking credentials.
+
 ## Added, not patched
 
 - `board-config.ppma.json`: PPMA's workflows, branch line and self-deployment mapping. The
@@ -80,6 +86,7 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 - `gsb/daily_history.py`, `gsb/history_sync.py`, `backfill.py`: the local per-day store and the
   reads that fill it (patches 9 and 10 above).
 - `tests/test_github.py`: the client's classification of a truncated response (patch 11 above).
+- `gsb/collection_health.py` and `tests/test_collection_health.py`: collection credibility evidence and regressions (patch 13).
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
   this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 
