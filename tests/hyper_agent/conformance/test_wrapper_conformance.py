@@ -44,7 +44,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.chain import ChainAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.adapters.agents.money import MoneyAgent
+from ppma.hyper_agent.adapters.agents.money import REASK_RESERVE, MoneyAgent
 from ppma.hyper_agent.adapters.agents.pool import PooledAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
@@ -257,10 +257,10 @@ def _money_factory(script: EngineScript) -> MoneyAgent:
 class TestMoneyConformance(AgentConformance):
     """The kit against ``MoneyAgent`` over ``FakeAgent``.
 
-    The Core attaches ``MoneyTerms`` to the asks it pays for, so the kit's terms-free asks are
-    exactly the edge's pass-through: it must forward them untouched and reserve nothing. The one
-    test below closes the other half — a paid ask answers by the same rule — and admission,
-    refusal and settlement are tested where the money edge is (#157 B2).
+    The Core attaches ``MoneyTerms`` to the asks it pays for, so the suite's terms-free asks are
+    the pass-through the edge documents: what it judges there is the answer it forwards, rule by
+    rule. The test below reaches the paid path — a reserved attempt answers by R1 too — and
+    admission, refusal and settlement are tested where the money edge is (#157 B2).
     """
 
     @pytest.fixture
@@ -386,7 +386,11 @@ def test_a_paid_ask_answers_by_the_same_rule() -> None:
     answer = asyncio.run(paid.ask(replace(_json_request(), money=_terms())))
     assert answer.json == VALID_JSON
     assert len(ledger.reserved) == 1, "the attempt was reserved before it was sent"
-    assert ledger.unknown == [ledger.reserved[0][0]], (
+    attempt, amount = ledger.reserved[0]
+    assert amount == ATTEMPT_CEILING_MICRO_USD * REASK_RESERVE, (
+        "the reservation holds the attempt's ceiling for the one re-ask it may make"
+    )
+    assert ledger.unknown == [attempt], (
         "FakeAgent reports no cost, so the reservation is kept, never refunded on a guess"
     )
 
