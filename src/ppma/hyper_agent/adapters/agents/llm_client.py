@@ -263,16 +263,60 @@ class LLMClient:
         try:
             payload = await asyncio.to_thread(self._post, url, headers, body, effective_timeout)
         except urllib.error.HTTPError as exc:
+            # The POST reached the endpoint: it is a call, even though it bought no answer.
+            self._observe_failure()
             transient = exc.code == 429 or 500 <= exc.code < 600
             error_type = LLMTransientError if transient else LLMError
             raise error_type(f"chat-completions task={task} failed with HTTP {exc.code}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            self._observe_failure()
             raise LLMTransientError(
                 f"chat-completions task={task} failed: {type(exc).__name__}"
             ) from exc
+        except asyncio.CancelledError:
+            # Cancelling the await does not cancel the worker thread: the request may well have
+            # left, so its call is counted as unknown instead of disappearing (#1530 §8.2).
+            self._observe_failure()
+            raise
         return self._parse(payload)
 
+    def _observe(self, usage: ProviderUsage) -> None:
+        """Hand one atom to the host; a broken observer never fails the answer."""
+        if self._on_usage is None:
+            return
+        try:
+            self._on_usage(usage)
+        except Exception:
+            logger.exception("usage observer failed")
+
+    def _observe_failure(self) -> None:
+        """One unknown atom for a POST that left the process without a usable answer.
+
+        The transport owns the atoms while collection is on, so a failure recorded nowhere would
+        vanish from the profile: the call spent tokens nobody can see. Nothing is guessed here —
+        the atom counts the one call and reports no numbers, which is all that is known.
+        """
+        self._observe(
+            ProviderUsage(
+                input_tokens=None,
+                output_tokens=None,
+                cache_read_tokens=None,
+                cache_write_tokens=None,
+                status=UsageStatus.UNKNOWN,
+                model_label=self._model,
+            )
+        )
+
     def _parse(self, payload: dict[str, Any]) -> Completion:
+        raw_usage = payload.get("usage")
+        usage = raw_usage if isinstance(raw_usage, dict) else {}
+        model = payload.get("model")
+        request_id = payload.get("id")
+        model_label = model if isinstance(model, str) else None
+        # One real POST, one atom: this is the only place where the provider's own block is
+        # still intact (#1530 §8.2). Recorded before the answer is validated, because a response
+        # that arrives with unusable text still spent the tokens it reports.
+        self._observe(_provider_usage(usage, model_label))
         choices = payload.get("choices")
         if not isinstance(choices, list) or not choices:
             raise LLMError("chat-completions response has no choices")
@@ -284,14 +328,10 @@ class LLMClient:
             content = ""  # a reasoning model that spent the whole cap thinking: re-asked shorter
         if not isinstance(content, str):
             raise LLMError("chat-completions response has no text content")
-        raw_usage = payload.get("usage")
-        usage = raw_usage if isinstance(raw_usage, dict) else {}
-        model = payload.get("model")
-        request_id = payload.get("id")
-        completion = Completion(
+        return Completion(
             truncated=truncated,
             text=content,
-            model=model if isinstance(model, str) else None,
+            model=model_label,
             request_id=request_id if isinstance(request_id, str) else None,
             usage=Usage(
                 input_tokens=_count(usage.get("prompt_tokens")),
@@ -299,14 +339,6 @@ class LLMClient:
                 cache_read_tokens=_cache_read(usage),
             ),
         )
-        # One real POST, one atom: this is the only place where the provider's own block is
-        # still intact (#1530 §8.2). A broken observer never fails the answer.
-        if self._on_usage is not None:
-            try:
-                self._on_usage(_provider_usage(usage, completion.model))
-            except Exception:
-                logger.exception("usage observer failed")
-        return completion
 
 
 def _provider_usage(usage: dict[str, Any], model: str | None) -> ProviderUsage:
