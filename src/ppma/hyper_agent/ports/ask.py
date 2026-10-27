@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
+from ppma.hyper_agent.ports.money import MoneyTerms
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -198,6 +199,12 @@ class AskRequest:
     a fact the model never saw. ``None`` means the caller named none — a mission dispatch, a trim
     pass — which is stated rather than guessed, and a pair with no space only ever matches an ask
     that has none either."""
+    money: MoneyTerms | None = None
+    """The S2 ledger identity and ceilings this ask's paid attempts are admitted under (#157).
+
+    ``None``: the ask is not S2 monetary work (System-1 asks have no money budget, ADR-0028 §5;
+    replay, fake and uncapped asks spend nothing), and the engine edge reserves nothing. When it
+    is set, every physical attempt is reserved before it is sent and settled afterwards."""
 
 
 @dataclass(frozen=True, slots=True)
