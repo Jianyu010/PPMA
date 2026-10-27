@@ -35,7 +35,7 @@ from ppma.core.commit import (
     emitted_id,
 )
 from ppma.core.core import FilterLift, Handled, Ingested, ResumedDispatch
-from ppma.core.credentials import Credentials, Issued, Revoked
+from ppma.core.credentials import ROTATION_GRACE, Credentials, Issued, Revoked
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta, Refusal
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.bursts import Bursts
@@ -165,13 +165,14 @@ class EpistemicCore:
         default_zone: str = "UTC",
         files: FileReader | None = None,
         missions_enabled: bool = False,
+        rotation_grace: timedelta = ROTATION_GRACE,
     ) -> None:
         self._committer = committer
         self._state = state
         self._clock = clock
         self._ids = ids
         self._plugins = tuple(plugins)
-        self._credentials = Credentials(committer, state, clock=clock)
+        self._credentials = Credentials(committer, state, clock=clock, grace=rotation_grace)
         commit = Commit(
             committer,
             state,

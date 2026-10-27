@@ -60,6 +60,8 @@ def test_an_unreported_target_is_not_found(client: ConformanceClient) -> None:
 
 
 def test_a_report_over_the_limits_is_rejected(client: ConformanceClient) -> None:
+    # Registered first, so the rejections below are the limits' and not an unknown app's (#1504).
+    assert client.put_manifest(APP, manifest_for(APP)).status_code == 200
     space = new_space()
     too_many = {"targets": [{"id": f"t{i}", "title": f"T{i}"} for i in range(501)]}
     bad_id = {"targets": [{"id": "has space/and slash", "title": "Bad"}]}
@@ -69,7 +71,6 @@ def test_a_report_over_the_limits_is_rejected(client: ConformanceClient) -> None
         assert ErrorResponse.model_validate_json(response.text).error == VALIDATION, name
 
     at_limit = {"targets": [{"id": f"t{i}", "title": f"T{i}"} for i in range(500)]}
-    assert client.put_manifest(APP, manifest_for(APP)).status_code == 200
     response = client.report_write_targets(space, APP, at_limit)
     assert response.status_code == 200, response.text
     assert len(_targets(WriteScope.model_validate_json(response.text), APP)) == 500
