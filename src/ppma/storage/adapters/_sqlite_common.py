@@ -234,8 +234,15 @@ class SqliteStoreBase:
                 raise StorageClosedError("storage adapter is closed")
             future = asyncio.ensure_future(asyncio.to_thread(self._guarded, fn, *args))
             self._inflight.add(future)
-            future.add_done_callback(self._inflight.discard)
+            future.add_done_callback(self._settle)
             return await asyncio.shield(future)
+
+    def _settle(self, future: asyncio.Future[Any]) -> None:
+        # A cancelled caller's shield drops its callback, so nobody would read the worker's
+        # error and the loop would report it as never retrieved (#1614); read it here.
+        self._inflight.discard(future)
+        if not future.cancelled():
+            future.exception()
 
     def _guarded(self, fn: Callable[..., _T], *args: Any) -> _T:
         with self._db_lock:
