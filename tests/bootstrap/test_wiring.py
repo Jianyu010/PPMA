@@ -1,6 +1,7 @@
 """``build()`` wiring: plug-in seeds across restarts, live retry, the agent, the defaults."""
 
 import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -326,6 +327,153 @@ def test_claude_engine_state_keeps_original_posix_temp_path(
     )
 
 
+def test_the_engine_home_is_seeded_from_the_owner_global_config(tmp_path: Path) -> None:
+    """A mission's child gets a home of PPMA's own with a copy of the CLI's global config, so the
+    CLI can save it by a sibling and a rename: bubblewrap cannot bind a file as a prefix (#450)."""
+    import ppma.bootstrap.wiring as wiring
+
+    config = tmp_path / "owner" / ".claude.json"
+    config.parent.mkdir()
+    config.write_text('{"hasCompletedOnboarding": true}', encoding="utf-8")
+    home = tmp_path / "engine-home"
+
+    wiring.seed_engine_home(home, config)
+    seeded = home / ".claude.json"
+    assert seeded.read_text(encoding="utf-8") == config.read_text(encoding="utf-8")
+
+    # The owner's newer config wins; the seeded copy is not written back over it.
+    config.write_text('{"hasCompletedOnboarding": true, "theme": "dark"}', encoding="utf-8")
+    later = config.stat().st_mtime_ns + 1_000_000
+    os.utime(config, ns=(later, later))
+    wiring.seed_engine_home(home, config)
+    assert "dark" in seeded.read_text(encoding="utf-8")
+
+    seeded.write_text("mission's own", encoding="utf-8")
+    earlier = config.stat().st_mtime_ns - 1_000_000
+    os.utime(config, ns=(earlier, earlier))
+    wiring.seed_engine_home(home, config)
+    assert seeded.read_text(encoding="utf-8") == "mission's own"
+    assert not list(home.glob("*.seed")), "the copy is renamed into place, never left behind"
+
+
+def test_a_seed_that_fails_keeps_the_copy_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy that dies midway must not leave a truncated config that its newer mtime would keep
+    from ever being seeded again — and the failure is the sandbox's own, not a raw OSError (#450
+    review)."""
+    import ppma.bootstrap.wiring as wiring
+    from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
+
+    config = tmp_path / ".claude.json"
+    config.write_text("new", encoding="utf-8")
+    home = tmp_path / "engine-home"
+    home.mkdir()
+    seeded = home / ".claude.json"
+    seeded.write_text("old", encoding="utf-8")
+    os.utime(seeded, ns=(1, 1))  # the owner's copy is unambiguously the newer one
+
+    def half_copy(source: object, target: Any, length: int = 0) -> None:
+        target.write(b"half")
+        raise OSError("disk full")
+
+    monkeypatch.setattr("ppma.bootstrap.wiring.shutil.copyfileobj", half_copy)
+    with pytest.raises(SandboxUnavailable, match="could not seed"):
+        wiring.seed_engine_home(home, config)
+    assert (home / ".claude.json").read_text(encoding="utf-8") == "old"
+    assert not list(home.glob("*.seed")), "the failed copy is removed"
+
+
+def test_a_seed_never_writes_through_a_link_planted_in_the_engine_home(
+    tmp_path: Path,
+) -> None:
+    """The engine home is the mission's own writable ``$HOME``. A link planted there under the
+    temporary name must not redirect PPMA's copy, which runs outside the sandbox; ``mkstemp``
+    makes a fresh file under a random name instead (#450 review)."""
+    import ppma.bootstrap.wiring as wiring
+
+    victim = tmp_path / "victim"
+    victim.write_text("untouched", encoding="utf-8")
+    home = tmp_path / "engine-home"
+    home.mkdir()
+    planted = home / ".claude.json.seed"
+    try:
+        planted.symlink_to(victim)
+    except OSError as exc:
+        pytest.skip(f"no symlinks here: {exc}")
+    config = tmp_path / "owner.json"
+    config.write_text('{"hasCompletedOnboarding": true}', encoding="utf-8")
+
+    wiring.seed_engine_home(home, config)
+
+    assert victim.read_text(encoding="utf-8") == "untouched"
+    assert (home / ".claude.json").read_text(encoding="utf-8") == config.read_text(encoding="utf-8")
+    assert planted.is_symlink(), "the mission's file is left where it left it"
+
+
+def test_a_mission_sandbox_binds_the_seeded_home_only_on_linux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux binds PPMA's engine home in place of the private home; macOS keeps the prefix rule
+    (Seatbelt has no mounts, and its rule already allows the sibling write) (#450)."""
+    from collections.abc import Sequence
+
+    import ppma.bootstrap.wiring as wiring
+
+    seen: list[dict[str, object]] = []
+
+    def spy(argv: Sequence[str], hidden: Sequence[Path], **kwargs: object) -> tuple[str, ...]:
+        seen.append(kwargs)
+        return tuple(argv)
+
+    monkeypatch.setattr(wiring, "confined", spy)
+    home = tmp_path / ".engine-home"
+
+    wiring.mission_sandbox(tmp_path / "ws", (), engine_home=home, platform="linux")(
+        ("true",), (), environ={}
+    )
+    wiring.mission_sandbox(tmp_path / "ws", (), engine_home=home, platform="darwin")(
+        ("true",), (), environ={}
+    )
+
+    assert seen[0]["home"] == (Path.home(), home)
+    assert seen[0]["platform"] == "linux"
+    assert seen[1]["home"] is None
+    assert seen[1]["platform"] == "darwin"
+
+
+def test_a_configured_config_dir_is_the_engines_own_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child inherits ``CLAUDE_CONFIG_DIR``: the CLI reads and saves its config there, not in
+    the home, so that directory is bound writable and nothing is seeded (#450 review)."""
+    from collections.abc import Sequence
+
+    import ppma.bootstrap.wiring as wiring
+
+    seen: list[dict[str, Any]] = []
+
+    def spy(argv: Sequence[str], hidden: Sequence[Path], **kwargs: Any) -> tuple[str, ...]:
+        seen.append(kwargs)
+        return tuple(argv)
+
+    monkeypatch.setattr(wiring, "confined", spy)
+    home = tmp_path / ".engine-home"
+    config_dir = tmp_path / "claude-config"
+
+    wiring.mission_sandbox(
+        tmp_path / "ws", (), engine_home=home, config_dir_env="CLAUDE_CONFIG_DIR", platform="linux"
+    )(("true",), (), environ={"CLAUDE_CONFIG_DIR": str(config_dir)})
+
+    assert seen[0]["home"] is None, "the seeded home is not where the CLI looks"
+    assert config_dir in seen[0]["writable"]
+    assert config_dir.is_dir(), "the CLI's config dir is made for it"
+    if os.name == "posix":
+        # The CLI keeps its config, and possibly its credentials, there (#450 review).
+        assert stat.S_IMODE(config_dir.stat().st_mode) == 0o700
+    assert not home.exists(), "nothing is seeded into a home the CLI never reads"
+
+
 def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -366,6 +514,21 @@ def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(
         assert not (workspace / ".ppma-sandbox-probe").exists()
     finally:
         shutil.rmtree(data, ignore_errors=True)
+
+
+def test_the_probe_refuses_a_config_dir_that_reopens_the_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probe builds the mission's own ``confined`` arguments, an owner-set config dir
+    included: one the wall refuses fails at startup, not at every mission (#450 review)."""
+    from ppma.bootstrap.wiring import CLAUDE_CONFIG_DIR_ENV, check_mission_sandbox
+    from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV
+
+    monkeypatch.delenv(SANDBOX_ENV, raising=False)  # the conftest turns it off for offline tests
+    monkeypatch.setenv(CLAUDE_CONFIG_DIR_ENV, str(Path.home()))
+
+    with pytest.raises(ValueError, match="reopen a private tree"):
+        check_mission_sandbox(tmp_path, (), None, CLAUDE_CONFIG_DIR_ENV)
 
 
 def test_the_rotation_grace_comes_from_the_environment() -> None:
