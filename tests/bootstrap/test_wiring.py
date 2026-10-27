@@ -481,6 +481,21 @@ def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(
         shutil.rmtree(data, ignore_errors=True)
 
 
+def test_the_probe_refuses_a_config_dir_that_reopens_the_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probe builds the mission's own ``confined`` arguments, an owner-set config dir
+    included: one the wall refuses fails at startup, not at every mission (#450 review)."""
+    from ppma.bootstrap.wiring import CLAUDE_CONFIG_DIR_ENV, check_mission_sandbox
+    from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV
+
+    monkeypatch.delenv(SANDBOX_ENV, raising=False)  # the conftest turns it off for offline tests
+    monkeypatch.setenv(CLAUDE_CONFIG_DIR_ENV, str(Path.home()))
+
+    with pytest.raises(ValueError, match="reopen a private tree"):
+        check_mission_sandbox(tmp_path, (), None, CLAUDE_CONFIG_DIR_ENV)
+
+
 def test_the_rotation_grace_comes_from_the_environment() -> None:
     from datetime import timedelta
 

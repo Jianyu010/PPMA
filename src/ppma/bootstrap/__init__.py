@@ -57,6 +57,7 @@ from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
     AGENT_HIDDEN_PATHS,
     AGENTS,
+    CLAUDE_CONFIG_DIR_ENV,
     CheckedInClaude,
     build_agent,
     cache_price_ratio,
@@ -792,7 +793,7 @@ def build(
             # host where it does not run, every CLI is unavailable for dispatch with the reason,
             # instead of each mission failing late. Not fatal: URL engines need no sandbox.
             try:
-                check_mission_sandbox(sandbox_root, hidden, engine_home)
+                check_mission_sandbox(sandbox_root, hidden, engine_home, CLAUDE_CONFIG_DIR_ENV)
             except ValueError as exc:
                 logger.warning("dispatch: workspace missions unavailable: %s", exc)
                 manager.set_mission_sandbox_problem("The mission sandbox does not run on this host")

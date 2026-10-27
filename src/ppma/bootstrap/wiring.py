@@ -240,11 +240,15 @@ def probe_shell() -> str:
 
 
 def check_mission_sandbox(
-    workspace_root: Path, hidden: Sequence[Path], engine_home: Path | None = None
+    workspace_root: Path,
+    hidden: Sequence[Path],
+    engine_home: Path | None = None,
+    config_dir_env: str | None = None,
 ) -> None:
     """``check_agent_sandbox`` for a mission's sandbox, at startup: the same ``confined``
     arguments a mission gets (``mission_sandbox``), and the probe writes inside the workspace
-    root, so a host or a configuration where a mission's sandbox would not run fails now."""
+    root, so a host or a configuration where a mission's sandbox would not run fails now. That
+    includes an owner-set ``config_dir_env`` whose directory the wall would refuse (#450)."""
     if os.environ.get(SANDBOX_ENV) == "off":
         return
     workspace_root.mkdir(parents=True, exist_ok=True)
@@ -253,9 +257,9 @@ def check_mission_sandbox(
     # dir's name. Not PPMA's own Python: it lives under the home, which a mission may not read.
     write = (probe_shell(), "-c", 'echo ok > "$1"', "probe", str(probe_file))
     try:
-        probe = mission_sandbox(workspace_root, engine_reads(), engine_home=engine_home)(
-            write, hidden, environ=os.environ
-        )
+        probe = mission_sandbox(
+            workspace_root, engine_reads(), engine_home=engine_home, config_dir_env=config_dir_env
+        )(write, hidden, environ=os.environ)
     except SandboxUnavailable as exc:
         raise ValueError(f"--agent claude-code: {exc}") from exc
     try:
@@ -478,7 +482,7 @@ def mission_harness(
     the engine's (ADR-0033), else ``claude-code``'s default. The agent factory itself is
     ``mission_agent_for``, shared with the roster harness (#855)."""
     engine_home = mission_engine_home(workspace_root)
-    check_mission_sandbox(workspace_root, hidden, engine_home)
+    check_mission_sandbox(workspace_root, hidden, engine_home, CLAUDE_CONFIG_DIR_ENV)
     bare = mission_agent_for(
         clock=clock, hidden=hidden, files=files, reads=engine_reads(), engine_home=engine_home
     )
