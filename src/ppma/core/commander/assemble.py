@@ -1084,10 +1084,21 @@ class _Assembly:
             return None
         # Copied content is a dependency of the decision whether or not the dispatch is held:
         # the entries still shaped it, and later revocation reads its relied_on. Missions carry
-        # copied content under its true flow; HyperAgent checks the engine.
-        copied = self.content.copied_from({"goal": answered.goal, "context": answered.context})
+        # copied content under its true flow; HyperAgent checks the engine. The completion
+        # criteria and stop conditions are the same Commander-written surface text as the goal
+        # and the context, so they are scanned and bound with them before the dispatch exists
+        # (#763 F1): otherwise their labels and provenance would be dropped.
+        completion = _mission_lines(answered.completion_criteria)
+        stops = _mission_lines(answered.stop_conditions)
+        mission_text = {
+            "goal": answered.goal,
+            "context": answered.context,
+            "completion_criteria": " ".join(completion),
+            "stop_conditions": " ".join(stops),
+        }
+        copied = self.content.copied_from(mission_text)
         self.content_dependencies.update(copied)
-        holds = self.rule15.bound(answered.about, (answered.goal, answered.context))
+        holds = self.rule15.bound(answered.about, tuple(mission_text.values()))
         self.rule15.used.update(holds)
         now = self._settings.now
         deadline = answered.deadline or now + self._settings.default_deadline
@@ -1126,9 +1137,9 @@ class _Assembly:
         return DispatchRequest(
             title=answered.goal[:60],
             goal=answered.goal,
-            completion_criteria=_mission_lines(answered.completion_criteria),
+            completion_criteria=completion,
             context=(ContextItem("context", answered.context),),
-            stop_conditions=_mission_lines(answered.stop_conditions),
+            stop_conditions=stops,
             budget=Budget(max_wall_seconds=min(seconds, self._settings.mission_seconds)),
             tool_scope=tuple(dict.fromkeys(answered.tools)),
             deadline=deadline,
