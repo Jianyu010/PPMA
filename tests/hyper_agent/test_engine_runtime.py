@@ -969,7 +969,7 @@ def test_runtime_agent_system1_snapshot_survives_replacement() -> None:
 def test_local_guard_handles_non_ascii_token_as_unauthorized(tmp_path: Path) -> None:
     from fastapi import HTTPException, Request
 
-    from ppma.api.engine_settings import _local_only
+    from ppma.api.engine_settings import local_only
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     request = Request(
@@ -985,7 +985,7 @@ def test_local_guard_handles_non_ascii_token_as_unauthorized(tmp_path: Path) -> 
         }
     )
     with pytest.raises(HTTPException) as exc:
-        _local_only(request, manager.setup_token)
+        local_only(request, manager.setup_token)
     assert exc.value.status_code == 401
 
 
@@ -1048,7 +1048,7 @@ def test_failed_keychain_persist_never_swaps_agent(
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("next"))
 
-    def failing_write(*args: object) -> None:
+    def failing_write(*args: object, **kwargs: object) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(manager, "_persist", failing_write)

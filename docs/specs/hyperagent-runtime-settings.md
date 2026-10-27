@@ -94,6 +94,59 @@ on the default; forgetting the slot's model forgets every pin (a plain Disconnec
 engine the request may not reach hands it to main, which applies its own check; a refusal sends
 nothing, so it never marks an engine as failing.
 
+## Saved connections: named API profiles (#1464)
+
+A slot may keep more than one OpenAI-compatible endpoint as a **named connection**: a name, a base
+URL, a model and its own key. Connections belong to the install, not to a slot; either slot can run
+any of them. A name is 1–64 characters after trimming, cannot be empty and is unique per install
+under NFC + casefold. The URL and the model keep the rules above, including the explicit
+insecure-HTTP consent for a remote plain-HTTP endpoint. Only OpenAI-compatible backends are saved.
+
+Saving is never using. Creating or revising a connection only adds or changes a named copy: the
+slot keeps running what it ran, and its `EngineView` does not change. Only
+`POST /_local/engines/{slot}/activate-profile` switches a slot: it reads that connection's
+credential, builds the engine offline and republishes it through the same serialized write path a
+save takes, so the slot runs the connection's URL, model and key and its status starts at
+`untested`. The slot's own keychain entry receives a copy of the connection's key bound to that URL
+(#936), and that copy is what later probes, draft tests and health checks hand out; the connection
+keeps its own. Activation bumps `settings_revision` like a save, so a form filled before the switch
+cannot reuse an expected revision or copy a key to a URL it was not read for.
+
+`GET /_local/engine-profiles` returns the connections plus, per slot, the one it runs and whether
+that one changed after the slot started it. `EngineView` carries the same three facts
+(`profile_id`, `profile_name`, `profile_outdated`), so a settings read alone says what a slot runs.
+A selection in the GUI is a draft: it never saves, never activates and never reaches the keychain,
+and "current" always comes from the server, never from the selection.
+
+Every write carries `expected_revision` — the connection's for an update, a rename or an
+activation, plus `expected_slot_revision` for an activation — and a 409 names what moved, so the
+page reloads instead of overwriting. `DELETE /_local/engine-profiles/{id}` removes one connection
+and its key. A connection a slot is running is refused with 409 and the slots that use it: it has
+to be switched or disconnected first, never disconnected on the owner's behalf. When the vault
+refuses the erasure, the deletion answers 202 and the record stays `pending_cleanup` until the key
+is gone.
+
+Credentials live in the same native keychain, one entry per connection, never in `engines.json`, a
+log or browser storage. The GUI only learns `present`, `absent` or `unavailable` — never characters,
+never a prefix or a suffix. `present` needs a timestamped write or read of that entry;
+a reference with no such observation reads `unavailable`, which is also what an unreadable vault or
+another machine's install looks like. An update is copy-on-write: the new key is written before the
+new revision is published, and a failed key write leaves the old revision runnable. A key is only
+copied from a connection whose saved URL matches the URL being written.
+
+`engines.json` gains `connection_profiles`, `active_profiles` and `slot_revisions` beside `slots`,
+`dispatch`, `remembered`, `pins`, `dispatch_pins` and `dispatch_models`. Every save path writes them
+back, so a save from an older page or another section never drops a saved connection. A
+`schema_version` this build does not know is kept verbatim: the region is preserved, profile writes
+are refused with 503, and ordinary settings saves still work. A malformed entry is skipped and
+reported in the list's `problems` rather than deleted. Idempotency keys are bounded: the 50 most
+recent non-secret mutations are remembered, so a retried create or activation replays its result
+instead of duplicating it.
+
+Known limits, recorded rather than hidden: replays answer with the slot's current `EngineView`
+rather than a snapshot taken at the first attempt, and a rollback that cannot restore a credential
+logs a warning instead of surfacing a recovery flag in the GUI.
+
 ## Local API
 
 | Method | Path | Purpose |
@@ -104,6 +157,12 @@ nothing, so it never marks an engine as failing.
 | PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
 | POST | `/_local/engines/{slot}/test` | Test the *saved* model and update its health |
 | POST | `/_local/engines/{slot}/probe` | Test an *unsaved* `EngineUpdate` without saving or swapping |
+| GET | `/_local/engine-profiles` | Saved named API connections, and which one each slot runs (#1464) |
+| POST | `/_local/engine-profiles` | Save settings under a name: a new connection, never a switch |
+| PUT | `/_local/engine-profiles/{id}` | Save a new revision of one connection |
+| PATCH | `/_local/engine-profiles/{id}` | Rename one connection |
+| DELETE | `/_local/engine-profiles/{id}` | Delete one and its key; 409 while a slot runs it |
+| POST | `/_local/engines/{slot}/activate-profile` | Make a slot run a saved connection |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
 and matching browser Origin. They are outside the versioned North Contract.

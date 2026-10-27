@@ -27,7 +27,7 @@ from ppma.hyper_agent.ports.settings import (
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
-def _local_only(request: Request, setup_token: str) -> None:
+def local_only(request: Request, setup_token: str) -> None:
     """Require a loopback peer, loopback Host and same-origin browser request.
 
     A desktop deployment must additionally bind the listener to loopback.
@@ -94,7 +94,7 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
     """Bind a Settings port without importing bootstrap or any vendor adapter."""
 
     def authorize(request: Request) -> None:
-        _local_only(request, setup_token)
+        local_only(request, setup_token)
 
     router = APIRouter(dependencies=[Depends(authorize)])
 

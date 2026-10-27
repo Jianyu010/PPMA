@@ -6,6 +6,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
+import { savedConnectionsRow } from "./engine-profiles.js";
 import { t } from "./i18n.js";
 import { busyLabel, busyName, spinner, track } from "./pending.js";
 import {
@@ -576,6 +577,56 @@ export function renderModel(root) {
       ),
     }, view.detail ?? "");
 
+  // The saved-connections row (#1464) sits above this slot's summary. It exists for an API slot,
+  // and for a draft that is about to become one, so the owner can always save what they typed.
+  const profilesRow = (slot, view) => {
+    // Saved connections are live facts; preview's sample engines have none to show (#1464).
+    if (sources.engines.mode !== "live") return null;
+    if (view.kind !== "openai" && form[slot].kind !== "openai") return null;
+    return savedConnectionsRow({
+      slot,
+      view,
+      statusText: STATUS_TEXT[view.status] ?? view.status,
+      // Read when the save form opens, not when this card was drawn: the owner may have typed.
+      draft: () => ({
+        dirty: isDirty(slot),
+        base_url: form[slot].base_url ?? "",
+        model: form[slot].model ?? "",
+        api_key: form[slot].api_key ?? "",
+        allow_insecure_http: Boolean(form[slot].allow_insecure_http),
+      }),
+      onChanged: (changed) => reloadSlot(changed),
+      onSaved: (changed) => {
+        // A key that is now stored in a saved connection leaves the form, and its input (#1464).
+        form[changed].api_key = "";
+        const key = root.querySelector(`[data-engine-key="${changed}"]`);
+        if (key) key.value = "";
+      },
+    });
+  };
+
+  // A saved connection switched this slot: re-read it from the server, which is the only source
+  // of truth for what runs. The editor returns to the saved summary, never to a pre-switch draft.
+  const reloadSlot = async (slot) => {
+    try {
+      const views = await engines.list();
+      if (sources.engines.mode !== "live") return;
+      const next = views.find((item) => item.slot === slot);
+      if (!next) return;
+      state[slot] = next;
+      if (slot === "system1") state.s1Enabled = Boolean(next.kind);
+      form[slot] = { kind: next.kind ?? null, model: next.model ?? "", editedModel: false };
+      if (slot === "main") kindTouched = false;
+      drafts[slot] = {};
+      editing[slot] = false;
+      editingSaved[slot] = false;
+      state.message = null;
+    } catch (error) {
+      state.message = { slot, tone: "error", text: describe(error) };
+    }
+    draw();
+  };
+
   const slotCard = (slot, title, subtitle, view) => {
     const values = form[slot];
     const kind = values.kind;
@@ -704,6 +755,7 @@ export function renderModel(root) {
         "section",
         { class: title ? "slot" : "slot nested" },
         head,
+        profilesRow(slot, view),
         modelSummary(slot, view, meta),
         detailNode(slot, view),
         messageFor(slot),
@@ -737,6 +789,7 @@ export function renderModel(root) {
       "section",
       { class: title ? "slot" : "slot nested" },
       head,
+      profilesRow(slot, view),
       select && h("label", { class: "field" }, h("span", { class: "field-label" }, t("Backend")), select),
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,

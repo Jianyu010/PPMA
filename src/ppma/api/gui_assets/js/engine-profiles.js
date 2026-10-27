@@ -1,0 +1,736 @@
+// Settings → Configure your model: saved connections (#1464).
+//
+// A saved connection is a named URL + model + key the owner stores once, so switching back to an
+// endpoint never means retyping its key. Two rules shape this file:
+//
+//   * Saving is never using. The dropdown only picks a draft; only "Use this connection" changes
+//     what a slot runs, and what a slot runs is always read back from the server (`EngineView`
+//     `profile_*`), never inferred from the selection here.
+//   * The page never holds a key it was not just given. A stored key reads back as
+//     "Credential saved" / "No credential" / "Credential unreadable", never as characters, and the
+//     password field is cleared as soon as a save succeeds.
+
+import { actionKey, PpmaError, profiles } from "./client.js";
+import { fill, h } from "./dom.js";
+import { t } from "./i18n.js";
+import { busyLabel } from "./pending.js";
+
+const CREDENTIAL_TEXT = {
+  present: t("Credential saved"),
+  absent: t("No credential"),
+  unavailable: t("Credential unreadable"),
+};
+
+const SLOT_TEXT = { main: t("main agent"), system1: t("System-1 model") };
+
+// A key is stored beside the URL it was saved for and is handed out only for that URL (#936).
+const URL_BOUND =
+  "A saved key only works for the URL it belongs to. Enter the key for this URL, or set it to no key.";
+
+function sameUrl(left, right) {
+  return String(left ?? "").trim() === String(right ?? "").trim();
+}
+
+// Everything this panel knows, kept outside the DOM so a redraw of the settings sheet (a health
+// poll, another slot's save) never loses a half-typed name or an open panel.
+const state = {
+  list: null, // the last ProfileList, shared by both slots
+  loading: false,
+  error: null,
+  draft: {}, // slot -> selected profile id, or null
+  panel: {}, // slot -> "save" | "manage" | null
+  busy: null, // "<action>-<slot|id>" while a call runs
+  message: {}, // slot -> { tone, text }
+  form: {}, // slot -> the save-as form's values, or null
+  rename: null, // { id, name } while a name is being edited
+  update: null, // the update form's values and its profile, or null
+  confirm: null, // the profile id awaiting a second click to delete
+};
+
+// One entry per mounted row: the settings sheet rebuilds its DOM on every draw, so rows come and
+// go and each repaint drops the ones that are no longer attached.
+const rows = new Map();
+
+/** A readable, non-secret reason for a failed call. */
+function reason(error) {
+  if (error instanceof PpmaError) {
+    if (error.status === 401 || error.status === 403) {
+      return t("PPMA cannot access its saved connections. Restart the PPMA desktop app and try again.");
+    }
+    return error.message;
+  }
+  return String(error?.message ?? error);
+}
+
+async function load(force = false) {
+  if (state.loading) return;
+  if (state.list !== null && !force) return;
+  state.loading = true;
+  try {
+    state.list = await profiles.list();
+    state.error = null;
+  } catch (error) {
+    state.error = reason(error);
+  } finally {
+    state.loading = false;
+    paintAll();
+  }
+}
+
+// A repaint must not take the caret away from the owner mid-word (#1464 P16): while they type in
+// this panel, the state keeps the new text and the next repaint shows it.
+function typingInPanel() {
+  const active = globalThis.document?.activeElement;
+  if (!active || !["INPUT", "TEXTAREA"].includes(active.tagName)) return false;
+  for (const element of rows.keys()) if (element.contains?.(active)) return true;
+  return false;
+}
+
+function paintAll(force = false) {
+  if (!force && typingInPanel()) return;
+  for (const [element, props] of rows) {
+    if (!element.isConnected) {
+      rows.delete(element);
+      continue;
+    }
+    paint(element, props);
+  }
+}
+
+function currentMarker(list, slot) {
+  return list?.active?.[slot] ?? null;
+}
+
+/** Which saved connection a row's selection names, if it still exists. */
+function selectedItem(list, slot) {
+  const id = state.draft[slot];
+  return id ? list?.items?.find((item) => item.id === id) ?? null : null;
+}
+
+// ------------------------------------------------------------------ the row above the summary
+
+/** One saved-connections row for `slot`; `props.view` is the server's current `EngineView`. */
+export function savedConnectionsRow(props) {
+  const element = h("div", { class: "saved-connections", "data-profiles-for": props.slot });
+  rows.set(element, props);
+  paint(element, props);
+  if (state.list === null) load();
+  return element;
+}
+
+function paint(element, props) {
+  const { slot, view } = props;
+  const list = state.list;
+  const items = list?.items ?? [];
+  const item = selectedItem(list, slot);
+  // What this slot runs comes from the slot's own view, which the settings read refreshes with
+  // it; the registry's marker is the fallback, never the selection above (#1464 §4).
+  const marker = view.profile_id
+    ? {
+      id: view.profile_id,
+      name: view.profile_name ?? "",
+      outdated: Boolean(view.profile_outdated),
+    }
+    : currentMarker(list, slot);
+  const busy = state.busy;
+
+  const options = [
+    h("option", { value: "", selected: !item },
+      items.length ? t("Choose a saved connection") : placeholderText(list)),
+    ...items.map((entry) => h("option", { value: entry.id, selected: entry.id === item?.id },
+      label(entry, marker))),
+  ];
+
+  const bar = h("div", { class: "profiles-bar" },
+    h("label", { class: "field profiles-pick" },
+      h("span", { class: "field-label" }, t("Saved connections")),
+      h("select", {
+        class: "input",
+        id: `saved-connection-${slot}`,
+        "data-profile-select": slot,
+        disabled: items.length === 0,
+        onchange: (event) => {
+          // A selection is a draft: it never saves, never activates, never touches the keychain.
+          state.draft[slot] = event.target.value || null;
+          state.message[slot] = null;
+          paintAll();
+        },
+      }, options),
+    ),
+    h("button", {
+      class: "btn", type: "button",
+      "data-profile-use": slot,
+      disabled: busy !== null || !item,
+      "aria-label": t("Use this saved connection for the {slot}", { slot: SLOT_TEXT[slot] }),
+      onclick: () => use(slot, props),
+    }, busyLabel(busy === `use-${slot}`, t("Use this connection"), t("Switching…"))),
+  );
+
+  const actions = h("div", { class: "row profiles-actions" },
+    h("button", {
+      class: "btn", type: "button",
+      "data-profile-manage": slot,
+      disabled: busy !== null || state.list === null,
+      onclick: () => {
+        state.panel[slot] = state.panel[slot] === "manage" ? null : "manage";
+        state.rename = null;
+        state.update = null;
+        state.confirm = null;
+        state.message[slot] = null;
+        paintAll();
+      },
+    }, state.panel[slot] === "manage" ? t("Close connections") : t("Manage connections")),
+    h("button", {
+      class: "btn", type: "button",
+      "data-profile-save": slot,
+      disabled: busy !== null || view.kind !== "openai",
+      title: view.kind === "openai" ? null : t("Choose the API backend first."),
+      onclick: () => {
+        state.panel[slot] = state.panel[slot] === "save" ? null : "save";
+        state.form[slot] = state.form[slot] ?? formFor(slot, props);
+        state.message[slot] = null;
+        paintAll();
+      },
+    }, t("Save as new connection")),
+  );
+
+  fill(element,
+    bar,
+    h("p", { class: "profiles-current", "data-profile-current": slot }, currentLine(view, marker, props)),
+    actions,
+    state.panel[slot] === "save" ? saveForm(slot, props) : null,
+    state.panel[slot] === "manage" ? managePanel(slot, props) : null,
+    state.error ? loadError() : null,
+    messageFor(slot),
+  );
+}
+
+// A failed read leaves every row blank; say so once, in words, with the one useful action, rather
+// than showing an empty list as if nothing were saved (#1464 §10).
+function loadError() {
+  return h(
+    "div",
+    { class: "profiles-inline", "data-profile-error": "" },
+    h("p", { class: "message error", role: "alert" }, state.error),
+    h("button", {
+      class: "btn",
+      type: "button",
+      disabled: state.loading,
+      onclick: () => load(true),
+    }, busyLabel(state.loading, t("Retry"), t("Retrying…"))),
+  );
+}
+
+// An unreadable list is not an empty one: the placeholder says which, so an owner with a locked
+// vault never reads "nothing saved" (#1464 §10).
+function placeholderText(list) {
+  return list === null && state.error
+    ? t("Connections unavailable")
+    : t("No saved connections yet");
+}
+
+function label(entry, marker) {
+  const parts = [entry.name, entry.model];
+  if (marker?.id === entry.id) parts.push(marker.outdated ? t("(update available)") : t("(current)"));
+  return parts.filter(Boolean).join(" · ");
+}
+
+/** What the slot runs now, in the server's words: never the row's selection. */
+function currentLine(view, marker, props) {
+  const status = props.statusText ?? "";
+  if (marker) {
+    const parts = [marker.name, view.model, status].filter(Boolean);
+    return [
+      h("span", { class: "profiles-now" },
+        t("Current: {connection}", { connection: parts.join(" · ") })),
+      marker.outdated
+        ? h("span", { class: "profiles-stale" },
+          t("This saved connection was changed after it started; use it again to apply that."))
+        : null,
+    ];
+  }
+  return h("span", { class: "profiles-now" }, t("Current connection (not saved)"));
+}
+
+function messageFor(slot) {
+  const message = state.message[slot];
+  if (!message) return null;
+  return h("p", {
+    class: `message ${message.tone}`,
+    role: message.tone === "error" ? "alert" : "status",
+    "data-profile-message": slot,
+  }, message.text);
+}
+
+// ------------------------------------------------------------------ save as a new connection
+
+function formFor(slot, props) {
+  const { view } = props;
+  const draft = props.draft?.() ?? {};
+  const typed = String(draft.api_key ?? "");
+  return {
+    name: "",
+    base_url: draft.dirty ? draft.base_url ?? "" : view.base_url ?? "",
+    model: draft.dirty ? draft.model ?? "" : view.model ?? "",
+    allow_insecure_http: Boolean(
+      draft.dirty ? draft.allow_insecure_http : view.allow_insecure_http),
+    key: typed,
+    credential: typed ? "provided" : view.has_api_key ? "slot" : "none",
+  };
+}
+
+function saveForm(slot, props) {
+  const values = state.form[slot] ?? (state.form[slot] = formFor(slot, props));
+  const busy = state.busy === `save-${slot}`;
+  const typed = values.credential === "provided";
+
+  const credential = h("label", { class: "field" },
+    h("span", { class: "field-label" }, t("Credential")),
+    h("select", {
+      class: "input",
+      "data-profile-credential": slot,
+      onchange: (event) => {
+        values.credential = event.target.value;
+        state.message[slot] = null;
+        paintAll();
+      },
+    },
+    h("option", {
+      value: "slot",
+      selected: values.credential === "slot",
+      // Only for the URL that key was saved with: another URL needs its own key (#936).
+      disabled: !props.view.has_api_key || !sameUrl(values.base_url, props.view.base_url),
+    },
+      t("Use the key saved for this slot")),
+    h("option", { value: "provided", selected: typed }, t("Enter a key for this connection")),
+    h("option", { value: "none", selected: values.credential === "none" }, t("No key needed")),
+    ),
+    props.view.has_api_key
+      ? null
+      : h("p", { class: "hint" },
+        t("This slot has no saved key, so the new connection needs its own.")),
+  );
+
+  return h("div", { class: "profiles-panel", "data-profile-form": slot },
+    h("p", { class: "hint" },
+      t("Saves a copy of these settings under a name. It does not switch anything: use it afterwards to run it.")),
+    h("label", { class: "field" },
+      h("span", { class: "field-label" }, t("Connection name")),
+      h("input", {
+        class: "input", type: "text", maxlength: "64", value: values.name,
+        placeholder: t("For example: Work API"),
+        "data-profile-name": slot,
+        oninput: (event) => { values.name = event.target.value; },
+      }),
+    ),
+    h("label", { class: "field" },
+      h("span", { class: "field-label" }, t("Base URL")),
+      h("input", {
+        class: "input", type: "url", value: values.base_url,
+        placeholder: "https://api.example.com/v1",
+        "data-profile-base-url": slot,
+        oninput: (event) => { values.base_url = event.target.value; },
+      }),
+    ),
+    h("label", { class: "field" },
+      h("span", { class: "field-label" }, t("Model")),
+      h("input", {
+        class: "input", type: "text", value: values.model,
+        placeholder: t("model name"),
+        "data-profile-model": slot,
+        oninput: (event) => { values.model = event.target.value; },
+      }),
+    ),
+    credential,
+    typed
+      ? h("label", { class: "field" },
+        h("span", { class: "field-label" }, t("API key")),
+        h("input", {
+          class: "input", type: "password", value: values.key, autocomplete: "off",
+          "data-profile-key": slot,
+          oninput: (event) => { values.key = event.target.value; },
+        }),
+      )
+      : null,
+    h("div", { class: "row" },
+      h("button", {
+        class: "btn btn-primary", type: "button",
+        "data-profile-create": slot,
+        disabled: state.busy !== null,
+        onclick: () => create(slot, props),
+      }, busyLabel(busy, t("Save connection"), t("Saving…"))),
+      h("button", {
+        class: "btn", type: "button",
+        disabled: state.busy !== null,
+        "data-profile-cancel": slot,
+        onclick: () => {
+          state.panel[slot] = null;
+          state.form[slot] = null; // the key leaves memory with the form
+          state.message[slot] = null;
+          paintAll();
+        },
+      }, t("Cancel")),
+    ),
+  );
+}
+
+async function create(slot, props) {
+  const values = state.form[slot];
+  if (!values) return;
+  // A key only works for the URL it was saved with (#936); say so here instead of a round trip
+  // whose 409 the owner would have to translate into "type the key again".
+  if (values.credential === "slot" && !sameUrl(values.base_url, props.view.base_url)) {
+    state.message[slot] = { tone: "error", text: t(URL_BOUND) };
+    paintAll();
+    return;
+  }
+  const credential = credentialFor(values, slot, props);
+  if (credential === null) {
+    state.message[slot] = { tone: "error", text: t("Enter the key for this connection first.") };
+    paintAll();
+    return;
+  }
+  state.busy = `save-${slot}`;
+  state.message[slot] = null;
+  paintAll();
+  try {
+    await profiles.create({
+      name: values.name,
+      base_url: values.base_url,
+      model: values.model,
+      allow_insecure_http: Boolean(values.allow_insecure_http),
+      credential,
+    }, actionKey());
+    const name = values.name.trim();
+    state.form[slot] = null; // the key is gone as soon as it is stored
+    state.panel[slot] = null;
+    state.draft[slot] = null;
+    state.message[slot] = {
+      tone: "ok",
+      text: t("Saved “{name}”. It is not in use yet: choose it and press Use this connection.",
+        { name }),
+    };
+    props.onSaved?.(slot);
+    await load(true);
+  } catch (error) {
+    // The name, URL and model stay so the owner can correct them; so does an unsaved key.
+    state.message[slot] = { tone: "error", text: reason(error) };
+  } finally {
+    state.busy = null;
+    paintAll();
+  }
+}
+
+/** The request's credential, or null when the typed one is still missing. */
+function credentialFor(values, slot, props) {
+  if (values.credential === "slot") {
+    return { kind: "slot", slot, expected_slot_revision: Number(props.view.settings_revision ?? 0) };
+  }
+  if (values.credential === "provided") {
+    return values.key ? { kind: "provided", api_key: values.key } : null;
+  }
+  return { kind: "none" };
+}
+
+// ------------------------------------------------------------------ using a saved connection
+
+async function use(slot, props) {
+  const item = selectedItem(state.list, slot);
+  if (!item) return;
+  state.busy = `use-${slot}`;
+  state.message[slot] = null;
+  paintAll();
+  try {
+    await profiles.activate(slot, item.id, item.revision,
+      Number(props.view.settings_revision ?? 0), actionKey());
+    state.message[slot] = { tone: "ok", text: t("Now using “{name}”.", { name: item.name }) };
+    // The row now reads the slot back from the server, which is the only source of truth.
+    props.onChanged?.(slot);
+  } catch (error) {
+    state.message[slot] = { tone: "error", text: reason(error) };
+  } finally {
+    state.busy = null;
+    await load(true);
+  }
+}
+
+// ------------------------------------------------------------------ managing saved connections
+
+function managePanel(slot, props) {
+  const list = state.list;
+  const items = list?.items ?? [];
+  const pending = list?.pending_cleanup ?? [];
+  const problems = list?.problems ?? [];
+  return h("div", { class: "profiles-panel", "data-profile-manage-panel": slot },
+    items.length === 0
+      ? h("p", { class: "hint" }, t("No saved connections yet."))
+      : h("ul", { class: "profiles-list" }, items.map((entry) => manageRow(entry, slot, props))),
+    pending.length > 0
+      ? h("p", { class: "message ok" },
+        t("Deleted. Its key is still in the system keychain; PPMA removes it the next time it starts."))
+      : null,
+    problems.length > 0
+      ? h("div", { class: "message error" },
+        h("p", {}, t("These saved entries could not be read and were left untouched:")),
+        h("ul", {}, problems.map((problem) => h("li", {}, problem))))
+      : null,
+  );
+}
+
+function manageRow(entry, slot, props) {
+  const busy = state.busy;
+  const confirm = state.confirm === entry.id;
+  const used = entry.used_by ?? [];
+  return h("li", { class: "profile-row", "data-profile-id": entry.id },
+    h("div", { class: "profile-head" },
+      h("span", { class: "profile-name" }, entry.name),
+      h("span", {
+        class: `profile-credential credential-${entry.credential_state}`,
+        "data-profile-credential-state": entry.id,
+      }, CREDENTIAL_TEXT[entry.credential_state] ?? entry.credential_state),
+    ),
+    h("p", { class: "profile-detail mono" }, `${entry.model} · ${entry.base_url}`),
+    used.length > 0
+      ? h("p", { class: "profile-used", "data-profile-used": entry.id },
+        t("In use by the {slots}.", { slots: used.map((name) => SLOT_TEXT[name] ?? name).join(", ") }))
+      : null,
+    state.rename?.id === entry.id ? renameForm(entry, slot) : null,
+    state.update?.id === entry.id ? updateForm(entry, slot, props) : null,
+    h("div", { class: "row profile-actions" },
+      h("button", {
+        class: "btn", type: "button", disabled: busy !== null,
+        "data-profile-rename-open": entry.id,
+        onclick: () => {
+          state.rename = state.rename?.id === entry.id ? null : { id: entry.id, name: entry.name };
+          state.update = null;
+          state.confirm = null;
+          paintAll();
+        },
+      }, t("Rename")),
+      h("button", {
+        class: "btn", type: "button", disabled: busy !== null,
+        "data-profile-update-open": entry.id,
+        onclick: () => {
+          state.update = state.update?.id === entry.id ? null : updateFor(entry);
+          state.rename = null;
+          state.confirm = null;
+          paintAll();
+        },
+      }, t("Update")),
+      h("button", {
+        class: "btn", type: "button", disabled: busy !== null,
+        "data-profile-delete": entry.id,
+        "aria-label": confirm
+          ? t("Confirm deleting {name}", { name: entry.name })
+          : t("Delete {name}", { name: entry.name }),
+        onclick: () => {
+          if (!confirm) {
+            // A delete is not undoable, so it always takes a second, explicit click.
+            state.confirm = entry.id;
+            state.rename = null;
+            state.update = null;
+            state.message[slot] = null;
+            paintAll();
+            return;
+          }
+          remove(entry, slot);
+        },
+      }, busyLabel(busy === `delete-${entry.id}`,
+        confirm ? t("Delete for good") : t("Delete"), t("Deleting…"))),
+      confirm
+        ? h("button", {
+          class: "btn", type: "button", disabled: busy !== null,
+          "data-profile-delete-cancel": entry.id,
+          onclick: () => { state.confirm = null; paintAll(); },
+        }, t("Keep it"))
+        : null,
+    ),
+  );
+}
+
+function renameForm(entry, slot) {
+  const values = state.rename;
+  return h("div", { class: "profiles-inline", "data-profile-rename": entry.id },
+    h("label", { class: "field" },
+      h("span", { class: "field-label" }, t("New name")),
+      h("input", {
+        class: "input", type: "text", maxlength: "64", value: values.name,
+        "data-profile-rename-name": entry.id,
+        oninput: (event) => { values.name = event.target.value; },
+      }),
+    ),
+    h("div", { class: "row" },
+      h("button", {
+        class: "btn btn-primary", type: "button", "data-profile-rename-save": entry.id,
+        disabled: state.busy !== null,
+        onclick: () => rename(entry, slot),
+      }, busyLabel(state.busy === `rename-${entry.id}`, t("Save name"), t("Saving…"))),
+      h("button", {
+        class: "btn", type: "button", disabled: state.busy !== null,
+        onclick: () => { state.rename = null; paintAll(); },
+      }, t("Cancel")),
+    ),
+  );
+}
+
+async function rename(entry, slot) {
+  const values = state.rename;
+  if (!values) return;
+  state.busy = `rename-${entry.id}`;
+  paintAll();
+  try {
+    await profiles.rename(entry.id, values.name, entry.revision);
+    state.rename = null;
+    state.message[slot] = { tone: "ok", text: t("Renamed to “{name}”.", { name: values.name }) };
+    await load(true);
+  } catch (error) {
+    state.message[slot] = { tone: "error", text: reason(error) };
+  } finally {
+    state.busy = null;
+    paintAll();
+  }
+}
+
+function updateFor(entry) {
+  return {
+    id: entry.id,
+    revision: entry.revision,
+    name: entry.name,
+    base_url: entry.base_url,
+    model: entry.model,
+    allow_insecure_http: Boolean(entry.allow_insecure_http),
+    key: "",
+    credential: entry.credential_state === "absent" ? "none" : "keep",
+  };
+}
+
+function updateForm(entry, slot, props) {
+  const values = state.update;
+  // A key is bound to the URL it was saved for (#936), so keeping it only works while the URL stays.
+  const keepsKey = sameUrl(values.base_url, entry.base_url);
+  const typed = values.credential === "provided";
+  return h("div", { class: "profiles-inline", "data-profile-update": entry.id },
+    h("p", { class: "hint" },
+      t("Saves a new revision of this connection. A slot already running it keeps its copy until you use it again.")),
+    h("label", { class: "field" },
+      h("span", { class: "field-label" }, t("Base URL")),
+      h("input", {
+        class: "input", type: "url", value: values.base_url,
+        "data-profile-update-base-url": entry.id,
+        oninput: (event) => { values.base_url = event.target.value; },
+      }),
+    ),
+    h("label", { class: "field" },
+      h("span", { class: "field-label" }, t("Model")),
+      h("input", {
+        class: "input", type: "text", value: values.model,
+        "data-profile-update-model": entry.id,
+        oninput: (event) => { values.model = event.target.value; },
+      }),
+    ),
+    h("label", { class: "field" },
+      h("span", { class: "field-label" }, t("Credential")),
+      h("select", {
+        class: "input",
+        "data-profile-update-credential": entry.id,
+        onchange: (event) => { values.credential = event.target.value; paintAll(); },
+      },
+      h("option", { value: "keep", selected: values.credential === "keep", disabled: !keepsKey },
+        keepsKey ? t("Keep this key") : t("Keep this key (only while the URL stays the same)")),
+      h("option", { value: "provided", selected: typed }, t("Enter a new key")),
+      h("option", { value: "none", selected: values.credential === "none" }, t("No key needed")),
+      ),
+    ),
+    typed
+      ? h("label", { class: "field" },
+        h("span", { class: "field-label" }, t("API key")),
+        h("input", {
+          class: "input", type: "password", value: values.key, autocomplete: "off",
+          "data-profile-update-key": entry.id,
+          oninput: (event) => { values.key = event.target.value; },
+        }),
+      )
+      : null,
+    h("div", { class: "row" },
+      h("button", {
+        class: "btn btn-primary", type: "button", "data-profile-update-save": entry.id,
+        disabled: state.busy !== null,
+        onclick: () => update(entry, slot),
+      }, busyLabel(state.busy === `update-${entry.id}`, t("Save changes"), t("Saving…"))),
+      h("button", {
+        class: "btn", type: "button", disabled: state.busy !== null,
+        onclick: () => { state.update = null; paintAll(); },
+      }, t("Cancel")),
+    ),
+  );
+}
+
+async function update(entry, slot) {
+  const values = state.update;
+  if (!values) return;
+  const keepsKey = values.credential === "keep" && sameUrl(values.base_url, entry.base_url);
+  // Keeping the key needs the URL it was saved with (#936); another URL needs its own key.
+  if (values.credential === "keep" && !keepsKey) {
+    state.message[slot] = { tone: "error", text: t(URL_BOUND) };
+    paintAll();
+    return;
+  }
+  const credential = keepsKey
+    ? { kind: "profile", profile_id: entry.id, expected_profile_revision: entry.revision }
+    : values.credential === "provided"
+      ? (values.key ? { kind: "provided", api_key: values.key } : null)
+      : { kind: "none" };
+  if (credential === null) {
+    state.message[slot] = { tone: "error", text: t("Enter the key for this connection first.") };
+    paintAll();
+    return;
+  }
+  state.busy = `update-${entry.id}`;
+  paintAll();
+  try {
+    await profiles.update(entry.id, {
+      name: values.name,
+      base_url: values.base_url,
+      model: values.model,
+      allow_insecure_http: Boolean(values.allow_insecure_http),
+      credential,
+      expected_revision: entry.revision,
+    });
+    state.update = null;
+    state.message[slot] = {
+      tone: "ok",
+      text: t("Saved “{name}” again. A slot running it keeps the old copy until you use it again.",
+        { name: values.name }),
+    };
+    await load(true);
+  } catch (error) {
+    state.message[slot] = { tone: "error", text: reason(error) };
+  } finally {
+    state.busy = null;
+    paintAll();
+  }
+}
+
+async function remove(entry, slot) {
+  state.busy = `delete-${entry.id}`;
+  state.message[slot] = null;
+  paintAll();
+  try {
+    const outcome = await profiles.remove(entry.id, entry.revision);
+    state.confirm = null;
+    state.message[slot] = {
+      tone: "ok",
+      text: outcome?.status === 202
+        ? t("Deleted “{name}”. PPMA removes its key from the system keychain the next time it starts.",
+          { name: entry.name })
+        : t("Deleted “{name}”.", { name: entry.name }),
+    };
+    await load(true);
+  } catch (error) {
+    state.confirm = null;
+    state.message[slot] = { tone: "error", text: reason(error) };
+  } finally {
+    state.busy = null;
+    paintAll();
+  }
+}

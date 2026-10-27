@@ -1,0 +1,680 @@
+"""#1464: the GUI's saved connections — save, pick, use, and never switch by itself.
+
+The page's own module runs in node against a stubbed DOM and ``fetch`` (skipped without node), so
+these tests assert the real requests: method, path, body and the idempotency header. Everything
+else is a stand-in: no model is called and the "keychain" is an object in memory.
+"""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+ASSETS = Path(__file__).resolve().parents[2] / "src/ppma/api/gui_assets/js"
+
+# A DOM just large enough for dom.js and the settings sheet: attributes, events, and the handful
+# of selectors the model page looks up.
+PRELUDE = r"""
+class TestNode {
+  constructor(tag, text = null) {
+    this.tag = tag; this.text = text; this.children = []; this.parent = null;
+    this.events = {}; this.attrs = {}; this.isConnected = true;
+  }
+  set className(value) { this.attrs.class = value; }
+  get className() { return this.attrs.class ?? ""; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  addEventListener(name, cb) { (this.events[name] ??= []).push(cb); }
+  removeEventListener(name, cb) {
+    this.events[name] = (this.events[name] ?? []).filter(cb2 => cb2 !== cb);
+  }
+  append(child) { child.parent = this; this.children.push(child); }
+  replaceChildren(...nodes) {
+    for (const old of this.children) old.parent = null;
+    this.children = []; for (const n of nodes) this.append(n);
+  }
+  get value() { return this.attrs.value ?? ""; }
+  set value(v) { this.attrs.value = String(v); }
+  get checked() { return 'checked' in this.attrs; }
+  set checked(v) { if (v) this.attrs.checked = ''; else delete this.attrs.checked; }
+  get disabled() { return 'disabled' in this.attrs; }
+  set disabled(v) { if (v) this.attrs.disabled = ''; else delete this.attrs.disabled; }
+  contains(node) {
+    for (let n = node; n; n = n.parent) if (n === this) return true;
+    return false;
+  }
+  closest() { return null; }
+  querySelector(selector) {
+    return this.flatten().find(n => n !== this && matches(n, selector)) ?? null;
+  }
+  querySelectorAll(selector) {
+    return this.flatten().filter(n => n !== this && matches(n, selector));
+  }
+  matches(selector) { return matches(this, selector); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
+  flatten() { return [this, ...this.children.flatMap(n => n.flatten?.() ?? [])]; }
+  find(predicate) { return this.flatten().find(predicate) ?? null; }
+  get textContent() {
+    return this.text ?? this.children.map(c => c.textContent ?? '').join('');
+  }
+  set textContent(value) { this.text = String(value); this.children = []; }
+}
+function matches(node, selector) {
+  const m = /^([a-zA-Z][\w-]*)?\[([\w-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]$/.exec(
+    selector.trim());
+  if (!m) return false;
+  const [, tag, name, quoted, single, bare] = m;
+  if (tag && node.tag !== tag) return false;
+  if (!(name in node.attrs)) return false;
+  const wanted = quoted ?? single ?? bare;
+  return wanted === undefined || String(node.attrs[name]) === wanted;
+}
+const listeners = {};
+globalThis.Node = TestNode;
+globalThis.document = {createElement: tag => new TestNode(tag),
+  createTextNode: text => new TestNode('text', text), activeElement: null};
+globalThis.window = {
+  location: {search: '', hash: ''},
+  setInterval: () => 1, clearInterval: () => {},
+  setTimeout: (fn) => { fn(); return 1; }, clearTimeout: () => {},
+  addEventListener: (name, cb) => { (listeners[name] ??= []).push(cb); },
+  removeEventListener: (name, cb) => {
+    listeners[name] = (listeners[name] ?? []).filter(cb2 => cb2 !== cb);
+  },
+  dispatchEvent: (event) => { for (const cb of listeners[event.type] ?? []) cb(); return true; },
+  localStorage: {getItem: key => key === 'ppma.language' ? __LANGUAGE__ : null},
+};
+"""
+
+
+def run_script(script: str, *, language: str = "en") -> dict[str, Any]:
+    """Run one node script and return the JSON it prints; a failure prints the whole stderr."""
+    body = PRELUDE.replace("__LANGUAGE__", json.dumps(language)) + script.replace(
+        "__CLIENT__", json.dumps((ASSETS / "client.js").as_uri())
+    ).replace("__MODEL__", json.dumps((ASSETS / "model.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=body,
+        capture_output=True,
+        text=True,
+        encoding="utf8",
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return cast(dict[str, Any], json.loads(result.stdout))
+
+
+def engine_view(**overrides: Any) -> dict[str, Any]:
+    """One ``EngineView`` as the settings API returns it, with a non-default slot revision."""
+    view = {
+        "slot": "main",
+        "kind": "openai",
+        "base_url": "https://api.example.com/v1",
+        "model": "model-a",
+        "has_api_key": True,
+        "status": "works",
+        "detail": None,
+        "trust": "cloud",
+        "cleared": [],
+        "trust_source": "default",
+        "session": None,
+        "a2a_attested": False,
+        "remembered": {},
+        "settings_revision": 7,
+        "profile_id": None,
+        "profile_name": None,
+        "profile_revision": None,
+        "profile_outdated": False,
+    }
+    view.update(overrides)
+    return view
+
+
+def saved(identity: str, name: str, **overrides: Any) -> dict[str, Any]:
+    """One ``ProfileView`` as the saved-connections API returns it."""
+    item = {
+        "id": identity,
+        "revision": 2,
+        "name": name,
+        "kind": "openai",
+        "base_url": "https://daily.example.com/v1",
+        "model": "model-b",
+        "allow_insecure_http": False,
+        "created_at": "2026-10-27T10:00:00Z",
+        "updated_at": "2026-10-27T10:00:00Z",
+        "credential_state": "present",
+        "credential_checked_at": "2026-10-27T10:00:00Z",
+        "used_by": [],
+    }
+    item.update(overrides)
+    return item
+
+
+# A fetch stub: serves the settings reads, records every request, and answers the one write the
+# test exercises. `__CREATE_STATUS__`/`__CREATE_BODY__` stand in for the server's answer.
+HARNESS = r"""
+const calls = [];
+let views = __VIEWS__;
+let list = __LIST__;
+let slots = __SLOTS__;
+globalThis.fetch = async (url, options = {}) => {
+  calls.push({url, method: options.method ?? 'GET', headers: options.headers ?? {},
+    body: options.body ? JSON.parse(options.body) : null});
+  if (url === '/_local/engines') return new Response(JSON.stringify(views), {status: 200});
+  if (url === '/_local/engines/health') return new Response(JSON.stringify(views), {status: 200});
+  if (url === '/_local/engines/dispatch') return new Response('[]', {status: 200});
+  if (url === '/_local/engine-profiles' && (options.method ?? 'GET') === 'GET') {
+    return new Response(JSON.stringify(list), {status: 200});
+  }
+  if (url === '/_local/engine-profiles' && options.method === 'POST') {
+    if (__CREATE_STATUS__ !== 201) {
+      return new Response(JSON.stringify({detail: __CREATE_BODY__}), {status: __CREATE_STATUS__});
+    }
+    const created = __CREATED__;
+    list = {...list, revision: list.revision + 1, items: [...list.items, created]};
+    return new Response(JSON.stringify(created), {status: 201});
+  }
+  if (url === '/_local/engines/main/activate-profile') {
+    // What the server reports afterwards is the only source of truth for what runs (#1464).
+    slots = slots.map(v => v.slot === 'main'
+      ? {...v, profile_id: __ACTIVATE_ID__, profile_name: 'Daily API',
+         profile_revision: 2, settings_revision: v.settings_revision + 1,
+         model: 'model-b', base_url: 'https://daily.example.com/v1'}
+      : v);
+    views = slots;
+    return new Response(JSON.stringify(slots[0]), {status: 200});
+  }
+  throw new Error(`unexpected ${options.method} ${url}`);
+};
+const {setSetupToken} = await import(__CLIENT__);
+setSetupToken('owner-test-token');
+const {renderModel} = await import(__MODEL__);
+const root = new TestNode('root');
+renderModel(root);
+await new Promise(r => setTimeout(r, 30));
+const find = (selector) => root.find(n => matches(n, selector));
+const wait = () => new Promise(r => setTimeout(r, 40));
+const posts = (url) => calls.filter(c => c.url === url && c.method !== 'GET');
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_saving_the_current_connection_sends_its_own_key_and_never_switches() -> None:
+    """Saving from the row is the "save the old value first" entry point, not a switch."""
+    data = run_script(
+        HARNESS.replace("__VIEWS__", json.dumps([engine_view()]))
+        .replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 1,
+                    "items": [],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        )
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", "201")
+        .replace("__CREATE_BODY__", "null")
+        .replace("__CREATED__", json.dumps(saved("01J0A", "Work API")))
+        .replace("__ACTIVATE_ID__", json.dumps("01J0A"))
+        + r"""
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const name = find('[data-profile-name="main"]');
+      name.value = 'Work API';
+      name.events.input[0]({target: name});
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();
+      const create = posts('/_local/engine-profiles')[0];
+      console.log(JSON.stringify({
+        method: create.method,
+        body: create.body,
+        key: create.headers['Idempotency-Key']?.length ?? 0,
+        activated: posts('/_local/engines/main/activate-profile').length,
+        current: find('[data-profile-current="main"]').textContent,
+        message: find('[data-profile-message="main"]')?.textContent ?? null,
+        offers: find('[data-profile-select="main"]').children.map(o => o.attrs.value),
+      }));
+    """,
+    )
+    assert data["method"] == "POST"
+    assert data["body"] == {
+        "name": "Work API",
+        "base_url": "https://api.example.com/v1",
+        "model": "model-a",
+        "allow_insecure_http": False,
+        # The key the slot already holds is copied by reference, never retyped or echoed (#1464 §6).
+        "credential": {"kind": "slot", "slot": "main", "expected_slot_revision": 7},
+    }
+    assert data["key"] == 32, "one random idempotency key, so a lost reply cannot save twice"
+    assert data["activated"] == 0, "saving is never using"
+    assert data["current"] == "Current connection (not saved)", "the slot did not change"
+    assert "Work API" in data["message"]
+    assert data["offers"] == ["", "01J0A"], "the new connection is listed but not selected"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_a_key_is_not_reused_for_another_url() -> None:
+    """A key belongs to the URL it was saved with (#936): another URL needs its own key."""
+    data = run_script(
+        HARNESS.replace("__VIEWS__", json.dumps([engine_view()]))
+        .replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 1,
+                    "items": [],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        )
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", "201")
+        .replace("__CREATE_BODY__", "null")
+        .replace("__CREATED__", json.dumps(saved("01J0A", "Work API")))
+        .replace("__ACTIVATE_ID__", json.dumps("01J0A"))
+        + r"""
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const name = find('[data-profile-name="main"]');
+      name.value = 'Work API';
+      name.events.input[0]({target: name});
+      const url = find('[data-profile-base-url="main"]');
+      url.value = 'https://other.example.com/v1';
+      url.events.input[0]({target: url});
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();
+      const offer = kind => find('[data-profile-credential="main"]').children
+        .find(o => o.attrs.value === kind);
+      console.log(JSON.stringify({
+        posts: posts('/_local/engine-profiles').length,
+        message: find('[data-profile-message="main"]').textContent,
+        role: find('[data-profile-message="main"]').attrs.role,
+        slotKeyOffered: !offer('slot').disabled,
+        keptName: find('[data-profile-name="main"]').attrs.value,
+      }));
+    """,
+    )
+    assert data["posts"] == 0, "nothing reaches the server for a key that cannot follow the URL"
+    assert data["message"].startswith("A saved key only works for the URL it belongs to.")
+    assert data["role"] == "alert"
+    assert data["slotKeyOffered"] is False, "the slot's key is no longer offered for this URL"
+    assert data["keptName"] == "Work API", "the typed name stays for the owner to correct"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_updating_a_connection_writes_a_new_revision_and_never_switches() -> None:
+    """An update saves a new revision of the named copy; the running slot keeps its own (#1464)."""
+    data = run_script(
+        HARNESS.replace("__VIEWS__", json.dumps([engine_view()]))
+        .replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 1,
+                    "items": [saved("01J0A", "Daily API")],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        )
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", "201")
+        .replace("__CREATE_BODY__", "null")
+        .replace("__CREATED__", json.dumps(saved("01J0A", "Work API")))
+        .replace("__ACTIVATE_ID__", json.dumps("01J0A"))
+        + r"""
+      const inner = globalThis.fetch;
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === '/_local/engine-profiles/01J0A' && options.method === 'PUT') {
+          const body = JSON.parse(options.body);
+          calls.push({url, method: 'PUT', headers: options.headers ?? {}, body});
+          list = {...list, revision: list.revision + 1,
+            items: list.items.map(i => i.id === '01J0A'
+              ? {...i, revision: i.revision + 1, model: body.model} : i)};
+          return new Response(JSON.stringify(list.items[0]), {status: 200});
+        }
+        return inner(url, options);
+      };
+      find('[data-profile-manage="main"]').events.click[0]();
+      await wait();
+      find('[data-profile-update-open="01J0A"]').events.click[0]();
+      const model = find('[data-profile-update-model="01J0A"]');
+      model.value = 'model-c';
+      model.events.input[0]({target: model});
+      find('[data-profile-update-save="01J0A"]').events.click[0]();
+      await wait();
+      const put = calls.filter(c => c.method === 'PUT')[0];
+      const saved = find('[data-profile-message="main"]').textContent;
+      // Moving the URL drops the stored key: the update is refused here, before any write.
+      find('[data-profile-update-open="01J0A"]').events.click[0]();
+      const url = find('[data-profile-update-base-url="01J0A"]');
+      url.value = 'https://other.example.com/v1';
+      url.events.input[0]({target: url});
+      find('[data-profile-update-save="01J0A"]').events.click[0]();
+      await wait();
+      console.log(JSON.stringify({
+        body: put?.body ?? null,
+        saved,
+        puts: calls.filter(c => c.method === 'PUT').length,
+        blocked: find('[data-profile-message="main"]').textContent,
+        activated: posts('/_local/engines/main/activate-profile').length,
+      }));
+    """,
+    )
+    assert data["body"] == {
+        "name": "Daily API",
+        "base_url": "https://daily.example.com/v1",
+        "model": "model-c",
+        "allow_insecure_http": False,
+        # The stored key is copied by reference at its own revision, never re-typed (#1464 §6).
+        "credential": {"kind": "profile", "profile_id": "01J0A", "expected_profile_revision": 2},
+        "expected_revision": 2,
+    }
+    assert data["saved"].startswith("Saved “Daily API” again.")
+    assert data["puts"] == 1, "a key that cannot follow the URL blocks the second write"
+    assert data["blocked"].startswith("A saved key only works for the URL it belongs to.")
+    assert data["activated"] == 0, "an update is never a switch"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_saving_a_typed_connection_keeps_its_key_out_of_the_form_once_stored() -> None:
+    """A connection typed into the slot's fields saves with that key, which then leaves the page."""
+    data = run_script(
+        HARNESS.replace("__VIEWS__", json.dumps([engine_view(has_api_key=False)]))
+        .replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 1,
+                    "items": [],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        )
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", "201")
+        .replace("__CREATE_BODY__", "null")
+        .replace("__CREATED__", json.dumps(saved("01J0B", "Second")))
+        .replace("__ACTIVATE_ID__", json.dumps("01J0B"))
+        + r"""
+      // Typing a new endpoint starts from the editor, exactly as the owner would.
+      find('[data-engine-update="main"]').events.click[0]();
+      await wait();
+      const base = find('input[name="base_url"]');
+      base.value = 'https://second.example.com/v1';
+      base.events.input[0]({target: base});
+      const key = find('[data-engine-key="main"]');
+      key.value = 'sk-typed-not-stored';
+      key.events.input[0]({target: key});
+      const model = find('input[name="model"]');
+      model.value = 'model-c';
+      model.events.input[0]({target: model});
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const name = find('[data-profile-name="main"]');
+      name.value = 'Second';
+      name.events.input[0]({target: name});
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();
+      const create = posts('/_local/engine-profiles')[0];
+      console.log(JSON.stringify({
+        body: create.body,
+        input: find('[data-engine-key="main"]').value,
+        text: root.textContent,
+        activated: posts('/_local/engines/main/activate-profile').length,
+      }));
+    """,
+    )
+    assert data["body"]["credential"] == {"kind": "provided", "api_key": "sk-typed-not-stored"}
+    assert data["body"]["base_url"] == "https://second.example.com/v1"
+    assert data["input"] == "", "a stored key is cleared from the field"
+    assert "sk-typed-not-stored" not in data["text"], "no key is ever rendered as text"
+    assert data["activated"] == 0
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_picking_a_connection_only_drafts_it_until_use_is_pressed() -> None:
+    """A selection changes nothing: no request, no keychain write, no probe (#1464 §4)."""
+    data = run_script(
+        HARNESS.replace("__VIEWS__", json.dumps([engine_view()]))
+        .replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 3,
+                    "items": [saved("01J0A", "Daily API")],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        )
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", "201")
+        .replace("__CREATE_BODY__", "null")
+        .replace("__CREATED__", "null")
+        .replace("__ACTIVATE_ID__", json.dumps("01J0A"))
+        + r"""
+      const before = calls.length;
+      const select = find('[data-profile-select="main"]');
+      select.value = '01J0A';
+      select.events.change[0]({target: select});
+      await wait();
+      const afterPick = calls.length;
+      const current = find('[data-profile-current="main"]').textContent;
+      const use = find('[data-profile-use="main"]');
+      use.events.click[0]();
+      await wait();
+      const activate = posts('/_local/engines/main/activate-profile')[0];
+      console.log(JSON.stringify({
+        picked: afterPick - before,
+        current,
+        body: activate.body,
+        key: activate.headers['Idempotency-Key']?.length ?? 0,
+        after: find('[data-profile-current="main"]').textContent,
+        message: find('[data-profile-message="main"]')?.textContent ?? null,
+      }));
+    """,
+    )
+    assert data["picked"] == 0, "picking a connection must not reach the server"
+    assert data["current"] == "Current connection (not saved)"
+    assert data["body"] == {
+        "profile_id": "01J0A",
+        "expected_profile_revision": 2,
+        "expected_slot_revision": 7,
+    }
+    assert data["key"] == 32, "a lost activation reply must not switch the slot twice"
+    assert data["after"].startswith("Current: Daily API"), data["after"]
+    assert "Daily API" in (data["message"] or "")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_a_rejected_save_keeps_what_was_typed_and_reports_the_server_reason() -> None:
+    """P05/P07 in the page: a refusal is visible, never a fake success, and nothing switches."""
+    data = run_script(
+        HARNESS.replace("__VIEWS__", json.dumps([engine_view()]))
+        .replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 1,
+                    "items": [saved("01J0A", "Work API")],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        )
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", "409")
+        .replace("__CREATE_BODY__", json.dumps("A saved connection already has that name"))
+        .replace("__CREATED__", "null")
+        .replace("__ACTIVATE_ID__", json.dumps("01J0A"))
+        + r"""
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const name = find('[data-profile-name="main"]');
+      name.value = 'Work API';
+      name.events.input[0]({target: name});
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();
+      const message = find('[data-profile-message="main"]');
+      console.log(JSON.stringify({
+        kept: find('[data-profile-name="main"]')?.value ?? null,
+        text: message?.textContent ?? null,
+        role: message?.attrs.role ?? null,
+        panel: Boolean(find('[data-profile-form="main"]')),
+        activated: posts('/_local/engines/main/activate-profile').length,
+        current: find('[data-profile-current="main"]').textContent,
+      }));
+    """,
+    )
+    assert data["kept"] == "Work API", "the name stays so a typo can be corrected"
+    assert data["text"] == "A saved connection already has that name"
+    assert data["role"] == "alert"
+    assert data["panel"] is True, "the form stays open on a failure"
+    assert data["activated"] == 0
+    assert data["current"] == "Current connection (not saved)"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_the_manager_shows_credential_state_by_name_and_never_a_key() -> None:
+    """Only "present"/"absent"/"unavailable" reach the page, in the owner's language (#1464 §4)."""
+    items = [
+        saved("01J0A", "Daily API"),
+        saved("01J0B", "No key", credential_state="absent", revision=1),
+        saved("01J0C", "Locked", credential_state="unavailable", revision=1),
+        saved("01J0D", "In use", used_by=["main"]),
+    ]
+    data = run_script(
+        HARNESS.replace("__VIEWS__", json.dumps([engine_view()]))
+        .replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 4,
+                    "items": items,
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        )
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", "201")
+        .replace("__CREATE_BODY__", "null")
+        .replace("__CREATED__", "null")
+        .replace("__ACTIVATE_ID__", json.dumps("01J0A"))
+        + r"""
+      find('[data-profile-manage="main"]').events.click[0]();
+      await wait();
+      console.log(JSON.stringify({
+        states: ['01J0A', '01J0B', '01J0C'].map(id =>
+          find(`[data-profile-credential-state="${id}"]`).textContent),
+        used: find('[data-profile-used="01J0D"]')?.textContent ?? null,
+        text: root.textContent,
+        secrets: root.flatten().filter(n => n.attrs.type === 'password').length,
+      }));
+    """,
+        language="zh",
+    )
+    assert data["states"] == ["凭据已保存", "无凭据", "凭据不可读取"]
+    assert data["used"] == "正在被主智能体使用。"
+    assert "凭据已保存" in data["text"], "the Chinese catalog covers this panel (#1464 P16)"
+    # No field of the manager is a password: there is nothing secret to show there.
+    assert data["secrets"] == 0
+
+
+def test_the_narrow_layout_stacks_the_picker_instead_of_overflowing() -> None:
+    """P16 at 390px: the picker and its button stack, so nothing is pushed off the screen."""
+    css = (ASSETS.parent / "styles.css").read_text(encoding="utf-8")
+    block = css[css.index("/* saved connections (#1464)") :]
+    narrow = block[block.index("@media (max-width: 560px)") :]
+    assert ".profiles-bar { flex-direction: column; align-items: stretch; }" in narrow
+    assert ".profiles-pick { flex: 1 1 auto; min-width: 0; margin-bottom: 0; }" in block
+    assert "overflow-wrap: anywhere" in block, "a long name or URL wraps instead of overflowing"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_a_read_that_fails_says_so_once_and_retries_on_request() -> None:
+    """A vault PPMA cannot read must not look like "no saved connections" (#1464 §10)."""
+    data = run_script(
+        r"""
+      let fail = true;
+      const reads = [];
+      globalThis.fetch = async (url, options = {}) => {
+        const method = options.method ?? 'GET';
+        reads.push(`${method} ${url}`);
+        if (url === '/_local/engines')
+          return new Response(JSON.stringify(__VIEWS__), {status: 200});
+        if (url === '/_local/engines/dispatch') return new Response('[]', {status: 200});
+        if (url === '/_local/engine-profiles' && method === 'GET') {
+          if (fail) return new Response(JSON.stringify({detail: 'The vault is locked'}),
+            {status: 500});
+          return new Response(JSON.stringify(__LIST__), {status: 200});
+        }
+        throw new Error(`unexpected ${method} ${url}`);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken('owner-test-token');
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode('root');
+      renderModel(root);
+      await new Promise(r => setTimeout(r, 30));
+      const find = (selector) => root.find(n => matches(n, selector));
+      const error = find('[data-profile-error]');
+      const failed = {
+        shown: error !== null,
+        role: error?.children.find(c => c.tag === 'p')?.attrs.role ?? null,
+        said: error?.textContent.length > 0,
+        // The one thing that must not happen: an unreadable vault reading as an empty list.
+        empty: root.textContent.includes('No saved connections yet'),
+        offers: find('[data-profile-select="main"]').children.length,
+      };
+      fail = false;
+      error.children.find(c => c.tag === 'button').events.click[0]();
+      await new Promise(r => setTimeout(r, 40));
+      console.log(JSON.stringify({failed, healed: {
+        gone: find('[data-profile-error]') === null,
+        offers: find('[data-profile-select="main"]').children.map(o => o.attrs.value),
+        reads: reads.filter(read => read === 'GET /_local/engine-profiles').length,
+      }}));
+    """.replace("__VIEWS__", json.dumps([engine_view()])).replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 1,
+                    "items": [saved("01J0A", "Daily API")],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        ),
+    )
+    assert data["failed"] == {
+        "shown": True,
+        "role": "alert",
+        "said": True,
+        "empty": False,
+        "offers": 1,
+    }
+    assert data["healed"] == {
+        "gone": True,
+        "offers": ["", "01J0A"],
+        "reads": 2,
+    }, "retry reads the list again instead of reusing the failed answer"

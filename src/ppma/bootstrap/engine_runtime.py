@@ -59,6 +59,21 @@ from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 from ppma.api.auth import owner_token
+from ppma.bootstrap.engine_profiles import (
+    CredentialJournal,
+    CredentialState,
+    IdempotencyRecord,
+    JournalEntry,
+    ProfileBook,
+    ProfileCredentials,
+    ProfileRecord,
+    Tombstone,
+    clean_name,
+    credential_ref,
+    name_key,
+    pack_credential,
+    unpack_credential,
+)
 from ppma.bootstrap.wiring import CLI_COMMANDS
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandboxed
@@ -81,6 +96,24 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
 )
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.engine_profiles import (
+    MAX_PROFILES,
+    ActiveProfileView,
+    CredentialSource,
+    NoCredential,
+    ProfileActivation,
+    ProfileConflict,
+    ProfileCreate,
+    ProfileDeletion,
+    ProfileList,
+    ProfileNotFound,
+    ProfileRename,
+    ProfileUnavailable,
+    ProfileUpdate,
+    ProfileView,
+    ProvidedCredential,
+    SlotCredential,
+)
 from ppma.hyper_agent.ports.settings import (
     DispatchAgentView,
     DispatchCheckIn,
@@ -88,10 +121,12 @@ from ppma.hyper_agent.ports.settings import (
     EngineView,
     Kind,
     RememberedEngine,
+    SettingsConflict,
     Slot,
     TrustUpdate,
 )
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
+from ppma_contracts.ids import new_ulid
 
 logger = logging.getLogger(__name__)
 
@@ -334,13 +369,18 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
 
 
 class SecretStore(Protocol):
-    """OS credential store, injected to keep unit tests entirely offline."""
+    """OS credential store keyed by account name, injected to keep tests entirely offline.
 
-    def get(self, slot: Slot) -> str | None: ...
+    A slot's key lives under its slot name (``main``/``system1``) and a saved connection's key
+    under its own random reference (#1464), so the same native store serves both without either
+    overwriting the other.
+    """
 
-    def set(self, slot: Slot, secret: str) -> None: ...
+    def get(self, account: str) -> str | None: ...
 
-    def delete(self, slot: Slot) -> None: ...
+    def set(self, account: str, secret: str) -> None: ...
+
+    def delete(self, account: str) -> None: ...
 
 
 class OSKeychain:
@@ -381,59 +421,36 @@ class OSKeychain:
                 return candidate
         raise RuntimeError("No native OS keychain backend is available")
 
-    def get(self, slot: Slot) -> str | None:
+    def get(self, account: str) -> str | None:
         try:
-            value = self._provider().get_password(self._service, slot)
+            value = self._provider().get_password(self._service, account)
         except Exception as exc:
             raise RuntimeError("OS keychain is locked or unavailable") from exc
         return value if isinstance(value, str) and value else None
 
-    def set(self, slot: Slot, secret: str) -> None:
+    def set(self, account: str, secret: str) -> None:
         try:
-            self._provider().set_password(self._service, slot, secret)
+            self._provider().set_password(self._service, account, secret)
         except Exception as exc:
             raise RuntimeError("OS keychain refused the credential") from exc
 
-    def delete(self, slot: Slot) -> None:
+    def delete(self, account: str) -> None:
         try:
             store = self._provider()
-            if store.get_password(self._service, slot) is not None:
-                store.delete_password(self._service, slot)
+            if store.get_password(self._service, account) is not None:
+                store.delete_password(self._service, account)
         except Exception as exc:
             raise RuntimeError("OS keychain could not remove the credential") from exc
 
 
 def _pack_key(base_url: str, key: str) -> str:
-    """The keychain value for a slot's API key: the key and the URL it is for (#936)."""
-    return json.dumps({"base_url": base_url, "key": key})
+    """The keychain value for a credential: the key and the URL it was saved for (#936)."""
+    return pack_credential(base_url, key)
 
 
 def _unpack_key(value: str | None) -> tuple[str | None, str | None]:
-    """A keychain entry as ``(bound base URL, key)`` (#936).
-
-    A value that is not the bound form and not a JSON object — plain text, or a
-    JSON scalar or array — is a pre-#936 plain key: it carries no URL of its own,
-    so only the first load may bind it, to the URL the settings file names for its
-    slot; every other reader hands it out for no URL at all. A JSON object that is
-    not the exact bound shape is malformed, not a key: it fails closed, and the
-    entry is left as the owner left it, never handed out or rewritten.
-    """
-    if not isinstance(value, str) or not value:
-        return None, None
-    try:
-        entry = json.loads(value)
-    except ValueError:
-        return None, value
-    if not isinstance(entry, dict):
-        return None, value
-    if (
-        isinstance(entry.get("base_url"), str)
-        and entry["base_url"]
-        and isinstance(entry.get("key"), str)
-        and entry["key"]
-    ):
-        return entry["base_url"], entry["key"]
-    return None, None
+    """A keychain entry as ``(bound base URL, key)``; see :func:`unpack_credential`."""
+    return unpack_credential(value)
 
 
 def _url(value: str, *, allow_insecure_http: bool) -> str:
@@ -514,6 +531,16 @@ def _pinned(value: TrustUpdate) -> dict[str, Any]:
 
 PIN_KEYS = frozenset({"trust", "cleared", "trust_kept_from"})
 """The keys of a slot's config that are its trust pin, not its engine settings."""
+SETTINGS_KEYS: tuple[str, ...] = (
+    "kind",
+    "base_url",
+    "model",
+    "allow_insecure_http",
+    "session",
+    "a2a_attested",
+)
+"""The keys whose change means the slot runs something else (#1464): a bump and a
+cleared source marker. Trust is compared apart: it never clears the marker."""
 
 
 def _same_provider(old: dict[str, Any], new: dict[str, Any]) -> bool:
@@ -703,6 +730,15 @@ class EngineManager:
             slot: "not_configured" for slot in SLOTS
         }
         self._detail: dict[str, str | None] = {slot: None for slot in SLOTS}
+        # Named saved connections (#1464). Only metadata is in memory from the file; a
+        # credential is read from its own account in the vault, never copied into a view.
+        self._book = ProfileBook()
+        self._credentials = ProfileCredentials(self._secrets)
+        self._journal = CredentialJournal(CredentialJournal.path_for(self.path))
+        self._active: dict[str, dict[str, Any] | None] = {slot: None for slot in SLOTS}
+        self._slot_revisions: dict[str, int] = {slot: 0 for slot in SLOTS}
+        # What this process has itself observed of a credential reference: never inferred.
+        self._credential_states: dict[str, tuple[CredentialState, datetime | None]] = {}
         self._load()
 
     def _build(self, value: dict[str, Any], secret: str | None) -> Agent | None:
@@ -792,6 +828,12 @@ class EngineManager:
 
     def _load(self) -> None:
         if not self.path.exists():
+            # A crash during the very first save published no file, but it may have left a
+            # known credential reference in the journal; finish that cleanup anyway (#1464).
+            try:
+                self._recover_credentials(self._book)
+            except (OSError, RuntimeError):
+                logger.warning("Could not finish a pending credential cleanup")
             return
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -890,6 +932,14 @@ class EngineManager:
                 ):
                     raise ValueError("Invalid dispatch model")
                 self._dispatch_models[kind] = model.strip()
+            self._load_profiles(data)
+            try:
+                if self._recover_credentials(self._book):
+                    # Only a finished cleanup changes the file: a plain load of an old file
+                    # stays a pure read, so opening the page never migrates it (#1464 §9.1).
+                    self._persist(self._config, self._dispatch)
+            except (OSError, RuntimeError):
+                logger.warning("Could not record the finished credential cleanup")
         except (OSError, ValueError, TypeError) as exc:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
@@ -960,6 +1010,78 @@ class EngineManager:
             remembered[config["kind"]] = _remembered(config)
         return remembered
 
+    def _load_profiles(self, data: dict[str, Any]) -> None:
+        """The saved connections and each slot's source marker; a pure read (#1464 §9.1).
+
+        A marker that names a saved connection this file no longer holds is dropped, so a
+        deleted profile never leaves a slot claiming to run it.
+        """
+        self._book = ProfileBook.load(data.get("connection_profiles"))
+        active = data.get("active_profiles", {})
+        for slot in SLOTS:
+            entry = active.get(slot) if isinstance(active, dict) else None
+            marker: dict[str, Any] | None = None
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                revision = entry.get("revision")
+                if entry["id"] in self._book.items:
+                    marker = {
+                        "id": entry["id"],
+                        "revision": revision if isinstance(revision, int) and revision >= 0 else 0,
+                    }
+            self._active[slot] = marker
+        revisions = data.get("slot_revisions", {})
+        for slot in SLOTS:
+            value = revisions.get(slot) if isinstance(revisions, dict) else None
+            self._slot_revisions[slot] = value if isinstance(value, int) and value >= 0 else 0
+        for record in self._book.items.values():
+            self._observe(record)
+
+    def _observe(self, record: ProfileRecord) -> None:
+        """Record what the vault actually says of one reference, once, and never infer it.
+
+        A reference this process has neither written nor read reports ``unavailable``: the
+        browser then says the credential cannot be read rather than claiming it is saved.
+        """
+        ref = record.credential_ref
+        if ref is None:
+            return
+        try:
+            bound, key = self._credentials.read(ref)
+        except RuntimeError:
+            self._credential_states.pop(ref, None)
+            return
+        usable = key is not None and bound == record.base_url
+        self._credential_states[ref] = ("present" if usable else "unavailable", self._clock())
+
+    def _recover_credentials(self, book: ProfileBook) -> bool:
+        """Finish the credential cleanups a previous process left behind (#1464 §8.1-8.3).
+
+        Only references this install already knew are touched: a journal entry naming one is
+        either published (the file names it, so it is kept) or ours to erase. No other
+        service's password is scanned or deleted.
+        """
+        changed = False
+        for identity, tombstone in list(book.tombstones.items()):
+            if tombstone.credential_ref:
+                try:
+                    self._credentials.erase(tombstone.credential_ref)
+                except RuntimeError:
+                    continue  # Still unavailable; the tombstone stays for the next start.
+                self._journal.settle(tombstone.credential_ref)
+            del book.tombstones[identity]
+            changed = True
+        live = book.live_refs()
+        for entry in self._journal.entries():
+            if entry.ref in live:
+                self._journal.settle(entry.ref)  # Published: the file is the record now.
+                continue
+            try:
+                self._credentials.erase(entry.ref)
+            except RuntimeError:
+                continue
+            self._journal.settle(entry.ref)
+        return changed
+
     @staticmethod
     def _load_pins(slot: Slot, raw: object) -> dict[str, dict[str, Any]]:
         """One slot's pins per provider; a malformed entry is dropped, never fatal (#789)."""
@@ -984,8 +1106,12 @@ class EngineManager:
         pins: dict[str, dict[str, dict[str, Any]]] | None = None,
         dispatch_pins: dict[str, dict[str, Any]] | None = None,
         dispatch_models: dict[str, str] | None = None,
+        book: ProfileBook | None = None,
+        active: dict[str, dict[str, Any] | None] | None = None,
+        revisions: dict[str, int] | None = None,
     ) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Every save path writes the saved connections too, so no set_trust, roster change,
+        # Disconnect or Forget can ever drop the owner's named connections (#1464 §9.3).
         payload = {
             "version": 1,
             "slots": next_config,
@@ -996,6 +1122,9 @@ class EngineManager:
             "dispatch_models": self._dispatch_models
             if dispatch_models is None
             else dispatch_models,
+            "connection_profiles": (self._book if book is None else book).document(),
+            "active_profiles": self._active if active is None else active,
+            "slot_revisions": self._slot_revisions if revisions is None else revisions,
         }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
@@ -1034,7 +1163,27 @@ class EngineManager:
                 )
                 for kind, value in self._remembered[slot].items()
             },
+            settings_revision=self._slot_revisions[slot],
+            **self._source_marker(slot),
         )
+
+    def _source_marker(self, slot: Slot) -> dict[str, Any]:
+        """The saved connection this slot was last activated from, if it still exists.
+
+        The name is read from the saved connection, so a rename shows through without
+        touching the running slot; the revision is the one the slot actually took, so a
+        later update of the saved connection reads as ``profile_outdated`` (#1464 §5).
+        """
+        marker = self._active.get(slot)
+        record = self._book.items.get(marker["id"]) if marker else None
+        if marker is None or record is None:
+            return {}
+        return {
+            "profile_id": record.id,
+            "profile_name": record.name,
+            "profile_revision": marker["revision"],
+            "profile_outdated": record.revision != marker["revision"],
+        }
 
     def views(self) -> list[EngineView]:
         with self._guard:
@@ -1248,6 +1397,13 @@ class EngineManager:
                     raise ValueError("Specify api_key or clear_api_key, not both")
                 if change.forget and change.kind is not None:
                     raise ValueError("Only removing the model can forget its saved settings")
+                if (
+                    change.expected_revision is not None
+                    and change.expected_revision != self._slot_revisions[slot]
+                ):
+                    raise SettingsConflict(
+                        "This slot's settings changed since they were read; reload and retry"
+                    )
                 config = _normalize(slot, change)
                 old = dict(self._config[slot])
                 config |= _carried_pin(old, config, self._pins[slot])
@@ -1323,6 +1479,22 @@ class EngineManager:
                 else:
                     new_entry = api_key = None
                 changed_key = old_entry != new_entry
+            settings_changed = (
+                any(old.get(key) != config.get(key) for key in SETTINGS_KEYS) or changed_key
+            )
+            trust_changed = (
+                old.get("trust") != config.get("trust")
+                or sorted(old.get("cleared", ())) != sorted(config.get("cleared", ()))
+                or old.get("trust_kept_from") != config.get("trust_kept_from")
+            )
+            revisions = dict(self._slot_revisions)
+            if settings_changed or trust_changed:
+                revisions[slot] = self._slot_revisions[slot] + 1
+            active = dict(self._active)
+            if settings_changed:
+                # Saved by hand: the slot no longer runs a named connection, so ``当前`` must
+                # stop naming one; a trust-only change keeps the marker (#1464 §5).
+                active[slot] = None
             replacement = self._guarded(config, self._build(config, api_key))
             try:
                 if changed_key:
@@ -1330,7 +1502,14 @@ class EngineManager:
                         self._secrets.set(slot, new_entry)
                     else:
                         self._secrets.delete(slot)
-                self._persist(next_config, dispatch, remembered, pins)
+                self._persist(
+                    next_config,
+                    dispatch,
+                    remembered,
+                    pins,
+                    active=active,
+                    revisions=revisions,
+                )
             except Exception:
                 if changed_key:
                     try:
@@ -1346,6 +1525,8 @@ class EngineManager:
                 self._dispatch = dispatch
                 self._remembered = remembered
                 self._pins = pins
+                self._active = active
+                self._slot_revisions = revisions
                 if not (cli or kept) or change.clear_api_key:
                     self._has_key[slot] = bool(api_key)
                 self._status[slot] = "untested" if replacement is not None else "not_configured"
@@ -1379,14 +1560,569 @@ class EngineManager:
                 pins[slot] = _with_pin(self._pins[slot], config)
                 selected = self.agent.selected(slot)
                 dispatch = dict(self._dispatch)
+                revisions = dict(self._slot_revisions)
+                if (
+                    current.get("trust") != config.get("trust")
+                    or sorted(current.get("cleared", ())) != sorted(config.get("cleared", ()))
+                    or current.get("trust_kept_from") != config.get("trust_kept_from")
+                ):
+                    revisions[slot] = self._slot_revisions[slot] + 1
             inner = selected.inner if isinstance(selected, ClearedAgent) else selected
-            self._persist(next_config, dispatch, pins=pins)
+            self._persist(next_config, dispatch, pins=pins, revisions=revisions)
             with self._guard:
                 self._config = next_config
                 self._pins = pins
+                self._slot_revisions = revisions
                 if inner is not None and self.agent.selected(slot) is selected:
                     self.agent.replace(slot, ClearedAgent(inner, self._trust(config)))
                 return self._view(slot)
+
+    # -- saved named connections (#1464) ------------------------------------------------
+    #
+    # A saved connection is a versioned snapshot of one endpoint plus its own credential;
+    # the slot keeps running its own snapshot, so updating a saved connection never changes
+    # a running one and a slot's source marker only records where it came from. Every
+    # credential write is journaled first and published with the metadata in one atomic
+    # file replace, so a crash never leaves a key the file cannot account for.
+
+    def profiles(self) -> ProfileList:
+        """Every saved connection and each slot's source marker; never reads a secret."""
+        with self._guard:
+            return ProfileList(
+                revision=self._book.revision,
+                items=[self._profile_view(record) for record in self._ordered()],
+                active={slot: self._active_view(slot) for slot in SLOTS},
+                pending_cleanup=sorted(self._book.tombstones),
+                problems=list(self._book.problems),
+            )
+
+    def _ordered(self) -> list[ProfileRecord]:
+        """The saved connections in the order they were created."""
+        return sorted(self._book.items.values(), key=lambda item: (item.created_at, item.id))
+
+    def _profile_view(self, record: ProfileRecord) -> ProfileView:
+        """One saved connection as the browser may see it: never a secret or a reference."""
+        ref = record.credential_ref
+        if ref is None:
+            state: CredentialState = "absent"
+            checked = None
+        else:
+            state, checked = self._credential_states.get(ref, ("unavailable", None))
+        used_by = [
+            slot
+            for slot in SLOTS
+            if (marker := self._active.get(slot)) is not None and marker["id"] == record.id
+        ]
+        return ProfileView(
+            **record.view_fields(),
+            credential_state=state,
+            credential_checked_at=checked,
+            used_by=used_by,
+        )
+
+    def _active_view(self, slot: Slot) -> ActiveProfileView | None:
+        """``slot``'s source marker, with the saved connection's current name and revision."""
+        marker = self._active.get(slot)
+        record = self._book.items.get(marker["id"]) if marker else None
+        if marker is None or record is None:
+            return None
+        return ActiveProfileView(
+            slot=slot,
+            id=record.id,
+            name=record.name,
+            revision=marker["revision"],
+            outdated=record.revision != marker["revision"],
+        )
+
+    def create_profile(
+        self, change: ProfileCreate, idempotency_key: str | None = None
+    ) -> ProfileView:
+        """Save the submitted form or a slot's current connection as a new named profile."""
+        with self._update_lock:
+            with self._guard:
+                self._ensure_writable()
+                name = clean_name(change.name)
+                base_url = self._profile_url(change.base_url, change.allow_insecure_http)
+                model = self._profile_model(change.model)
+                fingerprint = self._fingerprint(
+                    {
+                        "name": name_key(name),
+                        "base_url": base_url,
+                        "model": model,
+                        "allow_insecure_http": change.allow_insecure_http,
+                        "credential": change.credential.model_dump(),
+                    }
+                )
+                # Replay first: the first call already took this name (#1464 §7).
+                replay = self._replay_create(idempotency_key, fingerprint, change.credential)
+                if replay is not None:
+                    return replay
+                self._ensure_free_name(name)
+                if len(self._book.items) >= MAX_PROFILES:
+                    raise ProfileConflict(
+                        f"This install keeps at most {MAX_PROFILES} saved connections"
+                    )
+                key = self._credential_for(change.credential, base_url)
+                identity = new_ulid(self._clock())
+                now = self._clock()
+                ref = credential_ref(identity, now) if key is not None else None
+                record = ProfileRecord(
+                    id=identity,
+                    revision=1,
+                    name=name,
+                    base_url=base_url,
+                    model=model,
+                    allow_insecure_http=change.allow_insecure_http,
+                    credential_ref=ref,
+                    created_at=now.isoformat(),
+                    updated_at=now.isoformat(),
+                )
+                book = self._book.copy()
+                book.items[identity] = record
+                book.revision += 1
+                if idempotency_key is not None:
+                    book.remember(
+                        IdempotencyRecord(
+                            key=idempotency_key,
+                            operation="create",
+                            fingerprint=fingerprint,
+                            result={"id": identity},
+                            credential_ref=ref,
+                            created_at=now.isoformat(),
+                        )
+                    )
+            if ref is not None and key is not None:
+                self._store_credential(ref, base_url, key)
+            try:
+                self._persist_profiles(book)
+            except OSError:
+                if ref is not None:
+                    self._discard_credential(ref)
+                raise ProfileUnavailable("Unable to save the connection settings") from None
+            if ref is not None:
+                self._journal.settle(ref)
+            with self._guard:
+                self._book = book
+                return self._profile_view(record)
+
+    def update_profile(self, profile_id: str, change: ProfileUpdate) -> ProfileView:
+        """Replace a saved connection's content; never the slot that is running it."""
+        with self._update_lock:
+            with self._guard:
+                self._ensure_writable()
+                record = self._saved(profile_id)
+                if change.expected_revision != record.revision:
+                    raise ProfileConflict("This saved connection changed; reload and retry")
+                name = record.name
+                if change.name is not None:
+                    name = clean_name(change.name)
+                    self._ensure_free_name(name, exclude=profile_id)
+                base_url = self._profile_url(change.base_url, change.allow_insecure_http)
+                key = self._credential_for(change.credential, base_url)
+                now = self._clock()
+                ref = credential_ref(profile_id, now) if key is not None else None
+                book = self._book.copy()
+                updated = record.model_copy(
+                    update={
+                        "revision": record.revision + 1,
+                        "name": name,
+                        "base_url": base_url,
+                        "model": self._profile_model(change.model),
+                        "allow_insecure_http": change.allow_insecure_http,
+                        "credential_ref": ref,
+                        "updated_at": now.isoformat(),
+                    }
+                )
+                book.items[profile_id] = updated
+                book.revision += 1
+            if ref is not None and key is not None:
+                self._store_credential(ref, base_url, key)
+            try:
+                self._persist_profiles(book)
+            except OSError:
+                if ref is not None:
+                    self._discard_credential(ref)
+                raise ProfileUnavailable("Unable to save the connection settings") from None
+            if ref is not None:
+                self._journal.settle(ref)
+            with self._guard:
+                self._book = book
+            self._reclaim(record.credential_ref, ref)
+            return self._profile_view(updated)
+
+    def rename_profile(self, profile_id: str, change: ProfileRename) -> ProfileView:
+        """Change only the name; no keychain access and no rebuild of a running slot."""
+        with self._update_lock:
+            with self._guard:
+                self._ensure_writable()
+                record = self._saved(profile_id)
+                if change.expected_revision != record.revision:
+                    raise ProfileConflict("This saved connection changed; reload and retry")
+                name = clean_name(change.name)
+                self._ensure_free_name(name, exclude=profile_id)
+                book = self._book.copy()
+                renamed = record.model_copy(update={"name": name})
+                book.items[profile_id] = renamed
+                book.revision += 1
+            try:
+                self._persist_profiles(book)
+            except OSError:
+                raise ProfileUnavailable("Unable to save the connection settings") from None
+            with self._guard:
+                self._book = book
+                return self._profile_view(renamed)
+
+    def activate_profile(
+        self, slot: Slot, change: ProfileActivation, idempotency_key: str | None = None
+    ) -> EngineView:
+        """Switch ``slot`` to a saved connection's full snapshot, offline (#1464 §8.2).
+
+        The saved connection's settings are published through the ordinary slot path and its
+        credential is copied into the slot's own account, so every existing read path keeps
+        working; the source marker records where the slot came from, never a live lookup.
+        """
+        with self._update_lock:
+            with self._guard:
+                record = self._saved(change.profile_id)
+                fingerprint = self._fingerprint({"slot": slot, "id": record.id})
+                # A replay is not a second switch, so it is answered before the revisions:
+                # the first call already moved them (#1464 §7).
+                replayed = self._replay_activation(idempotency_key, fingerprint, slot)
+                if replayed is not None:
+                    return replayed
+                if change.expected_slot_revision != self._slot_revisions[slot]:
+                    raise ProfileConflict(
+                        "This slot's settings changed since they were read; reload and retry"
+                    )
+                if change.expected_profile_revision != record.revision:
+                    raise ProfileConflict("This saved connection changed; reload and retry")
+                config = _normalize(
+                    slot,
+                    EngineUpdate(
+                        kind="openai",
+                        base_url=record.base_url,
+                        model=record.model,
+                        allow_insecure_http=record.allow_insecure_http,
+                    ),
+                )
+                base_url = cast(str, config["base_url"])
+                key = None
+                if record.credential_ref is not None:
+                    try:
+                        bound, key = self._credentials.read(record.credential_ref)
+                    except RuntimeError:
+                        raise ProfileUnavailable(
+                            "The OS credential store is unavailable; retry"
+                        ) from None
+                    if key is None or bound != base_url:
+                        raise ValueError(
+                            "This saved connection's credential cannot be read for its URL; "
+                            "update the connection to save the key again"
+                        )
+                    self._credential_states[record.credential_ref] = ("present", self._clock())
+                old = dict(self._config[slot])
+                config |= _carried_pin(old, config, self._pins[slot])
+                next_config = dict(self._config)
+                next_config[slot] = config
+                remembered = dict(self._remembered)
+                remembered[slot] = self._remembered[slot] | {"openai": _remembered(config)}
+                pins = dict(self._pins)
+                pins[slot] = _with_pin(self._pins[slot], config)
+                revisions = dict(self._slot_revisions)
+                revisions[slot] = self._slot_revisions[slot] + 1
+                active = dict(self._active)
+                active[slot] = {"id": record.id, "revision": record.revision}
+                try:
+                    old_entry = self._secrets.get(slot)
+                except RuntimeError:
+                    raise ProfileUnavailable("The OS credential store is unavailable; retry") from (
+                        None
+                    )
+                new_entry = pack_credential(base_url, key) if key is not None else None
+                changed_key = old_entry != new_entry
+                book = self._book.copy()
+                if idempotency_key is not None:
+                    book.remember(
+                        IdempotencyRecord(
+                            key=idempotency_key,
+                            operation=f"activate:{slot}",
+                            fingerprint=fingerprint,
+                            result={"slot": slot, "id": record.id},
+                            credential_ref=None,
+                            created_at=self._clock().isoformat(),
+                        )
+                    )
+            replacement = self._guarded(config, self._build(config, key))
+            try:
+                if changed_key:
+                    if new_entry:
+                        self._secrets.set(slot, new_entry)
+                    else:
+                        self._secrets.delete(slot)
+                self._persist(
+                    next_config,
+                    self._dispatch,
+                    remembered,
+                    pins,
+                    book=book,
+                    active=active,
+                    revisions=revisions,
+                )
+            except Exception:
+                if changed_key:
+                    try:
+                        if old_entry:
+                            self._secrets.set(slot, old_entry)
+                        else:
+                            self._secrets.delete(slot)
+                    except Exception:
+                        logger.warning(
+                            "Could not restore the slot's previous credential; "
+                            "the saved connection still holds its own"
+                        )
+                raise
+            with self._guard:
+                self._config = next_config
+                self._remembered = remembered
+                self._pins = pins
+                self._book = book
+                self._active = active
+                self._slot_revisions = revisions
+                self._has_key[slot] = key is not None
+                self._status[slot] = "untested" if replacement is not None else "not_configured"
+                self._detail[slot] = None
+                self._last_health[slot] = 0.0
+                self._cli_verified[slot] = None
+                self._request_failed[slot] = False
+                self._failure_reported[slot] = False
+                self._cli_observation_id[slot] += 1
+                previous = self.agent.selected(slot)
+                self.agent.replace(slot, replacement)
+                _retire_sessions(previous)
+                return self._view(slot)
+
+    def delete_profile(self, profile_id: str, expected_revision: int) -> ProfileDeletion:
+        """Delete a saved connection and its credential, or report the cleanup as pending."""
+        with self._update_lock:
+            with self._guard:
+                self._ensure_writable()
+                record = self._saved(profile_id)
+                if expected_revision != record.revision:
+                    raise ProfileConflict("This saved connection changed; reload and retry")
+                users = tuple(
+                    slot
+                    for slot in SLOTS
+                    if (marker := self._active.get(slot)) is not None and marker["id"] == profile_id
+                )
+                if users:
+                    raise ProfileConflict(
+                        "Switch or disconnect this connection's slot before deleting it",
+                        slots=users,
+                    )
+                now = self._clock()
+                ref = record.credential_ref
+                book = self._book.copy()
+                del book.items[profile_id]
+                book.tombstones[profile_id] = Tombstone(
+                    id=profile_id, credential_ref=ref, requested_at=now.isoformat()
+                )
+                book.revision += 1
+            try:
+                # The tombstone is published before the vault is touched, so a crash after
+                # this point leaves a known reference for the next start to finish (#8.3).
+                self._persist_profiles(book)
+            except OSError:
+                raise ProfileUnavailable("Unable to save the connection settings") from None
+            with self._guard:
+                self._book = book
+            if ref is not None:
+                self._journal.record(JournalEntry(ref=ref, state="cleanup", at=now.isoformat()))
+                try:
+                    self._credentials.erase(ref)
+                except RuntimeError:
+                    return ProfileDeletion(id=profile_id, status="pending_cleanup")
+                self._journal.settle(ref)
+                self._credential_states.pop(ref, None)
+            final = self._book.copy()
+            final.tombstones.pop(profile_id, None)
+            try:
+                self._persist_profiles(final)
+            except OSError:
+                # The record is gone and the credential is; only the tombstone lingers, and
+                # erasing an absent entry is harmless, so the retry costs nothing.
+                logger.warning("Could not clear a finished delete's tombstone")
+                return ProfileDeletion(id=profile_id, status="deleted")
+            with self._guard:
+                self._book = final
+            return ProfileDeletion(id=profile_id, status="deleted")
+
+    def _ensure_writable(self) -> None:
+        """Refuse to change a region another build owns (#1464 §9): write it back verbatim."""
+        if not self._book.supported:
+            raise ProfileUnavailable(
+                "Saved connections use a newer format; this build cannot change them"
+            )
+
+    def _saved(self, profile_id: str) -> ProfileRecord:
+        """The saved connection, or 404 with a fixed reason."""
+        record = self._book.items.get(profile_id)
+        if record is None:
+            raise ProfileNotFound("No saved connection with that id")
+        return record
+
+    def _ensure_free_name(self, name: str, *, exclude: str | None = None) -> None:
+        """Names are unique per install, ignoring case, so two entries are never confused."""
+        if self._book.by_name(name, exclude=exclude) is not None:
+            raise ProfileConflict("A saved connection already has that name")
+
+    @staticmethod
+    def _profile_url(value: str, allow_insecure_http: bool) -> str:
+        """A saved connection's URL, validated by the same rule the slots use."""
+        return _url(value, allow_insecure_http=allow_insecure_http)
+
+    @staticmethod
+    def _profile_model(value: str) -> str:
+        """A saved connection's model: never blank, trimmed as a slot's is."""
+        model = value.strip()
+        if not model:
+            raise ValueError("Enter a model name for this connection")
+        return model
+
+    def _credential_for(self, source: CredentialSource, base_url: str) -> str | None:
+        """The key a save may store, from the one source the request named (#1464 §6).
+
+        A copy is refused unless the source entry's own binding says it was saved for this
+        exact URL: the same host, provider or name is never enough.
+        """
+        if isinstance(source, NoCredential):
+            return None
+        if isinstance(source, ProvidedCredential):
+            return source.api_key
+        if isinstance(source, SlotCredential):
+            if source.expected_slot_revision != self._slot_revisions[source.slot]:
+                raise ProfileConflict("That slot's settings changed; reload and save again")
+            slot_config = self._config[source.slot]
+            if slot_config.get("kind") != "openai" or slot_config.get("base_url") != base_url:
+                raise ValueError(
+                    "That slot runs a different connection; save its own settings instead"
+                )
+            try:
+                bound, key = self._credentials.read(source.slot)
+            except RuntimeError:
+                raise ProfileUnavailable("The OS credential store is unavailable") from None
+            if key is None or bound != base_url:
+                raise ValueError(
+                    "That slot's key was saved for a different URL; enter the key for this "
+                    "connection"
+                )
+            return key
+        record = self._saved(source.profile_id)
+        if record.revision != source.expected_profile_revision:
+            raise ProfileConflict("That saved connection changed; reload and retry")
+        if record.credential_ref is None:
+            raise ValueError("That saved connection has no credential to copy")
+        try:
+            bound, key = self._credentials.read(record.credential_ref)
+        except RuntimeError:
+            raise ProfileUnavailable("The OS credential store is unavailable") from None
+        if key is None or bound != base_url:
+            raise ValueError(
+                "That saved connection's key was saved for a different URL; enter the key for "
+                "this connection"
+            )
+        self._credential_states[record.credential_ref] = ("present", self._clock())
+        return key
+
+    def _store_credential(self, ref: str, base_url: str, key: str) -> None:
+        """Write one credential revision under its own reference, journaled first (#8.1)."""
+        self._journal.record(
+            JournalEntry(ref=ref, state="writing", base_url=base_url, at=self._clock().isoformat())
+        )
+        try:
+            self._credentials.write(ref, base_url, key)
+            bound, stored = self._credentials.read(ref)
+        except RuntimeError:
+            self._discard_credential(ref)
+            raise ProfileUnavailable("The OS credential store is unavailable") from None
+        if stored is None or bound != base_url:
+            self._discard_credential(ref)
+            raise ProfileUnavailable("The OS credential store did not keep the credential")
+        self._credential_states[ref] = ("present", self._clock())
+
+    def _discard_credential(self, ref: str) -> None:
+        """Drop a credential revision this save just failed to publish; best effort."""
+        try:
+            self._credentials.erase(ref)
+        except RuntimeError:
+            logger.warning("A failed save left a credential reference for the next start")
+            return
+        self._journal.settle(ref)
+        self._credential_states.pop(ref, None)
+
+    def _reclaim(self, ref: str | None, keep: str | None) -> None:
+        """Erase a replaced credential revision once no saved connection names it (§8.1.5)."""
+        if not ref or ref == keep or ref in self._book.live_refs():
+            return
+        self._journal.record(JournalEntry(ref=ref, state="cleanup", at=self._clock().isoformat()))
+        try:
+            self._credentials.erase(ref)
+        except RuntimeError:
+            logger.warning("A replaced credential is still in the vault; retried on next start")
+            return
+        self._journal.settle(ref)
+        self._credential_states.pop(ref, None)
+
+    def _persist_profiles(
+        self,
+        book: ProfileBook,
+        *,
+        active: dict[str, dict[str, Any] | None] | None = None,
+        revisions: dict[str, int] | None = None,
+    ) -> None:
+        """Publish the saved-connection region with every other region intact."""
+        self._persist(self._config, self._dispatch, book=book, active=active, revisions=revisions)
+
+    @staticmethod
+    def _fingerprint(fields: dict[str, Any]) -> str:
+        """A stable digest of a request's non-secret fields, for idempotent replay only."""
+        payload = json.dumps(fields, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def _replay_create(
+        self, key: str | None, fingerprint: str, source: CredentialSource
+    ) -> ProfileView | None:
+        """The first create for this key, or a 409 when the key was used for another request."""
+        if key is None:
+            return None
+        record = self._book.replay(key, "create")
+        if record is None:
+            return None
+        if record.fingerprint != fingerprint:
+            raise ProfileConflict("That idempotency key was used for a different request")
+        if isinstance(source, ProvidedCredential) and record.credential_ref is not None:
+            try:
+                _, stored = self._credentials.read(record.credential_ref)
+            except RuntimeError:
+                raise ProfileUnavailable("The OS credential store is unavailable; retry") from None
+            if stored != source.api_key:
+                raise ProfileConflict("That idempotency key was used for a different request")
+        saved = self._book.items.get(cast(str, record.result.get("id", "")))
+        if saved is None:
+            raise ProfileConflict("That saved connection no longer exists; reload and retry")
+        return self._profile_view(saved)
+
+    def _replay_activation(
+        self, key: str | None, fingerprint: str, slot: Slot
+    ) -> EngineView | None:
+        """The slot as this activation left it; a reused key for another request is a 409."""
+        if key is None:
+            return None
+        record = self._book.replay(key, f"activate:{slot}")
+        if record is None:
+            return None
+        if record.fingerprint != fingerprint:
+            raise ProfileConflict("That idempotency key was used for a different request")
+        return self._view(slot)
 
     def _a2a_card_probe(
         self, config: dict[str, Any], token: str | None, timeout: float = HEALTH_HTTP_TIMEOUT

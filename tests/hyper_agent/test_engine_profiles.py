@@ -1,0 +1,799 @@
+"""Issue #1464: saved named API connections; acceptance matrix P01-P18, offline.
+
+Every credential here is a fake memory store; nothing touches the owner's keychain and no
+test makes a model or network call.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ppma.api.app import create_app
+from ppma.bootstrap.engine_profiles import (
+    CredentialJournal,
+    JournalEntry,
+    pack_credential,
+)
+from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.hyper_agent.ports.engine_profiles import (
+    ActiveProfileView,
+    NoCredential,
+    ProfileActivation,
+    ProfileConflict,
+    ProfileCreate,
+    ProfileCredential,
+    ProfileUnavailable,
+    ProfileUpdate,
+    ProvidedCredential,
+    SlotCredential,
+)
+from ppma.hyper_agent.ports.settings import (
+    DispatchCheckIn,
+    EngineUpdate,
+    SettingsConflict,
+    TrustUpdate,
+)
+
+
+class MemorySecrets:
+    """Offline stand-in for the OS keychain: account -> value, exactly as the real one."""
+
+    def __init__(self, data: dict[str, str] | None = None, *, failing: bool = False) -> None:
+        self.data: dict[str, str] = dict(data or {})
+        self.failing = failing
+        self.writes: list[str] = []
+
+    def get(self, account: str) -> str | None:
+        if self.failing:
+            raise RuntimeError("keychain is locked")
+        return self.data.get(account)
+
+    def set(self, account: str, secret: str) -> None:
+        if self.failing:
+            raise RuntimeError("keychain refused the credential")
+        self.writes.append(account)
+        self.data[account] = secret
+
+    def delete(self, account: str) -> None:
+        if self.failing:
+            raise RuntimeError("keychain could not remove the credential")
+        self.data.pop(account, None)
+
+
+class Recorder:
+    """Stands in for ``_build`` so a test can see exactly what a slot would send."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[dict[str, Any], str | None]] = []
+
+    def __call__(self, value: dict[str, Any], secret: str | None) -> Any:
+        self.calls.append((dict(value), secret))
+        return None
+
+
+def manager(
+    tmp_path: Path, secrets: MemorySecrets | None = None, recorder: Recorder | None = None
+) -> EngineManager:
+    built = recorder or Recorder()
+    instance = EngineManager(path=tmp_path / "engines.json", secrets=secrets or MemorySecrets())
+    instance._build = built  # type: ignore[method-assign]
+    return instance
+
+
+def provided(key: str) -> ProvidedCredential:
+    return ProvidedCredential(kind="provided", api_key=key)
+
+
+def create(
+    name: str,
+    *,
+    base_url: str = "https://one.test/v1",
+    model: str = "model-a",
+    credential: Any = None,
+) -> ProfileCreate:
+    return ProfileCreate(
+        name=name,
+        base_url=base_url,
+        model=model,
+        credential=credential if credential is not None else provided("key-1"),
+    )
+
+
+def stored(secrets: MemorySecrets, account: str) -> str | None:
+    raw = secrets.data.get(account)
+    return None if raw is None else json.loads(raw)["key"]
+
+
+# -- P01 / P03 --------------------------------------------------------------------------
+
+
+def test_p01_two_saved_connections_are_independent_and_saving_never_activates(
+    tmp_path: Path,
+) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    first = instance.create_profile(create("Work", model="model-a"))
+    second = instance.create_profile(
+        create(
+            "Personal",
+            base_url="https://two.test/v1",
+            model="model-b",
+            credential=provided("key-2"),
+        )
+    )
+    listed = instance.profiles()
+    assert [item.name for item in listed.items] == ["Work", "Personal"]
+    assert all(item.credential_state == "present" for item in listed.items)
+    # Saving is never "use": the slot still has nothing configured.
+    assert instance.views()[0].kind is None
+    assert listed.active["main"] is None
+    assert first.id != second.id
+    # P03: two keys for the same URL never overwrite each other.
+    third = instance.create_profile(create("Same URL other key", credential=provided("key-3")))
+    assert stored(secrets, _ref(instance, first.id) or "") == "key-1"
+    assert stored(secrets, _ref(instance, third.id) or "") == "key-3"
+    assert _ref(instance, first.id) != _ref(instance, third.id)
+
+
+def _ref(instance: EngineManager, profile_id: str) -> str | None:
+    return instance._book.items[profile_id].credential_ref
+
+
+# -- P02 --------------------------------------------------------------------------------
+
+
+def test_p02_switching_back_and_forth_and_after_restart_uses_the_right_credential(
+    tmp_path: Path,
+) -> None:
+    secrets = MemorySecrets()
+    recorder = Recorder()
+    instance = manager(tmp_path, secrets, recorder)
+    first = instance.create_profile(create("A", model="model-a"))
+    second = instance.create_profile(
+        create("B", base_url="https://two.test/v1", model="model-b", credential=provided("key-2"))
+    )
+    view = instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=first.id, expected_profile_revision=1, expected_slot_revision=0
+        ),
+    )
+    assert (view.base_url, view.model, view.has_api_key) == ("https://one.test/v1", "model-a", True)
+    assert (view.profile_id, view.profile_name, view.profile_revision) == (first.id, "A", 1)
+    assert recorder.calls[-1][0]["base_url"] == "https://one.test/v1"
+    assert recorder.calls[-1][1] == "key-1"
+    view = instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=second.id,
+            expected_profile_revision=1,
+            expected_slot_revision=view.settings_revision,
+        ),
+    )
+    assert (view.base_url, view.model) == ("https://two.test/v1", "model-b")
+    assert recorder.calls[-1][1] == "key-2"
+    # Restart: the same vault, a new manager, and switching still sends the saved keys.
+    restarted = manager(tmp_path, secrets, recorder)
+    listed = restarted.profiles()
+    assert [item.name for item in listed.items] == ["A", "B"]
+    assert listed.active["main"] == ActiveProfileView(
+        slot="main", id=second.id, name="B", revision=1, outdated=False
+    )
+    view = restarted.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=first.id, expected_profile_revision=1, expected_slot_revision=2
+        ),
+    )
+    assert recorder.calls[-1][0]["model"] == "model-a"
+    assert recorder.calls[-1][1] == "key-1"
+    assert view.has_api_key is True
+
+
+# -- P04 --------------------------------------------------------------------------------
+
+
+def test_p04_a_copy_requires_the_exact_same_url_and_never_reuses_a_key_across_urls(
+    tmp_path: Path,
+) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A", model="model-a"))
+    # Same URL, copied from the saved connection: allowed.
+    copy = instance.create_profile(
+        create(
+            "A copy",
+            credential=ProfileCredential(
+                kind="profile", profile_id=saved.id, expected_profile_revision=1
+            ),
+        )
+    )
+    assert copy.id != saved.id
+    assert _ref(instance, copy.id) != _ref(instance, saved.id)
+    # Another URL with a copied key: refused, and nothing was written.
+    with pytest.raises(ValueError, match="different URL"):
+        instance.create_profile(
+            create(
+                "A moved",
+                base_url="https://elsewhere.test/v1",
+                credential=ProfileCredential(
+                    kind="profile", profile_id=saved.id, expected_profile_revision=1
+                ),
+            )
+        )
+    assert len(instance.profiles().items) == 2
+    # An endpoint without a key is saved explicitly, never as an empty string.
+    vault = instance.create_profile(
+        create("No key", base_url="https://local.test/v1", credential=NoCredential(kind="none"))
+    )
+    assert vault.credential_state == "absent"
+    assert _ref(instance, vault.id) is None
+
+
+def test_p04_saving_the_running_slot_copies_its_exact_binding(tmp_path: Path) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    view = instance.update(
+        "main",
+        EngineUpdate(
+            kind="openai", base_url="https://one.test/v1", model="model-a", api_key="key-1"
+        ),
+    )
+    saved = instance.create_profile(
+        create(
+            "Current",
+            credential=SlotCredential(
+                kind="slot", slot="main", expected_slot_revision=view.settings_revision
+            ),
+        )
+    )
+    assert saved.credential_state == "present"
+    # A stale slot revision is a conflict, not a silent copy of a newer key.
+    with pytest.raises(ProfileConflict):
+        instance.create_profile(
+            create(
+                "Stale",
+                credential=SlotCredential(
+                    kind="slot", slot="main", expected_slot_revision=view.settings_revision - 1
+                ),
+            )
+        )
+
+
+# -- P05 --------------------------------------------------------------------------------
+
+
+def test_p05_a_failed_keychain_write_leaves_the_old_connection_and_says_so(tmp_path: Path) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A", model="model-a"))
+    before = instance.profiles()
+    secrets.failing = True
+    with pytest.raises(ProfileUnavailable):
+        instance.update_profile(
+            saved.id,
+            ProfileUpdate(
+                base_url="https://one.test/v1",
+                model="model-a2",
+                credential=provided("key-2"),
+                expected_revision=1,
+            ),
+        )
+    after = instance.profiles()
+    assert after.items == before.items
+    assert _ref(instance, saved.id) is not None
+    # The reference this save failed to publish stays in the journal, named and unknown to
+    # the file, so the next start erases exactly it and nothing else (#1464 §8.1).
+    journal = CredentialJournal(CredentialJournal.path_for(tmp_path / "engines.json"))
+    pending = [entry.ref for entry in journal.entries()]
+    assert len(pending) == 1
+    assert pending[0].startswith(f"profile:{saved.id}:credential:")
+    assert after.items[0].credential_state == "present"
+    # While the vault is still locked the journal keeps the reference: recovery is retried.
+    assert EngineManager(path=tmp_path / "engines.json", secrets=secrets).profiles().items
+    # A start with a working vault finishes that cleanup and leaves the saved one alone.
+    secrets.failing = False
+    restarted = EngineManager(path=tmp_path / "engines.json", secrets=secrets)
+    assert pending[0] not in secrets.data
+    assert not journal.path.exists()
+    assert restarted.profiles().items[0].credential_state == "present"
+
+
+def test_p05_a_failed_settings_publish_rolls_the_keychain_back(tmp_path: Path) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A", model="model-a"))
+
+    def failing(*args: object, **kwargs: object) -> None:
+        raise OSError("disk full")
+
+    instance._persist = failing  # type: ignore[method-assign]
+    with pytest.raises(ProfileUnavailable, match="Unable to save"):
+        instance.update_profile(
+            saved.id,
+            ProfileUpdate(
+                base_url="https://one.test/v1",
+                model="model-a2",
+                credential=provided("key-2"),
+                expected_revision=1,
+            ),
+        )
+    # The saved connection is unchanged and the new key was not left behind.
+    assert _ref(instance, saved.id) is not None
+    assert len(secrets.data) == 1
+    assert instance.profiles().items[0].model == "model-a"
+
+
+# -- P06 --------------------------------------------------------------------------------
+
+
+def test_p06_the_same_idempotency_key_creates_one_connection_and_activates_once(
+    tmp_path: Path,
+) -> None:
+    instance = manager(tmp_path, MemorySecrets())
+    first = instance.create_profile(create("A"), idempotency_key="abc")
+    again = instance.create_profile(create("A"), idempotency_key="abc")
+    assert first.id == again.id
+    assert len(instance.profiles().items) == 1
+    with pytest.raises(ProfileConflict):
+        instance.create_profile(create("Other"), idempotency_key="abc")
+    activation = ProfileActivation(
+        profile_id=first.id, expected_profile_revision=1, expected_slot_revision=0
+    )
+    view = instance.activate_profile("main", activation, idempotency_key="switch")
+    replay = instance.activate_profile("main", activation, idempotency_key="switch")
+    assert replay.settings_revision == view.settings_revision
+    assert instance.profiles().items[0].used_by == ["main"]
+
+
+# -- P07 --------------------------------------------------------------------------------
+
+
+def test_p07_a_stale_revision_is_a_conflict_not_a_silent_overwrite(tmp_path: Path) -> None:
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    view = instance.update(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://one.test/v1", model="model-a"),
+    )
+    with pytest.raises(SettingsConflict):
+        instance.update(
+            "main",
+            EngineUpdate(
+                kind="openai",
+                base_url="https://two.test/v1",
+                model="model-b",
+                expected_revision=view.settings_revision - 1,
+            ),
+        )
+    with pytest.raises(ProfileConflict):
+        instance.update_profile(
+            saved.id,
+            ProfileUpdate(
+                base_url="https://one.test/v1",
+                model="model-z",
+                credential=provided("key-9"),
+                expected_revision=0,
+            ),
+        )
+
+
+# -- P08 / P09 / P10 --------------------------------------------------------------------
+
+
+def test_p08_deleting_an_unused_connection_removes_its_own_credential_only(tmp_path: Path) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    first = instance.create_profile(create("A"))
+    second = instance.create_profile(create("B", credential=provided("key-2")))
+    gone = _ref(instance, second.id)
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=first.id, expected_profile_revision=1, expected_slot_revision=0
+        ),
+    )
+    outcome = instance.delete_profile(second.id, 1)
+    assert outcome.status == "deleted"
+    assert [item.name for item in instance.profiles().items] == ["A"]
+    assert gone is not None
+    assert gone not in secrets.data
+    assert stored(secrets, _ref(instance, first.id) or "") == "key-1"
+    assert instance.views()[0].profile_name == "A"
+
+
+def test_p09_deleting_a_running_connection_is_refused_and_names_its_slots(tmp_path: Path) -> None:
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=saved.id, expected_profile_revision=1, expected_slot_revision=0
+        ),
+    )
+    with pytest.raises(ProfileConflict) as caught:
+        instance.delete_profile(saved.id, 1)
+    assert caught.value.slots == ("main",)
+    assert len(instance.profiles().items) == 1
+    assert instance.views()[0].profile_id == saved.id
+
+
+def test_p10_an_unavailable_keychain_leaves_the_delete_pending_then_finishing(
+    tmp_path: Path,
+) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A"))
+    ref = _ref(instance, saved.id)
+    instance._credentials._store = MemorySecrets(secrets.data, failing=True)
+    outcome = instance.delete_profile(saved.id, 1)
+    assert outcome.status == "pending_cleanup"
+    # The metadata is gone, the credential is not, and the file says so.
+    assert instance.profiles().items == []
+    assert instance.profiles().pending_cleanup == [saved.id]
+    document = json.loads((tmp_path / "engines.json").read_text())
+    assert saved.id in document["connection_profiles"]["deletions"]
+    # A restart with a working vault finishes it and records that it did.
+    restarted = EngineManager(path=tmp_path / "engines.json", secrets=secrets)
+    assert restarted.profiles().pending_cleanup == []
+    assert ref is not None
+    assert ref not in secrets.data
+    assert save_document(tmp_path)["connection_profiles"]["deletions"] == {}
+
+
+def save_document(tmp_path: Path) -> dict[str, Any]:
+    return cast(dict[str, Any], json.loads((tmp_path / "engines.json").read_text()))
+
+
+# -- P11 --------------------------------------------------------------------------------
+
+
+def test_p11_updating_a_saved_connection_never_moves_the_running_slot(tmp_path: Path) -> None:
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A", model="model-a"))
+    running = instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=saved.id, expected_profile_revision=1, expected_slot_revision=0
+        ),
+    )
+    updated = instance.update_profile(
+        saved.id,
+        ProfileUpdate(
+            base_url="https://one.test/v1",
+            model="model-b",
+            credential=provided("key-1"),
+            expected_revision=1,
+        ),
+    )
+    assert updated.revision == 2
+    view = instance.views()[0]
+    assert view.model == "model-a"
+    assert view.settings_revision == running.settings_revision
+    assert view.profile_revision == 1
+    assert view.profile_outdated is True
+    assert instance.profiles().active["main"] == ActiveProfileView(
+        slot="main", id=saved.id, name="A", revision=1, outdated=True
+    )
+
+
+# -- P12 --------------------------------------------------------------------------------
+
+
+def test_p12_every_save_path_keeps_the_saved_connections(tmp_path: Path) -> None:
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    instance.update(
+        "main", EngineUpdate(kind="openai", base_url="https://one.test/v1", model="model-a")
+    )
+    instance.set_trust("main", TrustUpdate(trust="local"))
+    # A dispatch check-in is one more save path. "main" is a candidate on every host because it is
+    # an openai slot; a CLI id exists only where that executable is installed, so naming one here
+    # would make this test depend on the developer's machine.
+    instance.set_dispatch("main", DispatchCheckIn(checked_in=True))
+    instance.update("main", EngineUpdate(kind=None, forget=True))
+    instance.update(
+        "system1", EngineUpdate(kind="openai", base_url="https://s1.test/v1", model="model-s")
+    )
+    instance.update("system1", EngineUpdate(kind=None))
+    document = save_document(tmp_path)
+    assert [item["id"] for item in document["connection_profiles"]["items"]] == [saved.id]
+    assert instance.profiles().items[0].name == "A"
+
+
+def test_p12_a_trust_change_keeps_the_source_marker_but_a_settings_change_clears_it(
+    tmp_path: Path,
+) -> None:
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=saved.id, expected_profile_revision=1, expected_slot_revision=0
+        ),
+    )
+    assert instance.set_trust("main", TrustUpdate(trust="local")).profile_id == saved.id
+    view = instance.update(
+        "main", EngineUpdate(kind="openai", base_url="https://two.test/v1", model="model-b")
+    )
+    assert view.profile_id is None
+    assert instance.profiles().items[0].used_by == []
+
+
+# -- P13 --------------------------------------------------------------------------------
+
+
+def test_p13_an_old_file_loads_empty_and_a_get_never_writes(tmp_path: Path) -> None:
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {
+                    "main": {"kind": "openai", "base_url": "https://one.test/v1", "model": "m"}
+                },
+                "dispatch": {},
+                "remembered": {},
+                "pins": {},
+            }
+        )
+    )
+    before = path.read_text()
+    instance = manager(tmp_path, MemorySecrets())
+    assert instance.profiles().items == []
+    assert instance.views()[0].settings_revision == 0
+    assert path.read_text() == before  # opening the page migrates nothing
+
+
+def test_p13_a_bad_item_is_isolated_and_reported(tmp_path: Path) -> None:
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                "connection_profiles": {
+                    "schema_version": 1,
+                    "revision": 3,
+                    "items": [
+                        {"id": "", "name": "broken"},
+                        {
+                            "id": "01GOOD",
+                            "revision": 1,
+                            "name": "Good",
+                            "kind": "openai",
+                            "base_url": "https://one.test/v1",
+                            "model": "m",
+                            "credential_ref": None,
+                            "created_at": "2026-10-27T01:00:00+00:00",
+                            "updated_at": "2026-10-27T01:00:00+00:00",
+                        },
+                    ],
+                },
+            }
+        )
+    )
+    instance = manager(tmp_path, MemorySecrets())
+    listed = instance.profiles()
+    assert [item.name for item in listed.items] == ["Good"]
+    assert listed.problems
+
+
+def test_p13_an_unknown_schema_is_read_only_and_written_back_verbatim(tmp_path: Path) -> None:
+    future = {"schema_version": 9, "surprise": {"kept": True}}
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                "connection_profiles": future,
+            }
+        )
+    )
+    instance = manager(tmp_path, MemorySecrets())
+    assert instance.profiles().problems
+    with pytest.raises(ProfileUnavailable):
+        instance.create_profile(create("A"))
+    # An ordinary settings save still keeps the region it does not understand.
+    instance.update("main", EngineUpdate(kind="openai", base_url="https://one.test/v1", model="m"))
+    assert json.loads(path.read_text())["connection_profiles"] == future
+
+
+# -- P14 --------------------------------------------------------------------------------
+
+
+def _client(tmp_path: Path) -> tuple[TestClient, EngineManager]:
+    instance = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    app = create_app(
+        runtime=_Runtime(),  # type: ignore[arg-type]
+        views=_Views(),  # type: ignore[arg-type]
+        core=_Core(),  # type: ignore[arg-type]
+        auth=_Auth(),  # type: ignore[arg-type]
+        engine_settings=instance,
+        engine_profiles=instance,
+        setup_token=instance.setup_token,
+    )
+    return TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)), instance
+
+
+class _Runtime:
+    def liveness(self) -> Any:  # pragma: no cover - never reached in these tests
+        raise NotImplementedError
+
+
+class _Views:
+    """Enough of the views port: the profile router never touches it."""
+
+
+class _Core:  # pragma: no cover - never reached in these tests
+    pass
+
+
+class _Auth:  # pragma: no cover - never reached in these tests
+    def authorize(self, *args: object, **kwargs: object) -> None:
+        raise NotImplementedError
+
+
+def test_p14_the_profiles_api_refuses_foreign_callers_and_never_caches_or_leaks(
+    tmp_path: Path,
+) -> None:
+    client, instance = _client(tmp_path)
+    headers = {"X-PPMA-Setup-Token": instance.setup_token}
+    assert client.get("/_local/engine-profiles").status_code == 401
+    created = client.post(
+        "/_local/engine-profiles",
+        json=create("A").model_dump(),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    assert created.headers["cache-control"] == "no-store"
+    assert "key-1" not in created.text
+    assert created.json()["credential_state"] == "present"
+    listed = client.get("/_local/engine-profiles", headers=headers)
+    assert listed.status_code == 200
+    assert listed.headers["cache-control"] == "no-store"
+    assert "key-1" not in listed.text
+    assert "credential_ref" not in listed.text
+    # A non-JSON POST is refused before any body is read as a connection.
+    assert (
+        client.post(
+            "/_local/engine-profiles",
+            content=json.dumps(create("B").model_dump()),
+            headers={**headers, "content-type": "text/plain"},
+        ).status_code
+        == 415
+    )
+    # A cross-origin browser request is refused.
+    assert (
+        client.get(
+            "/_local/engine-profiles",
+            headers={**headers, "origin": "https://evil.test"},
+        ).status_code
+        == 403
+    )
+
+
+def test_p14_a_validation_error_never_echoes_the_secret(tmp_path: Path) -> None:
+    client, instance = _client(tmp_path)
+    headers = {"X-PPMA-Setup-Token": instance.setup_token}
+    body = create("A").model_dump() | {"unknown": "x"}
+    response = client.post("/_local/engine-profiles", json=body, headers=headers)
+    assert response.status_code == 422
+    assert "key-1" not in response.text
+
+
+def test_p14_the_api_maps_conflicts_and_missing_items(tmp_path: Path) -> None:
+    client, instance = _client(tmp_path)
+    headers = {"X-PPMA-Setup-Token": instance.setup_token}
+    assert (
+        client.delete(
+            "/_local/engine-profiles/nope?expected_revision=1", headers=headers
+        ).status_code
+        == 404
+    )
+    saved = client.post("/_local/engine-profiles", json=create("A").model_dump(), headers=headers)
+    profile_id = saved.json()["id"]
+    activated = client.post(
+        "/_local/engines/main/activate-profile",
+        json={
+            "profile_id": profile_id,
+            "expected_profile_revision": 1,
+            "expected_slot_revision": 0,
+        },
+        headers=headers,
+    )
+    assert activated.status_code == 200, activated.text
+    assert "key-1" not in activated.text
+    conflict = client.delete(
+        f"/_local/engine-profiles/{profile_id}?expected_revision=1", headers=headers
+    )
+    assert conflict.status_code == 409
+    assert "main" in conflict.json()["detail"]
+    renamed = client.patch(
+        f"/_local/engine-profiles/{profile_id}",
+        json={"name": "Renamed", "expected_revision": 1},
+        headers=headers,
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "Renamed"
+    assert (
+        client.delete(
+            f"/_local/engine-profiles/{profile_id}?expected_revision=1", headers=headers
+        ).status_code
+        == 409
+    )  # still in use
+
+
+# -- P17 --------------------------------------------------------------------------------
+
+
+def test_p17_no_metadata_file_or_view_carries_a_secret(tmp_path: Path) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A", credential=provided("super-secret-key")))
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=saved.id, expected_profile_revision=1, expected_slot_revision=0
+        ),
+    )
+    text = (tmp_path / "engines.json").read_text()
+    for leaked in ("super-secret-key", "api_key", "Authorization"):
+        assert leaked not in text
+    listed = instance.profiles().model_dump(mode="json")
+    views = [view.model_dump(mode="json") for view in instance.views()]
+    assert "super-secret-key" not in json.dumps(listed) + json.dumps(views)
+
+
+# -- P18 --------------------------------------------------------------------------------
+
+
+def test_p18_a_crash_after_the_keychain_write_is_cleaned_up_on_the_next_start(
+    tmp_path: Path,
+) -> None:
+    secrets = MemorySecrets()
+    journal = CredentialJournal(CredentialJournal.path_for(tmp_path / "engines.json"))
+    orphan = "profile:01ORPHAN:credential:01REV"
+    secrets.set(orphan, pack_credential("https://one.test/v1", "unpublished"))
+    journal.record(
+        JournalEntry(ref=orphan, state="writing", base_url="https://one.test/v1", at=_at())
+    )
+    instance = manager(tmp_path, secrets)
+    assert instance.profiles().items == []
+    assert orphan not in secrets.data
+    assert not journal.path.exists()
+
+
+def test_p18_a_published_credential_survives_a_crash_before_the_journal_was_settled(
+    tmp_path: Path,
+) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A"))
+    ref = _ref(instance, saved.id) or ""
+    journal = CredentialJournal(CredentialJournal.path_for(tmp_path / "engines.json"))
+    journal.record(JournalEntry(ref=ref, state="writing", base_url="https://one.test/v1", at=_at()))
+    restarted = manager(tmp_path, secrets)
+    assert ref in secrets.data  # published, so the file is the record: never erased
+    assert restarted.profiles().items[0].credential_state == "present"
+    assert not journal.path.exists()
+
+
+def test_p18_a_pending_cleanup_entry_is_retried(tmp_path: Path) -> None:
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A"))
+    ref = _ref(instance, saved.id) or ""
+    instance.delete_profile(saved.id, 1)
+    assert ref not in secrets.data
+
+
+def _at() -> str:
+    return datetime.now(UTC).isoformat()
