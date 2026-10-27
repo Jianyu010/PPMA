@@ -100,7 +100,10 @@ A slot may keep more than one OpenAI-compatible endpoint as a **named connection
 URL, a model and its own key. Connections belong to the install, not to a slot; either slot can run
 any of them. A name is 1–64 characters after trimming, cannot be empty and is unique per install
 under NFC + casefold. The URL and the model keep the rules above, including the explicit
-insecure-HTTP consent for a remote plain-HTTP endpoint. Only OpenAI-compatible backends are saved.
+insecure-HTTP consent for a remote plain-HTTP endpoint. Only OpenAI-compatible backends are saved,
+and the save form pre-fills from a draft only while that draft is itself an OpenAI-compatible one:
+a slot the owner has switched to another backend still offers what it has saved, never that
+backend's endpoint or model under a name that would run it as an API connection.
 
 Saving is never using. Creating or revising a connection only adds or changes a named copy: the
 slot keeps running what it ran, and its `EngineView` does not change. Only
@@ -121,24 +124,30 @@ view the page holds at that moment, because the status poll republishes a slot's
 redrawing the settings sheet: a row left holding the view it was drawn with would send a slot
 revision the server has already moved past. A repaint the page starts on its own also leaves the row
 alone while the owner is in one of its controls — a dropdown it would close, a caret it would move —
-though a focused button does not stop it, or a row would stop following its slot after any click. A
-typed key lives only in the open form — the idempotency key a retried save reuses is stamped by the
-count of the owner's key edits, never by the key's characters — and cancelling the form ends that
-request, so the same words in a new form are a new save.
+though a focused button does not stop it, or a row would stop following its slot after any click.
+Such a repaint is delayed, never dropped: the row stays owed and the next poll that runs with the
+owner's focus outside it paints it, so a dropdown left alone for a moment cannot leave the row
+stale forever. A typed key lives only in the open form — the idempotency key a retried save
+reuses is stamped by the count of the owner's key edits, never by the key's characters — and
+cancelling the form ends that request, so the same words in a new form are a new save.
 
 Every write carries `expected_revision` — the connection's for an update, a rename or an
 activation, plus `expected_slot_revision` for an activation — and a 409 names what moved, so the
 page reloads instead of overwriting. An open form sends the revision it was opened on, not the
 revision of the entry it is rendered from, so a list reload while it stands (another window's
-change) turns its save into a 409 rather than an overwrite of the newer connection.
+change) turns its save into a 409 rather than an overwrite of the newer connection. Because that
+message tells the owner to reload, the page does it for them: a 409 re-reads the list and repaints
+the row, and an open form keeps what was typed and takes the revision that is now current, so the
+retry it invites is a retry that can succeed.
 
 `DELETE /_local/engine-profiles/{id}` removes one connection and its key. A connection a slot is
 running is refused with 409 and the slots that use it: it has to be switched or disconnected first,
 never disconnected on the owner's behalf. When the vault refuses the erasure, the deletion answers
 202 and the record stays `pending_cleanup` until the key is gone. A rename is a versioned write
-too, but a name is not an endpoint: a slot that was current for the connection follows the rename,
-while a marker already behind an update the owner has not applied stays behind, so a rename can
-never clear `profile_outdated` on its own.
+too — its form sends the revision it was opened on, exactly as the update form does, so it cannot
+carry an older name over another window's rename — but a name is not an endpoint: a slot that was
+current for the connection follows the rename, while a marker already behind an update the owner
+has not applied stays behind, so a rename can never clear `profile_outdated` on its own.
 
 Credentials live in the same native keychain, one entry per connection, never in `engines.json`, a
 log or browser storage. The GUI only learns `present`, `absent` or `unavailable` — never characters,
@@ -167,9 +176,15 @@ are refused with 503, and ordinary settings saves still work. A malformed entry 
 reported in the list's `problems` rather than deleted, and so is one this build cannot hold — a
 repeated id, or an entry past the cap — kept verbatim for the same reason. A slot's marker
 naming a preserved entry survives the next save and still reports what the slot runs, so a
-connection this build cannot parse is never silently turned into "not saved". Idempotency keys are
-bounded: the 50 most recent non-secret mutations are remembered, so a retried create or activation
-replays its result instead of duplicating it. The write creates the file's directory when it does
+connection this build cannot parse is never silently turned into "not saved". Connections are read
+before the regions that can fail, so one malformed section elsewhere never reads as "no saved
+connections" and never lets the next write publish that emptiness; and a file whose read did not
+finish is not written over at all — profile writes are refused with 503 until it loads, because
+the write composes the whole document from what was read. Idempotency keys are bounded: the 50 most
+recent non-secret mutations are remembered, so a retried create or activation replays its result
+instead of duplicating it. What a key names includes the revisions that request asked for: the same
+key with another expected revision is another request and answers 409, never a stale replay of the
+first answer. The write creates the file's directory when it does
 not exist yet — a fresh install whose owner token comes from `PPMA_OWNER_TOKEN` writes no
 setup-token file first — and publishes atomically at mode 0600.
 

@@ -734,6 +734,9 @@ class EngineManager:
         # Named saved connections (#1464). Only metadata is in memory from the file; a
         # credential is read from its own account in the vault, never copied into a view.
         self._book = ProfileBook()
+        # Whether `_load` finished: a write composes the whole document, so it may only run on a
+        # file this build actually read (#1464 F31).
+        self._loaded = False
         self._credentials = ProfileCredentials(self._secrets)
         self._journal = CredentialJournal(CredentialJournal.path_for(self.path))
         self._active: dict[str, dict[str, Any] | None] = {slot: None for slot in SLOTS}
@@ -837,11 +840,16 @@ class EngineManager:
                 self._recover_credentials(self._book)
             except (OSError, RuntimeError):
                 logger.warning("Could not finish a pending credential cleanup")
+            self._loaded = True
             return
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or data.get("version") != 1:
                 raise ValueError("Unsupported settings version")
+            # The saved connections are read first, before anything that can fail: a later
+            # region that does not parse must not leave an empty book behind, which the next
+            # save would publish as "no saved connections" (#1464 F31).
+            self._load_profiles(data)
             slots = data.get("slots")
             if not isinstance(slots, dict):
                 raise ValueError("Missing settings slots")
@@ -935,7 +943,6 @@ class EngineManager:
                 ):
                     raise ValueError("Invalid dispatch model")
                 self._dispatch_models[kind] = model.strip()
-            self._load_profiles(data)
             try:
                 if self._recover_credentials(self._book):
                     # Only a finished cleanup changes the file: a plain load of an old file
@@ -943,6 +950,7 @@ class EngineManager:
                     self._persist(self._config, self._dispatch)
             except (OSError, RuntimeError):
                 logger.warning("Could not record the finished credential cleanup")
+            self._loaded = True
         except (OSError, ValueError, TypeError) as exc:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
@@ -1898,7 +1906,17 @@ class EngineManager:
         with self._update_lock:
             with self._guard:
                 record = self._saved(change.profile_id)
-                fingerprint = self._fingerprint({"slot": slot, "id": record.id})
+                # The revisions are part of what this request is: a reused key for the same
+                # connection at another revision is another request, and answers 409 like the
+                # create path does (#1464 F33).
+                fingerprint = self._fingerprint(
+                    {
+                        "slot": slot,
+                        "id": record.id,
+                        "profile_revision": change.expected_profile_revision,
+                        "slot_revision": change.expected_slot_revision,
+                    }
+                )
                 # A replay is not a second switch, so it is answered before the revisions:
                 # the first call already moved them (#1464 §7).
                 replayed = self._replay_activation(idempotency_key, fingerprint, slot)
@@ -2076,7 +2094,14 @@ class EngineManager:
             return ProfileDeletion(id=profile_id, status="deleted")
 
     def _ensure_writable(self) -> None:
-        """Refuse to change a region another build owns (#1464 §9): write it back verbatim."""
+        """Refuse to change a region another build owns (#1464 §9): write it back verbatim.
+
+        A file that did not load is refused too: the write composes the whole document from what
+        was read, so writing over a file this build could not parse would drop every connection it
+        could not see (#1464 F31).
+        """
+        if not self._loaded:
+            raise ProfileUnavailable("These settings could not be read; restart PPMA and try again")
         if not self._book.supported:
             raise ProfileUnavailable(
                 "Saved connections use a newer format; this build cannot change them"

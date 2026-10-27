@@ -1378,3 +1378,89 @@ def test_f28_an_item_beyond_the_cap_is_kept_too(
     )
     items = save_document(tmp_path)["connection_profiles"]["items"]
     assert len(items) == 2, "the entry past the cap stays in the file"
+
+
+# -- F31 --------------------------------------------------------------------------------
+
+
+def test_f31_a_file_that_fails_after_the_profiles_still_reads_them(tmp_path: Path) -> None:
+    """One corrupt region elsewhere may not read as "no saved connections" on the next write."""
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    document = save_document(tmp_path)
+    # The region the file is read for first is fine; the one after it is not.
+    document["dispatch_models"] = {"claude-code": ""}
+    (tmp_path / "engines.json").write_text(json.dumps(document), encoding="utf-8")
+    restarted = manager(tmp_path, MemorySecrets())
+    assert [item.id for item in restarted.profiles().items] == [saved.id], (
+        "the connections are read before the region that fails (#1464 F31)"
+    )
+    # A settings save composes the whole document, so it must carry them, not drop them.
+    restarted.update(
+        "system1", EngineUpdate(kind="openai", base_url="https://s1.test/v1", model="m")
+    )
+    after = save_document(tmp_path)
+    assert [item["id"] for item in after["connection_profiles"]["items"]] == [saved.id]
+    assert after["active_profiles"] == {"main": None, "system1": None}
+
+
+def test_f31_a_write_on_a_file_that_did_not_load_is_refused(tmp_path: Path) -> None:
+    """A document this build could not read is never written over: that would drop what it hid."""
+    instance = manager(tmp_path, MemorySecrets())
+    instance.create_profile(create("A"))
+    document = save_document(tmp_path)
+    document["slots"] = "not the slot map"
+    (tmp_path / "engines.json").write_text(json.dumps(document), encoding="utf-8")
+    restarted = manager(tmp_path, MemorySecrets())
+    before = save_document(tmp_path)
+    with pytest.raises(ProfileUnavailable):
+        restarted.create_profile(create("B"))
+    assert save_document(tmp_path) == before, "the refused write leaves the file exactly as it was"
+
+
+# -- F33 --------------------------------------------------------------------------------
+
+
+def test_f33_an_activation_replay_answers_the_revisions_it_was_asked_for(tmp_path: Path) -> None:
+    """A key reused for another revision is another request, not a stale answer."""
+    instance = manager(tmp_path, MemorySecrets(), Recorder())
+    saved = instance.create_profile(create("A"))
+    key = "9" * 32
+
+    def ask(profile_revision: int, slot_revision: int) -> Any:
+        return instance.activate_profile(
+            "main",
+            ProfileActivation(
+                profile_id=saved.id,
+                expected_profile_revision=profile_revision,
+                expected_slot_revision=slot_revision,
+            ),
+            key,
+        )
+
+    first = ask(1, 0)
+    # The same key for the same request is still a replay, not a second switch.
+    again = ask(1, 0)
+    assert again.settings_revision == first.settings_revision
+    assert instance._slot_revisions["main"] == first.settings_revision
+    # The same key asking for another slot revision is a different request (#1464 F33).
+    with pytest.raises(ProfileConflict):
+        instance.activate_profile(
+            "main",
+            ProfileActivation(
+                profile_id=saved.id,
+                expected_profile_revision=1,
+                expected_slot_revision=first.settings_revision + 5,
+            ),
+            key,
+        )
+    with pytest.raises(ProfileConflict):
+        instance.activate_profile(
+            "main",
+            ProfileActivation(
+                profile_id=saved.id,
+                expected_profile_revision=2,
+                expected_slot_revision=first.settings_revision,
+            ),
+            key,
+        )

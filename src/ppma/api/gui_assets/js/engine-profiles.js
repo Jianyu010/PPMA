@@ -88,6 +88,30 @@ let keyEdits = 0;
 // One entry per mounted row: the settings sheet rebuilds its DOM on every draw, so rows come and
 // go and each repaint drops the ones that are no longer attached.
 const rows = new Map();
+// Slots whose polled repaint was deferred because the owner's focus was in the row (#1464 F29).
+const deferred = new Set();
+
+/**
+ * A 409 that names a revision means this panel holds an older one than the backend does, and the
+ * message it shows tells the owner to reload: the panel then reloads for them instead of leaving a
+ * row and a form that would fail again. The open form keeps what the owner typed and is rebased on
+ * the revision that is now current, so the retry the message invites is a real retry (#1464 F30).
+ */
+async function afterConflict(error, slot, entryId) {
+  if (!(error instanceof PpmaError) || error.status !== 409) return;
+  await load(true);
+  refreshSlot(slot);
+  const fresh = (state.list?.items ?? []).find((item) => item.id === entryId);
+  if (state.update?.id === entryId) {
+    // Gone: there is nothing left for this form to save over.
+    state.update = fresh
+      ? { ...state.update, revision: fresh.revision, saved_url: fresh.base_url }
+      : null;
+  }
+  if (state.rename?.id === entryId && fresh) {
+    state.rename = { ...state.rename, revision: fresh.revision };
+  }
+}
 
 /** A readable, non-secret reason for a failed call. */
 function reason(error) {
@@ -145,6 +169,8 @@ function focusInPanel() {
 
 function paintAll(force = false) {
   if (!force && typingInPanel()) return;
+  // Everything a poll deferred is drawn here, so nothing is owed after this pass.
+  deferred.clear();
   for (const [element, props] of rows) {
     if (!element.isConnected) {
       rows.delete(element);
@@ -208,17 +234,34 @@ export function refreshProfiles() {
   return load(true);
 }
 
+function paintRow(slot) {
+  for (const [element, props] of rows) {
+    if (props.slot === slot && element.isConnected) paint(element, props);
+  }
+}
+
 /**
  * Repaint `slot`'s row from the view the page holds now, for a change made outside this panel (the
  * health poll republishes a slot's view in place): the row then reads the same connection the rest
  * of the page does (#1464 F23). The focus the owner has in the row wins, so a poll never closes
- * their dropdown or moves their caret.
+ * their dropdown or moves their caret — and the repaint it owed is kept, not dropped: the next tick
+ * after that focus leaves paints it (#1464 F29).
  */
 export function refreshRow(slot) {
-  if (focusInPanel()) return;
-  for (const [element, props] of rows) {
-    if (props.slot === slot && element.isConnected) paint(element, props);
+  if (focusInPanel()) {
+    deferred.add(slot);
+    return;
   }
+  deferred.delete(slot);
+  paintRow(slot);
+}
+
+/** Paint the rows a poll had to leave alone, once none of them holds the owner's focus (#1464 F29). */
+export function repaintDeferred() {
+  if (deferred.size === 0 || focusInPanel()) return;
+  const slots = [...deferred];
+  deferred.clear();
+  for (const slot of slots) paintRow(slot);
 }
 
 /** Which saved connection a row's selection names, if it still exists. */
@@ -241,6 +284,7 @@ export function savedConnectionsRow(props) {
   for (const element of rows.keys()) if (!element.isConnected) rows.delete(element);
   const element = h("div", { class: "saved-connections", "data-profiles-for": props.slot });
   rows.set(element, props);
+  deferred.delete(props.slot);
   paint(element, props);
   if (state.list === null) load();
   return element;
@@ -396,14 +440,21 @@ function messageFor(slot) {
 function formFor(slot, props) {
   const view = liveView(props);
   const draft = props.draft?.() ?? {};
-  const typed = String(draft.api_key ?? "");
+  // A draft for a backend that is not API-shaped has no URL or model a saved connection could keep,
+  // and the fields it does hold belong to that backend: the form then offers what the slot actually
+  // runs, so "Save as" never pre-fills a connection the owner did not type (#1464 F32). A draft with
+  // no kind at all is API-shaped, which is what a row without the backend picker means.
+  const draftIsApi = (draft.kind ?? "openai") === "openai";
+  const typed = String(draftIsApi ? draft.api_key ?? "" : "");
   return {
     name: "",
     // Per field, never all-or-nothing: a draft that touched only the key must not blank the
     // URL and model the owner can already see (#1464 F6).
-    base_url: draft.base_url || view.base_url || "",
-    model: draft.model || view.model || "",
-    allow_insecure_http: Boolean(draft.allow_insecure_http ?? view.allow_insecure_http),
+    base_url: (draftIsApi && draft.base_url) || view.base_url || "",
+    model: (draftIsApi && draft.model) || view.model || "",
+    allow_insecure_http: Boolean(
+      (draftIsApi && draft.allow_insecure_http) || (!draftIsApi && view.allow_insecure_http),
+    ),
     key: typed,
     credential: typed ? "provided" : view.has_api_key ? "slot" : "none",
   };
@@ -572,6 +623,7 @@ async function create(slot, props) {
   } catch (error) {
     // The name, URL and model stay so the owner can correct them; so does an unsaved key.
     state.message[slot] = { tone: "error", text: reason(error) };
+    await afterConflict(error, slot, null);
   } finally {
     state.busy = null;
     paintAll();
@@ -663,7 +715,12 @@ function manageRow(entry, slot, props) {
         class: "btn", type: "button", disabled: busy !== null,
         "data-profile-rename-open": entry.id,
         onclick: () => {
-          state.rename = state.rename?.id === entry.id ? null : { id: entry.id, name: entry.name };
+          // The revision this form was opened on, like the update form: a list reload repaints
+          // this panel from a fresh entry, and a rename based on that would save this older name
+          // over another window's rename (#1464 F34).
+          state.rename = state.rename?.id === entry.id
+            ? null
+            : { id: entry.id, name: entry.name, revision: entry.revision };
           state.update = null;
           state.confirm = null;
           paintAll();
@@ -741,13 +798,14 @@ async function rename(entry, slot) {
   state.busy = `rename-${entry.id}`;
   paintAll();
   try {
-    await profiles.rename(entry.id, values.name, entry.revision);
+    await profiles.rename(entry.id, values.name, values.revision);
     state.rename = null;
     state.message[slot] = { tone: "ok", text: t("Renamed to “{name}”.", { name: values.name }) };
     await load(true);
     refreshSlot(slot);
   } catch (error) {
     state.message[slot] = { tone: "error", text: reason(error) };
+    await afterConflict(error, slot, entry.id);
   } finally {
     state.busy = null;
     paintAll();
@@ -882,6 +940,7 @@ async function update(entry, slot) {
     refreshSlot(slot);
   } catch (error) {
     state.message[slot] = { tone: "error", text: reason(error) };
+    await afterConflict(error, slot, entry.id);
   } finally {
     state.busy = null;
     paintAll();
@@ -907,6 +966,7 @@ async function remove(entry, slot) {
   } catch (error) {
     state.confirm = null;
     state.message[slot] = { tone: "error", text: reason(error) };
+    await afterConflict(error, slot, entry.id);
   } finally {
     state.busy = null;
     paintAll();

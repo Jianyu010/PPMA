@@ -1238,3 +1238,226 @@ def test_f26_an_open_update_form_saves_the_revision_it_was_opened_on() -> None:
         "profile_id": "01J0A",
         "expected_profile_revision": 2,
     }, "so the key it keeps is the one that URL had when the form opened"
+
+
+def _row_script(body: str, captured: dict[str, Any], live: dict[str, Any]) -> str:
+    """One ROW_HARNESS script with the two views its row is drawn with, and its one saved item."""
+    listing = {
+        "revision": 1,
+        "items": [saved("01J0A", "Daily API")],
+        "active": {"main": None, "system1": None},
+        "pending_cleanup": [],
+        "problems": [],
+    }
+    return ROW_HARNESS.replace("__LIST__", json.dumps(listing)).replace(
+        "__VIEW__", json.dumps(live)
+    ) + body.replace("__CAPTURED__", json.dumps(captured)).replace("__LIVE__", json.dumps(live))
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f29_a_repaint_a_poll_deferred_is_painted_once_focus_leaves() -> None:
+    """A poll that must not disturb the owner leaves its repaint owed, and the next tick pays it."""
+    captured = engine_view(settings_revision=7, profile_id="01J0A", profile_name="Daily API")
+    live = engine_view(settings_revision=9, profile_id="01J0A", profile_name="Nightly API")
+    script = _row_script(
+        r"""
+      const {refreshRow, repaintDeferred} = await import(__PROFILES__);
+      const captured = __CAPTURED__;
+      const live = __LIVE__;
+      let view = captured;
+      const element = savedConnectionsRow({
+        slot: 'main',
+        view: captured,
+        viewFor: () => view,
+        draft: () => ({kind: 'openai', base_url: view.base_url, model: view.model}),
+        statusText: 'Ready',
+        statusTextFor: () => 'Ready',
+        onChanged: () => {},
+      });
+      await wait();
+      const line = () => element.find(n => matches(n, '[data-profile-current="main"]')).textContent;
+      const watched = () => ({
+        line: line(),
+        options: element.find(n => matches(n, '[data-profile-select="main"]'))
+          .children.map(option => option.attrs.value),
+      });
+      const before = watched();
+      // The owner is in the dropdown when the poll's news arrives: the repaint is deferred.
+      document.activeElement = element.find(n => matches(n, '[data-profile-select="main"]'));
+      view = live;
+      refreshRow('main');
+      const held = watched();
+      // A tick that runs before they leave must not take it either — and must not drop it.
+      repaintDeferred();
+      const stillHeld = watched();
+      // They click away: the next tick paints what it owed, with nothing of theirs to disturb.
+      document.activeElement = null;
+      repaintDeferred();
+      console.log(JSON.stringify({before, held, stillHeld, after: watched()}));
+    """,
+        captured,
+        live,
+    )
+    data = run_script(script)
+    assert "Daily API" in data["before"]["line"], "the row starts on the view it was drawn with"
+    assert data["held"] == data["before"], "a poll never repaints over an open dropdown (#1464 F23)"
+    assert data["stillHeld"] == data["before"], "and never while the owner is still in it"
+    assert "Nightly API" in data["after"]["line"], "the deferred repaint is paid (#1464 F29)"
+    # The row the poll owes is one the whole page can pay: the settings poll finishes it.
+    model_source = (ASSETS / "model.js").read_text(encoding="utf8")
+    assert "repaintDeferred();" in model_source, "the poll tick must finish a repaint it deferred"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f30_a_conflict_reloads_the_panel_and_rebases_the_open_form() -> None:
+    """The message says reload and retry, so the panel reloads: the retry must be a real one."""
+    data = _run(
+        r"""
+      const outer = globalThis.fetch;
+      let writes = 0;
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === '/_local/engine-profiles/01J0A' && options.method === 'PUT') {
+          writes += 1;
+          const body = JSON.parse(options.body);
+          calls.push({url, method: 'PUT', headers: options.headers ?? {}, body});
+          if (writes === 1) {
+            // Another window got there first: this revision is gone, and the list says so.
+            list = {...list, revision: list.revision + 1,
+              items: [{...list.items[0], revision: 5, model: 'model-other'}]};
+            return new Response(
+              JSON.stringify({detail: 'That saved connection changed; reload and retry'}),
+              {status: 409},
+            );
+          }
+          return new Response(JSON.stringify({...list.items[0], ...body, revision: 6}),
+            {status: 200});
+        }
+        return outer(url, options);
+      };
+      const reads = () => calls.filter(
+        call => call.url === '/_local/engine-profiles' && call.method === 'GET').length;
+      find('[data-profile-manage="main"]').events.click[0]();
+      await wait();
+      find('[data-profile-update-open="01J0A"]').events.click[0]();
+      await wait();
+      const model = find('[data-profile-update-model="01J0A"]');
+      model.value = 'model-form';
+      model.events.input[0]({target: model});
+      const readsBefore = reads();
+      find('[data-profile-update-save="01J0A"]').events.click[0]();
+      await wait();
+      const refused = {
+        message: find('[data-profile-message="main"]')?.textContent ?? null,
+        reads: reads() - readsBefore,
+        // The form is still the owner's: nothing they typed is thrown away by the reload.
+        form: find('[data-profile-update-model="01J0A"]')?.value ?? null,
+      };
+      find('[data-profile-update-save="01J0A"]').events.click[0]();
+      await wait();
+      const puts = posts('/_local/engine-profiles/01J0A');
+      console.log(JSON.stringify({
+        refused,
+        saved: puts[1]?.body ?? null,
+        message: find('[data-profile-message="main"]')?.textContent ?? null,
+      }));
+    """,
+        items=[saved("01J0A", "Daily API")],
+    )
+    assert data["refused"]["message"] == "That saved connection changed; reload and retry", (
+        "the server's reason is what the owner reads"
+    )
+    assert data["refused"]["reads"] >= 1, "so the panel re-reads instead of leaving a stale row"
+    assert data["refused"]["form"] == "model-form", "the reload never discards what was typed"
+    assert data["saved"]["expected_revision"] == 5, "the retry runs on the revision now current"
+    assert data["saved"]["model"] == "model-form", "and saves exactly what the owner is looking at"
+    assert data["message"].startswith("Saved"), "and the retry succeeds rather than failing again"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f32_the_save_form_ignores_a_draft_for_another_backend() -> None:
+    """Save as pre-fills what the slot runs: a draft of another backend's fields is not that."""
+    captured = engine_view(settings_revision=7)
+    script = _row_script(
+        r"""
+      const captured = __CAPTURED__;
+      const element = savedConnectionsRow({
+        slot: 'main',
+        view: captured,
+        viewFor: () => captured,
+        // The backend picker says CLI, whose model is not a URL-and-key connection at all.
+        draft: () => ({
+          kind: 'claude-code',
+          base_url: '',
+          model: 'claude-sonnet-4-5',
+          api_key: 'cli-typed',
+          allow_insecure_http: false,
+        }),
+        statusText: 'Ready',
+        statusTextFor: () => 'Ready',
+        onChanged: () => {},
+      });
+      await wait();
+      element.find(n => matches(n, '[data-profile-save="main"]')).events.click[0]();
+      await wait();
+      console.log(JSON.stringify({
+        kind: 'openai',
+        base_url: element.find(n => matches(n, '[data-profile-base-url="main"]')).value,
+        model: element.find(n => matches(n, '[data-profile-model="main"]')).value,
+        key: element.find(n => matches(n, '[data-profile-key="main"]'))?.value ?? null,
+        // The select marks its choice on the option, the way the page builds it.
+        credential: element.find(n => matches(n, '[data-profile-credential="main"]')).children
+          .filter(option => 'selected' in option.attrs).map(option => option.attrs.value),
+      }));
+    """,
+        captured,
+        captured,
+    )
+    data = run_script(script)
+    assert data["model"] == "model-a", "the saved slot's own model, not the CLI draft's (#1464 F32)"
+    assert data["base_url"] == "https://api.example.com/v1", "and the URL that model belongs to"
+    assert data["key"] is None, "so no key field appears: this slot's key is not re-typed"
+    assert data["credential"] == ["slot"], "the form offers the key this slot already holds"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f34_a_rename_form_saves_the_revision_it_was_opened_on() -> None:
+    """A rename cannot overwrite another window's rename with the name this form still holds."""
+    data = _run(
+        r"""
+      const outer = globalThis.fetch;
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === '/_local/engine-profiles/01J0A' && options.method === 'PATCH') {
+          const body = JSON.parse(options.body);
+          calls.push({url, method: 'PATCH', headers: options.headers ?? {}, body});
+          return new Response(JSON.stringify({...list.items[0], name: body.name, revision: 8}),
+            {status: 200});
+        }
+        return outer(url, options);
+      };
+      find('[data-profile-manage="main"]').events.click[0]();
+      await wait();
+      find('[data-profile-rename-open="01J0A"]').events.click[0]();
+      await wait();
+      const name = find('[data-profile-rename-name="01J0A"]');
+      name.value = 'typed name';
+      name.events.input[0]({target: name});
+      // Another window renamed the same connection while this form stood open, and this page has
+      // since re-read the list: the rendered entry is newer than the form.
+      list = {...list, revision: list.revision + 1,
+        items: [{...list.items[0], revision: 5, name: 'other name'}]};
+      const {refreshProfiles} = await import(__PROFILES__);
+      await refreshProfiles();
+      await wait();
+      find('[data-profile-rename-save="01J0A"]').events.click[0]();
+      await wait();
+      const patch = posts('/_local/engine-profiles/01J0A')[0];
+      console.log(JSON.stringify({
+        body: patch ? patch.body : null,
+        message: find('[data-profile-message="main"]')?.textContent ?? null,
+      }));
+    """,
+        items=[saved("01J0A", "Daily API")],
+    )
+    assert data["body"]["name"] == "typed name", "the form saves the name the owner typed"
+    assert data["body"]["expected_revision"] == 2, "the revision it was opened on (#1464 F34)"
+    assert data["message"].startswith("Renamed"), "and the rename it does make is reported"

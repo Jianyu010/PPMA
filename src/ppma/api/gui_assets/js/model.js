@@ -6,7 +6,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
-import { refreshProfiles, refreshRow, savedConnectionsRow } from "./engine-profiles.js";
+import { refreshProfiles, refreshRow, repaintDeferred, savedConnectionsRow } from "./engine-profiles.js";
 import { t } from "./i18n.js";
 import { busyLabel, busyName, spinner, track } from "./pending.js";
 import {
@@ -224,6 +224,9 @@ export function renderModel(root) {
             refreshRow(slot);
           }
         } finally {
+          // A row a poll had to leave alone while the owner was in it is painted now that it is
+          // not, so a deferred repaint is delayed, never lost (#1464 F29).
+          repaintDeferred();
           polling = false;
         }
       };
