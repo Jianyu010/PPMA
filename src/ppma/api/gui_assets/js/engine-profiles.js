@@ -452,9 +452,11 @@ function formFor(slot, props) {
     // URL and model the owner can already see (#1464 F6).
     base_url: (draftIsApi && draft.base_url) || view.base_url || "",
     model: (draftIsApi && draft.model) || view.model || "",
-    allow_insecure_http: Boolean(
-      (draftIsApi && draft.allow_insecure_http) || (!draftIsApi && view.allow_insecure_http),
-    ),
+    // The draft's consent covers it only while that draft is the API one; a draft that leaves it
+    // alone still takes the saved slot's answer rather than dropping a consent (#1464 F6).
+    allow_insecure_http: draftIsApi
+      ? Boolean(draft.allow_insecure_http ?? view.allow_insecure_http)
+      : Boolean(view.allow_insecure_http),
     key: typed,
     credential: typed ? "provided" : view.has_api_key ? "slot" : "none",
   };

@@ -1418,6 +1418,33 @@ def test_f32_the_save_form_ignores_a_draft_for_another_backend() -> None:
     assert data["key"] is None, "so no key field appears: this slot's key is not re-typed"
     assert data["credential"] == ["slot"], "the form offers the key this slot already holds"
 
+    # An API-shaped draft that says nothing about consent still takes the saved slot's answer: the
+    # form must never drop a consent the owner already gave (#1464 F6, F32).
+    plain = engine_view(base_url="http://10.0.0.5:8080/v1", allow_insecure_http=True)
+    kept = _row_script(
+        r"""
+      const captured = __CAPTURED__;
+      const element = savedConnectionsRow({
+        slot: 'main',
+        view: captured,
+        viewFor: () => captured,
+        draft: () => ({kind: 'openai', api_key: ''}),
+        statusText: 'Ready',
+        statusTextFor: () => 'Ready',
+        onChanged: () => {},
+      });
+      await wait();
+      element.find(n => matches(n, '[data-profile-save="main"]')).events.click[0]();
+      await wait();
+      console.log(JSON.stringify({
+        checked: element.find(n => matches(n, '[data-profile-http="main"]'))?.checked ?? null,
+      }));
+    """,
+        plain,
+        plain,
+    )
+    assert run_script(kept)["checked"] is True, "the saved consent survives a draft that omits it"
+
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
 def test_f34_a_rename_form_saves_the_revision_it_was_opened_on() -> None:
