@@ -138,6 +138,38 @@ Resource counters are `UNCALIBRATED` until measured limits exist. All statuses a
 none may set the release or PR merge gate without #1283's explicit decision. LLM-generated soft
 findings from #594 are not deterministic metric breaches.
 
+## Per-scenario trend (advisory)
+
+`compare --scenario` reports every case of one scenario from one candidate run together, so a
+release review reads the scenario instead of one case at a time:
+
+```bash
+python scripts/ci_regression_metrics.py compare --history exported-metrics \
+  --run candidate/run.json --expected-sha FULL_40_CHARACTER_SHA \
+  --scenario core-confidence \
+  --out candidate/scenario-trend.json --markdown-out candidate/scenario-trend.md
+```
+
+Each case is still compared only to its **own** five earlier runs: cases of one scenario use
+different fixtures, so pooling their medians would compare unlike measurements. The report carries
+the candidate SHA and run once, each case's identity (`case_id`, fixture `case_hash`,
+`cost_model_revision`), its own `baseline_count`/five, and only its flagged deltas. The Markdown is
+a case table followed by a WARN/CRITICAL/NOISY delta table; metrics that are `UNCALIBRATED`
+(resources) or lack a baseline are listed once under `Not judged:` rather than shown as if judged.
+
+The scenario state summarises its cases with this precedence: `NO_BASELINE` when no case has five
+earlier runs, `INCOMPLETE` when at least one does and another does not, otherwise the worst metric
+state in `CRITICAL` > `WARN` > `NOISY`, and `OK` when none reached one. `UNCALIBRATED` cannot
+decide the state: resource counters are uncalibrated for every case, so letting them decide would
+leave every scenario permanently unjudged. `OK` therefore means only "no case crossed an advisory
+bar"; the report repeats `ADVISORY: #1283 has not authorized a release-blocking metric gate` and no
+scenario state changes an exit code. `--case` and `--scenario` are mutually exclusive, and a run
+that contains no case of the named scenario is an evidence error (exit 2), not an empty `OK`.
+
+`reset` stays one case at a time and refuses `--scenario`: a reinitialization names the exact case
+whose baseline starts anew, with actor and specific reason, so the audit shows which comparisons
+were re-based and why. Re-basing a whole scenario means one audited reset per case.
+
 ## Portable history, provenance and retention
 
 An ingest writes only numeric, allowlisted `records/<identity-digest>.json` under the explicit
@@ -203,7 +235,9 @@ minimum, three-repeat outliers, thresholds, noise, both token directions, missin
 usage, model/backend/spec/env mismatches, stale SHA, tampering, run deduplication and no private
 prompt leak, reset-marker integrity/time skew and known-record snapshots, non-finite JSON exponents,
 common credential
-shapes and legitimate `task-model-v2`-style identifiers.
+shapes and legitimate `task-model-v2`-style identifiers. It also covers the per-scenario trend:
+each case keeps its own baseline, an `INCOMPLETE`/`NO_BASELINE` scenario, refusal of mixed
+scenarios/runs/duplicate cases, and the CLI's JSON+Markdown output and selector refusals.
 
 ## Authenticated cross-run one-command report (advisory)
 
