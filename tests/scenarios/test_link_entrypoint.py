@@ -10,6 +10,7 @@ import httpx
 import pytest
 import yaml  # type: ignore[import-untyped]  # PyYAML has no type stubs.
 
+from scripts import conformance_linking
 from tests.scenarios import link_entrypoint, runner
 from tests.scenarios.schema import Case, Scenario
 
@@ -162,3 +163,39 @@ def test_a_live_row_over_its_call_budget_fails_the_hard_invariant(
 def test_an_unsupported_case_shape_is_refused(change: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=r"link case|native stand-in"):
         link_entrypoint._contract({**_case(), **change})
+
+
+def test_an_app_that_never_serves_fails_with_its_evidence_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step cut short by an error is a FAIL with evidence and log, not a crashed worker."""
+
+    def silent(env: dict[str, str], root: Path, log: Any, flags: int, app_id: str) -> None:
+        log.write(b"The native test App did not serve on any free port.\n")
+
+    monkeypatch.setattr(conformance_linking, "start_native_app", silent)
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    assert receipt["steps"] == [False, False]
+    assert receipt["predicates"] == [False]
+    log = (evidence / "log.txt").read_text(encoding="utf-8")
+    assert "did not serve on any free port" in log
+    assert "attempt stopped: RuntimeError" in log
+    assert all((evidence / name).is_file() for name in ("ledger.json", "status.json", "feed.json"))
+    result = _through_runner(tmp_path / "runner", receipt)
+    assert (result["state"], result["reason"]) == ("FAIL", "declared step failed")
+
+
+def test_a_settle_cut_short_is_never_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every step answered, then a transport error during the settle: the attempt fails."""
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise httpx.ReadTimeout("settle")
+
+    monkeypatch.setattr(link_entrypoint, "_settle", broken)
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    assert receipt["steps"] == [True, False]
+    assert "attempt stopped: ReadTimeout" in (evidence / "log.txt").read_text(encoding="utf-8")

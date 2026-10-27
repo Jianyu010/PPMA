@@ -246,6 +246,43 @@ def _attempt(
     return {**steps, "live": live, "budget": budget}
 
 
+def _steps(
+    checked: Case,
+    app_id: str,
+    root: Path,
+    log: Any,
+    owner: httpx.Client,
+    deadline: float,
+    steps: list[bool],
+) -> Any:
+    """Start the App, link it, send its notes and settle; marks each step in ``steps``.
+
+    Returns the App's process once started (the caller stops it), even when a later step raises.
+    """
+    app_env = {key: value for key, value in os.environ.items() if key not in SECRETS}
+    log.write(b"link: starting the native App\n")
+    started = conformance_linking.start_native_app(app_env, root, log, 0, app_id=app_id)
+    if started is None:
+        raise RuntimeError("the native App did not serve")
+    child, address = started
+    try:
+        steps[0] = _link(owner, address, app_id, deadline)
+        log.write(f"link: {'connected' if steps[0] else 'refused or never connected'}\n".encode())
+        with httpx.Client(trust_env=False, timeout=10) as client:
+            for index, step in enumerate(checked.steps[1:], start=1):
+                if not steps[index - 1]:
+                    break
+                sent = client.post(f"{address}/{app_id}/note", json=step["event"]["payload"])
+                steps[index] = sent.status_code == 201
+                log.write(f"event {index}: app answered {sent.status_code}\n".encode())
+        if all(steps):
+            _settle(owner, app_id, f"{app_id}.note", deadline)
+    except BaseException:
+        conformance_linking.stop(child)
+        raise
+    return child
+
+
 def _serve(
     checked: Case,
     app_id: str,
@@ -271,31 +308,22 @@ def _serve(
     server = _Server(app)
     child = None
     try:
-        app_env = {key: value for key, value in os.environ.items() if key not in SECRETS}
-        log.write(b"link: starting the native App\n")
-        started = conformance_linking.start_native_app(app_env, root, log, 0, app_id=app_id)
-        if started is None:
-            raise RuntimeError("the native App did not serve")
-        child, address = started
         with httpx.Client(
             base_url=server.url,
             headers={"Authorization": f"Bearer {owner_token}"},
             trust_env=False,
             timeout=10,
         ) as owner:
-            steps[0] = _link(owner, address, app_id, deadline)
-            log.write(
-                f"link: {'connected' if steps[0] else 'refused or never connected'}\n".encode()
-            )
-            with httpx.Client(trust_env=False, timeout=10) as client:
-                for index, step in enumerate(checked.steps[1:], start=1):
-                    if not steps[index - 1]:
-                        break
-                    sent = client.post(f"{address}/{app_id}/note", json=step["event"]["payload"])
-                    steps[index] = sent.status_code == 201
-                    log.write(f"event {index}: app answered {sent.status_code}\n".encode())
-            if all(steps):
-                _settle(owner, app_id, f"{app_id}.note", deadline)
+            try:
+                child = _steps(checked, app_id, root, log, owner, deadline, steps)
+            except (httpx.HTTPError, ValueError, RuntimeError) as error:
+                # A step cut short is a failed step, not a crashed worker: the steps not reached
+                # stay False, and the evidence (with the App's own output) is still read and kept.
+                # Only the error's type is logged; its text may carry an address or a body.
+                log.write(f"attempt stopped: {type(error).__name__}\n".encode())
+                if all(steps):
+                    # Every step answered but the settle was cut short: never a pass.
+                    steps[-1] = False
             evidence = _evidence(owner)
     finally:
         if child is not None:
