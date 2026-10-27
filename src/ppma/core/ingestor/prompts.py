@@ -254,6 +254,9 @@ These events arrived together and are listed in EVENTS in the order they happene
 that order, as if each came alone: what an earlier event in the list establishes counts as held
 when a later one refers to it ("that reminder" may be a record of an earlier event here, not an
 entry). Every record names its `event_id`. `unplaced` is per event: give each item's `event_id`.
+When records of different events here are one thing (two apps reporting the same item), observe
+the first and reinforce with the other, naming the entry as `"record:<index>"` of the first: the
+entry that record lands on, which has no id until this answer applies.
 """
 """The burst addition to the single-event jurisdiction framing (prompts doc §3a, #859)."""
 

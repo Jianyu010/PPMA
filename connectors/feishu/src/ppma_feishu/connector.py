@@ -57,9 +57,11 @@ differ, and a message may be stamped a little before its response is written."""
 RECONCILE_PAGES = 3
 """History pages reconciliation reads looking for its one message."""
 
-_INTERRUPTED = "No message matching this command was found upstream; it was not sent again."
-_SEVERAL = "Several matching messages were found upstream; nothing was sent again."
-_NEVER_STARTED = "No send was recorded for this command; nothing was sent."
+_INTERRUPTED = (
+    "Blocked: no message matching this command was found upstream; it was not sent again."
+)
+_SEVERAL = "Blocked: several matching messages were found upstream; nothing was sent again."
+_NEVER_STARTED = "Blocked: no send was recorded for this command; nothing was sent."
 
 
 class TenantMismatch(ProviderError):
@@ -291,7 +293,12 @@ def _executed(message_id: str, chat_id: str) -> CommandOutcomePayload:
 
 
 def _failed(detail: str) -> CommandOutcomePayload:
-    """An outcome that is honest about ambiguity: nothing was repeated, nothing claimed sent."""
+    """An outcome that is honest about ambiguity: nothing repeated, nothing claimed sent.
+
+    The v0 contract has no ``unknown``/``blocked`` status; ``failed`` is its terminal "needs a
+    human" answer, and every ambiguity's bounded detail starts with ``Blocked:`` so the Inbox
+    shows why nothing will be retried (#1524).
+    """
     return CommandOutcomePayload(status=OutcomeStatus.FAILED, path=OutcomePath.AUTO, detail=detail)
 
 

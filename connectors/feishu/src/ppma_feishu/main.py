@@ -26,10 +26,12 @@ from fastapi import FastAPI
 from keyring.errors import KeyringError
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
-from ppma_bridge.sdk import AppRuntime, SystemClock
-from ppma_bridge.sdk.confirmations import Confirmer
+from ppma_bridge.sdk import AppRuntime, Confirmation, SystemClock
+from ppma_bridge.sdk.confirmations import Confirmer, Describe
 from ppma_bridge.sdk.dialogs import (
     Asker,
+    Confirm,
+    confirm_question,
     default_asker,
 )
 from ppma_bridge.sdk.pairing import NativePairing
@@ -117,9 +119,89 @@ async def poll_loop(
         await asyncio.sleep(delay)
 
 
+def _one_line(value: object) -> str:
+    """A provider-supplied string as one line: a newline could forge a field of the question."""
+    return " ".join(str(value).split())
+
+
+_UNICODE_BREAKS = str.maketrans({"\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"})
+
+
+def _quoted(text: str) -> str:
+    """The message as one JSON line a person can read.
+
+    ``json.dumps`` escapes ``\\n`` and quotes; ``ensure_ascii=False`` keeps Chinese readable. The
+    Unicode line and paragraph separators are not escaped by either, but a display still breaks a
+    line on them, so they are spelled out too: the text can never pose as a field of the question.
+    """
+    return json.dumps(text, ensure_ascii=False).translate(_UNICODE_BREAKS)
+
+
+def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[str, Any]:
+    """What the owner sees before allowing a send: chat, workspace, label and exact text.
+
+    The command's own args should be exactly ``{chat_id, text}``. This adds the context the
+    person needs to judge it, without changing what the app will execute: the chat's provider
+    name and id, the workspace the connector is bound to, and the ``personal`` label the
+    manifest declares for everything this connector reads. Nothing in the command is echoed as
+    a field: the text is one JSON string literal, and an unexpected argument is only reported.
+    PPMA has already cleared the command for this target under its flow policy before the app
+    sees it.
+    """
+    chat_id = args.get("chat_id")
+    with connector.runtime.transaction() as conn:
+        chat = store.chat(conn, chat_id) if isinstance(chat_id, str) else None
+        tenant = store.tenant(conn)
+    if chat is not None:
+        name = _one_line(chat["name"]) if chat["name"] else ""
+        chat_label = _one_line(chat["chat_id"])
+        destination = f"{name} ({chat_label})" if name else chat_label
+        tenant = tenant or chat["tenant_key"] or None
+    else:
+        destination = _one_line(chat_id) if chat_id is not None else "unknown chat"
+    declared = next(
+        (event for event in manifest().emits if event.type == "feishu.message_received"), None
+    )
+    label = declared.sensitivity.value if declared and declared.sensitivity else "unlabelled"
+    text = args.get("text", "")
+    shown: dict[str, Any] = {
+        "chat": destination,
+        "workspace": _one_line(tenant) if tenant else "not observed yet",
+        "sensitivity": f"{label} (declared)",
+        # A JSON string literal keeps every character of the message — newlines included — on
+        # one line, so the text itself cannot forge any of the fields above.
+        "text": _quoted(text if isinstance(text, str) else str(text)),
+    }
+    if set(args) - {"chat_id", "text"}:
+        # The send schema forbids extra fields; say so rather than echo or hide them.
+        shown["arguments"] = "unexpected fields: this command will be refused, not sent"
+    return shown
+
+
+def describer(connector: FeishuConnector) -> Describe:
+    """The SDK loop's wording for an asked send: chat, workspace, label and exact text (#1524)."""
+
+    def describe(item: Confirmation) -> Confirm:
+        tool = manifest().tool(item.tool)
+        return confirm_question(
+            tool.description if tool is not None else item.tool,
+            approval_prompt(connector, item.args),
+            rationale=item.rationale,
+            decision_id=item.decision_id,
+            space=item.space,
+        )
+
+    return describe
+
+
+def confirmer(connector: FeishuConnector, asker: Asker) -> Confirmer:
+    """The SDK's one confirmation loop (#1607), wording each send with :func:`approval_prompt`."""
+    return Confirmer(connector.runtime, asker, describe=describer(connector))
+
+
 async def confirm_loop(connector: FeishuConnector, asker: Asker) -> None:
     """Show pending approvals until cancelled: the SDK's one confirmation loop (#1607)."""
-    await Confirmer(connector.runtime, asker).run()
+    await confirmer(connector, asker).run()
 
 
 def build(

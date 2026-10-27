@@ -81,6 +81,9 @@ LOCAL_SPACE = OWNER_SPACE
 
 _CHUNK = 1024 * 1024
 
+SNAPSHOT_READS = 3
+"""Reads ``GET /_local/missions`` makes of one task when a concurrent commit moved the space."""
+
 DEFAULT_SETTLE_TIMEOUT = 600.0
 """Wall seconds ``POST /_local/settle`` waits unless the body says otherwise."""
 
@@ -291,7 +294,14 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
                 continue
             if not isinstance(task, MissionTask):
                 continue
-            read = await host.core.get_mission_snapshot(space, task.task_id)
+            for _ in range(SNAPSHOT_READS):
+                # Any commit in the space between the read's version checks answers not_ready;
+                # the task is still committed, so read it again instead of hiding it (#1608).
+                read = await host.core.get_mission_snapshot(space, task.task_id)
+                if read.status is not mission_wire.SnapshotReadStatus.NOT_READY:
+                    break
+                if read.error is None or not read.error.retryable:
+                    break
             if read.snapshot is not None:
                 result.append(read.snapshot.model_dump(mode="json"))
         return result

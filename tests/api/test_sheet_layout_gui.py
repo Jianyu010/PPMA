@@ -101,13 +101,32 @@ def test_narrowing_with_a_sheet_open_moves_focus_into_it() -> None:
 
 def test_the_knows_button_stays_beside_a_settings_sheet() -> None:
     # #1346: the knows button sits in the titlebar under the fixed sheet; beside a settings sheet
-    # it moves past the sheet's edge, so What PPMA knows stays one click away. The selector
-    # outranks the macOS shell's `left: 80px`.
+    # the titlebar starts at the sheet's edge, so What PPMA knows stays one click away.
     docked = _media("(min-width: 820px)")
-    assert (
-        "body.sheet-open:not(.sheet-push) .knows-btn { left: calc(var(--sheet-w) + 12px); }"
-        in docked
-    )
+    assert "body.sheet-open:not(.sheet-push) .titlebar { margin-left: var(--sheet-w); }" in docked
+
+
+def test_the_wordmark_centres_beside_a_settings_sheet() -> None:
+    # #1352: the knows button no longer moves inside a full-width titlebar (which put it over the
+    # centred wordmark at 820-890px); the titlebar itself narrows to the space beside the sheet.
+    assert ".knows-btn { left: calc(var(--sheet-w)" not in STYLES
+    docked = _media("(min-width: 820px)")
+    assert "body.sheet-open:not(.sheet-push) .titlebar { margin-left: var(--sheet-w); }" in docked
+
+
+def test_switching_knows_and_settings_keeps_the_knows_button_and_orbit_still() -> None:
+    # #1352: knows pads #app by the sheet's width, a settings sheet offsets the titlebar and (on a
+    # stacked home) the orbit side by the same width. All three animate on #app's curve, so during
+    # a switch one offset grows exactly as the other shrinks and nothing jumps under the sheet.
+    curve = "0.24s cubic-bezier(0.2, 0.8, 0.2, 1)"
+    docked = _media("(min-width: 820px)")
+    assert f"#app {{ transition: padding-left {curve}; }}" in docked
+    assert f".titlebar {{ transition: margin-left {curve}; }}" in docked
+    stacked = _media("(min-width: 820px) and (max-width: 900px)")
+    assert f".orbit-side {{ transition: padding-left {curve}; }}" in stacked
+    # In the macOS shell the traffic lights sit over an open sheet, so the knows button keeps
+    # the same 12px offset beside both kinds of sheet.
+    assert "body.sheet-open.in-shell.os-darwin .knows-btn { left: 12px; }" in docked
 
 
 def test_a_settings_sheet_leaves_every_orbit_bubble_in_view_on_a_stacked_home() -> None:
@@ -140,3 +159,10 @@ def test_the_feed_under_a_docked_settings_sheet_is_inert() -> None:
         < close.index("lastFocus?.focus?.();")
     )
     assert "dock();" in MAIN.split("const onDockChange = ", 1)[1].split("\n", 1)[0]
+
+
+def test_an_open_menu_closes_under_any_sheet() -> None:
+    # #1352: a sheet opened without a click on the menu (a hash change, the shell's tray
+    # callback) closes the settings menu, so it is not left open and tabbable under the sheet.
+    dock = MAIN.split("const dock = () => {", 1)[1].split("\n  };\n", 1)[0]
+    assert "if (!sheet.hidden) toggleMenu(false);" in dock

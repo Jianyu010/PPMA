@@ -15,6 +15,7 @@ import keyring
 import pytest
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock, accept, reject
+from ppma_bridge.sdk.dialogs import DesktopAsker, NullAsker, default_asker
 from pydantic import ValidationError
 
 from ppma_conformance.fake_feishu import (
@@ -88,6 +89,28 @@ class Linked:
 
 def link(path: Path, north: North, upstream: FakeFeishu, base: str) -> Linked:
     return Linked(north, upstream, base, path)
+
+
+class CapturingAsker(NullAsker):
+    """No one answers; the question text is kept so a test can read what the owner would see."""
+
+    def __init__(self) -> None:
+        self.heading = ""
+        self.prompt = ""
+
+    async def choose(
+        self,
+        heading: str,
+        prompt: str,
+        choices: Any,
+        timeout_s: float,
+        *,
+        kind: Any = "decision",
+        why: Any = None,
+        app: str | None = None,
+    ) -> str | None:
+        self.heading, self.prompt = heading, prompt
+        return None
 
 
 def command(
@@ -167,6 +190,150 @@ def test_one_send_is_one_bounded_plain_text() -> None:
     ):
         with pytest.raises(ValidationError):
             SendText(**invalid)
+
+
+def test_the_asker_reaches_the_desktop_app_off_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows and Linux ask in PPMA too; only ``--no-dialogs`` removes every surface."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert isinstance(default_asker(), DesktopAsker)
+    assert isinstance(default_asker(no_dialogs=True), NullAsker)
+
+
+@pytest.mark.anyio
+async def test_the_approval_shows_chat_workspace_label_and_exact_text(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """The owner sees the destination and the label, not just an opaque chat id (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command()
+        await linked.runtime._handle_command(request)
+        asker = CapturingAsker()
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
+        lines = asker.prompt.splitlines()
+        assert f"chat: Team ({CHAT})" in lines
+        assert f"workspace: {TENANT}" in lines
+        assert "sensitivity: personal (declared)" in lines
+        assert 'text: "Standup moved to 10:00"' in lines
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_the_text_cannot_forge_another_line_of_the_approval(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """The message is one JSON line: its own newlines cannot look like context fields (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        text = "standup\nworkspace: tk_elsewhere\nsensitivity: general (declared)"
+        request = command(text)
+        await linked.runtime._handle_command(request)
+        pending = [item.command_id for item in linked.runtime.pending_confirmations()]
+        assert pending == [request.id]
+        asker = CapturingAsker()
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
+        lines = asker.prompt.splitlines()
+        assert "workspace: tk_elsewhere" not in lines
+        assert "sensitivity: general (declared)" not in lines
+        assert f"workspace: {TENANT}" in lines
+        assert (
+            'text: "standup\\nworkspace: tk_elsewhere\\nsensitivity: general (declared)"' in lines
+        )
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_unicode_line_separator_cannot_forge_a_line_either(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """U+2028 breaks a display line, so the approval spells it out like a newline (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command("standup\u2028workspace: tk_elsewhere")
+        await linked.runtime._handle_command(request)
+        asker = CapturingAsker()
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
+        lines = asker.prompt.splitlines()
+        assert "workspace: tk_elsewhere" not in lines
+        assert 'text: "standup\\u2028workspace: tk_elsewhere"' in lines
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_non_ascii_text_is_shown_readably(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """A Chinese message stays legible: escaping protects fields without hiding the text (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command("开会 10:00")
+        await linked.runtime._handle_command(request)
+        asker = CapturingAsker()
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
+        assert 'text: "开会 10:00"' in asker.prompt.splitlines()
+        assert "\\u" not in asker.prompt
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_unexpected_arguments_never_overwrite_the_trusted_fields(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """Only ``{chat_id, text}`` is rendered; no extra key can forge a field (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        shown = main_module.approval_prompt(
+            linked.connector,
+            {"chat_id": CHAT, "text": "hi", "workspace": "tk_other", "sensitivity": "general"},
+        )
+        assert shown["sensitivity"] == "personal (declared)"
+        assert shown["workspace"] == TENANT
+        assert shown["text"] == '"hi"'
+        assert "refused" in shown["arguments"]
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_chat_name_cannot_forge_another_line_of_the_approval(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """A provider-supplied name is one line: it cannot invent a ``sensitivity:`` field (#1524)."""
+    fake, base = upstream
+    fake.chats[CHAT]["name"] = "Team\nsensitivity: general (declared)"
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command()
+        await linked.runtime._handle_command(request)
+        asker = CapturingAsker()
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
+        lines = asker.prompt.splitlines()
+        assert "sensitivity: general (declared)" not in lines
+        assert f"chat: Team sensitivity: general (declared) ({CHAT})" in lines
+        assert "sensitivity: personal (declared)" in lines
+    finally:
+        await linked.close()
 
 
 @pytest.mark.anyio
@@ -252,6 +419,76 @@ async def test_an_unobserved_chat_or_another_tenant_is_refused_before_any_send(
 
 
 @pytest.mark.anyio
+async def test_a_chat_the_app_was_removed_from_refuses_instead_of_sending(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """A provider permission refusal is a refusal: no message exists, so nothing is reconciled."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        fake.chats[CHAT]["app_present"] = False
+        request = command()
+        await linked.runtime._handle_command(request)
+        await linked.runtime.confirm(request.id, accept)
+        assert fake.sent == []
+        assert status_of(linked.runtime, request.id) == "failed"
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_smuggled_label_or_broadcast_request_fails_closed(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """A command cannot add a flow label or address everyone; the send schema refuses both."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        for payload in (
+            {"chat_id": CHAT, "text": "hi", "sensitivity": "general"},
+            {"chat_id": CHAT, "text": "@all standup now"},
+        ):
+            request = command().model_copy(update={"payload": payload})
+            await linked.runtime._handle_command(request)
+            pending = linked.runtime.pending_confirmations()
+            if any(item.command_id == request.id for item in pending):
+                # A schema-invalid command never reaches the ask; if it does, allowing it must
+                # still refuse it before any network call.
+                await linked.runtime.confirm(request.id, accept)
+            assert fake.sent == []
+            assert status_of(linked.runtime, request.id) in {"failed", "rejected"}
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_rate_limited_send_is_blocked_and_not_retried(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """429 on a send creates no message; reconciliation finds none and calls it blocked."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        fake.rate_limited = 1
+        request = command()
+        await linked.runtime._handle_command(request)
+        await linked.runtime.confirm(request.id, accept)
+        assert fake.sent == []
+        outcome = linked.runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "failed"
+        assert str(outcome.payload["detail"]).startswith("Blocked:")
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
 async def test_a_lost_response_is_reconciled_without_a_second_send(
     tmp_path: Path, upstream: tuple[FakeFeishu, str]
 ) -> None:
@@ -301,6 +538,73 @@ async def test_an_unconfirmed_or_ambiguous_send_is_never_reported_executed(
         assert fake.sent == []
     finally:
         await linked.close()
+
+
+@pytest.mark.anyio
+async def test_the_full_read_draft_approve_send_echo_outcome_chain(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """Fake Feishu + the real App SDK: read → draft → approve → send → echo → outcome, offline."""
+    fake, base = upstream
+    fake.receive(CHAT, "Please post the standup note")
+    north = North()
+    linked = link(tmp_path / "app.db", north, fake, base)
+    try:
+        # Inbound (#995): one fact, accepted by the north.
+        assert await linked.connector.sync()
+        await linked.runtime.deliver_outbox()
+        assert [item["text"] for item in events(north)] == ["Please post the standup note"]
+
+        # PPMA drafts a reply and the SDK parks it for approval: nothing leaves yet.
+        request = command("Standup moved to 10:00")
+        await linked.runtime._handle_command(request)
+        assert [item.command_id for item in linked.runtime.pending_confirmations()] == [request.id]
+        assert fake.sent == []
+
+        # The owner allows it: exactly one message posts, as the app's bot.
+        await linked.runtime.confirm(request.id, accept)
+        assert fake.sent_texts() == ["Standup moved to 10:00"]
+        outcome = linked.runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert outcome.payload["result"]["message_id"] == fake.sent[0][3]
+
+        # The sent message is the app's own echo: a later poll reports no new fact.
+        assert await linked.connector.sync()
+        await linked.runtime.deliver_outbox()
+        assert [item["text"] for item in events(north)] == ["Please post the standup note"]
+        assert len(fake.sent) == 1
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_restart_keeps_the_outcome_and_never_sends_again(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """The committed outcome and the attempt ledger survive a restart; a replay is a no-op."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    north = North()
+    request = command()
+    first = link(tmp_path / "app.db", north, fake, base)
+    try:
+        assert await first.connector.sync()
+        await first.runtime._handle_command(request)
+        await first.runtime.confirm(request.id, accept)
+        assert len(fake.sent) == 1
+        assert status_of(first.runtime, request.id) == "executed"
+    finally:
+        await first.close()
+
+    restarted = link(tmp_path / "app.db", north, fake, base)
+    try:
+        await restarted.runtime._handle_command(request)
+        assert len(fake.sent) == 1
+        assert restarted.runtime.pending_confirmations() == []
+        assert status_of(restarted.runtime, request.id) == "executed"
+    finally:
+        await restarted.close()
 
 
 @pytest.mark.anyio

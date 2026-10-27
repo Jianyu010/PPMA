@@ -119,9 +119,10 @@ class StableSurface:
     The state is the base at base time (``base_lines`` with ``base_order`` and its
     ``base_tokens``), the changes log (``log``: lines only ever appended, a later line for an id
     replacing every earlier one), the line each id shows now (``shown``: its last log line, else
-    its base line, or its removal marker), the departed ids whose old lines the base or log
-    still holds with their tokens (``dead``), the hit-priced tokens the log and the dead lines
-    have cost so far (``carried``) and when the surface last rendered (``last_render_at``).
+    its base line, or its removal marker), the departed ids whose old lines the base still
+    holds with their tokens (``dead``; a departed line in the log is counted with the log), the
+    hit-priced tokens the log and the dead lines have cost so far (``carried``) and when the
+    surface last rendered (``last_render_at``).
 
     **When to rebase (rent or buy).** Every ask re-sends the whole log, at the cached price on
     top of the base; a rebase sends everything once at the uncached price. So the base rebases
@@ -188,9 +189,14 @@ class StableSurface:
         markers = [removal_marker(entry_id) for entry_id in departed]
         section = self._section(self.log + appended + markers)
         size = estimate_tokens(section)
-        # Dead lines carried on: the earlier departures still gone, then this render's own.
+        # Dead lines carried on: the earlier departures still gone, then this render's own. Only
+        # a base line counts: a departed line in the log is already in ``size`` (#1393).
         dead = {gone: tokens for gone, tokens in self.dead.items() if gone not in current}
-        dead.update((entry_id, estimate_tokens(self.shown[entry_id])) for entry_id in departed)
+        dead.update(
+            (entry_id, estimate_tokens(self.base_lines[entry_id]))
+            for entry_id in departed
+            if entry_id in self.base_lines
+        )
         dead_tokens = sum(dead.values())
         if dead_tokens > FLUSH_SHARE * self.base_tokens:
             return self._rebase(current, now, work, FLUSH)

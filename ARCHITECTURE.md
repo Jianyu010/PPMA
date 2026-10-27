@@ -249,7 +249,9 @@ The persistent, doorbell-triggered daemon.
   background work, never interrupting the holder (`core/facade/locks.py`, #688). A plain app
   event's gate and extract run before that lock, and the ready events of a space are judged by
   one `ingest.burst_jurisdiction` per burst of at most 8, in ledger order (#859,
-  `core/facade/bursts.py`); a user event never joins a burst. An import's close, which holds
+  `core/facade/bursts.py`); a user event never joins a burst. Its answer names an entry another
+  of its records creates as `record:<n>`, resolved as the verbs apply (#1330,
+  `core/ingestor/record_refs.py`). An import's close, which holds
   the lock over every chunk, lets urgent work in between two chunk commits, so a request waits
   one chunk, not the whole import. Which lane is urgent stays the profile's choice.
 - **Early wake and owed continuations (#405, off by default)** — an event whose gate verdict says
@@ -368,11 +370,12 @@ the remaining commit/delivery interval without changing inference, retries or pe
 **Cache-reset attribution (#1380).** Two more no-prompt log lines say why a full-surface ask
 paid for its prompt again. Each Codex Core ask on a session logs `codex session task=…
 start=resume|fresh reason=… slot=…`, where the reason is one of `resumed`, `none` (no session
-kept), `busy` (another ask of the same task holds its session or its slot 0), `idle` (expired,
+kept), `busy` (another ask of the same partition holds its session or its slot 0), `idle` (expired,
 or swept as idle by another partition's ask), `max_turns`, `growth`, `delta` (the surface
 rebased), `too_large` or `compacted`. A Core CLI ask runs in a stable cwd slot (#951), and a
 codex session belongs to its slot; session-mode codex asks take the lowest free slot of **their
-task's own** directory (#1399), so another task's ask never pushes one off its warm session. Each stable-layout render logs `surface
+partition's own** directory (space, task, effort and labels; #1399, #1402), so an ask of another
+partition, or one with no space (which opens no session), never pushes one off its warm session. Each stable-layout render logs `surface
 layout render task=… label=… reason=… appended=… log_lines=… base_tokens=…`, where the reason
 is `appended` or the rebase cause: `first`, `idle`, `left` (an entry left the surface),
 `settled` (answered open work settled), `costly` (rent or buy) or `long_log`. `core.surface`

@@ -64,6 +64,39 @@ the matrix. `case_hash` is the §5.4 hash of the manual checklist; a sign-off fo
 - **Linux proof is the `check` and the fake/live soak** already produced by the #988 workflow, so
   the matrix consumes evidence that exists rather than inventing a second runner.
 
+## Support claims and what proves them
+
+The matrix is also the inventory of what v1 claims and what it deliberately does not (issue scope
+item: inventory support claims). A claim with no row is a claim the biweekly does not make, and a
+row without evidence is `BLOCKED` or `NOT_RUN`, never assumed:
+
+| Claim | Declared in | Proved in v1 by | State |
+| --- | --- | --- | --- |
+| Linux: checkout install and `make check` | `README.md`, `scripts/install.sh` | `linux-offline-check` receipt | automated |
+| Linux: bounded live soak on one pinned `openai-compat` model | #988 soak lane | `linux-synthetic-soak` receipt | automated |
+| Windows desktop: install, startup, app linking, a long trace | `core-confidence/semester-long-trace` | required §6 sign-off (D10) | manual, required |
+| macOS desktop: the same checklist | `core-confidence/semester-long-trace` | §6 sign-off | manual, optional |
+| Windows native installer, signed `.dmg` | `README.md` (#284) | nothing ships yet | not claimed |
+| Native Windows CLI sandboxing | `README.md` (#466) | not available yet | not claimed |
+| macOS EventKit calendar/reminders tools | `README.md`, `ppma-eventkit` | no v1 row and no automated proof | not claimed |
+| `claude-code`, `codex`, `opencode` providers | `README.md`, `scripts/serve-windows-cli.ps1` | no v1 row; every manual row pins `openai-compat` | not yet in the matrix |
+| Upgrades and history import | `scripts/ci_upgrade.py`, `history-import-then-operate` | no v1 row; other lanes cover them | not yet in the matrix |
+| Fixtures and scenarios behind a row | `tests/scenarios` | receipt `source_digest` (#988), manual `case_hash` (§5.4) | inherited |
+
+Linux runners, headless sessions and shims cannot stand in for a desktop claim, which is why v1 has
+no automated Windows row at all: the only Windows proof it accepts is a person's sign-off.
+
+## One synthetic candidate, end to end
+
+`docs/specs/release-matrix-demo/` is a checked-in demonstration, never evidence: synthetic #988
+receipts and a synthetic §6 sign-off for one fake SHA (`deadbeef…`), their refusal fixtures, and the
+report the command above produces (`report.json`). Its report says `release_allowed: false` and
+shows a `PASS` candidate with an absent optional macOS row, which is D10 in one file. It exists
+because the issue asks for one synthetic candidate matrix demonstrated with SHA-bound evidence,
+redaction and refusal paths before any release gate is enabled.
+`tests/ci/test_ci_release_matrix.py::DemonstrationTests` reruns it and fails if the report or the
+evidence drifts; that directory's `README.md` has the reproduce command and the refusal table.
+
 ## How a row is judged
 
 An automated row is proved only by an accepted #988 receipt that names the **same route and the
