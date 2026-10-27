@@ -251,6 +251,26 @@ async def test_the_text_cannot_forge_another_line_of_the_approval(
 
 
 @pytest.mark.anyio
+async def test_non_ascii_text_is_shown_readably(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """A Chinese message stays legible: escaping protects fields without hiding the text (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command("开会 10:00")
+        await linked.runtime._handle_command(request)
+        asker = CapturingAsker()
+        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        assert 'text: "开会 10:00"' in asker.prompt.splitlines()
+        assert "\\u" not in asker.prompt
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
 async def test_unexpected_arguments_never_overwrite_the_trusted_fields(
     tmp_path: Path, upstream: tuple[FakeFeishu, str]
 ) -> None:

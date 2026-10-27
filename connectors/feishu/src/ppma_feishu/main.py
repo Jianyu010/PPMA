@@ -179,7 +179,7 @@ def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[st
         "sensitivity": f"{label} (declared)",
         # A JSON string literal keeps every character of the message — newlines included — on
         # one line, so the text itself cannot forge any of the fields above.
-        "text": json.dumps(text if isinstance(text, str) else str(text)),
+        "text": json.dumps(text if isinstance(text, str) else str(text), ensure_ascii=False),
     }
     if set(args) - {"chat_id", "text"}:
         # The send schema forbids extra fields; say so rather than echo or hide them.
