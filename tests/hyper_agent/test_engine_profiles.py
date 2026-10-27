@@ -1098,3 +1098,72 @@ def test_f17_a_replay_still_stands_after_the_connections_key_was_replaced(tmp_pa
         create("A", credential=provided("key-1")), idempotency_key="k"
     )
     assert replayed.id == first.id
+
+
+# -- Third review round: F15 continuation, F18, F19 --------------------------------------
+
+
+def test_f18_a_rename_keeps_an_outdated_marker_where_the_slot_left_it(tmp_path: Path) -> None:
+    """Renaming an updated connection must not report the slot as running the new revision."""
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=saved.id, expected_profile_revision=1, expected_slot_revision=0
+        ),
+    )
+    instance.update_profile(
+        saved.id,
+        ProfileUpdate(
+            base_url="https://two.test/v1",
+            model="model-b",
+            credential=provided("key-2"),
+            expected_revision=1,
+        ),
+    )
+    assert next(item for item in instance.views() if item.slot == "main").profile_outdated is True
+    instance.rename_profile(saved.id, ProfileRename(name="B", expected_revision=2))
+    view = next(item for item in instance.views() if item.slot == "main")
+    assert (view.profile_name, view.profile_outdated) == ("B", True)
+
+
+def test_f19_a_save_into_a_missing_directory_creates_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh install has no data directory yet, and its first save must still succeed.
+
+    ``PPMA_OWNER_TOKEN`` is what makes this the reported case: the token comes from the
+    environment, so nothing else has created the data directory before the first save.
+    """
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", "t" * 40)
+    path = tmp_path / "unmade" / "engines.json"
+    instance = EngineManager(path=path, secrets=MemorySecrets())
+    instance._build = Recorder()  # type: ignore[method-assign]
+    instance.update(
+        "system1", EngineUpdate(kind="openai", base_url="https://s1.test/v1", model="m")
+    )
+    assert path.exists(), "the save created the directory it writes into"
+    restarted = EngineManager(path=path, secrets=MemorySecrets())
+    assert next(item for item in restarted.views() if item.slot == "system1").model == "m"
+
+
+def test_f15_a_delete_whose_journal_cannot_be_written_still_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tombstone is what a later start reads, so a journal failure cannot undo a delete."""
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A"))
+    ref = _ref(instance, saved.id) or ""
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise OSError("the journal is unwritable")
+
+    monkeypatch.setattr(instance._journal, "record", refuse)
+    monkeypatch.setattr(instance._journal, "settle", refuse)
+    outcome = instance.delete_profile(saved.id, 1)
+    assert outcome.status == "deleted"
+    assert instance.profiles().items == []
+    assert ref not in secrets.data, "the credential is erased even without a journal"
+    assert save_document(tmp_path)["connection_profiles"]["deletions"] == {}

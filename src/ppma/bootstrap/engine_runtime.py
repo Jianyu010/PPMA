@@ -1080,19 +1080,19 @@ class EngineManager:
                     self._credentials.erase(tombstone.credential_ref)
                 except RuntimeError:
                     continue  # Still unavailable; the tombstone stays for the next start.
-                self._journal.settle(tombstone.credential_ref)
+                self._settle_quietly(tombstone.credential_ref)
             del book.tombstones[identity]
             changed = True
         live = book.live_refs()
         for entry in self._journal.entries():
             if entry.ref in live:
-                self._journal.settle(entry.ref)  # Published: the file is the record now.
+                self._settle_quietly(entry.ref)  # Published: the file is the record now.
                 continue
             try:
                 self._credentials.erase(entry.ref)
             except RuntimeError:
                 continue
-            self._journal.settle(entry.ref)
+            self._settle_quietly(entry.ref)
         return changed
 
     @staticmethod
@@ -1139,6 +1139,9 @@ class EngineManager:
             "active_profiles": self._markers(active),
             "slot_revisions": self._slot_revisions if revisions is None else revisions,
         }
+        # The directory may not exist yet on a fresh install: this write creates its own
+        # temporary file beside the target, so it makes the parent first (#1464 F19).
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -1810,12 +1813,18 @@ class EngineManager:
                 )
                 book.items[profile_id] = renamed
                 book.revision += 1
-                # The slots running it still run it: a name is not an endpoint to adopt, so
-                # their markers follow the new revision instead of reporting an update.
+                # The slots running it still run it: a name is not an endpoint to adopt, so a
+                # marker that was current follows the new revision instead of reporting an
+                # update. A marker already behind stays behind, or a rename would hide the
+                # update the owner has not applied yet (#1464 F18).
                 active = dict(self._active)
                 for slot in SLOTS:
                     marker = active.get(slot)
-                    if marker is not None and marker["id"] == profile_id:
+                    if (
+                        marker is not None
+                        and marker["id"] == profile_id
+                        and marker["revision"] == record.revision
+                    ):
                         active[slot] = {"id": profile_id, "revision": renamed.revision}
             try:
                 self._persist_profiles(book, active=active)
@@ -1990,12 +1999,17 @@ class EngineManager:
             with self._guard:
                 self._book = book
             if ref is not None:
-                self._journal.record(JournalEntry(ref=ref, state="cleanup", at=now.isoformat()))
+                # The tombstone above is what a later start reads, so a journal write that fails
+                # here costs nothing: the erase is still recorded where recovery looks (#F15).
+                try:
+                    self._journal.record(JournalEntry(ref=ref, state="cleanup", at=now.isoformat()))
+                except OSError:
+                    logger.warning("A delete could not journal its credential cleanup")
                 try:
                     self._credentials.erase(ref)
                 except RuntimeError:
                     return ProfileDeletion(id=profile_id, status="pending_cleanup")
-                self._journal.settle(ref)
+                self._settle_quietly(ref)
                 self._credential_states.pop(ref, None)
             final = self._book.copy()
             final.tombstones.pop(profile_id, None)
@@ -2110,7 +2124,7 @@ class EngineManager:
         except RuntimeError:
             logger.warning("A failed save left a credential reference for the next start")
             return
-        self._journal.settle(ref)
+        self._settle_quietly(ref)
         self._credential_states.pop(ref, None)
 
     def _settle_quietly(self, ref: str) -> None:
@@ -2135,7 +2149,7 @@ class EngineManager:
         except RuntimeError:
             logger.warning("A replaced credential is still in the vault; retried on next start")
             return
-        self._journal.settle(ref)
+        self._settle_quietly(ref)
         self._credential_states.pop(ref, None)
 
     def _persist_profiles(
