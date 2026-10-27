@@ -204,9 +204,13 @@ repeated id, or an entry past the cap — kept verbatim for the same reason. A s
 naming a preserved entry survives the next save and still reports what the slot runs, so a
 connection this build cannot parse is never silently turned into "not saved". Connections are read
 before the regions that can fail, so one malformed section elsewhere never reads as "no saved
-connections" and never lets the next write publish that emptiness; and a file whose read did not
-finish is not written over at all — every saved-connection write, a switch included, is refused
-with 503 until it loads, because each of them composes the whole document from what was read.
+connections" and never lets the next write publish that emptiness: the failed section is put back
+verbatim, so its table survives the save that repairs an unrelated one. A file whose *root* this build
+cannot read — invalid JSON, a root that is not an object, or a `version` it does not know — fails
+before the connections are read at all, and every write from then on is refused with 503: a
+saved-connection write, a slot, trust, dispatch or purpose save alike, because each of them composes
+the whole document from what was read and would publish an empty region over the one it could not
+see. An absent file is the opposite case and never refuses: it holds no connection to lose.
 Idempotency keys are bounded: the 50 most recent non-secret mutations are remembered, so a retried
 create or activation replays its result instead of duplicating it. A record belongs to a key and an
 operation together, so a client that reuses one key for a create and then for a switch keeps both

@@ -751,6 +751,13 @@ class EngineManager:
         # Whether `_load` finished: a write composes the whole document, so it may only run on a
         # file this build actually read (#1464 F31).
         self._loaded = False
+        # Whether the saved connections were read, from the file or as "there are none". A write
+        # publishes the book, so one that runs before that read would put an empty region over
+        # the owner's named connections — and orphan every keychain entry behind them (#1464 F46).
+        # A file that does not parse at all is the case: it fails before `_load_profiles` runs.
+        # A file that parses and only fails later is not: those connections were read, and the
+        # section that failed is put back verbatim, so an ordinary write stays safe (main, #156).
+        self._book_read = False
         self._credentials = ProfileCredentials(self._secrets)
         self._journal = CredentialJournal(CredentialJournal.path_for(self.path))
         self._active: dict[str, dict[str, Any] | None] = {slot: None for slot in SLOTS}
@@ -854,6 +861,8 @@ class EngineManager:
                 self._recover_credentials(self._book)
             except (OSError, RuntimeError):
                 logger.warning("Could not finish a pending credential cleanup")
+            # No file holds no saved connections, so a write here loses nothing (#1464 F46).
+            self._book_read = True
             self._loaded = True
             return
         try:
@@ -1081,6 +1090,9 @@ class EngineManager:
         deleted profile never leaves a slot claiming to run it.
         """
         self._book = ProfileBook.load(data.get("connection_profiles"))
+        # From here the region is known: whatever it holds, a later write republishes exactly
+        # this, so it can no longer publish an empty region over an unread one (#1464 F46).
+        self._book_read = True
         active = data.get("active_profiles", {})
         if not self._book.supported and isinstance(active, dict):
             # Every marker names an item this build cannot read, so filtering them here would
@@ -1202,6 +1214,12 @@ class EngineManager:
         revisions: dict[str, int] | None = None,
         purposes: dict[Purpose, dict[str, Any]] | None = None,
     ) -> None:
+        if not self._book_read:
+            # The one choke point every write goes through, so no path can be added without it.
+            # The payload below is composed from what the load held: if the saved connections
+            # were never read, publishing it would drop them — with their slot revisions and
+            # markers — and orphan every keychain entry behind them (#1464 F46).
+            raise ProfileUnavailable("These settings could not be read; restart PPMA and try again")
         # Every save path writes the saved connections too, so no set_trust, roster change,
         # Disconnect or Forget can ever drop the owner's named connections (#1464 §9.3).
         payload = {

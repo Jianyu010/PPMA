@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
+from ppma.hyper_agent.ports.engine_profiles import ProfileUnavailable
 from ppma.hyper_agent.ports.settings import (
     DispatchAgentView,
     DispatchCheckIn,
@@ -135,6 +136,8 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             return manager.set_purpose(purpose, payload)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except ProfileUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except OSError:
             raise HTTPException(
                 status_code=503, detail="Unable to save purpose model settings"
@@ -156,6 +159,8 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             return manager.set_dispatch(agent_id, payload)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except ProfileUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except OSError:
             raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 
@@ -170,6 +175,9 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except ProfileUnavailable as exc:
+            # A settings file this build could not read is never written over (#1464 F46).
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except (OSError, RuntimeError):
             raise HTTPException(
                 status_code=503, detail="Unable to save engine settings or OS keychain credential"
@@ -183,6 +191,8 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             return manager.set_trust(slot, payload)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except ProfileUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except OSError:
             raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 

@@ -1385,7 +1385,12 @@ def test_f28_an_item_beyond_the_cap_is_kept_too(
 
 
 def test_f31_a_file_that_fails_after_the_profiles_still_reads_them(tmp_path: Path) -> None:
-    """One corrupt region elsewhere may not read as "no saved connections" on the next write."""
+    """One corrupt region elsewhere may not read as "no saved connections" on the next write.
+
+    The connections are read before the region that fails, so the page still lists them, and a
+    write republishes exactly those — the region that failed is what the file put back verbatim,
+    so the emptiness the failure left behind never reaches the file (#1464 F31, F46).
+    """
     instance = manager(tmp_path, MemorySecrets())
     saved = instance.create_profile(create("A"))
     document = save_document(tmp_path)
@@ -1649,3 +1654,53 @@ def test_f44_activating_a_connection_restores_the_purpose_route_the_slot_lost(
     assert instance.agent._purpose_routes["extract"] == ("system1", "low", None), (
         "the connection gave the slot an engine, so the saved route applies again"
     )
+
+
+# -- F46 ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "unreadable",
+    ["{not json at all", "[]", '{"version": 7}'],
+    ids=["invalid json", "root is not an object", "unknown root version"],
+)
+def test_f46_an_ordinary_save_on_a_file_that_did_not_load_is_refused(
+    tmp_path: Path, unreadable: str
+) -> None:
+    """A slot save composes the whole document, so it may not publish over a file it cannot read.
+
+    Every root this build does not read fails before it ever reaches the connections, so the
+    save would publish an empty saved-connections region over however many the file holds.
+    """
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    path = tmp_path / "engines.json"
+    path.write_text(unreadable, encoding="utf-8")
+    restarted = manager(tmp_path, MemorySecrets())
+    assert restarted.profiles().items == [], "the failed load read no connection"
+
+    with pytest.raises(ProfileUnavailable):
+        restarted.update(
+            "system1", EngineUpdate(kind="openai", base_url="https://s1.test/v1", model="m")
+        )
+    assert path.read_text(encoding="utf-8") == unreadable, (
+        f"the refused save leaves the file exactly as it was, keeping {saved.id} (#1464 F46)"
+    )
+
+
+def test_f46_a_save_on_a_file_that_did_not_load_is_a_503_on_the_route(tmp_path: Path) -> None:
+    """The owner is told the settings could not be read; the file is never written over."""
+    instance = manager(tmp_path, MemorySecrets())
+    instance.create_profile(create("A"))
+    path = tmp_path / "engines.json"
+    path.write_text("{not json at all", encoding="utf-8")
+    client, restarted = _client(tmp_path, MemorySecrets())
+    headers = {"X-PPMA-Setup-Token": restarted.setup_token}
+    response = client.put(
+        "/_local/engines/system1",
+        json={"kind": "openai", "base_url": "https://s1.test/v1", "model": "m"},
+        headers=headers,
+    )
+    assert response.status_code == 503, response.text
+    assert "could not be read" in response.json()["detail"]
+    assert path.read_text(encoding="utf-8") == "{not json at all"
