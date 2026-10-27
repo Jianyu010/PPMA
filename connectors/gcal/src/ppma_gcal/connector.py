@@ -177,7 +177,16 @@ class CalendarConnector:
                 raise
             # A lost insert response is not permission to insert again. Reconcile by the
             # command-derived provider id, including a provider's duplicate-id response.
-            record = await self.api.get(identifier)
+            try:
+                record = await self.api.get(identifier)
+            except AuthorizationError as refused:
+                # The insert's fate is unknown and the grant now refuses reads, so the outcome
+                # cannot be verified; say so instead of raising a bare authorization error (#1001).
+                raise ProviderError(
+                    502,
+                    "Google Calendar authorization was refused;"
+                    " the created block could not be verified.",
+                ) from refused
         if record.get("id") != identifier or not block.matches(record):
             raise ProviderError(502, "Calendar could not verify the requested block.")
         return self._receipt(call.command_id, record)
@@ -240,6 +249,14 @@ class CalendarConnector:
                 # the same instants, so read the state and verify the effect instead (#1001).
                 try:
                     record = await self.api.get(move.upstream_id)
+                except AuthorizationError as refused:
+                    # The PATCH's fate is unknown and the grant refuses the read-back, so the
+                    # effect cannot be verified; an explained failure beats a bare 401 (#1001).
+                    raise ProviderError(
+                        502,
+                        "Google Calendar authorization was refused;"
+                        " the move could not be verified.",
+                    ) from refused
                 except ProviderError as missing:
                     if missing.status not in {404, 410}:
                         raise
@@ -267,6 +284,17 @@ class CalendarConnector:
             self._purge_decided_moves()
             try:
                 record = await self.api.get(move.upstream_id)
+            except AuthorizationError:
+                # Reconciliation cannot read under a revoked grant; the interrupted move stays
+                # unexplained as a bare exception unless it is reported as an outcome (#1001).
+                return CommandOutcomePayload(
+                    status=OutcomeStatus.FAILED,
+                    path=OutcomePath.AUTO,
+                    detail=(
+                        "Interrupted Calendar move could not be verified because Google Calendar"
+                        " authorization was refused; it was not repeated."
+                    ),
+                )
             except ProviderError as exc:
                 # A deleted event answers 404 or 410 depending on the provider (#1001 F15).
                 if exc.status not in {404, 410}:
@@ -407,6 +435,17 @@ class CalendarConnector:
         async with self._sync_lock:
             try:
                 record = await self.api.get(self.upstream_id(command.id))
+            except AuthorizationError:
+                # Reconciliation cannot read under a revoked grant; report an outcome rather than
+                # letting a bare authorization error abort the recovery (#1001).
+                return CommandOutcomePayload(
+                    status=OutcomeStatus.FAILED,
+                    path=OutcomePath.AUTO,
+                    detail=(
+                        "Interrupted Calendar write could not be verified because Google Calendar"
+                        " authorization was refused; it was not repeated."
+                    ),
+                )
             except ProviderError as exc:
                 # A deleted event answers 404 or 410 depending on the provider, as it does for
                 # an interrupted move (#1001 F15, F18).
