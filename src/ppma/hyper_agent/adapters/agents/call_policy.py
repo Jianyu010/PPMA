@@ -34,6 +34,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.hyper_agent.ports import (
     DEFAULT_ASK_SECONDS,
     AskAnswer,
@@ -105,6 +106,7 @@ class CallPolicyAgent:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         ask_seconds: float = DEFAULT_ASK_SECONDS,
         roll: Callable[[], float] = random.random,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         if not math.isfinite(ask_seconds) or ask_seconds <= 0:
             raise ValueError("CallPolicyAgent.ask_seconds must be a positive, finite number")
@@ -114,6 +116,7 @@ class CallPolicyAgent:
         self._sleep = sleep
         self._roll = roll
         self._ask_seconds = ask_seconds
+        self._profiling = profiling
 
     @property
     def name(self) -> str:
@@ -174,7 +177,13 @@ class CallPolicyAgent:
                     )
                     try:
                         in_flight = True
-                        answer = await self._inner.ask(bounded)
+                        # One span per real attempt: the retry policy's own layer (#1530 §7).
+                        with self._profiling.profiler.span(
+                            "engine.attempt",
+                            component=Component.HYPER_AGENT,
+                            attempt=attempt,
+                        ):
+                            answer = await self._inner.ask(bounded)
                         in_flight = False
                     except Exception as exc:
                         in_flight = False
@@ -204,7 +213,10 @@ class CallPolicyAgent:
                             delay,
                             exc,
                         )
-                        await self._sleep(delay)
+                        with self._profiling.profiler.span(
+                            "engine.retry_wait", component=Component.HYPER_AGENT
+                        ):
+                            await self._sleep(delay)
                         attempt += 1
                         continue
                     if failed_calls == 0:

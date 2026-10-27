@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 
 from ppma.common import mission_protocol as wire
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.hyper_agent.ports.harness import DispatchEnvelope
 from ppma.missions.protocol import project_control, project_input
 from ppma.missions.proxy import MissionProxy
@@ -41,8 +42,10 @@ class MissionProtocolInbox:
         envelope: EnvelopeResolver,
         content: ContentResolver,
         route_result: RouteReceiver | None = None,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._proxy = proxy
+        self._profiler = profiling.profiler
         self._snapshot = snapshot
         self._envelope = envelope
         self._content = content
@@ -56,6 +59,10 @@ class MissionProtocolInbox:
 
     async def deliver(self, message: wire.CoreToMission) -> wire.DeliveryReceipt:
         """Accept typed delivery or refuse it explicitly; receipt never means processing."""
+        with self._profiler.span("missions.inbox.deliver", component=Component.MISSIONS):
+            return await self._accept(message)
+
+    async def _accept(self, message: wire.CoreToMission) -> wire.DeliveryReceipt:
         key = (message.space, message.task_id, message.message_id)
         digest = wire.body_digest(message)
         prior = self._receipts.get(key)

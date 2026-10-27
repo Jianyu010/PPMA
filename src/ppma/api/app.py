@@ -35,8 +35,10 @@ from ppma.api.inbox import Inbox
 from ppma.api.interruptions import interruptions_router
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.proactivity import proactivity_router
+from ppma.api.profiling import profiling_router
 from ppma.api.sse import frame, with_heartbeats
 from ppma.api.timezone import timezone_router
+from ppma.common.profiling import ProfilerControl
 from ppma.core.commander.wakes import FLOW_CLEARED
 from ppma.core.core import Core
 from ppma.core.facade.write_scope import UnknownTarget
@@ -613,6 +615,7 @@ def create_app(
     setup_token: str | None = None,
     apps: Apps | None = None,
     dismissed: Path | None = None,
+    profiling: ProfilerControl | None = None,
 ) -> FastAPI:
     """Build the contract API, mounting handlers onto ``ppma_contracts.http.ROUTES``.
 
@@ -621,7 +624,8 @@ def create_app(
     ``lifespan`` (see ``ppma.bootstrap``); tests wire their own lifecycle around the app. When
     ``local`` is given, the loopback ``/_local`` observation routes are mounted (owner only).
     ``dismissed`` is the file the PPMA app's inbox keeps dismissed notices in (#647; memory only
-    when ``None``).
+    when ``None``); ``profiling`` is the collector's control surface, mounted at
+    ``/_local/profiling`` only when it is given (#1530).
     """
     assert set(HANDLERS) == {route.operation_id for route in ROUTES}, (
         f"HANDLERS drift from the contract route table: "
@@ -643,6 +647,7 @@ def create_app(
     app.state.heartbeat_interval = heartbeat_interval
     app.state.stopping = asyncio.Event()
     app.state.auth = auth
+    app.state.profiling = profiling
 
     app.add_exception_handler(ApiError, _api_error_handler)
     app.add_exception_handler(IngestRejected, _ingest_rejected_handler)
@@ -668,6 +673,8 @@ def create_app(
         app.include_router(local_router(guards))
         app.include_router(timezone_router(guards))
         app.include_router(proactivity_router(guards))
+        if profiling is not None:
+            app.include_router(profiling_router(profiling, guards))
         app.include_router(interruptions_router(guards, inbox))
         app.include_router(imports_router(guards))
         asked = apps if isinstance(apps, AppConfirmations) else None
