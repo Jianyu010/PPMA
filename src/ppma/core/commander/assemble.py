@@ -27,9 +27,12 @@ bound to one is withheld as unmet; on a wake about one, an effect that names no 
 is withheld too; and on the wake of the commit that marked it, when no ``ui.*`` command names the
 entry, the Core adds a ``ui.notify`` to the app the event came in (once; an unregistered app is
 recorded as unmet, never replaced by another app). A command's ``premises`` must each name a
-live, placed entry or a work record in view; one that does not is withheld with the premise
-named. A ``ui.*`` command may also name an unplaced entry as its premise: telling or asking the
-user about it is the point (ADR-0032 amendment 1).
+live, placed entry, a work record in view, an answered ask or a ``user.request`` among the events
+that woke the decision (#1695: shown on its wake, the request is on record even when intake kept
+a fact from it and no entry or work record holds it; its source already reaches the flow check
+through ``event_sources``); one that does not is withheld with the premise named. A ``ui.*``
+command may also name an unplaced entry as its premise: telling or asking the user about it is
+the point (ADR-0032 amendment 1).
 
 Rule 13 (ADR-0033): a command whose flow carries a label its target is not cleared for is
 withheld as unmet, with the label, its source apps and the owner's answer named; an undecided
@@ -497,7 +500,7 @@ class _Assembly:
                     kept.append(entry_id)
                 if entry_id not in self.about:
                     self.about.append(entry_id)
-            else:
+            elif entry_id not in self._view.waking_requests:
                 self.notes.append(f"about {entry_id!r} names no entry; dropped")
         return tuple(kept)
 
@@ -547,7 +550,8 @@ class _Assembly:
         """Why a command's declared premises do not hold, or ``None`` when they all resolve.
 
         For a ``ui.*`` command (``to_user``) an unplaced entry is a resolved premise: telling or
-        asking the user about it is what rule 12 allows (ADR-0032 amendment 1)."""
+        asking the user about it is what rule 12 allows (ADR-0032 amendment 1). A ``user.request``
+        that woke this decision is one too (#1695): the request is on record and in view."""
         if not to_user:
             unplaced = self._unplaced_note(premises)
             if unplaced is not None:
@@ -558,6 +562,7 @@ class _Assembly:
             if not self._placed(premise)
             and premise not in self._view.work
             and premise not in self.answered_asks
+            and premise not in self._view.waking_requests
             and not (to_user and premise in self.unplaced)
         ]
         if missing:

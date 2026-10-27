@@ -113,6 +113,10 @@ class SpaceView:
     """The owner's proactivity dial (#820): the decide framing's level line and the ask cap."""
 
     event_sources: tuple[EventSource, ...] = ()
+    waking_requests: tuple[str, ...] = ()
+    """The ids of the ``user.request`` events among those that woke the Commander (#1695): the
+    original request is shown on its wake (#1606), so its id resolves as a premise and as an
+    ``about`` even when intake kept a fact from it and no entry or work record holds it."""
     missions: mission_ops.MissionView = field(default_factory=mission_ops.MissionView)
     filters: filter_ops.FilterView = field(default_factory=filter_ops.FilterView)
     """The space's intake filters and noise patterns (ADR-0042)."""
