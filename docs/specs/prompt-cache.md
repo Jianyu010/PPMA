@@ -52,7 +52,10 @@ carry the same surface.
 **Block order** (`core/asking.py:cache_order`, #783, #804): every Core ask's context goes through
 `cache_order`, a stable sort by `_PREFIX_RANK`: `CATEGORIES`, `VERBS`, `TOOLS`, `GUIDE`,
 `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, then every other block in its original order (event,
-records, woke-by, open work, asked, failures, filters, …), then `NOW` last. The question follows.
+records, woke-by, open work, asked, failures, filters, …), then `NOW` last. A menu-first decide
+ask (#1767) carries `SURFACE_MENU_EXTERNAL` in `SURFACE_EXTERNAL`'s slot and
+`SURFACE_DETAILS_EXTERNAL` in `SURFACE_INTERNAL`'s, so the two blocks stay adjacent and nothing else
+moves; no ask carries both pairs, so the tie never decides anything. The question follows.
 Entries render in `(first_seen, entry_id)` order (`core/surface/render.py`), so adding a later
 entry leaves the earlier lines alone.
 

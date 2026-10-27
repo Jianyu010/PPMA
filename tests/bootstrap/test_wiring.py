@@ -813,3 +813,35 @@ def test_only_a_code_checkout_gets_bash(tmp_path: Path) -> None:
     code = tmp_path / "code"
     (code / "repo" / ".git").mkdir(parents=True)
     assert mission_tools(code) == (*MISSION_TOOLS, "Bash")
+
+
+@pytest.mark.parametrize(("setting", "expected"), [(None, False), ("off", False), ("on", True)])
+def test_the_surface_menu_flag_is_off_unless_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None, expected: bool
+) -> None:
+    """#1767: menu-first reading is wired into ``command.decide``, off unless the owner opts in."""
+    from ppma.bootstrap import _wire
+    from ppma.bootstrap.wiring import SURFACE_MENU_ENV
+
+    if setting is None:
+        monkeypatch.delenv(SURFACE_MENU_ENV, raising=False)
+    else:
+        monkeypatch.setenv(SURFACE_MENU_ENV, setting)
+    # ``Wired.core`` is the ``Core`` protocol, which says nothing about the Commander under it.
+    core: Any = _wire(tmp_path / "wired").core
+    assert core._wake._commander._menu_reading is expected
+
+
+def test_a_bad_surface_menu_setting_fails_before_serving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mistyped flag must not leave an operator believing the menu reading is on (#1767)."""
+    from ppma.bootstrap import _wire
+    from ppma.bootstrap.wiring import surface_menu_enabled
+
+    assert surface_menu_enabled({}) is False
+    with pytest.raises(ValueError, match="PPMA_SURFACE_MENU must be on or off"):
+        surface_menu_enabled({"PPMA_SURFACE_MENU": "yes"})
+    monkeypatch.setenv("PPMA_SURFACE_MENU", "yes")
+    with pytest.raises(ValueError, match="PPMA_SURFACE_MENU must be on or off"):
+        _wire(tmp_path / "wired")

@@ -14,9 +14,17 @@ from datetime import datetime
 
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core.asking import Asks, Cost, Reduction, Withheld
-from ppma.core.commander import assemble, call, exit_check, filter_ops, mission_ops, prompts
+from ppma.core.commander import (
+    assemble,
+    call,
+    exit_check,
+    filter_ops,
+    mission_ops,
+    prompts,
+    reading,
+)
 from ppma.core.commander.answers import CommanderAnswer
-from ppma.core.commander.call import SpaceView, SurfacePart
+from ppma.core.commander.call import SpaceView, SurfaceRead
 from ppma.core.commander.plans import Plan, Step
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import WokeBy
@@ -56,6 +64,7 @@ class Commander:
         missions_enabled: bool = False,
         dispatch_capabilities: Callable[[frozenset[str]], Awaitable[str]] | None = None,
         layouts: SurfaceLayouts | None = None,
+        menu_reading: bool = False,
         profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._state = state
@@ -69,6 +78,7 @@ class Commander:
         self._missions_enabled = missions_enabled
         self._dispatch_capabilities = dispatch_capabilities
         self._layouts = layouts
+        self._menu_reading = menu_reading
 
     async def wake(
         self,
@@ -175,6 +185,7 @@ class Commander:
                             )
                         ),
                         sliced=part is not None and part.sliced,
+                        menu=self._menu_reading,
                         language_line=language,
                     ),
                     prompts.DECIDE_QUESTION,
@@ -241,8 +252,8 @@ class Commander:
         events: Sequence[Message],
         waking_requests: Sequence[str],
         receipt_text: str,
-    ) -> tuple[SpaceView, SurfacePart | None, tuple[ContextBlock, ...]]:
-        """What the decide ask reads: the view, the rendered surface and the prompt blocks."""
+    ) -> tuple[SpaceView, SurfaceRead | None, tuple[ContextBlock, ...]]:
+        """What the decide ask reads: the view, the surface or menu reading, and the blocks."""
         space_view = await call.view(
             self._state, self._registry, space, missions_enabled=self._missions_enabled and not fast
         )
@@ -253,7 +264,13 @@ class Commander:
             ),
             waking_requests=tuple(dict.fromkeys(waking_requests)),
         )
-        part = call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
+        # A menu reading replaces the slice and the whole surface both: it is the surface's
+        # representation for this ask, not an overlay on it (#1767).
+        part: SurfaceRead | None = (
+            reading.reading(space_view, woke_by, now=now)
+            if self._menu_reading
+            else call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
+        )
         blocks = call.decide_blocks(
             space_view, woke_by, now=now, fast=fast, layouts=self._layouts, part=part
         )

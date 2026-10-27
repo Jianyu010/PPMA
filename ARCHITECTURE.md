@@ -454,6 +454,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
 - **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome
   (except a plain auto-shown notice, #721), a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
   work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide;
+  with `PPMA_SURFACE_MENU` on, that ask carries a bounded menu beside the entries it expanded
+  instead of the whole surface (`core/commander/reading.py`, #1767);
   per-command validation records an unknown tool as an unmet capability and issues the rest;
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
   steps issue with no model call); the exit check decides keep, act or let go. An **early wake**
@@ -1132,7 +1134,9 @@ enter prompts as untrusted text; the primitives bound what they can cause.
   and by one deterministic ranking (`core/ingestor/closeness.py`): the gate (4k, #950), the stages
   that create entries (6k, #1114/#1672), the Commander's decide (6k, `core/commander/decide_slice.py`,
   #1244) and the exit check (6k, `core/commander/exit_slice.py`, #1169); below the budget the ask
-  carries the surface whole.
+  carries the surface whole. With `PPMA_SURFACE_MENU` on (off by default, `core/commander/reading.py`,
+  #1767) the decide ask instead carries a menu bounded at 1 500 tokens beside the entries its slice
+  expanded in full, and the menu says in its own header how much of the surface it shows.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
   jurisdiction ask with the same verbs, recorded with the size before and after. The surface has

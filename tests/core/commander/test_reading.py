@@ -1,0 +1,412 @@
+"""The decide ask's menu reading (#1767, handoff §5): a bounded catalogue plus its details.
+
+Stage A replaces "the ask carries the surface" with "the ask carries a menu of it and the full text
+of the entries the Core expanded". What decides an entry is in full is the slice's own rule
+(``decide_slice.must``), so the two representations cannot disagree about what a decision is wrong
+without; a must entry is never dropped or truncated, and the catalogue says in its own header how
+much of the surface it shows. The read set counts only what the details block rendered: a menu line
+is a pointer with a preview, never evidence of having read the entry (handoff §6.1).
+"""
+
+import json
+from collections.abc import Mapping, Sequence
+from typing import cast
+
+import pytest
+
+from ppma.core.commander import call, prompts, reading
+from ppma.core.commander.commander import Commander
+from ppma.core.commander.reading import DETAILS_TOKENS, MENU_TOKENS, Reading
+from ppma.core.commander.wakes import WokeBy
+from ppma.core.expiry import ExpiryPolicy
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.retrieval.lookup import lookup_entries
+from ppma.core.retrieval.types import MENU_FORMAT
+from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
+from ppma.core.surface.layout import (
+    SURFACE_DETAILS_EXTERNAL,
+    SURFACE_EXTERNAL,
+    SURFACE_MENU_EXTERNAL,
+)
+from ppma.core.surface.render import OpenWorkItem, estimate_tokens, render_surface
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports import EngineTrust, TrustLevel
+from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.manifest import AppManifest, EventTypeDecl
+from tests.core.commander.helpers import (
+    HEALTH,
+    NOW,
+    SPACE,
+    clock,
+    decide,
+    entry,
+    entry_delta,
+    health_manifest,
+    ids,
+    seed,
+    seed_system,
+    shell_manifest,
+    woke,
+)
+
+pytestmark = pytest.mark.anyio
+
+_GENERAL_SOURCE = EventSource(app="diet", type="diet.meal_logged", owner_label="general")
+"""An owner pin resolves to its one label without a manifest (``Labeller.labels``)."""
+
+
+def _body(words: int = 300) -> str:
+    """Enough unrelated words to make one entry cost a details budget's worth of dozens."""
+    return " ".join(f"errand{index}" for index in range(words))
+
+
+def _plain(item: Entry) -> Entry:
+    """``item`` without an expiry: an entry near its ``until`` is scored like a named one."""
+    return item.model_copy(update={"until": None})
+
+
+def _long(entry_id: str, text: str = "", *, words: int = 3000) -> Entry:
+    """An entry as costly as a filler, so only a rule of its own keeps it in the details."""
+    return _plain(entry(entry_id, f"{text} {_body(words)}".strip()))
+
+
+def _long_fillers(count: int, *, words: int = 3000) -> list[Entry]:
+    """Unrelated entries, each long enough that a few dozen outgrow the details budget."""
+    return [
+        _long(f"f{index:04d}", f"Unrelated note {index}", words=words) for index in range(count)
+    ]
+
+
+def _general(item: Entry) -> Entry:
+    """``item`` shaped by an app event declared ``general``: carried by any engine."""
+    return item.model_copy(update={"shaped_by": (_GENERAL_SOURCE,), "source_app": "diet"})
+
+
+def _view(
+    entries: Sequence[Entry],
+    *,
+    internal: Sequence[Entry] = (),
+    open_work: Mapping[str, Sequence[OpenWorkItem]] | None = None,
+) -> call.SpaceView:
+    """A space whose external surface is ``entries``; ``internal`` is held but not on it."""
+    return call.SpaceView(
+        space="space",
+        entries={item.entry_id: item for item in (*entries, *internal)},
+        external=tuple(entries),
+        open_work={entry_id: list(items) for entry_id, items in (open_work or {}).items()},
+        work={},
+        plans={},
+        manifests={},
+        usage={},
+        guide="",
+        plugin_refs=(),
+    )
+
+
+def _wake(*refs: str, text: str = "") -> WokeBy:
+    return WokeBy(kinds=("surface_change",), refs=tuple(refs), text=text)
+
+
+def _read(view: call.SpaceView, wake: WokeBy) -> Reading:
+    return reading.reading(view, wake, now=NOW)
+
+
+def _block(part: Reading, label: str) -> str:
+    """The content of the block labelled ``label``, as the ask carries it."""
+    return next(block.content for block in part.blocks if block.label == label)
+
+
+def _menu(part: Reading) -> dict[str, object]:
+    """The menu block's header and lines, parsed."""
+    return cast(dict[str, object], json.loads(_block(part, SURFACE_MENU_EXTERNAL)))
+
+
+def _details(part: Reading) -> list[dict[str, object]]:
+    """The entries the details block renders, in its own (creation) order."""
+    return cast(list[dict[str, object]], json.loads(_block(part, SURFACE_DETAILS_EXTERNAL)))
+
+
+def _lines(part: Reading) -> list[str]:
+    """The ids the menu lists, in order."""
+    entries = _menu(part)["entries"]
+    assert isinstance(entries, list)
+    return [str(item["id"]) for item in entries]
+
+
+def test_a_small_surface_is_a_menu_beside_the_entries_it_expands() -> None:
+    # A01: even a surface that would fit whole is read as a catalogue, so the shape of the ask does
+    # not depend on how large the space happens to be.
+    view = _view([_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))])
+
+    part = _read(view, _wake("named"))
+
+    assert _lines(part) == ["named", "other"], "every visible entry has a line"
+    assert [item["id"] for item in _details(part)] == ["named"], "only the wake's entry is in full"
+    assert part.coverage.menu_versions.keys() == {"named", "other"}
+    assert part.coverage.full_versions.keys() == {"named"}
+
+
+def test_the_header_says_when_the_menu_is_incomplete_with_the_true_total() -> None:
+    # A08: a bounded window must never be read as "the space holds nothing else" (§5.3).
+    entries = [_plain(entry(f"e{index:03d}", "x" * 120)) for index in range(80)]
+    view = _view(entries, internal=[_plain(entry("hidden", "Not on the external surface"))])
+
+    part = _read(view, _wake("e000"))
+
+    header = _menu(part)["menu"]
+    assert isinstance(header, dict)
+    assert header["visible_total"] == 80, "an internal entry is not part of the surface"
+    assert 0 < header["menu_shown"] < header["visible_total"]
+    assert header["menu_incomplete"] is True
+    assert len(_lines(part)) == header["menu_shown"]
+    assert estimate_tokens(_block(part, SURFACE_MENU_EXTERNAL)) <= MENU_TOKENS
+
+
+def test_the_header_and_the_details_block_agree() -> None:
+    # A08: ``details_shown`` is a count a reader can check against the block beside it.
+    view = _view([_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))])
+
+    part = _read(view, _wake("named"))
+
+    header = _menu(part)["menu"]
+    assert isinstance(header, dict)
+    assert header["details_shown"] == len(_details(part)) == 1
+    assert header["menu_incomplete"] is False
+
+
+def test_a_must_entry_is_expanded_even_past_the_details_budget() -> None:
+    # A06: the wake's own entry is never dropped or truncated, however large it is (§5.2).
+    view = _view([_long("named", "The entry the wake names", words=4000)])
+
+    part = _read(view, _wake("named"))
+
+    assert [item["id"] for item in _details(part)] == ["named"]
+    assert estimate_tokens(_block(part, SURFACE_DETAILS_EXTERNAL)) > DETAILS_TOKENS
+    assert part.coverage.read_in_full("named")
+
+
+def test_a_must_entry_survives_long_entries_that_would_fill_the_details() -> None:
+    # A02/A07: no ranking and no other entry's size can push out what the wake is about.
+    view = _view([_plain(entry("named", "A named change")), *_long_fillers(40)])
+
+    part = _read(view, _wake("named"))
+
+    assert [item["id"] for item in _details(part)] == ["named"]
+    assert estimate_tokens(_block(part, SURFACE_DETAILS_EXTERNAL)) <= DETAILS_TOKENS
+
+
+def test_an_entry_only_listed_in_the_menu_is_not_read_in_full() -> None:
+    # A09: a preview is a hint; a menu line never counts as having read the entry (§6.1).
+    view = _view([_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))])
+
+    part = _read(view, _wake("named"))
+
+    assert "other" in _lines(part)
+    assert part.coverage.read_in_full("other") is False
+    assert part.coverage.full_versions.get("named") is not None
+
+
+def test_the_details_carry_the_claim_and_never_the_evidence() -> None:
+    # A13: the details block is a rendering of entries, never the replicas inside them.
+    item = _plain(entry("named", "Resting heart rate 92 bpm"))
+    view = _view([item])
+
+    part = _read(view, _wake("named"))
+
+    rendered = _block(part, SURFACE_DETAILS_EXTERNAL)
+    assert "Resting heart rate 92 bpm" in rendered
+    assert "ev1" not in rendered, "an evidence replica is never on a surface"
+    assert "summary" not in rendered
+    assert '"evidence":' not in rendered, "only the count reaches the model"
+    assert '"evidence_count": 1' in rendered
+
+
+def test_an_entry_the_view_may_not_read_is_not_allowed_not_missing() -> None:
+    # A14: an internal entry's id "exists and you may not read it" — never "no such entry".
+    view = _view([_plain(entry("named", "A named change"))], internal=[_plain(entry("inner", "x"))])
+
+    part = _read(view, _wake("named", "inner"))
+
+    assert [item["id"] for item in _details(part)] == ["named"]
+    assert "inner" not in _lines(part), "an id the view may not read has no line either"
+    bundle = lookup_entries(["inner"], reading.entry_view(view))
+    assert bundle.not_allowed == ("inner",)
+    assert bundle.missing == ()
+
+
+def test_a_reduction_drops_the_entry_from_the_full_coverage() -> None:
+    # A17: a retry re-renders from the permitted entries, and the read set it leaves behind says
+    # the dropped entry was not read — a menu line must not survive a reduction that removed it.
+    general = _general(_plain(entry("general-one", "A general note")))
+    view = _view([general, _plain(entry("health-one", "A health note"))])
+    part = _read(view, _wake("general-one", "health-one"))
+    assert part.coverage.full_versions.keys() == {"general-one", "health-one"}
+
+    reduced, withheld = part.reduced(frozenset({"general"}))
+
+    assert withheld.entries == ("health-one",)
+    assert withheld.labels == ("financial", "health", "personal")
+    assert reduced.labels == frozenset({"general"})
+    assert reduced.coverage.full_versions.keys() == {"general-one"}
+    assert reduced.coverage.menu_versions.keys() == {"general-one"}
+    assert "health-one" not in _block(reduced, SURFACE_MENU_EXTERNAL)
+    assert "health-one" not in _block(reduced, SURFACE_DETAILS_EXTERNAL)
+
+
+def test_an_id_matched_by_several_reasons_is_listed_once() -> None:
+    # ID08: one entry is one line and one detail, however many reasons reached it.
+    target = _plain(entry("target", "A marker item"))
+    source = _plain(entry("named", "A named change")).model_copy(
+        update={"links": (Link(kind=LinkKind.ABOUT, to="target"),)}
+    )
+    view = _view([source, target])
+
+    part = _read(view, _wake("named", "target", text="marker"))
+
+    assert _lines(part).count("target") == 1
+    assert [item["id"] for item in _details(part)].count("target") == 1
+    assert part.coverage.full_versions.keys() == {"named", "target"}
+
+
+def test_reading_is_a_pure_rendering_of_what_it_was_given() -> None:
+    # A33/ID13: ``reading`` takes a view and returns text; it holds no agent and no store, so a
+    # menu reading can neither spend a model call nor write.
+    view = _view([_plain(entry("named", "A named change"))])
+
+    first = _read(view, _wake("named"))
+    second = _read(view, _wake("named"))
+
+    assert first.blocks == second.blocks, "two identical readings render identical text"
+    assert first.coverage == second.coverage
+
+
+async def _request(entries: Sequence[Entry], *, menu_reading: bool) -> AskRequest:
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health."})
+    await seed(state, SPACE, [entry_delta(item) for item in entries])
+    agent = FakeAgent({"command.decide": decide(review="Nothing to do.")}, clock=clock)
+    commander = Commander(
+        state,
+        agent,
+        PluginRegistry(state),
+        clock=clock,
+        ids=ids("plan"),
+        expiry=ExpiryPolicy(),
+        menu_reading=menu_reading,
+    )
+    await commander.wake(SPACE, woke(refs=("named",)))
+    assert len(agent.requests) == 1, "a menu reading adds no second business ask"
+    return agent.requests[0]
+
+
+async def test_menu_reading_off_carries_the_surface_exactly_as_before() -> None:
+    entries = [_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))]
+
+    request = await _request(entries, menu_reading=False)
+
+    labels = [block.label for block in request.context]
+    assert SURFACE_EXTERNAL in labels
+    assert SURFACE_MENU_EXTERNAL not in labels
+    assert SURFACE_DETAILS_EXTERNAL not in labels
+    surface = next(block for block in request.context if block.label == SURFACE_EXTERNAL)
+    assert surface.content == render_surface(entries, {})
+    assert prompts.DECIDE_MENU_ADDITION not in request.instructions
+
+
+async def test_menu_reading_on_carries_a_menu_and_its_details() -> None:
+    entries = [_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))]
+
+    request = await _request(entries, menu_reading=True)
+
+    labels = [block.label for block in request.context]
+    assert SURFACE_MENU_EXTERNAL in labels
+    assert SURFACE_DETAILS_EXTERNAL in labels
+    assert SURFACE_EXTERNAL not in labels
+    assert labels.index(SURFACE_DETAILS_EXTERNAL) == labels.index(SURFACE_MENU_EXTERNAL) + 1
+    assert prompts.DECIDE_MENU_ADDITION in request.instructions
+    assert prompts.DECIDE_SLICE_ADDITION not in request.instructions
+    menu = json.loads(
+        next(block for block in request.context if block.label == SURFACE_MENU_EXTERNAL).content
+    )
+    assert menu["menu"]["visible_total"] == 2
+    assert menu["menu"]["details_shown"] == 1
+
+
+def test_coverage_is_read_from_the_blocks_that_were_rendered() -> None:
+    """A read set is built from rendered text, so its two halves cannot describe a third thing."""
+    view = _view([_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))])
+
+    part = _read(view, _wake("named"))
+
+    assert part.coverage.space == view.space
+    assert part.coverage.format_version == MENU_FORMAT
+    assert part.coverage.menu_versions.keys() == {"named", "other"}
+    assert part.coverage.full_versions.keys() == {"named"}
+    assert set(part.coverage.full_render_digests) == {"named"}
+
+
+def _diet_manifest() -> AppManifest:
+    meal = EventTypeDecl(
+        type="diet.meal_logged", description="A meal.", payload_schema={}, sensitivity="general"
+    )
+    return AppManifest(app="diet", version="1.0.0", display_name="Diet", emits=(meal,))
+
+
+async def test_a_menu_reading_is_retried_without_what_the_engine_may_not_read() -> None:
+    # The reduction path works for a reading exactly as for a surface: the entry the engine lacks
+    # clearance for leaves both blocks together, and the decision says it decided with less (#447).
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(
+        state, (health_manifest(), shell_manifest(), _diet_manifest()), usage={HEALTH: "Health."}
+    )
+    await seed(
+        state,
+        SPACE,
+        [
+            entry_delta(_general(_plain(entry("g1", "Lunch of 1200 kcal", category="fact")))),
+            entry_delta(_plain(entry("s1", "Sleeps badly"))),
+        ],
+    )
+    engine = FakeAgent({"command.decide": decide(review="Nothing to do.")}, clock=clock)
+    commander = Commander(
+        state,
+        ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)),
+        PluginRegistry(state),
+        clock=clock,
+        ids=ids("plan"),
+        expiry=ExpiryPolicy(),
+        menu_reading=True,
+    )
+
+    proposal = await commander.wake(
+        SPACE, WokeBy(kinds=("surface_change",), refs=("g1",), text="sleeps")
+    )
+
+    assert proposal.skipped is None
+    assert len(engine.requests) == 1, "the refused ask was never sent; only the retry was"
+    sent = "\n".join(block.content for block in engine.requests[0].context)
+    assert "g1" in sent
+    assert "s1" not in sent, "the health entry left the menu and the details together"
+    assert "Sleeps badly" not in sent
+    withheld = [ref for ref in proposal.basis if ref.kind == "withheld"]
+    assert withheld
+    assert "s1" in withheld[0].ref
+
+
+def test_a_rule_12_notice_names_its_entry_to_the_search_too() -> None:
+    # §5.1: ``decide_slice.named`` reads an ``unplaced:`` ref as the id it names, so the search the
+    # menu is built from reads it the same way. A query that dropped those refs would rank a rule 12
+    # notice's own entry as if the wake had not named it, and the two representations of one wake
+    # would stop agreeing about what the wake is about.
+    woke_by = WokeBy(kinds=("unplaced",), refs=("unplaced:named", "plan:p1"))
+    query = reading._query(woke_by, ("inbox",))
+
+    assert "named" in query.entry_refs
+    assert "named" in query.link_roots
+    assert "named" in query.work_refs
+    assert "plan:p1" in query.entry_refs, "a ref that names no entry is simply not found"
+    assert query.item_refs == (), "a wake carries no (app, item_id) pair"
+    assert query.gate_ids == (), "no ref kind carries a gate selection"
+    assert query.app == "inbox", "the app only boosts the ranking"

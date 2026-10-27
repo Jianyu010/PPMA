@@ -61,6 +61,8 @@ before #677 misses once a full-surface ask extends a base: re-record it.
 | `NOW` | the current time (`time`: ISO 8601, in the user's zone with its offset; #668) and its weekday there (`weekday`, #688) |
 | `SURFACE_EXTERNAL` | rendered entries at or above the threshold (spec §5); a full surface is the stable layout's base plus its changes (#677) |
 | `SURFACE_INTERNAL` | rendered entries below the threshold, same layout (#677) |
+| `SURFACE_MENU_EXTERNAL` | with `PPMA_SURFACE_MENU` on, the decide ask's view of the external surface instead of `SURFACE_EXTERNAL` (#1767): a header — `format` (`menu-v1`), `scope`, `visible_total` (the entries this request could read), `menu_shown`, `details_shown`, `menu_incomplete` — then one short line per listed entry (its id, its category, its app when it came from one, and a preview of its opening words) in the surface's own creation order; a menu line is a hint, never having read the entry (spec §5) |
+| `SURFACE_DETAILS_EXTERNAL` | with `PPMA_SURFACE_MENU` on, the entries the decide rules expanded, rendered in full with their open work (#1767): the one block that carries an entry whole, so only these count as read |
 | `EVENT` | one event envelope: type, source app, time, payload, resources; the gate, extract, intake and Commander asks carry the attachments, jurisdiction names none as "not attached" (§13.3, #601) |
 | `CHUNK` | a batch intake chunk: events in time order |
 | `COMMAND` | for an outcome: the command it answers (id, target, type, args) |
@@ -525,7 +527,10 @@ are not offered by this increment (#1560).
 
 Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`,
 `ASKED` (when PPMA asked anything lately), `RECENT_FAILURES` (when a command or dispatch of
-the last two weeks failed or was rejected), `NOW`.
+the last two weeks failed or was rejected), `NOW`. With `PPMA_SURFACE_MENU` on, `SURFACE_MENU_EXTERNAL`
+and `SURFACE_DETAILS_EXTERNAL` take the place of `SURFACE_EXTERNAL` (#1767): the menu is a bounded
+catalogue of the external surface and the details are the entries the slice expanded, rendered in
+full with their open work.
 
 > You decide what PPMA does next for the user, through the user's apps. Something changed
 > (`WOKE_BY`). Look at the surface and the open work, then decide: issue commands, ask the
@@ -777,6 +782,34 @@ A sliced ask is told so: the framing gains, after the proactivity and filter bul
 Like the other slices, it renders plain — a base that changes with every wake has no prefix to
 cache — and a refused ask is retried once from the entries the engine's trust permits, still
 under the same budget (ADR-0033 decision 9, #447).
+
+**Menu-first reading (#1767, off by default).** With `PPMA_SURFACE_MENU` on, the decide ask no
+longer carries the external surface: it carries a **menu** of it, bounded at `MENU_TOKENS` (1 500),
+beside the **details** of the entries those same rules expanded (`core/commander/reading.py`). The
+menu lists one short line per entry — its id, its category, its app when it came from one, and a
+truncated preview of its opening words (`core/surface/menu.py`) — in the surface's creation order,
+which is also the menu's display order: the expansion's priority order decides which lines fit the
+window, not how they are sorted. Its header says what it is: `visible_total`, the entries this
+request could read; `menu_shown`, how many it lists; `details_shown`, how many of those the details
+carry in full; and `menu_incomplete`, which sets a bounded catalogue apart from "the surface is
+this". A menu line is a pointer, never having read the entry: only `SURFACE_DETAILS_EXTERNAL`
+carries an entry whole, and only the entries it rendered count as read. The slice's own rule still
+picks the details, so a must entry is never dropped, and the framing gains, in place of the slice's
+addition (a menu ask is never sliced),
+
+> `SURFACE_MENU_EXTERNAL` is the catalogue of this space: one short line per entry, naming it by its
+> id with its category, the app it came from and a preview of its opening words. The catalogue is a
+> way to find entries, not a substitute for them: a line is a pointer, its preview is a truncated
+> hint, and neither is the entry. `SURFACE_DETAILS_EXTERNAL` carries the full text of the entries
+> this decision starts from, with their open work; only there is an entry yours to decide from. The
+> catalogue is bounded and its own header says so (`visible_total`, `menu_shown`, `details_shown`,
+> `menu_incomplete`): when it is incomplete, the entries missing from it still exist, so never read
+> "not listed" as "not there". Work from what you were shown: do not claim there is no other task,
+> no other conflict or nothing pending, and when a decision needs a fact the details do not carry, do
+> not assert the opposite of what you were not shown. Name real entry ids in `about` and `premises`,
+> never a title, a line number or an app's own item id.
+
+Off is today's ask, slice included, byte for byte. Nothing measures yet what the shape saves.
 
 ## 6. Exit check (`command.exit_check`)
 
