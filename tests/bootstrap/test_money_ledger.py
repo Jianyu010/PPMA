@@ -115,6 +115,32 @@ async def test_a_ceiling_that_changed_refuses_rather_than_admitting(tmp_path: Pa
 
 
 @pytest.mark.anyio
+async def test_an_unmeasured_attempt_still_holds_its_money_after_a_restart(tmp_path: Path) -> None:
+    """#157 B4: the liability is durable, so a crash cannot hand the same money out twice."""
+    path = tmp_path / "ppma.sqlite"
+    async with SqliteMonetaryBudget(path) as store:
+        engine = _Answering(0.0, cost_known=False)
+        await MoneyAgent(
+            engine, LedgerMonetary(store), attempt_ceiling_micro_usd=CEILING, clock=lambda: AT
+        ).ask(_request(_terms()))
+        assert (await store.dispatch("dispatch-1")) is not None
+    async with SqliteMonetaryBudget(path) as restarted:
+        balance = await restarted.dispatch("dispatch-1")
+        assert balance is not None
+        assert balance.unknown == CEILING * REASK_RESERVE, "an unmeasured attempt is not refunded"
+        gate = MoneyAgent(
+            _Answering(0.0, cost_known=False),
+            LedgerMonetary(restarted),
+            attempt_ceiling_micro_usd=CEILING,
+            clock=lambda: AT,
+        )
+        await gate.ask(_request(_terms()))
+        with pytest.raises(BudgetExhaustedError) as caught:
+            await gate.ask(_request(_terms()))
+        assert caught.value.calls == 0, "the restarted process refuses on the first process's spend"
+
+
+@pytest.mark.anyio
 async def test_an_undecidable_ledger_refuses_with_nothing_sent(tmp_path: Path) -> None:
     async with SqliteMonetaryBudget(tmp_path / "ppma.sqlite") as store:
         bridge = LedgerMonetary(store)

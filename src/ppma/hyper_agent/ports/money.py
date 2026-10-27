@@ -18,9 +18,13 @@ Two rules shape the vocabulary:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
+
+MICRO_USD = 1_000_000
+"""Micromoney per US dollar, the ledger's unit (the Core's ceilings are floats, this is not)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +52,66 @@ class MoneyTerms:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"MoneyTerms.{name} must be nonnegative integer micro-USD")
+
+
+@dataclass(frozen=True, slots=True)
+class MoneyPolicy:
+    """The owner's monetary admission: the ceilings every dispatch runs under (#157 B2/B4).
+
+    ``daily_ceiling_micro_usd`` is the Space/day ceiling and ``attempt_ceiling_micro_usd`` the
+    most one physical attempt may be reserved for; the ledger holds both, so a dispatch cannot
+    spend past the day and a retry cannot silently double its own. A deployment that configures
+    no policy admits nothing: an ask then carries no terms, and a live adapter's unverified-cap
+    refusal (B3) still stands.
+    """
+
+    daily_ceiling_micro_usd: int
+    attempt_ceiling_micro_usd: int
+
+    def __post_init__(self) -> None:
+        for name in ("daily_ceiling_micro_usd", "attempt_ceiling_micro_usd"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"MoneyPolicy.{name} must be a positive integer of micro-USD")
+        if self.attempt_ceiling_micro_usd > self.daily_ceiling_micro_usd:
+            raise ValueError(
+                "MoneyPolicy.attempt_ceiling_micro_usd cannot exceed the day's: one attempt "
+                "could never be admitted"
+            )
+
+    def terms(
+        self, *, space: str, dispatch_id: str, dispatch_ceiling_usd: float | None
+    ) -> MoneyTerms | None:
+        """The terms one dispatch is admitted under, or ``None`` when it cannot be admitted.
+
+        ``dispatch_ceiling_usd`` is the Core's own cap for the dispatch (``Budget.max_cost_usd``).
+        A dispatch that names none is bounded by the day alone, which is what "no dispatch
+        ceiling" means. A cap that cannot be read as money — not finite, not positive — admits
+        nothing: unreservable money fails closed here exactly as it does in the ledger.
+        """
+        if not space.strip() or not dispatch_id.strip():
+            return None
+        ceiling = (
+            self.daily_ceiling_micro_usd
+            if dispatch_ceiling_usd is None
+            else _micro_usd(dispatch_ceiling_usd)
+        )
+        if ceiling is None or ceiling <= 0:
+            return None
+        return MoneyTerms(
+            space=space,
+            dispatch_id=dispatch_id,
+            daily_ceiling_micro_usd=self.daily_ceiling_micro_usd,
+            dispatch_ceiling_micro_usd=ceiling,
+            attempt_prefix=f"{space}:{dispatch_id}",
+        )
+
+
+def _micro_usd(usd: float) -> int | None:
+    """``usd`` in micro-USD, or ``None`` when it is not a finite, nonnegative amount."""
+    if not math.isfinite(usd) or usd < 0:
+        return None
+    return round(usd * MICRO_USD)
 
 
 class MonetaryLedger(Protocol):
@@ -85,4 +149,4 @@ class MonetaryLedger(Protocol):
         ...
 
 
-__all__ = ["MonetaryLedger", "MoneyTerms"]
+__all__ = ["MICRO_USD", "MonetaryLedger", "MoneyPolicy", "MoneyTerms"]

@@ -53,6 +53,7 @@ from ppma.bootstrap.engine_runtime import DEFAULT_PATH, EngineManager, SecretSto
 from ppma.bootstrap.missions import mission_code as mission_code_enabled
 from ppma.bootstrap.missions import mission_repos as approved_repositories
 from ppma.bootstrap.missions import missions_enabled
+from ppma.bootstrap.money import LedgerMonetary, money_policy
 from ppma.bootstrap.profiling import ProfilingController, provider_observer
 from ppma.bootstrap.shadow import with_shadow
 from ppma.bootstrap.suite_guide import load_guide
@@ -88,6 +89,7 @@ from ppma.core.observations import Observation
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, UsageObserver
+from ppma.hyper_agent.adapters.agents.money import MoneyAgent
 from ppma.hyper_agent.adapters.agents.pool import PooledAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
@@ -98,6 +100,7 @@ from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent
 from ppma.hyper_agent.ports.engine_profiles import EngineProfiles
 from ppma.hyper_agent.ports.harness import Harness
+from ppma.hyper_agent.ports.money import MonetaryLedger, MoneyPolicy
 from ppma.hyper_agent.ports.shadow import OutcomeJoin
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
@@ -122,6 +125,7 @@ from ppma.storage.adapters.memory import (
     InMemoryStateStore,
     in_memory_storage,
 )
+from ppma.storage.adapters.monetary_budget import SqliteMonetaryBudget
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
 from ppma_contracts.ids import new_ulid
 
@@ -324,7 +328,8 @@ def _wire(
         close = (sqlite_ledger.close, sqlite_state.close)
     else:
         ledger, state, boundary = in_memory_storage(clock=clock)
-    # Anything build() opened beside the stores (the shadow record log, #160) closes with them.
+    # Anything build() opened beside the stores (the money ledger, #157; the shadow record log,
+    # #160) closes with them.
     close = (*close, *extra_close)
     tap = LedgerTap(CursorPool())
     holds = FlowHolds()
@@ -838,6 +843,33 @@ def build(
     repositories = approved_repositories(os.environ)
     code_missions = mission_code_enabled(os.environ)
     cap = CallCap(max_calls) if max_calls is not None else None
+    # S2 money (#157 B2/B4): the owner's ceilings, and the durable ledger that holds them. Only a
+    # live run with a data directory admits paid attempts — a fake, replay or in-memory run sends
+    # nothing to a provider, so reserving for it would charge the owner for no egress.
+    money = money_policy(os.environ)
+    budget: SqliteMonetaryBudget | None = None
+    if money is not None and live:
+        if directory is None:
+            logger.warning(
+                "money: %s is configured but this run has no data directory, so there is no "
+                "ledger to admit against; a capped ask is still refused before egress (#157)",
+                "PPMA_MONEY_DAILY_CEILING_USD",
+            )
+        else:
+            budget = SqliteMonetaryBudget(directory.store)
+    monetary: MonetaryLedger | None = LedgerMonetary(budget) if budget is not None else None
+    admission: MoneyPolicy | None = money if monetary is not None else None
+
+    def reserved(agent: Agent) -> Agent:
+        # Under the call policy, so a retry is another physical attempt and reserves again.
+        if admission is None or monetary is None:
+            return agent
+        return MoneyAgent(
+            agent,
+            monetary,
+            attempt_ceiling_micro_usd=admission.attempt_ceiling_micro_usd,
+            clock=_utcnow,
+        )
 
     def retry(engine: Agent) -> Agent:
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
@@ -854,8 +886,9 @@ def build(
         )
 
     def per_call(engine: Agent) -> Agent:
-        # Under the call policy, so every attempt counts, a failed one or a retry included.
-        return retry(CappedAgent(engine, cap) if cap is not None else engine)
+        # Under the call policy, so every attempt counts, a failed one or a retry included, and
+        # under the money reservation, so every attempt is admitted before it is sent (#157).
+        return retry(reserved(CappedAgent(engine, cap) if cap is not None else engine))
 
     def test_retry(engine: Agent) -> Agent:
         # The owner's connection test rides out one blip (a 429), then answers within seconds.
@@ -909,7 +942,9 @@ def build(
         # profiling wiring, so a mission engine call reports ``engine.attempt`` and its retry
         # waits like every other real call (#1667 F33).
         def mission_wrap(agent: Agent) -> Agent:
-            return built_agent.over(CallPolicyAgent(agent, clock=_utcnow, profiling=wiring))
+            return built_agent.over(
+                CallPolicyAgent(reserved(agent), clock=_utcnow, profiling=wiring)
+            )
 
         engine_home = mission_engine_home(sandbox_root)
         roster_claude = mission_agent_for(
@@ -937,7 +972,7 @@ def build(
 
             missions = RosterHarness(
                 manager,
-                fallback=AskHarness(built_agent, clock=_utcnow),
+                fallback=AskHarness(built_agent, clock=_utcnow, money=admission),
                 fallback_engine=main_fallback_engine,
                 clock=_utcnow,
                 claude=roster_claude,
@@ -947,6 +982,7 @@ def build(
                 wrap=mission_wrap,
                 repos=tuple(sorted(repositories)),
                 code=code_missions,
+                money=admission,
             )
         elif agent == "claude-code" and agent_instance is None:
             # ``--agent claude-code``: the CLI is the one dispatch agent, checked in implicitly
@@ -960,8 +996,12 @@ def build(
                     workspace_root=sandbox_root,
                     model=agent_model,
                     files=files.resolve,
+                    # The tally over the call policy, the reservation under it: every retry is
+                    # another physical attempt and reserves again (#157, #1793 F1).
                     wrap=built_agent.over,
+                    admit=reserved,
                     trust=claude_trust,
+                    money=admission,
                 ),
                 # The fallback runs this same CLI, so a run it answers names that engine and a
                 # Worker that switches between it and the roster keeps one partition (#1054).
@@ -978,10 +1018,11 @@ def build(
                 wrap=mission_wrap,
                 repos=tuple(sorted(repositories)),
                 code=code_missions,
+                money=admission,
             )
     if missions is None:
         # No roster: a mission is one ask over the tally, still outside the Core's pool (#154).
-        missions = AskHarness(built_agent, clock=_utcnow)
+        missions = AskHarness(built_agent, clock=_utcnow, money=admission)
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
         sandbox_root,
@@ -999,7 +1040,10 @@ def build(
         missions_inbox=missions_inbox,
         mission_repos=repositories,
         profiling=wiring,
-        extra_close=shadowing.closers,
+        # The money ledger (#157) and the shadow record log (#160) close with the stores.
+        extra_close=(
+            (*shadowing.closers, budget.close) if budget is not None else shadowing.closers
+        ),
         join_outcome=shadowing.join,
     )
     return _app(

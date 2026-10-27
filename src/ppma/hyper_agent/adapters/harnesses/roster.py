@@ -33,6 +33,7 @@ from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, Effort
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult, Harness
+from ppma.hyper_agent.ports.money import MoneyPolicy
 from ppma.hyper_agent.ports.trust import SENSITIVE, EngineTrust
 
 CLI_KINDS = ("claude-code", "codex", "opencode")
@@ -374,6 +375,7 @@ class RosterHarness:
         fallback_engine: FallbackEngine | Callable[[], FallbackEngine] | None = None,
         repos: Sequence[str] = (),
         code: bool = False,
+        money: MoneyPolicy | None = None,
     ) -> None:
         """``claude`` builds the bare tool-using Claude Code agent of a workspace and model
         (``wiring.mission_agent_for``); ``cli_sandbox`` the mission sandbox of a codex or
@@ -386,7 +388,9 @@ class RosterHarness:
         names one gets its tracked revision staged at ``repo/`` in its workspace. ``code`` (owner
         opt-in, ``PPMA_MISSION_CODE=on``) stages that checkout as a shallow clone with its own
         ``.git`` and grants Bash, so the mission can run commands and commit locally; it still
-        holds no credentials and cannot push."""
+        holds no credentials and cannot push. ``money`` is the owner's admission policy, handed
+        to the harness this one makes for a dispatch so its ask carries the ledger's terms
+        (#157)."""
         self._source = source
         self._fallback = fallback
         if isinstance(fallback_engine, FallbackEngine):
@@ -401,6 +405,7 @@ class RosterHarness:
         self._wrap = wrap
         self._repos = tuple(repos)
         self._code = code
+        self._money = money
 
     @property
     def name(self) -> str:
@@ -574,8 +579,8 @@ class RosterHarness:
             return candidate.harness
         agent = self._agent_for(choice, candidate, envelope)
         if candidate.kind == "openai":
-            return AskHarness(agent, clock=self._clock)
-        return WorkspaceHarness(lambda workspace: agent, clock=self._clock)
+            return AskHarness(agent, clock=self._clock, money=self._money)
+        return WorkspaceHarness(lambda workspace: agent, clock=self._clock, money=self._money)
 
     def _agent_for(self, choice: Choice, candidate: Candidate, envelope: DispatchEnvelope) -> Agent:
         """The chosen engine as one agent: built for this dispatch, behind its trust check."""
