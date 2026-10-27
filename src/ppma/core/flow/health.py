@@ -52,14 +52,12 @@ DOCTORS: tuple[str, ...] = (
     "hospital",
     "emergency",
     "emergencies",
+    "emergency room",
     "urgent care",
     "ambulance",
-    "er",
     "a&e",
-    "911",
-    "999",
-    "112",
     "医生",
+    "醫生",
     "大夫",
     "医师",
     "急诊",
@@ -68,9 +66,25 @@ DOCTORS: tuple[str, ...] = (
 )
 """Whom outgoing health copy must suggest: somebody who can tell the user. A device and an app
 are not one, and neither is PPMA (the framing says the same). Emergency care counts: for a real
-emergency, "call an ambulance" is the advice that helps, and so is "call 911", "go to the ER",
-"head to A&E", "urgent care" or the hospital (#1113 review F7). Every ASCII name matches as a
-whole word (``_pattern``), so ``er`` does not fire inside "her" or "better"."""
+emergency, "call an ambulance" is the advice that helps, and so is "go to the ER", "head to A&E",
+"urgent care" or the hospital (#1113 review F7). Every ASCII name matches as a whole word (and,
+where the plural is the word plus ``s``, in the plural too — ``_pattern``; ``emergencies`` is
+listed because its plural is not), so nothing here fires inside a longer ordinary word. The
+Traditional word for a doctor is here too: the Core's own fallback reply follows the turn's
+language (#1113 review F11)."""
+
+EMERGENCY_NUMBERS: tuple[str, ...] = ("911", "999", "112")
+"""The emergency numbers, useful advice only beside a way to reach them. A bare number is a
+reading — "Your watch recorded 112 bpm overnight." is exactly the health copy the rule is for —
+so ``_ADVICE`` requires a call/dial/phone verb in front of it (#1113 review F9)."""
+
+_NUMBERS = "|".join(EMERGENCY_NUMBERS)
+
+_ADVICE = re.compile(rf"\b(?:call|dial|phone|contact|ring|reach)\b[^.\n]{{0,24}}\b(?:{_NUMBERS})\b")
+"""``call 911``, ``dial 999``, ``phone 112``: the number *as advice*, not as a measurement."""
+
+_ROOM = re.compile(r"\bthe\s+er\b")
+"""``the ER``, the room rather than the filler word: a bare ``er`` is not care (#1113 review F9)."""
 
 WITHHELD = "withheld by core rule 21: health copy"
 """How the Core explains a text it keeps back: the start of the unmet note."""
@@ -111,7 +125,12 @@ def names_condition(text: str) -> bool:
 
 def suggests_doctor(text: str) -> bool:
     """Whether ``text`` points the user to somebody who can tell them."""
-    return _CARE.search(_flat(text)) is not None
+    folded = _flat(text)
+    return (
+        _CARE.search(folded) is not None
+        or _ADVICE.search(folded) is not None
+        or _ROOM.search(folded) is not None
+    )
 
 
 def problem(text: str) -> str | None:

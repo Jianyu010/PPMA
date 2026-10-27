@@ -54,7 +54,7 @@ from ppma.core.records import (
     decision_delta,
     flow_sources,
 )
-from ppma.core.reply_language import instruction, needs_recent, select
+from ppma.core.reply_language import HANS, HANT, instruction, needs_recent, select
 from ppma.core.surface.entry import UNKNOWN_SOURCE, Entry, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.surface.size import SIZE_KEY, failed_record, retry_at, trigger_of
@@ -119,7 +119,22 @@ HEALTH_FALLBACK = (
     "I can't make a medical judgement from what PPMA holds. Please talk to a doctor about this."
 )
 """Rule 21's answer when the re-ask is health copy too: the Core's own words, with no condition
-named, so the user still hears that a doctor is the next step."""
+named, so the user still hears that a doctor is the next step. English, PPMA's default language
+(``reply_language.ENGLISH``); ``health_fallback`` gives the turn's language (#1113 review F11)."""
+
+HEALTH_FALLBACKS: dict[str, str] = {
+    HANS: "我无法根据 PPMA 记录的内容做医学判断，请就此事咨询医生。",  # noqa: RUF001
+    HANT: "我無法根據 PPMA 記錄的內容做醫學判斷，請就此事諮詢醫生。",  # noqa: RUF001
+}
+"""The fallback in the languages a reply is written in that are not English. The words are the
+Core's, not the model's, so they follow the turn where all other text the user reads does."""
+
+
+def health_fallback(language: str) -> str:
+    """Rule 21's safe words in ``language``: the user reads them, so they follow the reply's
+    language like the model's own text does (#931). Anything but a known language is English."""
+    return HEALTH_FALLBACKS.get(language, HEALTH_FALLBACK)
+
 
 HEALTH_REFUSED = "core rule 21: the reply was health copy twice; the Core answered instead"
 """The basis note of a reply the Core replaced (internal: never the dropped text)."""
@@ -1106,7 +1121,7 @@ class Events:
                 text = await answer_turn(HEALTH_RETRY)
                 if await self._health_copy(space, entries, external, text):
                     basis.append(BasisRef("failure", Task.CONVERSE_REPLY, HEALTH_REFUSED))
-                    text = HEALTH_FALLBACK
+                    text = health_fallback(chosen.language)
         except TransientInferenceError:
             raise
         except InferenceError as exc:

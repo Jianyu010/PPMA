@@ -1129,10 +1129,12 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   `ui.deliver_brief` or `ui.ask` bound to a declared-health entry — or copying one, as rule 13
   reads a copied surface fact — whose text names a condition or
   suggests no care is withheld as unmet — a plan's `ui.*` effect step included, checked when it
-  fires and again as it is committed — and a converse reply that names a condition, or that
-  copies such an entry and breaks the rule, is asked once more with the rule restated and then
-  replaced by the Core's own words. Emergency advice (a hospital, urgent care, the ER, an
-  emergency number) counts as suggesting care, and a condition spelled apart or hyphenated
+  fires and again as it is committed, and health copy when the plan binds such an entry or the
+  install-time flow that wrote it carried one (`Plan.flow_sources`) — and a converse reply that
+  names a condition, or that copies such an entry and breaks the rule, is asked once more with
+  the rule restated and then replaced by the Core's own words in the turn's language. Emergency
+  advice (a hospital, urgent care, "the ER", an emergency number *as advice* — "call 911", not a
+  bare reading) counts as suggesting care, and a condition spelled apart or hyphenated
   ("A-fib") counts as naming it.
   `tests/api/test_system_health_copy.py` checks the framings and the check; `tests/live` checks a
   real model's copy.

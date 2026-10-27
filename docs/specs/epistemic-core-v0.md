@@ -959,18 +959,22 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     hyphenated too, "A-fib" — and their Chinese names) or
     a diagnosis (`diagnose`, `diagnosed`, `diagnosis`, `diagnosing`, `诊断` — whole words, so an
     ordinary "diagnostics" is not one), or that suggests no care (no doctor, physician, clinician,
-    hospital, emergency or urgent care, and no ambulance or emergency number: 911, 999, 112,
-    ER, A&E — in English or Chinese), is withheld as unmet
+    hospital, emergency or urgent care, and no ambulance or A&E, no "the ER", and no emergency
+    number as *advice* — "call 911", "dial 999", "phone 112"; a bare number is a reading, not
+    advice — in English or Chinese, the Traditional word for a doctor too), is withheld as unmet
     ("withheld by core rule 21: health copy names a condition or diagnosis" / "… does not suggest
     a doctor"). A plan's effect step is checked when it fires and again as the step is committed
     (`facade/timers.py`), so a label or manifest that changes in between cannot let it through:
-    its text is the model's too, written when the plan was installed, and a `ui.*` step about
-    entries that declare `health` is withheld the same way — the plan stays, and the step issues
-    nothing. It reads the model's own words: the past answers the Commander offers as ask
-    options are the user's, and the Core's own notices are never checked. A converse reply
+    its text is the model's too, written when the plan was installed, and a `ui.*` step is
+    withheld the same way when the plan binds such an entry *or* the flow the decision that
+    installed it carried (`Plan.flow_sources` — the wake, the answers, the copied entries), so a
+    plan installed on a health wake that binds no entry is health copy too — the plan stays, and
+    the step issues nothing. It reads the model's own words: the past answers the Commander offers
+    as ask options are the user's, and the Core's own notices are never checked. A converse reply
     cannot be withheld: when it names a condition, or when it copies a declared-health entry and
     breaks the rule, the Core asks once more with the rule restated (§15's shape re-ask), and
-    when that reply fails too it answers in its own words
+    when that reply fails too it answers in its own words, in the turn's language (English,
+    PPMA's default, and Simplified or Traditional Chinese)
     ("I can't make a medical judgement from what PPMA holds. Please talk to a doctor about
     this.") with a `failure` basis ref; the dropped text is never recorded. A reply that copies
     a declared-health entry and gets the rule right goes out as it is. The copy index and the

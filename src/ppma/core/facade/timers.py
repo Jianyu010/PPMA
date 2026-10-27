@@ -444,13 +444,23 @@ class Timers:
 
     async def _health_step(self, space: str, plan: Plan, command: StepCommand) -> str | None:
         """Rule 21 for a firing effect step (#1113): the model wrote its text when it installed
-        the plan, so the Core checks it as it checks a decision's. Only a step about entries
-        that *declare* ``health`` is health copy, as in the Commander."""
+        the plan, so the Core checks it as it checks a decision's.
+
+        What is health copy is read as ``assemble._health_note`` reads it: the entries the plan
+        binds (``about``) and the install-time flow the decision that wrote it carried
+        (``flow_sources``, the same sources ``_flow_hold`` gives rule 13 — a plan installed on an
+        unbound health wake is health copy too, and so is one whose text copies a health entry,
+        which rule 13 counts as binding). Only a source that *declares* ``health`` makes it health
+        copy.
+        """
         if command.type not in health_copy.TEXT_FIELDS:
             return None
         entries = await self._commit.entries(space)
         labeller = await load_labeller(self._commit.state, space)
-        if not health_copy.entries_declare_health(labeller, entries, plan.about):
+        if not (
+            health_copy.entries_declare_health(labeller, entries, plan.about)
+            or health_copy.declares_health(labeller, plan.flow_sources)
+        ):
             return None
         text = " ".join(health_copy.outgoing_text(command.type, command.args))
         problem = health_copy.problem(text)

@@ -9,8 +9,10 @@ from datetime import UTC, datetime
 
 import pytest
 
+from ppma.core.facade.events import HEALTH_FALLBACK, HEALTH_FALLBACKS
 from ppma.core.flow import health
 from ppma.core.flow.labels import SENSITIVE, Labeller
+from ppma.core.reply_language import HANS, HANT
 from ppma.core.surface.entry import Claim, Entry, EventSource, Link, LinkKind, Origin, Tier, Times
 from ppma_contracts.manifest import AppManifest, EventTypeDecl
 from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY
@@ -105,6 +107,8 @@ def test_a_chinese_reply_is_checked_in_its_own_language() -> None:
 def test_emergency_care_counts_as_a_doctor() -> None:
     assert health.problem("Call an ambulance now.") is None
     assert health.problem("Call 911 now.") is None
+    assert health.problem("Dial 999.") is None
+    assert health.problem("Phone 112 at once.") is None
     assert health.problem("Go to the ER.") is None
     assert health.problem("Head to A&E.") is None
     assert health.problem("Get to urgent care.") is None
@@ -112,9 +116,29 @@ def test_emergency_care_counts_as_a_doctor() -> None:
     assert health.problem("This happens in emergencies; call for help now.") is None
 
 
+def test_a_reading_is_not_a_doctor() -> None:
+    """A number answers a measurement, not the rule: "112 bpm" is not advice to call 112, and a
+    filler "er" is not the room (#1113 review F9)."""
+    assert health.problem("Your watch recorded 112 bpm overnight.") == "does not suggest a doctor"
+    assert health.problem("Resting rate 999 ms between beats.") == "does not suggest a doctor"
+    assert health.problem("Er, it was a high reading.") == "does not suggest a doctor"
+    # The advice form still counts, and so does the room with its article.
+    assert health.problem("Your watch recorded 112 bpm; call 112 now.") is None
+    assert health.problem("Er, go to the ER.") is None
+
+
 def test_a_short_care_word_is_a_whole_word() -> None:
-    """``er`` is care, but not inside "her", "other" or "better" (#1113 review F7)."""
+    """``emergency`` is care, but not inside "her", "other" or "better" (#1113 review F7)."""
     assert health.problem("Her notes are better organized now.") == "does not suggest a doctor"
+
+
+def test_the_cores_own_fallback_words_pass_the_rule() -> None:
+    """The Core's replacement reply follows the turn's language (#1113 review F11); in every
+    language it writes, its own words are health copy that names no condition and offers a
+    doctor."""
+    assert health.problem(HEALTH_FALLBACK) is None
+    assert health.problem(HEALTH_FALLBACKS[HANS]) is None
+    assert health.problem(HEALTH_FALLBACKS[HANT]) is None
 
 
 def test_a_hyphenated_condition_is_the_condition() -> None:

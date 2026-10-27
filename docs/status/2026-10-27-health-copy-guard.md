@@ -30,3 +30,15 @@
   advice — 911, 999, 112, the ER, A&E, urgent care, the hospital — matched as whole words so the
   short forms do not fire inside ordinary ones, and a condition spelled apart or hyphenated
   ("A-fib", "a fib") names it as surely as `afib`.
+  Review round 4 sharpened the check against its own false positives and false negatives: an
+  emergency number is advice only beside a way to reach it ("call 112", "dial 999", "phone 112"),
+  because "Your watch recorded 112 bpm overnight." is exactly the health copy the rule is for,
+  and the room is "the ER" with its article, because a filler "er" is not care; "emergencies"
+  and the Traditional word for a doctor are listed so both read as care. A plan step is health
+  copy when the plan binds a declared-health entry *or* when the flow that installed it carried
+  such a source (`Plan.flow_sources`: the wake, the answers, the copied entries), so a plan
+  installed on a health wake that binds no entry no longer slips past, and a step that copies a
+  health entry's words is checked even where the owner cleared the flow. The Core's own fallback
+  reply is text the user reads, so it follows the turn's language like the model's would have:
+  English by default, and Simplified or Traditional Chinese, each already compliant with the
+  rule (`health_fallback`).
