@@ -166,10 +166,10 @@ def test_a_money_carrying_capped_ask_is_sent() -> None:
     assert len(calls) == 1, "a cap the ledger holds no longer blocks the call"
 
 
-def _admitted(request: AskRequest) -> bool:
+def _admitted(request: AskRequest, *, bounded_attempt: bool = True) -> bool:
     """Whether the pre-egress guard lets ``request`` through to the provider."""
     try:
-        refuse_unverified_hard_cost(request)
+        refuse_unverified_hard_cost(request, bounded_attempt=bounded_attempt)
     except UnverifiableBudgetError:
         return False
     return True
@@ -190,6 +190,53 @@ def test_the_guard_lifts_only_the_admission_it_was_given() -> None:
             ),
         )
     ), "B2's admission is what lifts the refusal, not the presence of a number"
+
+
+def test_an_adapter_that_cannot_bound_one_attempt_keeps_refusing_a_cap() -> None:
+    """#157 review F6: the admission is an upper bound only on an ask that spends one call.
+
+    A CLI ask may issue an unbounded number of internal paid calls, so the held attempt
+    ceiling says nothing about its bill and the cap must stay refused even with terms.
+    """
+    admitted = replace(
+        _request(cap=0.01),
+        money=MoneyTerms(
+            space="owner-space",
+            dispatch_id="d-1",
+            daily_ceiling_micro_usd=1_000_000,
+            dispatch_ceiling_micro_usd=10_000,
+            attempt_prefix="owner-space:d-1",
+        ),
+    )
+    assert not _admitted(admitted, bounded_attempt=False)
+
+
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+def test_a_cli_adapter_keeps_refusing_a_held_cap(
+    kind: Literal["claude-code", "codex", "opencode"],
+) -> None:
+    """#157 review F6: terms do not make a CLI's internal calls bounded, so nothing is spawned."""
+    if kind == "claude-code":
+        agent: Agent = ClaudeCodeAgent(
+            clock=_clock, hidden=(), run=_unexpected_cli, sandbox=_unexpected_sandbox
+        )
+    else:
+        agent = CliAgent(
+            kind, clock=_clock, hidden=(), run=_unexpected_cli, sandbox=_unexpected_sandbox
+        )
+    request = replace(
+        _request(cap=0.01),
+        money=MoneyTerms(
+            space="owner-space",
+            dispatch_id="d-1",
+            daily_ceiling_micro_usd=1_000_000,
+            dispatch_ceiling_micro_usd=10_000,
+            attempt_prefix="owner-space:d-1",
+        ),
+    )
+    with pytest.raises(UnverifiableBudgetError, match="nothing was sent") as info:
+        asyncio.run(agent.ask(request))
+    assert info.value.calls == 0
 
 
 def test_openai_uncapped_request_remains_unchanged() -> None:

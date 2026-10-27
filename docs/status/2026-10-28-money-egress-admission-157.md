@@ -12,6 +12,10 @@
   settlement rules are the ledger's: a reported cost settles it (a confirmed zero included), a
   proven-unsent attempt is released, and anything else — a failure after some calls, an
   unreported cost, a cancellation, a crash — keeps the full reservation across restarts. B3's
-  pre-egress refusal now lifts exactly where B2 admitted the attempt: `refuse_unverified_hard_cost`
-  sends a money-capped call only when its ask carries terms, so a deployment that configures no
-  policy still refuses every capped live call instead of sending money nobody holds.
+  pre-egress refusal now lifts exactly where B2 admitted the attempt **and one ask spends at most
+  one provider request**: `refuse_unverified_hard_cost` takes the adapter's own
+  `bounded_attempt`, true only for the OpenAI-compatible client, so a deployment that configures
+  no policy still refuses every capped live call instead of sending money nobody holds. The CLI
+  adapters (claude-code with tools, codex, opencode) and the JiuwenSwarm A2A adapter keep
+  refusing a held cap: one of their asks can issue an unbounded number of internal paid calls —
+  and codex/opencode report no cost — so the attempt ceiling bounds nothing (#1793 F6).

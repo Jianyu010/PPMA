@@ -147,7 +147,7 @@ class OpenAIAgent:
     async def ask(self, request: AskRequest) -> AskAnswer:
         """One chat completion; re-ask once on a shape failure."""
         # B3: reject before resolving attachments, building prompts, or any HTTP POST.
-        refuse_unverified_hard_cost(request)
+        refuse_unverified_hard_cost(request, bounded_attempt=True)
         request = await asyncio.to_thread(resolve_attachments, request, self._files)
         # Do not claim to have read a PDF: this adapter has no PDF transport.
         # A mixed image+PDF request must not silently send only the image.

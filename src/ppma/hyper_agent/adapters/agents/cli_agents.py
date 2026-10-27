@@ -508,9 +508,10 @@ class CliAgent:
         return f"{_workdir_slug(request.task)[:40]}-{digest}"
 
     async def ask(self, request: AskRequest) -> AskAnswer:
-        # Codex/OpenCode can issue an unbounded number of internal paid calls.
-        # No verified hard ceiling exists; refuse before cwd claims or spawning.
-        refuse_unverified_hard_cost(request)
+        # Codex/OpenCode can issue an unbounded number of internal paid calls, and report no
+        # cost, so a held attempt ceiling bounds nothing. No verified hard ceiling exists;
+        # refuse before cwd claims or spawning.
+        refuse_unverified_hard_cost(request, bounded_attempt=False)
         started = time.monotonic()
         request = _within_text_budget(
             await asyncio.to_thread(resolve_attachments, request, self._files)

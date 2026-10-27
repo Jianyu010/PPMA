@@ -220,7 +220,7 @@ async def test_a_live_engine_that_refuses_an_unverifiable_cap_still_answers_the_
 
     class _Strict(_Engine):
         async def ask(self, request: AskRequest) -> AskAnswer:
-            refuse_unverified_hard_cost(request)
+            refuse_unverified_hard_cost(request, bounded_attempt=False)
             return await super().ask(request)
 
     log = _Log()
