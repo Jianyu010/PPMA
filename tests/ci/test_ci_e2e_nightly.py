@@ -1,0 +1,92 @@
+"""Nightly Stage-B selection is conservative and never authorizes spend implicitly (#988)."""
+
+from pathlib import Path
+
+import yaml  # type: ignore[import-untyped]
+
+from scripts.ci_e2e_nightly import select_target
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/nightly.yml"
+
+FP = "a" * 64
+ROWS = [{"number": 7, "routes": ["offline", "soak"], "fingerprint": FP, "state": "E2E_NOT_RUN"}]
+
+
+def _select(**kwargs: str) -> dict[str, str]:
+    values = {"issue": "7", "route": "offline-check", "max_calls": "60", "allow_live": "false"}
+    values.update(kwargs)
+    return select_target(ROWS, **values)
+
+
+def _ready(rows: object, *, route: str = "offline-check", allow_live: str = "false") -> str:
+    return select_target(rows, issue="7", route=route, max_calls="1", allow_live=allow_live)[
+        "ready"
+    ]
+
+
+def test_offline_target_uses_exact_stage_a_fingerprint_without_paid_admission() -> None:
+    assert _select() == {
+        "ready": "true",
+        "issue": "7",
+        "route": "offline-check",
+        "fingerprint": FP,
+        "max_calls": "60",
+        "confirm": "",
+    }
+
+
+def test_paid_route_needs_an_explicit_cap_and_authorization() -> None:
+    assert _select(route="synthetic-soak")["ready"] == "false"
+    assert _select(route="synthetic-soak", allow_live="true", max_calls="61")["ready"] == "false"
+    assert _select(route="synthetic-soak", allow_live="true", max_calls="0")["ready"] == "false"
+    assert _select(route="synthetic-soak", allow_live="true", max_calls="1")["confirm"] == (
+        "RUN_BOUNDED_SYNTHETIC_SOAK"
+    )
+
+
+def test_unsupported_and_unavailable_routes_fail_closed() -> None:
+    assert _select(route="live-suite")["ready"] == "false"
+    assert _select(route="windows-native")["ready"] == "false"
+    assert _select(issue="0")["ready"] == "false"
+    assert _select(issue="8")["ready"] == "false"
+    assert _ready(ROWS * 2) == "false"
+
+
+def test_stale_missing_or_unrequired_acceptance_cannot_execute() -> None:
+    state: object
+    for state in ("VERIFIED_PASSED", "IMPLEMENTATION_REMAINING", "forged", []):
+        rows = [{**ROWS[0], "state": state}]
+        assert _ready(rows) == "false"
+    bad: object
+    for bad in (None, "short", "B" * 64, [], 5):
+        rows = [{**ROWS[0], "fingerprint": bad}]
+        assert _ready(rows) == "false"
+    rows = [{**ROWS[0], "routes": ["offline"]}]
+    assert _ready(rows, route="synthetic-soak", allow_live="true") == "false"
+
+
+def _e2e_plan_steps() -> list[dict[str, object]]:
+    parsed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps: list[dict[str, object]] = parsed["jobs"]["e2e-plan"]["steps"]
+    return steps
+
+
+def test_nightly_inventory_reads_the_same_page_window_as_stage_c() -> None:
+    # Stage A (here) and Stage C both scan the same comment pages; a narrower window
+    # makes fresh receipts invisible and they reconcile as STALE.
+    inventory = next(
+        step
+        for step in _e2e_plan_steps()
+        if step.get("name") == "Inventory eligible acceptance from trusted main"
+    )
+    run = inventory["run"]
+    assert isinstance(run, str)
+    assert "--max-pages 20" in run
+    assert "--max-pages 15" not in run
+
+
+def test_nightly_planner_fetch_is_advisory() -> None:
+    # A stalled contents-API fetch must report BLOCKED, never red the Nightly.
+    fetch = _e2e_plan_steps()[0]
+    assert fetch["name"] == "Fetch trusted Stage-A and Nightly target planner"
+    assert fetch["continue-on-error"] is True

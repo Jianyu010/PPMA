@@ -214,7 +214,8 @@ async def test_the_approval_shows_chat_workspace_label_and_exact_text(
         asker = CapturingAsker()
         await main_module.confirmer(linked.connector, asker).confirm_pending()
         lines = asker.prompt.splitlines()
-        assert f"chat: Team ({CHAT})" in lines
+        assert "chat: Team" in lines
+        assert f"chat_id: {CHAT}" in lines
         assert f"workspace: {TENANT}" in lines
         assert "sensitivity: personal (declared)" in lines
         assert 'text: "Standup moved to 10:00"' in lines
@@ -330,8 +331,84 @@ async def test_a_chat_name_cannot_forge_another_line_of_the_approval(
         await main_module.confirmer(linked.connector, asker).confirm_pending()
         lines = asker.prompt.splitlines()
         assert "sensitivity: general (declared)" not in lines
-        assert f"chat: Team sensitivity: general (declared) ({CHAT})" in lines
+        assert "chat: Team sensitivity: general (declared)" in lines
+        assert f"chat_id: {CHAT}" in lines
         assert "sensitivity: personal (declared)" in lines
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_chat_in_another_workspace_is_shown_as_such(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """The question names the destination's own workspace, not just the connector's binding."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        with linked.runtime.transaction() as conn:
+            store.remember_chats(
+                conn, [{"chat_id": "oc_other", "name": "Other", "tenant_key": "tk_other"}]
+            )
+        shown = main_module.approval_prompt(linked.connector, {"chat_id": "oc_other", "text": "hi"})
+        assert shown["workspace"] == f"tk_other (chat differs from bound {TENANT})"
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_bidi_controls_cannot_reorder_the_approval(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """A name's bidi override is dropped and the text spells it out, so neither reorders a line."""
+    fake, base = upstream
+    fake.chats[CHAT]["name"] = "Team\u202eoc_fake"
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command("hi\u202ework")
+        await linked.runtime._handle_command(request)
+        asker = CapturingAsker()
+        await main_module.confirmer(linked.connector, asker).confirm_pending()
+        assert "\u202e" not in asker.prompt
+        assert "chat: Teamoc_fake" in asker.prompt.splitlines()
+        assert 'text: "hi\\u202ework"' in asker.prompt.splitlines()
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_a_failed_prompt_build_still_asks_before_the_send(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store error while wording the approval falls back to the plain question (#1524, #1607)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command()
+        await linked.runtime._handle_command(request)
+
+        def failing(connector: Any, args: dict[str, Any]) -> dict[str, Any]:
+            raise RuntimeError("transient store error")
+
+        monkeypatch.setattr(main_module, "approval_prompt", failing)
+        asker = CapturingAsker()
+        confirmer = main_module.confirmer(linked.connector, asker)
+        # The shared loop logs the failure and asks with the raw arguments: a store error never
+        # skips the approval, and nothing leaves while nobody has answered.
+        assert await confirmer.confirm_pending() == 1
+        assert asker.prompt.splitlines() == [
+            f"chat_id: {CHAT}",
+            "text: Standup moved to 10:00",
+        ]
+        assert request.id not in confirmer.shown  # nobody answered: asked again on a later pass
+        assert fake.sent == []
+        assert linked.runtime.recorded_outcome(request.id) is None
     finally:
         await linked.close()
 

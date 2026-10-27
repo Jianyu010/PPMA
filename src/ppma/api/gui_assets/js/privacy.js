@@ -6,7 +6,7 @@
 import { engines, flow, PpmaError, sources, writeScope } from "./client.js";
 import { ago, fill, h } from "./dom.js";
 import { listOf, t, tn, tx } from "./i18n.js";
-import { busyLabel, spinner } from "./pending.js";
+import { busyLabel, busyName, spinner } from "./pending.js";
 
 export const LABELS = ["health", "financial", "personal"];
 const ALL_LABELS = [...LABELS, "general"];
@@ -559,7 +559,7 @@ export function renderPrivacy(root) {
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn btn-primary", type: "button", "aria-label": t("Save what the {engine} may see", { engine: SLOT_TEXT[view.slot] ?? view.slot }), disabled: state.busy !== null, onclick: () => saveTrust(view.slot) }, busyLabel(state.busy === "engines", t("Save"), t("Saving…"))),
+        h("button", { class: "btn btn-primary", type: "button", ...busyName(state.busy === "engines", t("Save what the {engine} may see", { engine: SLOT_TEXT[view.slot] ?? view.slot }), t("Saving what the {engine} may see…", { engine: SLOT_TEXT[view.slot] ?? view.slot })), disabled: state.busy !== null, onclick: () => saveTrust(view.slot) }, busyLabel(state.busy === "engines", t("Save"), t("Saving…"))),
       ),
     );
   };

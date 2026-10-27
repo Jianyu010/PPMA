@@ -1,37 +1,29 @@
-# Stage-B executor for #988. Manual, trusted-main and fixed routes only; never PR code.
+# Stage-B executor for #988. Called only by a trusted-main real Nightly; never PR code.
 name: E2E evidence
-run-name: "E2E #${{ inputs.issue }} ${{ inputs.route }}"
 
 on:
-  workflow_dispatch:
+  # Only the trusted Nightly caller can supply this workflow's admission inputs. No
+  # standalone dispatch, push, Issue, PR or workflow-completion execution path (#988).
+  workflow_call:
     inputs:
       issue:
-        description: Issue receiving this evidence (positive integer)
+        description: Current Stage-A Issue number
         required: true
         type: number
       route:
-        description: Existing test lane to route
+        description: Bounded route selected by trusted Nightly planning
         required: true
-        default: synthetic-soak
-        type: choice
-        options:
-          - offline-check
-          - synthetic-soak
-          - live-suite
-          - health-live-smoke
-          - windows-native
-          - gui-windows
+        type: string
       acceptance_fingerprint:
-        description: Current 64-character fingerprint from the Stage-A inventory
+        description: Current fingerprint computed by Stage A during this Nightly
         required: true
         type: string
       max_calls:
-        description: Global synthetic-soak model-call cap (1-60)
+        description: Strict model-call cap, validated again by the executor
         required: true
-        default: 60
         type: number
       confirm_live_spend:
-        description: Type RUN_BOUNDED_SYNTHETIC_SOAK to authorize live model use
+        description: Nightly-only live-spend authorization, if opted in by the owner
         required: false
         type: string
 
@@ -44,7 +36,10 @@ concurrency:
 
 jobs:
   evidence:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    # A manually dispatched or branch workflow cannot impersonate the Nightly caller.
+    if: ${{ github.ref == 'refs/heads/main' && github.workflow_ref == 'Jianyu010/PPMA/.github/workflows/nightly.yml@refs/heads/main' }}
+    # Advisory until Issue/route receipts are validated by Stage C, never a release gate.
+    continue-on-error: true
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 180
     env:

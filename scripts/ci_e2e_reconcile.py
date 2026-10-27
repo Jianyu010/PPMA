@@ -286,13 +286,16 @@ def validate_artifact(
         raise ValueError("receipt route binding is invalid")
     if not isinstance(result, str) or result not in RESULTS:
         raise ValueError("receipt result is invalid")
-    # The title carries the target binding: without it a run cannot be attributed, and its
-    # artifact could otherwise stand in for a different Issue or route (#1081 F7).
-    title = RUN_TITLE.fullmatch(str(run.get("display_title") or ""))
-    if title is None:
-        raise ValueError("workflow run title is not bound to a target")
-    if int(title.group("issue")) != issue or title.group("route") != route:
-        raise ValueError("workflow run title has a different target")
+    # Standalone historical evidence used the run title to bind a single target. Nightly
+    # can carry several Stage-B artifacts, so its exact trusted workflow name and real-night
+    # title replace that title binding; the artifact name and receipt still bind Issue/route.
+    nightly = run.get("name") == "Nightly" and run.get("display_title") == "Nightly"
+    if not nightly:
+        title = RUN_TITLE.fullmatch(str(run.get("display_title") or ""))
+        if title is None:
+            raise ValueError("workflow run title is not bound to a target")
+        if int(title.group("issue")) != issue or title.group("route") != route:
+            raise ValueError("workflow run title has a different target")
     if not isinstance(tested_sha, str) or SHA.fullmatch(tested_sha) is None:
         raise ValueError("receipt commit binding is invalid")
     if not isinstance(fingerprint, str) or DIGEST.fullmatch(fingerprint) is None:
@@ -304,8 +307,13 @@ def validate_artifact(
     expected_url = f"https://github.com/{repo}/actions/runs/{run_id}"
     if workflow_url != expected_url or run.get("html_url") != expected_url:
         raise ValueError("receipt workflow binding is invalid")
+    valid_event = (
+        run.get("event") in {"schedule", "workflow_dispatch"}
+        if nightly
+        else run.get("event") == "workflow_dispatch"
+    )
     if (
-        run.get("event") != "workflow_dispatch"
+        not valid_event
         or run.get("head_branch") != "main"
         or run.get("head_sha") != tested_sha
         or run.get("status") != "completed"
@@ -386,7 +394,11 @@ def _artifact_attempt(artifact: dict[str, Any]) -> int:
 
 
 def collect_evidence(
-    api: Api, repo: str, *, wanted: set[tuple[int, str]] | None = None
+    api: Api,
+    repo: str,
+    *,
+    wanted: set[tuple[int, str]] | None = None,
+    include_nightly: bool = False,
 ) -> tuple[dict[tuple[int, str], Evidence], dict[tuple[int, str], str]]:
     """Read the newest artifact per Issue/route; never fall back past a malformed newer run.
 
@@ -395,11 +407,15 @@ def collect_evidence(
     (#1081 F9). Problems are keyed by (Issue, route) so one route's failure cannot mask or
     block another's (#1081 F1).
     """
+    # Production reads only trusted Nightly runs; legacy standalone manual evidence is
+    # deliberately not a fallback once the Nightly-only policy goes live.
+    path = (
+        "/actions/workflows/nightly.yml/runs?status=completed"
+        if include_nightly
+        else "/actions/workflows/e2e-evidence.yml/runs?event=workflow_dispatch&status=completed"
+    )
     runs = _keyed_page(
-        api,
-        "/actions/workflows/e2e-evidence.yml/runs?event=workflow_dispatch&status=completed",
-        "workflow_runs",
-        allow_truncated=True,
+        api, path, "workflow_runs", pages=3 if include_nightly else 1, allow_truncated=True
     )
     runs.sort(
         key=lambda row: (str(row.get("created_at") or ""), int(row.get("id") or 0)),
@@ -693,7 +709,7 @@ def run(
     )
     scope = targeted if (target_issue or target_pr) else list(by_inventory)
     wanted = {(number, route) for number in scope for route in by_inventory[number].routes}
-    evidence, problems = collect_evidence(api, repo, wanted=wanted)
+    evidence, problems = collect_evidence(api, repo, wanted=wanted, include_nightly=True)
     receipts = verified_receipts(snapshot, inventory, evidence, trusted_sha)
     results = analyze(snapshot, verified_evidence=receipts)
     issues = _issue_map(snapshot)
