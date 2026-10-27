@@ -463,6 +463,7 @@ failure locally with the same target.
 | Step | Fails when | Fix |
 |---|---|---|
 | lint | ruff finds issues / formatting differs / a module lacks a docstring (D100/D104) | `make fmt`; write the docstring |
+| lint: workflow-lint (#1546) | a `.github/workflows/*.yml` GitHub would reject (bad YAML, arithmetic or unknown names in `${{ }}`, an `inputs.X` a dispatch/call trigger does not declare); GitHub itself only shows a zero-job red run | fix the file; `make workflow-lint` (also runs `actionlint` when installed, config `.github/actionlint.yaml`) |
 | types | mypy --strict errors | fix types; `# type: ignore[code]` only with a reason comment |
 | arch | import-linter contract broken (§4 inv. 3–7) | move code to the right layer; don't add ignores |
 | test | pytest fails | fix code or test; never mark a failing test skip without an issue |
