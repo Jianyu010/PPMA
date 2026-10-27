@@ -115,5 +115,12 @@ module.exports = {
   "{version} · stable (no release yet: main @ {commit})": "{version} · 稳定版（还没有正式发布：main @ {commit}）",
   "{version} · stable (no release yet: main)": "{version} · 稳定版（还没有正式发布：main）",
   "Dismiss this question": "不再提这个问题",
-  "Dismiss this question. PPMA will not ask it again.": "不再提这个问题，PPMA 不会再问。"
+  "Dismiss this question. PPMA will not ask it again.": "不再提这个问题，PPMA 不会再问。",
+  "PPMA replied to your request": "PPMA 回复了你的请求",
+  "PPMA has stopped reading some of your things": "PPMA 暂停读取你的部分内容",
+  "An engine may not see some details, so PPMA set events and imports aside. Choose what it may see.": "有个引擎不能看某些细节，所以 PPMA 先把相关事件和导入放在一边。请选择它可以看什么。",
+  "Read missed app events again?": "重新读取错过的应用事件？",
+  "Read these imports again?": "重新读取这些导入？",
+  "Some app events were refused before the engine was cleared. PPMA kept them; open PPMA to read them again.": "引擎获准之前，有些应用事件被拒绝了。PPMA 保留了它们，打开 PPMA 即可重新读取。",
+  "PPMA's agent skipped part of what you imported. Open PPMA to read it again.": "PPMA 的智能体跳过了你导入的部分内容。打开 PPMA 即可重新读取。"
 };

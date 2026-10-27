@@ -54,6 +54,7 @@ const { LANGUAGES, fromSystem, htmlLang, language, readPick, t, use, writePick }
 const { rotatingLog } = require("./logfile");
 const { startNotices } = require("./notices");
 const { watchInbox } = require("./inbox");
+const { watchAttention } = require("./attention");
 const { notifyCheck, settingsUrl } = require("./notifycheck");
 const { installInfo, updateEnv, updateLabel, versionLabel } = require("./update");
 const {
@@ -98,6 +99,7 @@ let quitting = false;
 let stopping = null; // the sidecar's stop, once quitting started it
 let notices = null; // the loopback service connectors hand notifications and questions to
 let inbox = null; // the watcher that announces new feed items
+let attention = null; // the watcher that announces the page's owner cards (#919)
 
 function readConfig() {
   try {
@@ -896,6 +898,21 @@ async function readFeed() {
   return null;
 }
 
+/** One /_local read as the owner for the page's owner cards (#919), or null when it cannot be read now. */
+async function readLocal(where) {
+  const token = ownerToken(CONFIG_DIR, process.env);
+  if (!token || !feedTrusted) return null; // the feed reader proves the owner first
+  try {
+    const response = await fetch(`${ORIGIN}${where}`, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}`, "X-PPMA-Setup-Token": token },
+      signal: AbortSignal.timeout(5000),
+    });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Answer a feed question as the owner, as the page does; false when the feed refused it. */
 async function answerFeed(space, id, body) {
   const token = ownerToken(CONFIG_DIR, process.env);
@@ -1087,6 +1104,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", (event) => {
     quitting = true;
     inbox?.stop();
+    attention?.stop();
     if (notices) {
       notices.close().catch(() => {});
       notices = null;
@@ -1107,6 +1125,7 @@ if (!app.requestSingleInstanceLock()) {
   process.on("SIGTERM", () => {
     quitting = true;
     inbox?.stop();
+    attention?.stop();
     notices?.close().catch(() => {});
     stopping = stopping ?? stopSidecar(sidecar);
     stopping.then(() => app.exit(0));
@@ -1148,6 +1167,13 @@ if (!app.requestSingleInstanceLock()) {
       ask: showAsk,
       answer: answerFeed,
       dismiss: dismissFeed,
+      // #919: a reply to the owner's request is announced only while PPMA's window is not focused
+      focused: () => Boolean(win && !win.isDestroyed() && win.isFocused()),
+    });
+    // The page's owner cards (missed events, imports to read again, things set aside) (#919).
+    attention = watchAttention({
+      read: readLocal,
+      announce: (notice) => (Notification.isSupported() ? showNotice(notice, () => openFeedItem(notice.itemId)) : false),
     });
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
