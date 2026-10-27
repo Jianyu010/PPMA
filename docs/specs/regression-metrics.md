@@ -138,6 +138,12 @@ Resource counters are `UNCALIBRATED` until measured limits exist. All statuses a
 none may set the release or PR merge gate without #1283's explicit decision. LLM-generated soft
 findings from #594 are not deterministic metric breaches.
 
+Each JSON report therefore declares `basis: deterministic_measurement`, and the Markdown summary
+prints the same sentence: every number comes from the exported run's numeric allowlist, while a
+#594 finding is an issue written from log prose with no field to enter a record or a report. The
+distinction is structural, not editorial — an offline test feeds findings at run, scenario, case
+and attempt level and requires the extracted records to stay byte-identical.
+
 ## Per-scenario trend (advisory)
 
 `compare --scenario` reports every case of one scenario from one candidate run together, so a
