@@ -535,7 +535,7 @@ def test_uninstall_keeps_desktop_json(tmp_path: Path) -> None:
     settings.write_text('{"port": 8765, "auth": "strict"}\n', encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name in ("pkill", "uv"):
+    for name in ("osascript", "pkill", "uv"):  # quitting the app is never real here
         _stub(bin_dir, name, "exit 0\n")
     result = subprocess.run(
         ["sh", str(INSTALL), "--uninstall"],
