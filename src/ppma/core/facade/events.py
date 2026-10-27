@@ -1062,7 +1062,7 @@ class Events:
         missions = await mission_ops.load(
             self._commit.state,
             space,
-            enabled=self._missions_enabled and request.app == INBOX_APP,
+            enabled=self._missions_enabled and request.app == INBOX_APP and not memory.greeting,
         )
         mission_context = [missions.block()] if missions.enabled else []
         if missions.enabled:

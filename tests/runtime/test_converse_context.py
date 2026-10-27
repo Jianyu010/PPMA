@@ -26,6 +26,7 @@ async def test_a_greeting_keeps_the_surface_out_of_the_reply_ask(
         clock=lambda: NOW,
         agent=helpers.fake_agent({"converse.reply": "你好"}, clock=lambda: NOW),
     )
+    monkeypatch.setattr(built.core._events, "_missions_enabled", True)
     await built.runtime.start()
     try:
         items = [
@@ -43,6 +44,8 @@ async def test_a_greeting_keeps_the_surface_out_of_the_reply_ask(
         assert ask.sensitivity == SENSITIVE
         assert ask.deadline is not None
         assert "TURN" in {block.label for block in ask.context}
+        assert "MISSIONS" not in {block.label for block in ask.context}
+        assert "COMMITTED_TASK_ARTIFACTS" not in {block.label for block in ask.context}
         assert len(await built.core._events._commit.entries(SPACE)) == len(items)
     finally:
         await built.runtime.stop()
