@@ -17,6 +17,27 @@ from ppma.hyper_agent.adapters.agents._media import media_class
 from ppma.hyper_agent.ports import Agent, AskAnswer, AskRequest, check_route_key
 
 
+def matching_key(table: Mapping[str, object], task: str, media: str | None = None) -> str | None:
+    """The key of ``table`` that serves ``task``, or ``None`` for the default.
+
+    ``"<task>@<media>"`` first, then the exact task, then the longest dotted prefix (``"ingest."``
+    matches ``ingest.gate``; a key without a trailing dot is treated as ``key + "."``). The lookup
+    is a function so the runtime's chain routes and a router's table cannot drift apart (#156).
+    """
+    if media is not None:
+        keyed = f"{task}@{media}"
+        if keyed in table:
+            return keyed
+    if task in table:
+        return task
+    best: tuple[int, str] | None = None
+    for key in table:
+        prefix = key if key.endswith(".") else f"{key}."
+        if task.startswith(prefix) and (best is None or len(prefix) > best[0]):
+            best = (len(prefix), key)
+    return None if best is None else best[1]
+
+
 class RoutingAgent:
     """Delegate each ask to the agent configured for its task."""
 
@@ -33,19 +54,8 @@ class RoutingAgent:
 
     def agent_for(self, task: str, media: str | None = None) -> Agent:
         """The agent for ``task``: ``task@media``, exact key, longest prefix, else default."""
-        if media is not None:
-            keyed = self._table.get(f"{task}@{media}")
-            if keyed is not None:
-                return keyed
-        exact = self._table.get(task)
-        if exact is not None:
-            return exact
-        best: tuple[int, Agent] | None = None
-        for key, agent in self._table.items():
-            prefix = key if key.endswith(".") else f"{key}."
-            if task.startswith(prefix) and (best is None or len(prefix) > best[0]):
-                best = (len(prefix), agent)
-        return best[1] if best is not None else self._default
+        key = matching_key(self._table, task, media)
+        return self._default if key is None else self._table[key]
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Answer through the agent for ``request.task`` and the request's media class."""

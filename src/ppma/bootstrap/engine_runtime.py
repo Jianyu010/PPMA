@@ -95,6 +95,7 @@ from ppma.hyper_agent.ports.settings import (
     Slot,
     TrustUpdate,
 )
+from ppma.hyper_agent.ports.tasks import check_route_key
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 
 logger = logging.getLogger(__name__)
@@ -689,6 +690,8 @@ class EngineManager:
         self._dispatch_pins: dict[str, dict[str, Any]] = {}
         self._dispatch_models: dict[str, str] = {}
         self._purposes: dict[Purpose, dict[str, Any]] = {}
+        # Configured chain routes (#156): a routing key to the purposes asked in order.
+        self._chains: dict[str, tuple[Purpose, ...]] = {}
         # Per CLI kind: (ready, detail, monotonic time checked), and opencode's model listing
         # with its time; reused for DISPATCH_PROBE_TTL so a dispatch spawns no probe (#855).
         self._cli_login: dict[str, tuple[bool, str | None, float]] = {}
@@ -914,7 +917,22 @@ class EngineManager:
                 # keeps it for the reconnect (#857 F8). What is in force is derived from the
                 # slot's current engine below.
                 self._purposes[purpose] = route.model_dump(exclude_none=True)
+            # Chain routes (#156): a routing key to the purposes asked in order. Absent: every
+            # task keeps its single route, as before.
+            raw_chains = data.get("chains", {})
+            if not isinstance(raw_chains, dict):
+                raise ValueError("Invalid chain routes")
+            chains: dict[str, tuple[Purpose, ...]] = {}
+            for key, entries in raw_chains.items():
+                if not isinstance(key, str) or not isinstance(entries, list) or not entries:
+                    raise ValueError("Invalid chain route")
+                check_route_key(key)
+                if any(entry not in PURPOSES for entry in entries):
+                    raise ValueError(f"Invalid chain route {key!r}")
+                chains[key] = tuple(cast(Purpose, entry) for entry in entries)
+            self._chains = chains
             self._apply_purposes()
+            self._apply_chains()
         except (OSError, ValueError, TypeError) as exc:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
@@ -1023,6 +1041,8 @@ class EngineManager:
             if dispatch_models is None
             else dispatch_models,
             "purposes": self._purposes if purposes is None else purposes,
+            # Kept verbatim on any other update: a slot change must not erase a chain (#156).
+            "chains": {key: list(entries) for key, entries in self._chains.items()},
         }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
@@ -1094,6 +1114,10 @@ class EngineManager:
                 cast(Effort | None, route.get("effort")),
                 cast(bool | None, route.get("thinking")),
             )
+
+    def _apply_chains(self) -> None:
+        """Make the agent try each configured chain in order (#156)."""
+        self.agent.set_chains(self._chains)
 
     def purposes(self) -> list[PurposeRouteView]:
         """Advanced routes are opt-in; metrics are process-local and never contain prompts."""
