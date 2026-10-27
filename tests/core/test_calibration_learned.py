@@ -459,26 +459,32 @@ def test_a_new_engine_version_earns_its_self_rating_with_its_own_labels() -> Non
         await _history(state, calibrator, old, [("executed", "asked")] * 2)
         # The configured prior 0.5 moved halfway toward the raw 0.9: the version is recalibrated.
         learned = await learn(old)
-        assert learned.records[0].value["effective_prior"] == pytest.approx(0.7)
-        assert learned.records[0].value["model_version"] == "claude-sonnet-5-5"
+        settled = learned.records[0].value
+        assert settled is not None
+        assert settled["effective_prior"] == pytest.approx(0.7)
+        assert settled["model_version"] == "claude-sonnet-5-5"
 
         new = _versioned("claude-opus-5-5")
         waiting = await learn(new)
-        assert waiting.records[0].value["effective_prior"] is None, "the prior alone, no raw"
-        assert waiting.records[0].value["model_version"] == "claude-opus-5-5"
+        unfitted = waiting.records[0].value
+        assert unfitted is not None
+        assert unfitted["effective_prior"] is None, "the prior alone, no raw"
+        assert unfitted["model_version"] == "claude-opus-5-5"
         # The tool's labels still move it — the fit is about apps, not models — but the new
         # version starts below what the old one's recalibrated self-rating emits.
         assert waiting.confidences[0] < learned.confidences[0]
 
         await _history(state, calibrator, new, [("executed", "asked")] * 2, start=2)
-        assert (await learn(new)).records[0].value["effective_prior"] == pytest.approx(0.7), (
+        earned = (await learn(new)).records[0].value
+        assert earned is not None
+        assert earned["effective_prior"] == pytest.approx(0.7), (
             "the new version's own labels recalibrate it"
         )
 
         # A source that names no engine has no self-rating to qualify: unchanged behaviour.
-        assert (await learn(_versioned(None))).records[0].value["effective_prior"] == pytest.approx(
-            0.7
-        )
+        unnamed = (await learn(_versioned(None))).records[0].value
+        assert unnamed is not None
+        assert unnamed["effective_prior"] == pytest.approx(0.7)
 
     asyncio.run(exercise())
 

@@ -25,7 +25,7 @@ from ppma.core.surface.entry import (
     Tier,
     Times,
 )
-from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports.ask import Agent
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
@@ -200,9 +200,7 @@ def _plugin(kind: PluginKind, name: str, body: dict[str, Any], by: str) -> Delta
     return Delta(key=plugin_key(kind, name), value=record.model_dump(mode="json"))
 
 
-def commander(
-    state: InMemoryStateStore, agent: FakeAgent, *, mission_seconds: int = 600
-) -> Commander:
+def commander(state: InMemoryStateStore, agent: Agent, *, mission_seconds: int = 600) -> Commander:
     return Commander(
         state,
         agent,
