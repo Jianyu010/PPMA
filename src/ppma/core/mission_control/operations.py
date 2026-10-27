@@ -1,11 +1,12 @@
 """Produce committed mission controls from approved dispatches and owner operations."""
 
 import asyncio
-from collections.abc import Callable
-from datetime import datetime
+import logging
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ppma.common import mission_protocol as wire
 from ppma.core import records
@@ -32,13 +33,62 @@ from ppma.core.mission_control.plan import MissionCommit, MissionWrite
 from ppma.core.mission_control.scanning import MissionScanner
 from ppma.core.mission_control.transport import transport_plan
 from ppma.hyper_agent.ports.harness import DispatchResult
-from ppma.storage.ports.read import EventLedgerReader, StateReader
+from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
+
+logger = logging.getLogger(__name__)
 
 RESULT_ADAPTER = TypeAdapter(DispatchResult)
 STAGED_PREFIX = "staged_mission_results/"
 COMMIT_ATTEMPTS = 8
 """Use the Core's bounded CAS retry budget (facade/commits.ATTEMPTS), without model retries."""
+WATCH_POLL_ACTIONS = 64
+"""Most watches one poll settles in one commit; the rest wait for the next poll."""
+TERMINAL_LIFECYCLES = frozenset(
+    {wire.TaskLifecycle.REVOKED, wire.TaskLifecycle.COMPLETED, wire.TaskLifecycle.FAILED}
+)
+STALE_TASK_MESSAGES = ("task revision changed", "task owner changed")
+"""What a stale poll read reports; a concurrent control already decided the task."""
+
+
+def merge_watch_plans(plans: Sequence[MissionCommit]) -> MissionCommit | None:
+    """One commit settles every watch this poll found, so none waits a poll interval (#170 F8)."""
+    if not plans:
+        return None
+    if len(plans) == 1:
+        return plans[0]
+    receipts = [plan.receipt for plan in plans if plan.receipt is not None]
+    if len(receipts) > 1:
+        raise ValueError("a watch poll plan carries at most one receipt")
+    return MissionCommit(
+        records=tuple(record for plan in plans for record in plan.records),
+        intents=tuple(intent for plan in plans for intent in plan.intents),
+        receipt=receipts[0] if receipts else None,
+        extra=tuple(write for plan in plans for write in plan.extra),
+        deletes=tuple(key for plan in plans for key in plan.deletes),
+        boundary_routes=tuple(route for plan in plans for route in plan.boundary_routes),
+    )
+
+
+def refuse_dispatch(dispatch: StateRecord, *, reason: str) -> MissionCommit:
+    """Close a dispatch the Core will never launch, so the Host stops re-preparing it (#170 F10).
+
+    A refusal is permanent (an expired or retired watch owner, or a duplicate owner): retrying
+    the same prepare can only fail the same way, and failing it must not abort the Host's poll.
+    """
+    return MissionCommit(
+        extra=(
+            MissionWrite(
+                dispatch.key,
+                {
+                    **dispatch.value,
+                    "status": DispatchStatus.FAILED.value,
+                    "mission_waiting": False,
+                    "summary": reason,
+                },
+            ),
+        )
+    )
 
 
 class MissionBlocked(ValueError):
@@ -62,6 +112,9 @@ class MissionOperation(BaseModel):
     artifacts: tuple[dict[str, Any], ...] = ()
     message_id: str | None = None
     spec: wire.TaskSpecUpdate | None = None
+    until: datetime | None = None
+    review_at: datetime | None = None
+    reason: str = ""
 
 
 def control_intent(control: MissionControl, task: MissionTask, now: datetime) -> MissionOutbox:
@@ -116,6 +169,22 @@ class MissionOperations:
         self.evidence = MissionEvidence(state, ledger)
         self._locks: dict[str, asyncio.Lock] = {}
 
+    async def _live_watch(self, space: str, owner_entry: str) -> bool:
+        """Whether any non-terminal task still watches it; unreadable rows are skipped."""
+        for row in await self.state.list(space, prefix=keys.TASKS_PREFIX):
+            try:
+                existing = MissionTask.model_validate(row.value)
+            except ValidationError:
+                logger.warning("unreadable mission task %s skipped for watch ownership", row.key)
+                continue
+            if (
+                existing.watch is not None
+                and existing.watch.owner_entry == owner_entry
+                and existing.lifecycle not in TERMINAL_LIFECYCLES
+            ):
+                return True
+        return False
+
     async def handle(self, space: str, operation: MissionOperation) -> Handled:
         """Authorize afresh after a competing commit; no Host storage write path."""
         async with self._locks.setdefault(space, asyncio.Lock()):
@@ -153,7 +222,14 @@ class MissionOperations:
 
     async def plan_control(self, space: str, operation: MissionOperation) -> MissionCommit | None:
         """Plan a Commander lifecycle control; its caller commits with the decision's CAS."""
-        if operation.kind not in {"mission.pause", "mission.resume", "mission.revoke"}:
+        if operation.kind not in {
+            "mission.pause",
+            "mission.resume",
+            "mission.revoke",
+            "mission.extend",
+            "mission.continue",
+            "mission.finish",
+        }:
             raise ValueError("unsupported Commander Mission control")
         if operation.expected_revision is None or operation.expected_epoch is None:
             raise ValueError("Mission control requires committed revision and epoch")
@@ -161,6 +237,71 @@ class MissionOperations:
 
     async def _plan(self, space: str, op: MissionOperation) -> MissionCommit | None:
         now = self.clock()
+        if op.kind == "mission.watch_poll":
+            from ppma.core.mission_control.watch_plans import ingested_sequence, review_wake
+            from ppma.core.surface.entry import Entry
+
+            plans: list[MissionCommit] = []
+            for row in await self.state.list(space, prefix=keys.TASKS_PREFIX):
+                if len(plans) >= WATCH_POLL_ACTIONS:
+                    break
+                try:
+                    watched = MissionTask.model_validate(row.value)
+                except ValidationError:
+                    # Mission state deliberately retains unreadable records; one of them must not
+                    # stop every other watch from being settled (#170 review F17).
+                    logger.warning("unreadable mission task %s skipped by watch poll", row.key)
+                    continue
+                if watched.watch is None or watched.lifecycle in TERMINAL_LIFECYCLES:
+                    continue
+                owner = await self.state.get(space, "surface/entries/" + watched.watch.owner_entry)
+                try:
+                    entry = Entry.model_validate(owner.value) if owner else None
+                except ValidationError:
+                    logger.warning(
+                        "unreadable watch owner %s; treating the watch as unowned",
+                        watched.watch.owner_entry,
+                    )
+                    entry = None
+                owner_active = entry is not None and entry.active and not entry.is_unplaced
+                if watched.watch.until <= now or not owner_active:
+                    try:
+                        revoked = await self._plan(
+                            space,
+                            MissionOperation(
+                                kind="mission.revoke",
+                                task_id=watched.task_id,
+                                expected_revision=watched.task_revision,
+                                expected_epoch=watched.owner_epoch,
+                                reason="watch lifetime expired or its owning entry retired",
+                            ),
+                        )
+                    except ValueError as exc:
+                        # A Commander control won the race between this list and the revoke's
+                        # own read. The next poll reads the newer task; failing the drain would
+                        # only delay the other watches in it (#170 review F5).
+                        if not any(text in str(exc) for text in STALE_TASK_MESSAGES):
+                            raise
+                        continue
+                    if revoked is not None:
+                        plans.append(revoked)
+                    continue
+                sequence = await ingested_sequence(self.state, space, watched)
+                due = (
+                    watched.watch.review_at <= now
+                    and watched.watch_notified_revision != watched.task_revision
+                )
+                if due or sequence > watched.watch_notified_sequence:
+                    plans.append(
+                        review_wake(
+                            watched,
+                            now=now,
+                            wake_id=self.ids(),
+                            sequence=sequence,
+                            due=due,
+                        )
+                    )
+            return merge_watch_plans(plans)
         if op.kind == "mission.transport":
             return await transport_plan(self.state, space, now)
         if op.kind == "mission.scan":
@@ -180,6 +321,16 @@ class MissionOperations:
             request = records.dispatch_request(dispatch.value)
             if request is None or op.dispatch_id != op.task_id:
                 raise ValueError("approved dispatch identity/envelope is missing")
+            if request.watch is not None:
+                # The Commander's duplicate-owner check reads a bounded view, so the authorizing
+                # CAS checks every task before it commits a second live watch (#170 review F13).
+                if await self._live_watch(space, request.watch.owner_entry):
+                    return refuse_dispatch(
+                        dispatch,
+                        reason="this entry already owns a live watch; control that task",
+                    )
+                if request.watch.until <= now:
+                    return refuse_dispatch(dispatch, reason="watch lifetime expired before launch")
             task = MissionTask(
                 task_id=op.task_id,
                 space=space,
@@ -194,22 +345,62 @@ class MissionOperations:
                 managed=True,
                 source_dispatch_id=op.dispatch_id,
                 deadline_at=request.deadline,
+                watch=request.watch,
                 budget_usd=request.budget.max_cost_usd,
                 created_at=now,
                 updated_at=now,
             )
             try:
-                return await self._start(
-                    space,
-                    task,
-                    wire.ControlOperation.START,
-                    op.dispatch_id,
-                    (
-                        MissionWrite(
-                            dispatch.key, {**dispatch.value, "mission_task_id": task.task_id}
+                subscription = None
+                if task.watch is not None:
+                    from ppma.core.mission_control.watch_plans import subscribe
+
+                    subscription = subscribe(
+                        task,
+                        decision_id=str(dispatch.value["decision_id"]),
+                        now=now,
+                        ids=self.ids,
+                    )
+                    subscribed_task = subscription.records[0]
+                    assert isinstance(subscribed_task, MissionTask)
+                    task = subscribed_task.model_copy(update={"scope_ids": ()})
+                try:
+                    prepared = await self._start(
+                        space,
+                        task,
+                        wire.ControlOperation.START,
+                        op.dispatch_id,
+                        (
+                            MissionWrite(
+                                dispatch.key, {**dispatch.value, "mission_task_id": task.task_id}
+                            ),
                         ),
-                    ),
-                )
+                    )
+                except MissionBlocked:
+                    raise
+                except ValueError as exc:
+                    if subscription is None:
+                        raise
+                    # The owner retired (or another launch invariant refused) after the watch was
+                    # accepted: permanent, so close the dispatch instead of failing every poll
+                    # (#170 review F10).
+                    return refuse_dispatch(dispatch, reason=str(exc))
+                if subscription is not None:
+                    subscribed = subscription.records[0]
+                    assert isinstance(subscribed, MissionTask)
+                    prepared = MissionCommit(
+                        records=(
+                            prepared.records[0].model_copy(
+                                update={"scope_ids": subscribed.scope_ids}
+                            ),
+                            *prepared.records[1:],
+                            *subscription.records[1:],
+                        ),
+                        intents=(*prepared.intents, *subscription.intents),
+                        extra=prepared.extra,
+                        boundary_routes=subscription.boundary_routes,
+                    )
+                return prepared
             except MissionBlocked as exc:
                 if dispatch.value.get("mission_waiting") and dispatch.value.get("summary") == str(
                     exc
@@ -230,6 +421,9 @@ class MissionOperations:
         if op.expected_epoch is not None and op.expected_epoch != task.owner_epoch:
             raise ValueError("task owner changed")
         if op.kind == "mission.claim":
+            from ppma.core.mission_control.watch_plans import require_live_owner
+
+            await require_live_owner(self.state, space, task)
             if (
                 task.lifecycle is not wire.TaskLifecycle.RUNNING
                 or task.binding is None
@@ -322,8 +516,46 @@ class MissionOperations:
                     ),
                 )
             )
-        if op.kind == "mission.resume":
-            if task.lifecycle is not wire.TaskLifecycle.PAUSED:
+        if op.kind in {"mission.extend", "mission.continue", "mission.finish"}:
+            if task.watch is None:
+                raise ValueError("task is not a continuing watch")
+            if not op.reason.strip():
+                raise ValueError("watch changes require an evidence-based reason")
+            if op.kind != "mission.finish" and task.watch.until <= now:
+                raise ValueError("expired watch needs a new Core task")
+            if task.execution is wire.ExecutionCondition.STARTING and op.kind != "mission.finish":
+                raise ValueError("wait for the pending start before changing the watch")
+            original_watch = task.watch
+            task = task.model_copy(update={"reasons": (*task.reasons[-15:], op.reason[:1000])})
+            if op.kind == "mission.finish":
+                return await self._plan(space, op.model_copy(update={"kind": "mission.revoke"}))
+            if op.review_at is None:
+                raise ValueError("watch change requires the next review time")
+            watch = original_watch.model_copy(
+                update={
+                    "until": op.until or original_watch.until,
+                    "review_at": op.review_at,
+                }
+            )
+            # Re-validate, since model_copy deliberately skips Pydantic validation.
+            watch = type(watch).model_validate(watch.model_dump())
+            if op.kind == "mission.extend":
+                from ppma.core.mission_control.watch_plans import require_live_owner, reschedule
+
+                await require_live_owner(self.state, space, task)
+                if watch.until < original_watch.until:
+                    raise ValueError("extend cannot shorten the watch; finish it explicitly")
+                return await reschedule(self.state, space, task, watch, now=now)
+            if watch.until != original_watch.until or not now < watch.review_at <= watch.until:
+                raise ValueError("continue needs a future review within the existing lifetime")
+            if (
+                task.lifecycle is not wire.TaskLifecycle.WAITING
+                or task.execution is not wire.ExecutionCondition.STOPPED
+            ):
+                raise ValueError("continue requires a reviewed, stopped watch cycle")
+            task = task.model_copy(update={"watch": watch, "watch_notified_revision": None})
+        if op.kind in {"mission.resume", "mission.continue"}:
+            if op.kind == "mission.resume" and task.lifecycle is not wire.TaskLifecycle.PAUSED:
                 raise ValueError("resume requires confirmed pause")
             if task.binding is not None:
                 staged = await self.state.get(space, STAGED_PREFIX + task.binding.attempt_id)
@@ -344,11 +576,21 @@ class MissionOperations:
                 or (request.budget.max_tokens is not None)
             ):
                 raise ValueError("cannot resume an envelope with unknown remaining spend")
-            deadline = (
-                task.next_spec.deadline_at
-                if task.next_spec and task.next_spec.deadline_at is not None
-                else request.deadline
-            )
+            if task.watch is not None:
+                deadline: datetime | None = min(
+                    now + timedelta(seconds=request.budget.max_wall_seconds), task.watch.until
+                )
+                if task.next_spec and task.next_spec.deadline_at is not None:
+                    assert deadline is not None
+                    deadline = min(deadline, task.next_spec.deadline_at)
+            else:
+                # One-shot resume keeps its old precedence: a spec update's deadline replaces
+                # the original request deadline, rather than being capped by it (#170 review F3).
+                deadline = (
+                    task.next_spec.deadline_at
+                    if task.next_spec and task.next_spec.deadline_at is not None
+                    else request.deadline
+                )
             if deadline is not None and deadline <= now:
                 raise ValueError("mission deadline expired")
             dispatch_id = self.ids()
@@ -358,9 +600,14 @@ class MissionOperations:
                 "attempt": 0,
                 "mission_task_id": task.task_id,
             }
+            if task.watch is not None:
+                assert deadline is not None
+                clone["deadline"] = min(deadline, task.watch.until).isoformat()
+                clone["watch"] = task.watch.model_dump(mode="json")
+                task = task.model_copy(update={"deadline_at": min(deadline, task.watch.until)})
             if task.next_spec:
                 spec = task.next_spec
-                if spec.deadline_at is not None:
+                if spec.deadline_at is not None and task.watch is None:
                     clone["deadline"] = spec.deadline_at.isoformat()
                 if spec.tool_scope is not None:
                     clone["tool_scope"] = list(spec.tool_scope)
@@ -404,6 +651,7 @@ class MissionOperations:
             update={
                 "task_revision": task.task_revision + 1,
                 "owner_epoch": epoch + (operation is wire.ControlOperation.REVOKE),
+                "reasons": (*task.reasons[-15:], op.reason[:1000]) if op.reason else task.reasons,
                 "lifecycle": wire.TaskLifecycle.REVOKED
                 if operation is wire.ControlOperation.REVOKE
                 else wire.TaskLifecycle.PAUSING,
@@ -439,7 +687,13 @@ class MissionOperations:
         wakes: tuple[MissionWrite, ...] = ()
         if operation is wire.ControlOperation.REVOKE:
             for record in await self.state.list(space, prefix=keys.ROUTES_PREFIX):
-                route = parse_mission_record(record.key, record.value)
+                try:
+                    route = parse_mission_record(record.key, record.value)
+                except ValueError:
+                    # Mission state deliberately retains unreadable records; one must not stop
+                    # this revocation or every other watch in the poll (#170 review F19).
+                    logger.warning("unreadable mission route %s skipped by revoke", record.key)
+                    continue
                 if route is not None and getattr(route, "task_id", None) == task.task_id:
                     withdrawn.append(
                         route.model_copy(
@@ -451,7 +705,11 @@ class MissionOperations:
                         )
                     )
             for record in await self.state.list(space, prefix=keys.SCOPES_PREFIX):
-                grant = MissionScope.model_validate(record.value)
+                try:
+                    grant = MissionScope.model_validate(record.value)
+                except ValidationError:
+                    logger.warning("unreadable mission scope %s skipped by revoke", record.key)
+                    continue
                 if grant.task_id == task.task_id:
                     withdrawn.append(grant.model_copy(update={"revoked_at": now}))
             pending, wakes = await return_backlog(
@@ -538,6 +796,9 @@ class MissionOperations:
         extra: tuple[MissionWrite, ...],
     ) -> MissionCommit:
         now = self.clock()
+        from ppma.core.mission_control.watch_plans import require_live_owner
+
+        await require_live_owner(self.state, space, task)
         for scope_id in task.scope_ids:
             found = await self.state.get(space, keys.scope_key(scope_id))
             grant = MissionScope.model_validate(found.value) if found else None

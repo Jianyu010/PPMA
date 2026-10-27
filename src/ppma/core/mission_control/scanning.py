@@ -214,9 +214,15 @@ class MissionScanner:
                         count += int(item.open)
                 cursor = entry.seq
             # One assignment per binding and logical key, shared by all overlapping routes.
-            if task.binding is not None and task.lifecycle in (
-                wire.TaskLifecycle.RUNNING,
-                wire.TaskLifecycle.WAITING,
+            if (
+                task.binding is not None
+                and task.execution
+                in {
+                    wire.ExecutionCondition.STARTING,
+                    wire.ExecutionCondition.RUNNING,
+                    wire.ExecutionCondition.WAITING,
+                }
+                and task.lifecycle in (wire.TaskLifecycle.RUNNING, wire.TaskLifecycle.WAITING)
             ):
                 eligible = (
                     item

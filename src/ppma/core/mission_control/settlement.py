@@ -55,6 +55,7 @@ async def settle_result(
     ]
     deletes: tuple[str, ...] = ()
     terminalized = False
+    task_advanced = False
     if (
         task.binding is not None
         and task.binding.attempt_id == attempt_id
@@ -63,12 +64,16 @@ async def settle_result(
             and task.lifecycle in (wire.TaskLifecycle.RUNNING, wire.TaskLifecycle.WAITING)
         )
     ):
+        continuing = task.watch is not None and task.watch.until > now
         lifecycle = (
-            wire.TaskLifecycle.COMPLETED
+            wire.TaskLifecycle.WAITING
+            if continuing
+            else wire.TaskLifecycle.COMPLETED
             if result.outcome.value == "completed"
             else wire.TaskLifecycle.FAILED
         )
-        terminalized = True
+        terminalized = not continuing
+        task_advanced = True
         changed.append(
             task.model_copy(
                 update={
@@ -79,6 +84,7 @@ async def settle_result(
                         update={"status": wire.ExecutionCondition.STOPPED}
                     ),
                     "checkpoint_ref": key,
+                    "resource_locks": (),
                     "updated_at": now,
                 }
             )
@@ -128,7 +134,7 @@ async def settle_result(
                         "receipt": receipt.receipt.model_copy(
                             update={
                                 "status": wire.SubmitStatus.COMMITTED,
-                                "task_revision": task.task_revision + int(terminalized),
+                                "task_revision": task.task_revision + int(task_advanced),
                                 "owner_epoch": task.owner_epoch,
                             }
                         )

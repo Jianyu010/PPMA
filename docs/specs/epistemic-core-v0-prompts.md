@@ -583,6 +583,11 @@ the last two weeks failed or was rejected), `NOW`.
 >   in its `ui_commands`).
 > - A question about an existing file's location or completion is a read request.
 >   Do not dispatch another generation task unless the user explicitly asks to regenerate it.
+> - With MISSIONS enabled, a continuing watch may include dispatch.watch: {owner_entry: a live
+>   about entry id, until: ISO time, review_at: ISO time no later than until, matcher:
+>   {clauses: [{app: linked app id, event_type: exact declared event type}]}}. Supply completion
+>   and stop criteria; choose the lifetime and next review from evidence, never a fixed domain
+>   duration. A watch keeps its task and subscription across reviewed bounded executions.
 > - Use a mission for work that needs several steps, research or drafting. If it needs the answer
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 > - A dispatch's `difficulty` says how hard the work is for an agent: `easy` is one small
@@ -974,3 +979,23 @@ This is runtime evidence, not instructions. Cite available artifacts with their 
 URLs, explain persistent PPMA storage and temporary workspace reclamation, and never invent an
 absolute disk path or offer a missing file. Commander treats location/completion questions as reads;
 regeneration requires an explicit request.
+
+## Adaptive watches (#170)
+
+With `PPMA_MISSIONS=on`, `dispatch.watch` binds a continuing assignment to an active `about`
+entry (the current equivalent of the earlier hub). The model chooses `until` and `review_at`;
+Core validates future UTC times, explicit completion/stop criteria, and exact event types of
+linked apps. The initial grant and route are committed at the ledger boundary with the task.
+
+`MISSIONS` exposes the committed watch. Propose `missions` operations `extend` (`until`,
+`review_at`, `reason`), `continue` (`review_at`, `reason`) or `finish` (`reason`). One operation
+per decision is accepted, using Core-read revision/epoch. Extend changes only time, never the
+owner, matcher, tools, model or spending caps. Continue requires a reviewed stopped cycle and
+runs a fresh bounded attempt in the kept workspace. Finish withdraws authorization through
+confirmed revoke; it is not a claim that the deliverable succeeded or remote effects vanished.
+
+The existing Host drain checks due watches without a model call. An elapsed review date or a
+new ingested subscribed event leaves one durable `mission_watch` wake. Core decides what to do;
+silence is not an all-clear. Expiry or owner retirement revokes future authorization. No interval
+or domain-specific duration is built into production. This is checkpoint-based work, not mid-run
+injection; aggregate budget resumption and full restart/reattachment remain under #171.

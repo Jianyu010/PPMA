@@ -1,0 +1,34 @@
+id: adaptive-watch
+title: Evidence extends a watch while a reviewed assignment can end early
+tier: weekly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: Core committed watch, route, attempt and revoke records
+  pytest_entrypoint: tests/core/facade/test_adaptive_watch.py::test_watch_extends_on_evidence_or_finishes_early
+steps:
+- request: review new evidence, extend the watch and continue analysis, or finish early
+- wait: settled
+predicates:
+- missions:
+    path: adaptive_watch_extended
+    value: true
+- missions:
+    path: adaptive_watch_new_attempt
+    value: true
+- missions:
+    path: adaptive_watch_ended_early
+    value: true
+source_tests:
+- tests/core/facade/test_adaptive_watch.py
+- tests/core/mission_control/test_watch.py
+entrypoint: tests/scenarios/missions_run.py::run
