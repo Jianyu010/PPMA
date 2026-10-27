@@ -45,7 +45,10 @@ def test_workflow_cold_starts_exact_trusted_source_without_git() -> None:
 
 def test_workflow_requires_confirmation_and_bounds_the_real_run() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
-    assert "RUN_BOUNDED_SYNTHETIC_SOAK" in source
+    executor = (WORKFLOW.parents[2] / "scripts/ci_e2e_evidence.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"' in executor
     assert '--max-calls "$MAX_CALLS_INPUT"' in source
     assert "--timeout-seconds 9000" in source
     assert "timeout-minutes: 180" in source
