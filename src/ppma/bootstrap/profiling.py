@@ -98,42 +98,48 @@ class ProfilingController:
         await asyncio.to_thread(self._start_sync)
 
     def _start_sync(self) -> None:
-        revision, requested, error = _read_settings(self._settings_path)
-        self._revision = revision
-        self._requested = requested
-        if error is not None:
-            # A corrupt preference is not "off": say so instead of silently collecting nothing.
-            self._error = error
-            return
-        if not requested:
-            return
-        # A second start() while collection is already on keeps the writer it has: opening a
-        # second one would leak a thread and a descriptor on the same log, and would strand the
-        # records the first one still holds (F17).
-        try:
-            writer = self._reusable_writer()
-        except _WriterStuck:
-            # The old writer still owns the log; refusing leaves the state visibly degraded
-            # instead of collecting into a writer that is already leaving (F32).
-            self._error = "stop_timeout"
-            return
-        if writer is None:
-            writer = ProfileWriter(self._log_path)
-            try:
-                writer.start()
-            except OSError as failure:
-                # Requested but not effective: the GUI must show that, not a bare saved boolean.
-                self._error = _error_code(failure)
+        # The writer section runs under the same lock as a toggle or a shutdown: ``start`` may
+        # stop and replace a writer, and two of those at once would put two threads on one log or
+        # leave a stopped one installed — the interleaving F32 exists to prevent (#1758 F2).
+        # Unlike ``_set_enabled_sync`` and ``shutdown``, this holds the lock over no ``status()``
+        # call, so it cannot deadlock on the non-reentrant lock.
+        with self._toggle:
+            revision, requested, error = _read_settings(self._settings_path)
+            self._revision = revision
+            self._requested = requested
+            if error is not None:
+                # A corrupt preference is not "off": say so instead of collecting nothing.
+                self._error = error
                 return
-        self._writer = writer
-        self._collector.set_writer(writer)
-        self._collector.set_enabled(True)
-        self._collector.note_state(
-            "on",
-            enabled_requested=True,
-            enabled_effective=True,
-            settings_revision=self._revision,
-        )
+            if not requested:
+                return
+            # A second start() while collection is already on keeps the writer it has: opening a
+            # second one would leak a thread and a descriptor on the same log, and would strand
+            # the records the first one still holds (F17).
+            try:
+                writer = self._reusable_writer()
+            except _WriterStuck:
+                # The old writer still owns the log; refusing leaves the state visibly degraded
+                # instead of collecting into a writer that is already leaving (F32).
+                self._error = "stop_timeout"
+                return
+            if writer is None:
+                writer = ProfileWriter(self._log_path)
+                try:
+                    writer.start()
+                except OSError as failure:
+                    # Requested but not effective: the GUI must show that, not a saved boolean.
+                    self._error = _error_code(failure)
+                    return
+            self._writer = writer
+            self._collector.set_writer(writer)
+            self._collector.set_enabled(True)
+            self._collector.note_state(
+                "on",
+                enabled_requested=True,
+                enabled_effective=True,
+                settings_revision=self._revision,
+            )
 
     def shutdown(self) -> bool:
         """Stop collection, close open traces as incomplete and drain for at most a second."""

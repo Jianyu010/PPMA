@@ -1110,6 +1110,34 @@ def test_an_enable_is_refused_while_the_old_writer_will_not_leave(tmp_path: Path
     assert controller._writer is writer
 
 
+def test_a_start_cannot_replace_the_writer_while_a_toggle_holds_the_lock(
+    tmp_path: Path,
+) -> None:
+    """F2: ``start()`` mutates the writer under the same lock a toggle and a shutdown take."""
+    controller, _, _ = controller_at(tmp_path)
+    asyncio.run(controller.set_enabled(True))
+    writer = controller._writer
+    assert writer is not None
+    finished = threading.Event()
+
+    def start() -> None:
+        controller._start_sync()
+        finished.set()
+
+    # A toggle or a shutdown is in flight. Without the lock, this thread would stop the writer
+    # and install its own, which is the two-writers-on-one-log interleaving F32 removes.
+    with controller._toggle:
+        thread = threading.Thread(target=start, daemon=True)
+        thread.start()
+        assert not finished.wait(0.3), "start() touched the writer while the lock was held"
+        assert controller._writer is writer
+    thread.join(5)
+    assert finished.is_set(), "start() never resumed after the lock was released"
+    assert controller._writer is writer, "a second start() opened another writer on one log"
+    assert controller.collector.enabled is True
+    assert controller.shutdown() is True
+
+
 def test_repeated_start_and_shutdown_are_harmless(tmp_path: Path) -> None:
     """The lifespan may run twice in a test process; a second start or stop must not fail."""
     controller, _, log = controller_at(tmp_path)
