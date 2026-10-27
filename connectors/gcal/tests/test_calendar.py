@@ -1280,6 +1280,47 @@ async def test_freebusy_merges_overlaps_and_ignores_what_is_not_busy(tmp_path: P
 
 
 @pytest.mark.anyio
+async def test_freebusy_represents_an_all_day_block_and_a_dst_crossing_one(tmp_path: Path) -> None:
+    """An all-day record is that day, and a block across a DST change lasts its real hours."""
+    north, upstream = North(), FakeCalendar()
+    upstream.edit(
+        "holiday",
+        summary="Holiday",
+        start={"date": "2026-10-24"},
+        end={"date": "2026-10-25"},
+    )
+    # Europe/Berlin leaves summer time at 03:00 CEST; wall clocks read 02:30 on both sides of it.
+    upstream.edit(
+        "class",
+        summary="Class",
+        start={"dateTime": "2026-10-25T02:30:00+02:00"},
+        end={"dateTime": "2026-10-25T02:30:00+01:00"},
+    )
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        answer = await _availability(
+            connector,
+            freebusy_uri("2026-10-25T00:00:00+02:00", "2026-10-25T06:00:00+01:00"),
+        )
+        # One requested range in local offsets is one UTC range: 22:00Z to 05:00Z.
+        assert answer["range"] == {
+            "start": "2026-10-24T22:00:00+00:00",
+            "end": "2026-10-25T05:00:00+00:00",
+        }
+        assert answer["busy"] == [
+            {"start": "2026-10-24T22:00:00+00:00", "end": "2026-10-25T00:00:00+00:00"},
+            {"start": "2026-10-25T00:30:00+00:00", "end": "2026-10-25T01:30:00+00:00"},
+        ]
+        assert answer["free"] == [
+            {"start": "2026-10-25T00:00:00+00:00", "end": "2026-10-25T00:30:00+00:00"},
+            {"start": "2026-10-25T01:30:00+00:00", "end": "2026-10-25T05:00:00+00:00"},
+        ]
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
 async def test_freebusy_treats_an_error_entry_as_unknown_not_free(tmp_path: Path) -> None:
     """A calendar that reports an error has unknown availability: nothing is inferred free."""
     north, upstream = North(), FakeCalendar()
