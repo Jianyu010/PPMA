@@ -27,6 +27,9 @@ trace covers a long unscripted run, while this checklist covers the buttons arou
    is never touched.
 4. Have one app fixture ready to link (the synthetic calendar or notes fixture) and a pinned
    `openai-compat` model with its URL, key and id to hand.
+5. Have a second machine — or a fresh VM of the same OS — with no PPMA installed, and the
+   **previous** build (same major version) available as its own artifact. The upgrade step runs
+   there, so this machine never carries the previous build.
 
 ## Steps
 
@@ -46,11 +49,15 @@ trace covers a long unscripted run, while this checklist covers the buttons arou
    PPMA act on it. Record the linked app, the event and the outcome shown to the tester.
 7. Real response — ask one question whose answer needs the linked fixture's data, and confirm the
    answer cites what the fixture provided rather than inventing it.
-8. Upgrade — install the candidate over the previous build (same major version), keeping the data
-   directory. Confirm the saved model, linked app and feed history are all still there, that a new
-   request still works, and that no second profile was created.
-9. Uninstall/restart — uninstall the way the OS expects, then reinstall or relaunch. Record what
-   the uninstaller removed and what it left behind, and whether a fresh start still works.
+8. Upgrade, on the second machine — install the previous build from its artifact, launch it, save
+   the pinned model, link the app fixture, produce one feed entry, then quit. Install the candidate
+   over it, keeping that data directory. Confirm the saved model, linked app and feed history are
+   all still there, that a new request still works, and that no second profile was created.
+9. Uninstall/restart, back on the first machine — uninstall the way the OS expects, then reinstall
+   or relaunch. Record what the uninstaller removed and what it left behind, and whether a fresh
+   start still works. Check the OS's own autostart mechanism concretely — Windows startup entries
+   and Task Scheduler, or macOS Login Items and `~/Library/LaunchAgents` — for any PPMA entry, and
+   check that no PPMA process is still running.
 
 ## Pass when
 
