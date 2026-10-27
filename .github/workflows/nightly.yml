@@ -28,13 +28,14 @@
 #   its header marks it synthetic (`--synthetic`, #463; a night whose cassette is not marked
 #   synthetic uploads nothing) go to the `soak-<run id>-<attempt>` artifact, kept 30 days. A
 #   per-run job summary (below) shows the result and the artifact on the run page.
-# - live: the live system tests (`make live`, tests/live) after the soak, on the same runner, agent
-#   and model, under the same switch (ADR-0021 Amendment 4 point 3, #527). They run whether or not
+# - live-model (legacy job ID `live`): synthetic test events through a real model (`make live`,
+#   tests/live), after the soak on the same runner, agent and model (ADR-0021 Amendment 4, #527).
+#   These are NOT real third-party app events or evidence of app-side command execution. They run whether or not
 #   the soak passed. LIVE_MAX_CALLS [60] caps each test's engine calls. A failure's summary goes
 #   into the issue below. A green nightly (every job) makes `main`'s commit a release candidate.
 #   `live.log` goes to the `live-<run id>-<attempt>` artifact, kept 30 days (#900, ADR-0035
 #   Amendment 1).
-# - status-summary: folds the status entry files in docs/status/ (and any dated AGENTS.md §2 entry)
+# - live-app-e2e (#1708): separate Nightly-only, advisory REAL-APP evidence status. Off/absent\n#   independently sourced connector-event + app ACK + readback proof reports NOT_RUN/BLOCKED,\n#   pass rate N/A, never PASS. #988 still needs to implement/provision the trusted app executor.\n# - status-summary: folds the status entry files in docs/status/ (and any dated AGENTS.md §2 entry)
 #   into one §2 entry and deletes the files, through a PR from `status-summary/nightly`
 #   (scripts/ci_status_summary.py, #731, #809). One model call
 #   through the soak's gateway (SOAK_LLM_BASE_URL; STATUS_MODEL, else SOAK_MODEL, else the script's
@@ -345,6 +346,67 @@ jobs:
     permissions:
       contents: read
 
+  #1708: distinct E2E lane. The existing live job submits synthetic fixtures to a real
+  # model, which is NOT a real app-origin event or a verified app execution receipt.
+  # This report-only lane stays NOT_RUN/BLOCKED until #988 provides a trusted-main,
+  # bounded connector executor with event + app ACK + readback evidence. No model calls
+  # or external app writes happen here, regardless of LIVE_APP_E2E_ENABLED. It is not in
+  # the report/tag/release needs set, and does not run on PR/push/ordinary hand dispatch.
+  live-app-e2e:
+    name: Live app E2E (external connector; report-only)
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 8
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch SHA-pinned evidence classifier (no git)
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/live-app-e2e"
+          curl -sSfL --connect-timeout 10 --max-time 45 --retry 3 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" \
+            -o "$RUNNER_TEMP/live-app-e2e/ci_live_app_e2e.py" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_live_app_e2e.py?ref=$GITHUB_SHA"
+
+      - name: Publish independent real-app E2E status and pass rate
+        if: always()
+        env:
+          APP_ENABLED: ${{ vars.LIVE_APP_E2E_ENABLED || 'false' }}
+          TESTED_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUNNER_ID: ${{ runner.name }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/live-app-e2e/report.json"
+          script="$RUNNER_TEMP/live-app-e2e/ci_live_app_e2e.py"
+          mkdir -p "$(dirname "$report")"
+          if [ -s "$script" ]; then
+            python3 "$script" --enabled "$APP_ENABLED" --sha "$TESTED_SHA" \
+              --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" --runner "$RUNNER_ID" \
+              --out "$report" --summary "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Live-app E2E — BLOCKED" >> "$GITHUB_STEP_SUMMARY"
+            echo "The trusted classifier could not be fetched; no real-app evidence exists." \
+              >> "$GITHUB_STEP_SUMMARY"
+            python3 -c 'import json,os,sys; json.dump({"lane":"live-app-e2e","status":"BLOCKED","reason":"trusted classifier unavailable","tested_sha":os.environ["TESTED_SHA"],"pass_rate_pct":None,"executed":0,"passed":0},open(sys.argv[1],"w",encoding="utf-8"))' "$report"
+          fi
+
+      - name: Publish machine-readable real-app status (not a PASS receipt)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-app-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/live-app-e2e/report.json
+          if-no-files-found: warn
+          retention-days: 30
+
   soak:
     needs: [night, caps]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
@@ -604,6 +666,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   live:
+    name: Live model (synthetic inputs, real engine)
     needs: [soak, caps]
     # `!cancelled()`, not `always()`: it still runs after a failed soak, but not in a run the
     # `night` guard cancelled as a duplicate, whose soak is `cancelled`, not `skipped`
@@ -723,7 +786,7 @@ jobs:
             exit 0
           fi
           {
-            echo "## Live tests"
+            echo "## Live-model (synthetic inputs, real model calls)"
             echo
             echo "**Result:** $JOB_STATUS"
             echo
