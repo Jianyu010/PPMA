@@ -1,0 +1,80 @@
+# #1284: the one place a Weekly rollback checkpoint is created. It observes a *completed*
+# Weekly run (weekly-proof.yml stays read-only) and writes only refs/tags/weekly-YYYY-MM-DD.
+# Not a release gate: no candidate freeze, stable release, gate status or model key.
+name: Weekly checkpoint (create-only)
+
+on:
+  workflow_run:
+    workflows: ["Cadence evidence (report-only)"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: weekly-checkpoint-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  checkpoint:
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # The Weekly lane runs the candidate tree, so this job never checks anything out:
+      # it fetches the trusted scripts from the source run's own main commit.
+      - name: Fetch only trusted main checkpoint code (not candidate or PR code)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/weekly-checkpoint/scripts"
+          chmod 700 "$RUNNER_TEMP/weekly-checkpoint"
+          for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py \
+                      ci_cadence_refs.py ci_weekly_proof.py ci_cadence_checkpoint.py; do
+            # The bearer token must never appear in curl's argv or logs.
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+                -H "Accept: application/vnd.github.raw" \
+                -o "$RUNNER_TEMP/weekly-checkpoint/scripts/$name" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$REF"
+          done
+          touch "$RUNNER_TEMP/weekly-checkpoint/scripts/__init__.py"
+
+      # --policy-approved is the literal #1283 D11 approval of weekly-YYYY-MM-DD. Without
+      # it the module performs no read and writes no ref; with it, only a fully
+      # re-authenticated Weekly proof can create the one immutable tag.
+      - name: Create the checkpoint only on a fully authenticated Weekly PASS
+        id: checkpoint
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/weekly-checkpoint"
+          PYTHONPATH="$RUNNER_TEMP/weekly-checkpoint" PYTHONSAFEPATH=1 python3 \
+            -m scripts.ci_cadence_checkpoint \
+            --run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_ATTEMPT" --sha "$SOURCE_SHA" \
+            --policy-approved \
+            --out "$RUNNER_TEMP/weekly-checkpoint-result/checkpoint.json"
+
+      - name: Upload the redacted checkpoint decision
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-checkpoint-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/weekly-checkpoint-result/checkpoint.json
+          retention-days: 30
+          if-no-files-found: warn

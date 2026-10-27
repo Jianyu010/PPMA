@@ -118,6 +118,8 @@ def inspect(
         "source_attempt": attempt,
         "source_sha": sha,
         "proven_nightly_sha": None,
+        "proven_nightly_run_id": None,
+        "proven_nightly_attempt": None,
         "state": "BLOCKED",
         "reason": "evidence unavailable",
         "job_results": {},
@@ -240,6 +242,8 @@ def inspect(
                     or nightly_attempt <= 0
                 ):
                     return block("audit: source Nightly attempt missing")
+                result["proven_nightly_run_id"] = nightly_id
+                result["proven_nightly_attempt"] = nightly_attempt
             else:
                 if (
                     evidence.get("candidate_sha") != nightly_sha

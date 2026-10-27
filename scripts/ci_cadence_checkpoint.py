@@ -1,0 +1,289 @@
+"""Create-only Weekly rollback checkpoint from a finished Weekly run (#1284).
+
+This is the approved caller of :func:`scripts.ci_cadence_refs.create_weekly_checkpoint`
+(#1283 D11 approves the ``weekly-YYYY-MM-DD`` namespace).  It runs only as a
+``workflow_run`` observer of a completed ``cadence-evidence.yml`` run on ``main``:
+a step inside that run cannot authenticate its own not-yet-uploaded artifacts, and
+the Weekly lane executes the candidate tree, which must never be able to create a ref.
+
+A checkpoint is a rollback point.  Nothing here freezes a biweekly candidate,
+authorizes a stable release, writes a gate status or replaces the #527 release path.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import re
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from scripts.ci_cadence import SHA, weekly
+from scripts.ci_cadence_actions import nightly_from_actions
+from scripts.ci_cadence_audit import download_artifact
+from scripts.ci_cadence_refs import create_weekly_checkpoint
+from scripts.ci_gate import GitHub
+from scripts.ci_weekly_proof import _good_identity, inspect, write_proof_atomic
+
+_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+_JOBS = {"audit", "weekly", "weekly_fake"}
+_STEPS = {"scenarios": "success", "soak": "success", "live": "success"}
+_MAX_TEXT = 200
+_API_ERRORS: tuple[type[BaseException], ...] = (
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    RuntimeError,
+    http.client.HTTPException,
+)
+
+
+def _flat(value: Any) -> str:
+    """Bound and flatten caller-visible text so no receipt can inject Markdown."""
+    return " ".join(str(value).split())[:_MAX_TEXT]
+
+
+def _utc_date(value: Any) -> str | None:
+    """The checkpoint date is the source run's own UTC day, never a caller choice."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.utcoffset() != UTC.utcoffset(None):
+        return None
+    return parsed.date().isoformat()
+
+
+def _manifest(
+    *,
+    source_run_id: int,
+    source_attempt: int,
+    source_sha: str,
+    candidate: str,
+    nightly_run_id: int,
+    artifacts: Mapping[str, Any],
+) -> str:
+    """One canonical digest binding the tag to the exact evidence that was verified."""
+    payload = {
+        "artifacts": {name: artifacts[name] for name in sorted(artifacts)},
+        "candidate": {"nightly_run_id": nightly_run_id, "sha": candidate},
+        "source": {"attempt": source_attempt, "run_id": source_run_id, "sha": source_sha},
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class _PostCounter:
+    """Count the ref-creating POSTs the writer makes; every other call is passed through."""
+
+    def __init__(self, gh: Any) -> None:
+        self._gh = gh
+        self.posts = 0
+
+    def call(self, method: str, path: str, *args: Any) -> Any:
+        if method == "POST":
+            self.posts += 1
+        return self._gh.call(method, path, *args)
+
+
+def advance(
+    gh: Any,
+    download: Callable[[int], bytes],
+    *,
+    repo: str,
+    run_id: int,
+    attempt: int,
+    sha: str,
+    policy_approved: bool = False,
+) -> dict[str, Any]:
+    """Verify one completed Weekly run and create at most one checkpoint tag."""
+    result: dict[str, Any] = {
+        "schema_version": 1,
+        "mode": "create-only Weekly rollback checkpoint; no release authorization",
+        "source_run_id": run_id,
+        "source_attempt": attempt,
+        "source_sha": sha,
+        "proven_nightly_sha": None,
+        "checkpoint": {"state": "BLOCKED", "reason": "evidence unavailable", "ref": None},
+        "proof_manifest_sha256": None,
+        "created": False,
+        "biweekly_candidate": "NOT_AUTHORIZED",
+        "stable_release": "NOT_AUTHORIZED",
+    }
+
+    def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
+        result["checkpoint"] = {"state": state, "reason": reason, "ref": None}
+        return result
+
+    if (
+        type(run_id) is not int
+        or run_id <= 0
+        or type(attempt) is not int
+        or attempt <= 0
+        or not isinstance(sha, str)
+        or not SHA.fullmatch(sha)
+        or not isinstance(repo, str)
+        or not _REPO.fullmatch(repo)
+    ):
+        return block("invalid source identity")
+    if policy_approved is not True:
+        # Without the literal #1283 D11 approval this function reads and writes nothing.
+        return block("#1283 Weekly checkpoint policy not approved")
+    try:
+        run = gh.call("GET", f"/actions/runs/{run_id}")
+    except _API_ERRORS as exc:
+        return block(f"source run unavailable ({type(exc).__name__})")
+    if not _good_identity(run, repo=repo, run_id=run_id, attempt=attempt, sha=sha):
+        return block("source workflow, SHA or latest attempt mismatch")
+    if run.get("conclusion") != "success":
+        return block(
+            "source Weekly workflow did not complete successfully",
+            state="FAIL" if run.get("conclusion") in ("failure", "cancelled") else "BLOCKED",
+        )
+    checkpoint_date = _utc_date(run.get("created_at"))
+    if checkpoint_date is None:
+        return block("source run has no valid UTC creation time")
+
+    report = inspect(gh, download, repo=repo, run_id=run_id, attempt=attempt, sha=sha)
+    if report.get("state") != "OBSERVED_PASS":
+        return block(f"Weekly proof not authenticated ({_flat(report.get('state'))})")
+    candidate = report.get("proven_nightly_sha")
+    nightly_run_id = report.get("proven_nightly_run_id")
+    artifacts = report.get("artifact_sha256")
+    if not isinstance(candidate, str) or not SHA.fullmatch(candidate):
+        return block("proven Nightly SHA missing")
+    if type(nightly_run_id) is not int or nightly_run_id <= 0:
+        return block("proven Nightly run identity missing")
+    if (
+        not isinstance(artifacts, Mapping)
+        or set(artifacts) != _JOBS
+        or not all(isinstance(value, str) for value in artifacts.values())
+    ):
+        return block("authenticated artifact digests incomplete")
+    # The Weekly lane's claim about which Nightly it verified is authenticated twice:
+    # once as the audit artifact's digest-checked content, once by this fresh API read.
+    night = nightly_from_actions(gh, run_id=nightly_run_id, sha=candidate)
+    if night.state != "PASS" or night.sha != candidate:
+        return block(f"proven Nightly is not verifiable ({night.state})")
+    manifest = _manifest(
+        source_run_id=run_id,
+        source_attempt=attempt,
+        source_sha=sha,
+        candidate=candidate,
+        nightly_run_id=nightly_run_id,
+        artifacts=artifacts,
+    )
+    proof = weekly(
+        {
+            "sha": candidate,
+            "verified": True,
+            "run_id": run_id,
+            "attempt": attempt,
+            "completed_at": run.get("updated_at"),
+            "nightly_run_id": nightly_run_id,
+            "verified_nightly_run_id": nightly_run_id,
+            "artifact_sha256": artifacts["weekly"],
+            "manifest_sha256": manifest,
+            "steps": dict(_STEPS),
+        },
+        sha=candidate,
+        night=night,
+        checkpoint_date=checkpoint_date,
+    )
+    if proof.state != "PASS" or not isinstance(proof.planned_ref, str):
+        return block(proof.reason, state=proof.state)
+    try:
+        latest = gh.call("GET", f"/actions/runs/{run_id}")
+    except _API_ERRORS as exc:
+        return block(f"source run unavailable ({type(exc).__name__})")
+    if not _good_identity(latest, repo=repo, run_id=run_id, attempt=attempt, sha=sha) or (
+        latest.get("conclusion") != "success"
+    ):
+        return block("source run changed during checkpoint verification")
+
+    writes = _PostCounter(gh)
+    checkpoint = create_weekly_checkpoint(
+        writes,
+        name=proof.planned_ref,
+        desired_sha=candidate,
+        proof=proof,
+        policy_approved=True,
+    )
+    result["proven_nightly_sha"] = candidate
+    result["proof_manifest_sha256"] = manifest
+    result["created"] = writes.posts == 1 and checkpoint.state == "PASS"
+    result["checkpoint"] = {
+        "state": checkpoint.state,
+        "reason": _flat(checkpoint.reason),
+        "ref": proof.planned_ref,
+    }
+    return result
+
+
+def summary(report: Mapping[str, Any]) -> str:
+    """Deterministic Markdown from fixed fields; never tokens, transcripts or ref dumps."""
+    checkpoint = report["checkpoint"]
+    return "\n".join(
+        [
+            "## Weekly rollback checkpoint (#1284; create-only)",
+            "",
+            "A checkpoint is a rollback point, never a release or candidate authorization.",
+            "",
+            f"- State: {checkpoint['state']}",
+            f"- Planned ref: {checkpoint['ref'] or 'BLOCKED'}",
+            f"- Proven Nightly SHA: {report['proven_nightly_sha'] or 'BLOCKED'}",
+            f"- Source run / attempt: {report['source_run_id']} / {report['source_attempt']}",
+            f"- Tag created by this run: {'yes' if report['created'] else 'no'}",
+            f"- Reason: {_flat(checkpoint['reason'])}",
+            "",
+            "Biweekly candidate / stable release: NOT_AUTHORIZED.",
+            "",
+        ]
+    )
+
+
+def main() -> int:
+    """Verify one completed Weekly run; create the checkpoint only on a full PASS."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-id", type=int, required=True)
+    parser.add_argument("--attempt", type=int, required=True)
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--policy-approved",
+        action="store_true",
+        help="literal #1283 D11 approval of the weekly-YYYY-MM-DD checkpoint namespace",
+    )
+    args = parser.parse_args()
+    token, repo = os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
+    if not token:
+        raise SystemExit("BLOCKED: missing GitHub token")
+    result = advance(
+        GitHub(repo, token),
+        lambda artifact_id: download_artifact(repo, token, artifact_id),
+        repo=repo,
+        run_id=args.run_id,
+        attempt=args.attempt,
+        sha=args.sha,
+        policy_approved=args.policy_approved,
+    )
+    write_proof_atomic(args.out, result)
+    print(summary(result))
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        with open(step_summary, "a", encoding="utf-8") as handle:
+            handle.write(summary(result))
+    # A refused or failed checkpoint makes the observer visibly red; at most one tag exists.
+    return 0 if result["checkpoint"]["state"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

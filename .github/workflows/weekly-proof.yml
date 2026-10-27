@@ -81,7 +81,8 @@ jobs:
           sha = os.environ["SOURCE_SHA"]
           fields = {
               "schema_version", "source_run_id", "source_attempt", "source_sha",
-              "proven_nightly_sha", "state", "reason", "job_results", "artifact_sha256",
+              "proven_nightly_sha", "proven_nightly_run_id", "proven_nightly_attempt",
+              "state", "reason", "job_results", "artifact_sha256",
               "weekly_checkpoint", "latest_weekly_pass",
               "biweekly_candidate", "stable_release",
           }
@@ -126,9 +127,18 @@ jobs:
                   or re.fullmatch(r"[0-9a-f]{40}", proof["proven_nightly_sha"]) is None
               ):
                   return False
+              for name in ("proven_nightly_run_id", "proven_nightly_attempt"):
+                  value = proof[name]
+                  if value is not None and (type(value) is not int or value <= 0):
+                      return False
+              if (proof["proven_nightly_run_id"] is None) != (
+                  proof["proven_nightly_attempt"] is None
+              ):
+                  return False
               if proof["state"] == "OBSERVED_PASS":
                   return (
                       proof["proven_nightly_sha"] is not None
+                      and proof["proven_nightly_run_id"] is not None
                       and set(proof["job_results"]) == {"audit", "weekly", "weekly_fake"}
                       and all(v == "success" for v in proof["job_results"].values())
                       and set(proof["artifact_sha256"]) == {"audit", "weekly", "weekly_fake"}
@@ -155,6 +165,8 @@ jobs:
                   "source_attempt": attempt,
                   "source_sha": sha,
                   "proven_nightly_sha": None,
+                  "proven_nightly_run_id": None,
+                  "proven_nightly_attempt": None,
                   "state": "BLOCKED",
                   "reason": "verifier incomplete or invalid; no trusted evidence",
                   "job_results": {},
