@@ -587,9 +587,10 @@ def test_explicit_thinking_false_is_forwarded_and_default_does_not_add_a_field()
     """#857: Qwen-style thinking off is a real HTTP parameter, not a UI-only flag."""
     transport = FakeTransport([_response("off"), _response("default")])
     agent = _agent(transport)
-    assert asyncio.run(
-        agent.ask(_request(TextShape(), budget=AskBudget(thinking=False)))
-    ).text == "off"
+    assert (
+        asyncio.run(agent.ask(_request(TextShape(), budget=AskBudget(thinking=False)))).text
+        == "off"
+    )
     assert transport.calls[0][2]["enable_thinking"] is False
     assert asyncio.run(agent.ask(_request(TextShape()))).text == "default"
     assert "enable_thinking" not in transport.calls[1][2]
@@ -615,9 +616,5 @@ def test_unsupported_explicit_thinking_switch_fails_closed() -> None:
     """#857: unsupported providers must never silently ignore an on/off choice."""
     transport = FakeTransport([_http_error(400)])
     with pytest.raises(PermanentInferenceError):
-        asyncio.run(
-            _agent(transport).ask(
-                _request(TextShape(), budget=AskBudget(thinking=False))
-            )
-        )
+        asyncio.run(_agent(transport).ask(_request(TextShape(), budget=AskBudget(thinking=False))))
     assert len(transport.calls) == 1
