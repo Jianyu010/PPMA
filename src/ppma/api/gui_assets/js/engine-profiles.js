@@ -156,7 +156,10 @@ async function load(force = false) {
     state.error = reason(error);
   } finally {
     state.loading = false;
-    paintAll();
+    // A re-read the page starts on its own paints every row but the one the owner is inside: the
+    // other rows have no dropdown to close and no caret to move, and leaving that one alone keeps
+    // its paint owed the way a poll's repaint does (#1464 F45).
+    paintAll(false, heldRow());
   }
   if (state.owed) {
     state.owed = false;
@@ -184,21 +187,33 @@ function typingInPanel() {
   return rowHolding(active) !== null;
 }
 
+// The row that holds a control a repaint would interrupt, if the owner's focus is in one here.
+function heldRow() {
+  const active = globalThis.document?.activeElement;
+  if (!active || !INTERRUPTED.includes(active.tagName)) return null;
+  return rowHolding(active);
+}
+
 // A repaint from a poll must never close a dropdown or move a caret the owner is using: unlike a
 // redraw they asked for, nothing the page starts on its own may interrupt them (#1464 F23).
 function focusInPanel() {
-  const active = globalThis.document?.activeElement;
-  if (!active || !INTERRUPTED.includes(active.tagName)) return false;
-  return rowHolding(active) !== null;
+  return heldRow() !== null;
 }
 
-function paintAll(force = false) {
+// `skip` is the row the owner is in: a re-read the page starts on its own draws the rest and keeps
+// that one's paint owed, so an open dropdown survives it (#1464 F45). A redraw the owner asked for
+// passes no `skip` and paints every row.
+function paintAll(force = false, skip = null) {
   if (!force && typingInPanel()) return;
   // Everything a poll deferred is drawn here, so nothing is owed after this pass.
   deferred.clear();
   for (const [element, props] of rows) {
     if (!element.isConnected) {
       rows.delete(element);
+      continue;
+    }
+    if (element === skip) {
+      deferred.add(props.slot);
       continue;
     }
     paint(element, props);

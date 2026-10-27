@@ -144,7 +144,9 @@ alone while the owner is in one of its controls — a dropdown it would close, a
 though a focused button does not stop it, or a row would stop following its slot after any click.
 Such a repaint is delayed, never dropped: the row stays owed and the next poll that runs with the
 owner's focus outside it paints it, so a dropdown left alone for a moment cannot leave the row
-stale forever. A typed key lives only in the open form — the idempotency key a retried save
+stale forever. The same holds for the re-read of the whole list that an outside change triggers: it
+paints every row but the one holding the owner's focus, and keeps that one owed, so a list refresh
+cannot close a dropdown the way a view repaint cannot. A typed key lives only in the open form — the idempotency key a retried save
 reuses is stamped by the count of the owner's key edits, never by the key's characters — and
 cancelling the form ends that request, so the same words in a new form are a new save.
 

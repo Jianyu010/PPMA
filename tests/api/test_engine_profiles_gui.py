@@ -1309,6 +1309,62 @@ def test_f29_a_repaint_a_poll_deferred_is_painted_once_focus_leaves() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f45_a_list_reread_leaves_the_row_the_owner_is_in_alone() -> None:
+    """A list re-read paints the other rows; the open dropdown's paint stays owed."""
+    captured = engine_view(settings_revision=7, profile_id="01J0A", profile_name="Daily API")
+    live = engine_view(settings_revision=9, profile_id="01J0A", profile_name="Nightly API")
+    script = _row_script(
+        r"""
+      const {refreshProfiles, repaintDeferred} = await import(__PROFILES__);
+      const captured = __CAPTURED__;
+      const live = __LIVE__;
+      let view = captured;
+      const element = savedConnectionsRow({
+        slot: 'main',
+        view: captured,
+        viewFor: () => view,
+        draft: () => ({kind: 'openai', base_url: view.base_url, model: view.model}),
+        statusText: 'Ready',
+        statusTextFor: () => 'Ready',
+        onChanged: () => {},
+      });
+      await wait();
+      const line = () => element.find(n => matches(n, '[data-profile-current="main"]')).textContent;
+      const options = () => element.find(n => matches(n, '[data-profile-select="main"]'))
+        .children.map(option => option.attrs.value);
+      const watched = () => ({line: line(), options: options()});
+      const reads = () => calls.filter(
+        c => c.url === '/_local/engine-profiles' && c.method === 'GET').length;
+      const before = watched();
+      const readsBefore = reads();
+      // Another window activated this slot's connection, or saved its settings by hand; here the
+      // owner has the saved-connections dropdown open when the 1 Hz poll re-reads the list.
+      document.activeElement = element.find(n => matches(n, '[data-profile-select="main"]'));
+      view = live;
+      await refreshProfiles();
+      const held = watched();
+      // A tick that runs before they leave must not take it either — and must not drop it.
+      repaintDeferred();
+      const stillHeld = watched();
+      // They click away: the tick after paints what the re-read owed them.
+      document.activeElement = null;
+      repaintDeferred();
+      console.log(JSON.stringify({
+        before, held, stillHeld, after: watched(), reread: reads() > readsBefore,
+      }));
+    """,
+        captured,
+        live,
+    )
+    data = run_script(script)
+    assert data["reread"], "the poll's re-read of the list really ran"
+    assert "Daily API" in data["before"]["line"], "the row starts on the view it was drawn with"
+    assert data["held"] == data["before"], "a re-read leaves an open dropdown alone (#1464 F45)"
+    assert data["stillHeld"] == data["before"], "and never repaints while the owner is still in it"
+    assert "Nightly API" in data["after"]["line"], "the repaint the re-read owed is paid, not lost"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
 def test_f30_a_conflict_reloads_the_panel_and_rebases_the_open_form() -> None:
     """The message says reload and retry, so the panel reloads: the retry must be a real one."""
     data = _run(
