@@ -6,6 +6,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
+import { refreshProfiles, refreshRow, repaintDeferred, savedConnectionsRow } from "./engine-profiles.js";
 import { t } from "./i18n.js";
 import { busyLabel, busyName, spinner, track } from "./pending.js";
 import {
@@ -208,6 +209,11 @@ export function renderModel(root) {
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = STATUS_TEXT[next.status] ?? next.status;
             }
+            // The saved-connections row reads this view too, and the poll replaces it in place:
+            // repaint the row so it never shows a connection the slot already left (#1464 F23).
+            // The row skips a repaint while the owner types in it, and lines this up with the
+            // next tick that can draw.
+            if (rowKey(previous) !== rowKey(next)) refreshRow(slot);
             if (matchesDraft && previous?.status !== next.status && state.message?.slot === slot && !state.message?.probe) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
@@ -239,8 +245,13 @@ export function renderModel(root) {
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = t("Disconnected");
             }
+            // The row's current line carries this status too (#1464 F23).
+            refreshRow(slot);
           }
         } finally {
+          // A row a poll had to leave alone while the owner was in it is painted now that it is
+          // not, so a deferred repaint is delayed, never lost (#1464 F29).
+          repaintDeferred();
           polling = false;
         }
       };
@@ -688,6 +699,13 @@ export function renderModel(root) {
     JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key),
       view?.session, Boolean(view?.a2a_attested)]);
 
+  // What the saved-connections row draws from a view: the slot's connection and the registry's
+  // marker (#1464 F23). A poll that moves any of it must move the row too.
+  const rowKey = (view) =>
+    JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key),
+      view?.settings_revision, view?.status, view?.profile_id, view?.profile_name,
+      view?.profile_revision, Boolean(view?.profile_outdated)]);
+
   const modelSummary = (slot, view, meta) => {
     const rows = [summaryRow(t("Backend"), meta?.label ?? t("Not configured"))];
     if (view.kind === "openai") {
@@ -721,6 +739,93 @@ export function renderModel(root) {
         && String(state.message.text ?? "").trim() === String(view.detail).trim()
       ),
     }, view.detail ?? "");
+
+  // The saved-connections row (#1464) sits above this slot's summary. It exists for an API slot,
+  // and for a draft that is about to become one, so the owner can always save what they typed.
+  const profilesRow = (slot, view) => {
+    // Saved connections are live facts; preview's sample engines have none to show (#1464).
+    if (sources.engines.mode !== "live") return null;
+    if (view.kind !== "openai" && form[slot].kind !== "openai") return null;
+    return savedConnectionsRow({
+      slot,
+      view,
+      // Read when the row draws or a call it makes needs a revision, never the capture above: a
+      // health poll republishes a slot's view without redrawing this card (#1464 F23).
+      viewFor: () => state[slot] ?? view,
+      statusText: STATUS_TEXT[view.status] ?? view.status,
+      // Live, for the same reason as `viewFor`: the health poll owns the status (#1464 F23).
+      statusTextFor: () =>
+        STATUS_TEXT[state[slot]?.status ?? view.status] ?? state[slot]?.status ?? view.status,
+      // Read when the save form opens, not when this card was drawn: the owner may have typed.
+      draft: () => {
+        // A slot only drafted as API has no saved view of its own, so its fields come from what
+        // this backend remembers — the same fallback the editor above shows (#1464 F12).
+        const remembered = savedFor(slot, "openai") ?? {};
+        return {
+          dirty: isDirty(slot),
+          // The backend picker's own choice, so the row can offer to save a slot that is only
+          // drafted as API and has never been saved (#1464 F2).
+          kind: form[slot].kind ?? view.kind,
+          base_url: form[slot].base_url ?? remembered.base_url ?? "",
+          model: form[slot].model ?? remembered.model ?? "",
+          api_key: form[slot].api_key ?? "",
+          allow_insecure_http: Boolean(
+            form[slot].allow_insecure_http ?? remembered.allow_insecure_http ?? false,
+          ),
+        };
+      },
+      onChanged: (changed) => reloadSlot(changed),
+      // A saved connection changed: re-read this slot's view so the row and the summary agree,
+      // leaving the editor and this form exactly as the owner left them (#1464 F9).
+      onRefresh: (changed) => refreshView(changed),
+      onSaved: (changed) => {
+        // A key that is now stored in a saved connection leaves the form, and its input (#1464).
+        form[changed].api_key = "";
+        const key = root.querySelector(`[data-engine-key="${changed}"]`);
+        if (key) key.value = "";
+      },
+    });
+  };
+
+  // A saved connection switched this slot: re-read it from the server, which is the only source
+  // of truth for what runs. The editor returns to the saved summary, never to a pre-switch draft.
+  const reloadSlot = async (slot) => {
+    try {
+      const views = await engines.list();
+      if (sources.engines.mode !== "live") return;
+      const next = views.find((item) => item.slot === slot);
+      if (!next) return;
+      state[slot] = next;
+      if (slot === "system1") state.s1Enabled = Boolean(next.kind);
+      form[slot] = { kind: next.kind ?? null, model: next.model ?? "", editedModel: false };
+      if (slot === "main") kindTouched = false;
+      drafts[slot] = {};
+      editing[slot] = false;
+      editingSaved[slot] = false;
+      state.message = null;
+    } catch (error) {
+      state.message = { slot, tone: "error", text: describe(error) };
+    }
+    draw();
+  };
+
+  // A saved connection was renamed, updated or deleted: re-read only this slot's own view, so the
+  // row's current line and the summary speak for the same state (#1464 F9). Nothing the owner has
+  // typed is discarded, because a saved connection is not a change to this form.
+  const refreshView = async (slot) => {
+    try {
+      const views = await engines.list();
+      if (sources.engines.mode !== "live") return;
+      const next = views.find((item) => item.slot === slot);
+      if (!next) return;
+      state[slot] = next;
+      if (slot === "system1") state.s1Enabled = Boolean(next.kind);
+    } catch {
+      // Keep showing the last view this page read; the row's own read reports list failures.
+      return;
+    }
+    draw();
+  };
 
   const slotCard = (slot, title, subtitle, view) => {
     const values = form[slot];
@@ -850,6 +955,7 @@ export function renderModel(root) {
         "section",
         { class: title ? "slot" : "slot nested" },
         head,
+        profilesRow(slot, view),
         modelSummary(slot, view, meta),
         detailNode(slot, view),
         messageFor(slot),
@@ -883,6 +989,7 @@ export function renderModel(root) {
       "section",
       { class: title ? "slot" : "slot nested" },
       head,
+      profilesRow(slot, view),
       select && h("label", { class: "field" }, h("span", { class: "field-label" }, t("Backend")), select),
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
@@ -1176,9 +1283,16 @@ export function renderModel(root) {
         busy === "test" ? t("Couldn't test your {slot}", { slot: SLOT_NAME[slot] }) : t("Couldn't save your {slot}", { slot: SLOT_NAME[slot] }),
         action,
       );
+      const wasProfiled = Boolean(state[slot]?.profile_id);
       state[slot] = view;
       form[slot].api_key = "";
       form[slot].editedModel = false;
+      // Saving a slot can change which saved connection it runs — or stop it running one by
+      // switching backend — so the registry is re-read with it, and the row above never keeps an
+      // older marker (#1464 F9). A save that cannot touch one skips that read.
+      if (busy !== "test" && (wasProfiled || view.profile_id || view.kind === "openai")) {
+        await refreshProfiles();
+      }
       state.message = success(view);
     } catch (error) {
       state.message = { slot, tone: "error", text: describe(error, form[slot].kind) };

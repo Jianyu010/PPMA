@@ -404,12 +404,15 @@ def test_model_setup_recovers_automatically_and_saves_real_engine() -> None:
       const stop = renderModel(root);
       await new Promise(resolve => setImmediate(resolve));
       const buttons = () => root.flatten().filter(n => n.tag === "button");
-      const button = text => buttons().find(n => n.textContent.includes(text));
+      // Exact labels first: the card also offers "Save as new connection" (#1464).
+      const button = text => buttons().find(n => n.textContent === text)
+        ?? buttons().find(n => n.textContent.includes(text));
       const field = name => root.flatten().find(n =>
         n.tag === "input" && n.attrs.name === name);
       const noOwnerControls = !root.flatten().some(n =>
         n.textContent?.includes("setup token") || n.textContent?.includes("owner credential"));
-      root.flatten().find(n => n.tag === "select").events.change({
+      // The backend picker, not the saved-connections dropdown that sits above the summary (#1464).
+      root.flatten().find(n => n.tag === "select" && n.attrs.id === "main-kind").events.change({
         target:{value:"openai"}});
       field("base_url").events.input({target:{value:unsaved.base_url}});
       field("model").events.input({target:{value:unsaved.model}});
@@ -1810,6 +1813,8 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
     assert observed["requests"] == [
         "GET /_local/engines",
         "GET /_local/engines/dispatch",
+        # The advanced per-purpose routes are read with the sheet, before any discovery (#857).
+        "GET /_local/engines/purposes",
         "GET /_local/engines/models?kind=opencode",
         "PUT /_local/engines/main",
         "GET /_local/engines/models?kind=opencode",
@@ -2506,8 +2511,9 @@ def test_model_backend_switch_restores_remembered_settings_and_drafts() -> None:
       await new Promise(r => setImmediate(r));
       const all = () => root.flatten();
       const input = name => all().find(n => n.tag === "input" && n.attrs.name === name);
-      const pick = kind => all().find(n => n.tag === "select").events.change(
-        {target: {value: kind}});
+      const pick = kind => all()
+        .find(n => n.tag === "select" && n.attrs.id === "main-kind").events.change(
+          {target: {value: kind}});
       all().find(n => n.tag === "button" && n.textContent === "Update").events.click();
       pick("openai");
       const api = {url: input("base_url").attrs.value, model: input("model").attrs.value,

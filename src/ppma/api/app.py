@@ -27,6 +27,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ppma.api.apps import AppConfirmations, Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
 from ppma.api.dismissals import Dismissals
+from ppma.api.engine_profiles import router_for as profiles_router_for
 from ppma.api.engine_settings import owner_proof_router, router_for
 from ppma.api.feed import feed_router
 from ppma.api.gui import mount_gui
@@ -42,6 +43,7 @@ from ppma.core.core import Core
 from ppma.core.facade.write_scope import UnknownTarget
 from ppma.core.records import BUILT_IN_APPS
 from ppma.core.views import Views
+from ppma.hyper_agent.ports.engine_profiles import EngineProfiles
 from ppma.hyper_agent.ports.settings import EngineSettings
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
@@ -610,6 +612,7 @@ def create_app(
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
     local: LocalState | None = None,
     engine_settings: EngineSettings | None = None,
+    engine_profiles: EngineProfiles | None = None,
     setup_token: str | None = None,
     apps: Apps | None = None,
     dismissed: Path | None = None,
@@ -680,4 +683,8 @@ def create_app(
             raise ValueError("Engine settings require the install owner token")
         app.include_router(owner_proof_router(setup_token=setup_token))
         app.include_router(router_for(engine_settings, setup_token=setup_token))
+    if engine_profiles is not None:
+        if setup_token is None:
+            raise ValueError("Engine profiles require the install owner token")
+        app.include_router(profiles_router_for(engine_profiles, setup_token=setup_token))
     return app
