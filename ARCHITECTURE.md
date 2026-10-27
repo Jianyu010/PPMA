@@ -81,7 +81,7 @@ door will be the second. The south and east ports stay internal and unversioned.
 | **API** | HTTP + SSE binding of the north contract (and later the west door); no logic | `api/` | Built |
 | **Runtime** | When and in what order: doorbell, System-1 triage, lanes, timers, delivery | `runtime/` | Built |
 | **Epistemic Core** | What PPMA believes and decides: the Ingestor, the Commander, calibration, commit, views; its pure **surface** module holds the entry shape and the only memory rules | `core/` (surface: `core/surface/`) | Built (v0) |
-| **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `missions/` (scope: ADR-0029, #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
+| **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `missions/` (scope: ADR-0029, #169; tracker #172) | Bounded dispatches and opt-in adaptive watches built (#170); full restart reconciliation remains #171 |
 | **Storage** | Thin translation layer to storage backends: ledger, state, files, index; mechanical guarantees only | `storage/` (`ports/` + `adapters/`) | Built (memory, SQLite) |
 | **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `hyper_agent/` (`ports/` + `adapters/`) | Ports and first adapters built; tracker #162, ADR-0028 |
 | **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (`profiling`, `trace`, `version`; the rest with #152) | Build version built (#1262); the profiling port built (#1530); the rest planned (#152) |
@@ -452,8 +452,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   run there: the commit records the verdict in a durable per-event progress record
   (`core/ingestor/progress.py`, `ingest/<event_id>`: the gate checkpoint, the early branch's
   status, the ingestion's status) and owes extract and jurisdiction as a continuation, which
-  resumes from the checkpoint instead of asking the gate a second time. With the setting off the
-  checkpoint is not kept at all — nothing will resume it.
+  resumes from the checkpoint instead of asking the gate a second time. Every commit writes that
+  progress record, with the setting on or off; with it off the record carries the ingestion's
+  final status and no gate checkpoint or early branch, so nothing resumes it.
 - **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome
   (except a plain auto-shown notice, #721), a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
   work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide;
@@ -1342,6 +1343,25 @@ demo). Route B: PPMA on engines we own: System-1 (JEV-class) models + LLMs + mem
 conformance suite is the referee: any backend that passes it can serve the apps. The first Route A target
 was the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`); that suite is retired
 (#1028) and real apps link through the bridge and `connectors/`.
+
+### Continuing watches (#170)
+
+With `PPMA_MISSIONS=on`, Core may approve `DispatchRequest.watch`: an active owning surface
+entry, an explicit lifetime and next review, and exact event patterns from linked manifests.
+The earlier hub terminology maps to this owning entry (ADR-0025). Core commits the task, grant,
+route boundary and publication intents together; subscribed facts still take normal ingestion.
+A reviewed execution ends its attempt and releases execution locks, while a continuing task
+stays `waiting/stopped`, retaining its subscription, workspace and reviewed checkpoint.
+
+Commander reads the committed watch in `MISSIONS` and may extend its time, continue with one
+fresh bounded attempt, or finish by revoking authorization. A continuation carries the previous
+attempt's verified stop evidence, never infers it from a missing handle. The existing Host drain
+checks model-selected review times and newly ingested routed inputs and commits deduplicated
+Commander wakes; no domain duration or medical conclusion is coded. Expiry or retirement of the
+owning entry revokes the watch with the existing confirmed-stop rules. Owner validity is also
+rechecked in the authorizing CAS and execution claim: missing, retired or unplaced owners cannot
+extend or start another cycle while waiting for the periodic drain. One-shot requests keep
+`watch=None`. Mid-run injection and aggregate-budget/restart guarantees remain #279/#171.
 
 ## 11. Invariants (enforced where possible)
 

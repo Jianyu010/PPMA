@@ -447,3 +447,21 @@ async def test_the_view_is_bounded_to_a_recent_live_first_slice() -> None:
     assert len(shown.tasks) == mission_ops.MAX_SHOWN
     assert shown.tasks[0].task.task_id == "live", "a live task stays visible at any age"
     assert state.dispatch_gets == mission_ops.MAX_SHOWN
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("operation", "claim"),
+    [("extend", "Extended"), ("continue", "Continued"), ("finish", "Finished")],
+)
+async def test_watch_control_notice_is_checked_without_claiming_success(
+    operation: str, claim: str
+) -> None:
+    from ppma.core.commander.answers import CommandAnswer
+    from ppma.core.commander.assemble import _claims_control
+
+    state = await _state("me")
+    shown = await view(state, PluginRegistry(state), "me", missions_enabled=True)
+    item = CommandAnswer(target="inbox", type="ui.notify", args={"body": claim})
+    command = mission_ops.MissionCommand(operation, "task", 7, 3)
+    assert _claims_control(item, command, shown)

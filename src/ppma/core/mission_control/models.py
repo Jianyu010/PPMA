@@ -37,6 +37,7 @@ from ppma.common.mission_protocol import (
     TaskSpecUpdate,
 )
 from ppma.core.mission_control import keys, lifecycle
+from ppma.core.mission_control.watch import WatchSpec
 from ppma_contracts.flow import Sensitivity
 
 __all__ = [
@@ -188,6 +189,13 @@ class MissionTask(_Record):
     managed: bool = False
     source_dispatch_id: str | None = None
     next_spec: TaskSpecUpdate | None = None
+    watch: WatchSpec | None = None
+    watch_scope_id: str | None = None
+    """The scope ``subscribe`` installed for the watch: an extend moves only this grant."""
+    watch_route_id: str | None = None
+    """The route ``subscribe`` installed for the watch: an extend moves only this delivery."""
+    watch_notified_revision: int | None = None
+    watch_notified_sequence: int = Field(default=0, ge=0)
 
     @property
     def alive(self) -> bool:

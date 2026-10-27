@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
@@ -39,7 +40,11 @@ FRAMING = (
     "operation is accepted per decision. These are Core operations, not app commands. "
     "Do not create task IDs, widen grants, or reset budgets. Resume requires a confirmed pause. "
     "A control is only requested until its execution confirms it: never claim it already "
-    "stopped or resumed. Ask if the intended task is ambiguous. Unknown execution requires "
+    "stopped or resumed. Continuing watches show owner_entry, until and review_at. "
+    "Propose extend with until, review_at and an evidence-based reason; continue with a future "
+    "review_at and reason to run one more bounded analysis after a stopped cycle; finish with "
+    "a reason to end the watch early. An elapsed review date asks for a decision, not success. "
+    "Choose times from evidence. Ask if the intended task is ambiguous. Unknown execution requires "
     "owner reconciliation.\n"
 )
 
@@ -78,6 +83,11 @@ class MissionView:
                         "execution": item.task.execution.value,
                         "task_revision": item.task.task_revision,
                         "owner_epoch": item.task.owner_epoch,
+                        **(
+                            {"watch": item.task.watch.model_dump(mode="json")}
+                            if item.task.watch
+                            else {}
+                        ),
                     }
                     for item in self.tasks
                 ],
@@ -155,6 +165,9 @@ class MissionCommand:
     task_id: str
     task_revision: int
     owner_epoch: int
+    until: datetime | None = None
+    review_at: datetime | None = None
+    reason: str = ""
 
 
 def validate(
@@ -169,7 +182,7 @@ def validate(
         task = known.get(item.task_id)
         if fast or not view.enabled:
             reason = "Mission controls are unavailable in this decision"
-        elif item.op not in {"pause", "resume", "revoke"}:
+        elif item.op not in {"pause", "resume", "revoke", "extend", "continue", "finish"}:
             reason = "only pause, resume and revoke are supported"
         elif task is None:
             reason = "task is not in MISSIONS for this space"
@@ -179,7 +192,15 @@ def validate(
             unmet.append(f"mission {item.op} {item.task_id}: {reason}")
         elif task is not None:
             accepted.append(
-                MissionCommand(item.op, task.task_id, task.task_revision, task.owner_epoch)
+                MissionCommand(
+                    item.op,
+                    task.task_id,
+                    task.task_revision,
+                    task.owner_epoch,
+                    item.until,
+                    item.review_at,
+                    item.reason,
+                )
             )
     return tuple(accepted), tuple(unmet)
 
@@ -188,7 +209,9 @@ def feedback(notes: Sequence[str]) -> str:
     """User-facing results omit internal task identifiers and never claim physical completion."""
     messages = []
     for note in notes:
-        if note.endswith(": control requested; await execution confirmation"):
+        if note.endswith(": watch schedule committed"):
+            messages.append("Watch lifetime and next review updated.")
+        elif note.endswith(": control requested; await execution confirmation"):
             operation = note.split(" ", 2)[1].capitalize()
             messages.append(f"{operation} requested. Waiting for execution confirmation.")
         elif note.endswith(": control settled; no execution to confirm"):
@@ -234,6 +257,9 @@ async def plan(
                     task_id=command.task_id,
                     expected_revision=command.task_revision,
                     expected_epoch=command.owner_epoch,
+                    until=command.until,
+                    review_at=command.review_at,
+                    reason=command.reason,
                 ),
             )
         except ValueError as exc:
@@ -244,7 +270,9 @@ async def plan(
             continue
         deltas.extend(operations.committer.mission_deltas(planned))
         sends = sends or bool(planned.intents)
-        if planned.intents:
+        if command.op == "extend":
+            notes.append(f"mission extend {command.task_id}: watch schedule committed")
+        elif planned.intents:
             notes.append(
                 f"mission {command.op} {command.task_id}: control requested; "
                 "await execution confirmation"
