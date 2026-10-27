@@ -116,10 +116,23 @@ def test_an_unreadable_or_untyped_list_counts_as_empty(tmp_path: Path) -> None:
     for untyped in ("/Users/me/Notes", None, 7, {"path": "/v"}):
         saved.write_text(json.dumps({"vaults": untyped}), encoding="utf-8")
         assert config.load_vaults(data) == []
-    saved.write_text(json.dumps({"vaults": [1, "", "relative/v", None, "/v"]}), encoding="utf-8")
-    assert config.load_vaults(data) == [Path("/v")]
-    saved.write_text(json.dumps(["/v"]), encoding="utf-8")
+    absolute = str(tmp_path / "v")  # absolute on this platform (a drive on Windows, F9)
+    saved.write_text(
+        json.dumps({"vaults": [1, "", "relative/v", None, absolute]}), encoding="utf-8"
+    )
+    assert config.load_vaults(data) == [Path(absolute)]
+    saved.write_text(json.dumps([absolute]), encoding="utf-8")
     assert config.load_vaults(data) == []
+
+
+def test_a_path_the_filesystem_rejects_is_refused_with_a_reason(tmp_path: Path) -> None:
+    """A NUL byte makes Path.resolve raise ValueError: a 422, not a 500 (F10)."""
+    data = tmp_path / "data"
+    with pytest.raises(config.VaultError, match="could not be read") as error:
+        config.add_vault(data, tmp_path / "nul\x00vault", _make)
+    assert error.value.status == 422
+    with pytest.raises(config.VaultError, match="not a selected vault"):
+        config.remove_vault(data, tmp_path / "nul\x00vault")
 
 
 # ----------------------------------------------------------------------------------- the CLI

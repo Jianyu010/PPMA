@@ -137,6 +137,27 @@ async def test_a_vault_added_from_ppma_is_scanned_and_a_removed_one_goes_quiet(
 
 
 @pytest.mark.anyio
+async def test_an_add_whose_scanner_cannot_start_is_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A vault saved but never scanned would mislead PPMA and could stop the next start (F8)."""
+    one, two = _vault(tmp_path / "one", "a"), _vault(tmp_path / "two", "b")
+    data = tmp_path / "data"
+    config.save_vaults(data, [one])
+    async with _connector(tmp_path, one) as (_, connector):
+        vaults = VaultList(data, connector, _make)
+
+        async def broken(scanner: Scanner) -> bool:
+            raise RuntimeError("corrupt saved cursor")
+
+        monkeypatch.setattr(connector, "add_scanner", broken)
+        with pytest.raises(RuntimeError, match="corrupt"):
+            await vaults.add(str(two))
+        assert vaults.listed() == [str(one)]
+        assert config.load_vaults(data) == [one]
+
+
+@pytest.mark.anyio
 async def test_a_vault_selected_again_resumes_its_cursor(tmp_path: Path) -> None:
     one, two = _vault(tmp_path / "one", "a"), _vault(tmp_path / "two", "b")
     data = tmp_path / "data"

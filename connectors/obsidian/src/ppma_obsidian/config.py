@@ -104,7 +104,7 @@ def validate(path: Path, make_scanner: ScannerFactory) -> tuple[Scanner, int]:
         count = scanner.count_markdown()
     except ScanError as exc:
         raise VaultError(str(exc), 422) from exc
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # a NUL byte in the path is a ValueError (#1711 F10)
         raise VaultError(f"The vault could not be read: {exc}", 422) from exc
     return scanner, count
 
@@ -152,7 +152,8 @@ def ids_for(path: Path) -> set[str]:
     """The ids ``path`` may name: as spelled, and as it resolves when it still exists."""
     spelled = Path(path).expanduser()
     ids = {vault_id_for(spelled)}
-    # A vault removed from disk is still removable from the list by its saved spelling.
-    with suppress(OSError):
+    # A vault removed from disk is still removable from the list by its saved spelling; a
+    # spelling the filesystem rejects outright (a NUL byte) names only itself (#1711 F10).
+    with suppress(OSError, ValueError):
         ids.add(vault_id_for(spelled.resolve(strict=True)))
     return ids

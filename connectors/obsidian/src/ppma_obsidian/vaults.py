@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -74,8 +75,17 @@ class VaultList:
             added = await asyncio.to_thread(
                 config.add_vault, self.data_dir, Path(path), self.make_scanner
             )
+            try:
+                started = await self.connector.add_scanner(added.scanner)
+            except Exception:
+                # Saved but not scanned would show a vault PPMA cannot use, and a cursor that
+                # fails to load would stop the next start too: take the entry back (#1711 F8).
+                if added.new:
+                    with suppress(config.VaultError):
+                        await asyncio.to_thread(config.remove_vault, self.data_dir, Path(path))
+                raise
             self.vaults = added.vaults
-            if await self.connector.add_scanner(added.scanner):
+            if started:
                 if self.allow_writes:
                     # Like a start with writes: clear this connector's own leftovers (#1521 F7).
                     removed = await asyncio.to_thread(added.scanner.sweep_temporary_files)
