@@ -67,6 +67,8 @@ MAX_REVIEW_PAGES = 10
 """Review pages read per pull request (100 each); GitHub lists reviews oldest first."""
 MAX_TEXT = 2000
 """Characters of a comment's or review's text kept; the rest is cut and marked ``truncated``."""
+MAX_ISSUE_BODY = 8000
+"""Characters of an issue's description kept: enough for a task statement, still bounded."""
 MAX_COMMENTS = 20
 """New comments reported per item and poll (the newest)."""
 MAX_COMMENT_PAGES = 2
@@ -590,6 +592,12 @@ def text(raw: str | None) -> tuple[str, bool]:
     """A comment's or review's text, cut to ``MAX_TEXT``, and whether it was cut."""
     body = raw or ""
     return body[:MAX_TEXT], len(body) > MAX_TEXT
+
+
+def issue_body(raw: dict[str, Any]) -> tuple[str, bool]:
+    """An issue's description, cut to ``MAX_ISSUE_BODY``, and whether it was cut."""
+    body = str(raw.get("body") or "")
+    return body[:MAX_ISSUE_BODY], len(body) > MAX_ISSUE_BODY
 
 
 def _comment(raw: dict[str, Any], kind: str) -> dict[str, Any]:

@@ -489,6 +489,13 @@ modules and their record shapes; its §12 lists where the code deviates from the
   is held too), one line of the decide framing, and the most asks in a row. A user request is
   answered at every level; the exit check runs at every level. Owner routes:
   `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
+- **The write language** (`core/reply_language.py`, `core/facade/turns.py`, #931, #1024) ─ the
+  language the user reads PPMA's own words in: the converse reply follows its turn and, since
+  #1024, the Commander's `ui.*` texts follow the conversation. Both select over the same bounded
+  ledger read (`facade/turns.py`: a `user.request` or a converse turn's user message), so they
+  never disagree; the decide framing gains one language bullet only when the conversation is not
+  English, so an English wake keeps the prompt it always had. Command arguments, ids and JSON
+  property names are never translated.
 - **Workers** (`core/workers/`, ADR-0041, #910; on by default since #918, `PPMA_WORKERS=off`
   turns them off and missions run fresh)
   ─ a checkpoint of mission work per exact work ID (an app's work URI, or `entry:<id>`): a
@@ -1136,12 +1143,23 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   and a `ui.ask` offering PPMA moving or deleting it, is withheld the same way: the new event
   goes to PPMA's calendar and the user changes the original. The newest `writable` report wins,
   even one intake has not reached yet: it is kept per item when the event is recorded (#1123).
-- **Health copy** (#1033): every text the user reads is the model's words, so the rule lives in
-  the framings: the decide framing (prompts doc §5) and the converse and request-box framings
-  (§10, `HEALTH_WORDING`) say that text about the user's health describes what was observed and
-  suggests a doctor, and never diagnoses or names a condition. `tests/api/test_system_health_copy.py`
-  checks the framings reach the model; `tests/live` checks a real model's copy. It is an
-  instruction, not a fixed rule (spec §14): no Core post-check rewrites the model's text.
+- **Health copy** (#1033, #1113): every text the user reads is the model's words, so the rule
+  lives in the framings: the decide framing (prompts doc §5) and the converse and request-box
+  framings (§10, `HEALTH_WORDING`) say that text about the user's health describes what was
+  observed and suggests a doctor, and never diagnoses or names a condition. Behind them is a
+  deterministic check (spec §14 rule 21, `core/flow/health.py`): a `ui.notify`,
+  `ui.deliver_brief` or `ui.ask` bound to a declared-health entry — or copying one, as rule 13
+  reads a copied surface fact — whose text names a condition or
+  suggests no care is withheld as unmet — a plan's `ui.*` effect step included, checked when it
+  fires and again as it is committed, and health copy when the plan binds such an entry or the
+  install-time flow that wrote it carried one (`Plan.flow_sources`) — and a converse reply that
+  names a condition, or that copies such an entry and breaks the rule, is asked once more with
+  the rule restated and then replaced by the Core's own words in the turn's language. Emergency
+  advice (a hospital, urgent care, "the ER", an emergency number directly after call/dial/phone —
+  not a bare reading) counts as suggesting care, and a condition spelled apart or hyphenated
+  ("A-fib") counts as naming it, in either Chinese script.
+  `tests/api/test_system_health_copy.py` checks the framings and the check; `tests/live` checks a
+  real model's copy.
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the
   model's own number never leaves PPMA unchanged. `issue` gives it a configured prior (the suite's
   per command type, `--calibration`, ADR-0013; the `fast` prior on an early wake). For a normal

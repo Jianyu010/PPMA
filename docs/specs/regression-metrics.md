@@ -162,8 +162,11 @@ comparison takes one lock-protected snapshot of validated records **and** audite
 for all cases before computing any deltas. Concurrent imports or baseline resets therefore
 cannot mix pre-change and post-change histories within one scenario report. Standalone case
 comparisons use the same snapshot path; resets serialize with imports and readers. This
-guarantees a consistent view of cooperating history writers, not provenance for untrusted
-external artifacts. The report carries
+rejects symlinked history roots and `records/` or `resets/` subdirectories on both
+POSIX shared-lock reads and portable-lock writes, so comparison never intentionally follows
+an external metrics directory. It guarantees a consistent view of cooperating history writers,
+not provenance for untrusted external artifacts or protection against non-cooperating
+filesystem mutations. The report carries
 the candidate SHA and run once, each case's identity (`case_id`, fixture `case_hash`,
 `cost_model_revision`), its own `baseline_count`/five, and only its flagged deltas. The Markdown is
 a case table followed by a WARN/CRITICAL/NOISY delta table; metrics that are `UNCALIBRATED`
