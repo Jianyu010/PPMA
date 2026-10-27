@@ -673,6 +673,7 @@ class _Assembly:
             if mission_holds:
                 reason = flow_check.reason(mission_holds)
                 self.flow_pending.extend(flow_check.pending(mission_holds, answered.type))
+                self.unmet_refs.extend(flow_check.hold_refs(mission_holds))
         copied = (
             ()
             if fixed_text
@@ -1494,7 +1495,7 @@ something else the user should be told."""
 def _claims_control(
     item: CommandAnswer, command: mission_ops.MissionCommand, view: SpaceView
 ) -> bool:
-    """Whether ``item`` is a model notice announcing the accepted Mission control (#1569 F2)."""
+    """Whether ``item`` is a model notice announcing the accepted Mission control (#1569 F2/F6)."""
     if item.type != UI_NOTIFY:
         return False
     if user_target(item.target, item.type, view.manifests, view.space) != INBOX_APP:
@@ -1502,34 +1503,39 @@ def _claims_control(
     text = " ".join(str(item.args.get(name, "")) for name in ("title", "body"))
     if command.task_id in text:
         return True
-    summary = next(
-        (shown for shown in view.missions.tasks if shown.task.task_id == command.task_id), None
-    )
-    goal = summary.goal.strip() if summary is not None else ""
-    if len(goal) >= 8 and goal != "Goal unavailable" and goal.lower() in text.lower():
-        return True
-    return CONTROL_CLAIMS[command.op].search(text) is not None
+    if CONTROL_CLAIMS[command.op].search(text) is None:
+        return False
+    # A bare verb can describe other work ("the download stopped"): keep the notice unless it
+    # names nothing else. A notice bound to surface entries, or naming another listed task, is
+    # the user's answer about that work, and the Core's own feedback does not replace it.
+    if item.about or item.premises:
+        return False
+    others = {
+        shown.task.task_id for shown in view.missions.tasks if shown.task.task_id != command.task_id
+    }
+    return not any(other in text for other in others)
 
 
 def _without_control_claims(
     commands: Sequence[CommandAnswer],
     missions: Sequence[mission_ops.MissionCommand],
     view: SpaceView,
-) -> list[CommandAnswer]:
-    """Drop only what would announce an *accepted* Mission control (#1569 F2).
+) -> tuple[list[CommandAnswer], list[CommandAnswer]]:
+    """Drop only what would announce an *accepted* Mission control (#1569 F2/F6).
 
     The Core issues its own "requested, not confirmed" wording, so a model ``ui.notify`` that
-    names the controlled task, repeats its goal, or claims the operation is removed. Everything
-    else stays: ``ui.deliver_brief`` is a deliverable, unrelated notices are the user's answer,
-    and a decided-but-refused proposal drops nothing at all.
+    names the controlled task, or claims the operation without naming other work, is removed.
+    Everything else stays: ``ui.deliver_brief`` is a deliverable, unrelated notices are the
+    user's answer, and a decided-but-refused proposal drops nothing at all.
     """
     if not missions:
-        return list(commands)
-    return [
-        item
-        for item in commands
-        if not any(_claims_control(item, command, view) for command in missions)
-    ]
+        return list(commands), []
+    kept: list[CommandAnswer] = []
+    dropped: list[CommandAnswer] = []
+    for item in commands:
+        claimed = any(_claims_control(item, command, view) for command in missions)
+        (dropped if claimed else kept).append(item)
+    return kept, dropped
 
 
 def _repeats_feed_answer(
@@ -1580,7 +1586,13 @@ def assemble(
     # Remove optimistic model notices before issuing anything: later Core commands carry
     # position-based holder links, so deleting issued drafts would corrupt their indices.
     # Only an accepted control narrows the answer; a refused one leaves unrelated notices.
-    commands = _without_control_claims(answer.commands, missions, space_view)
+    commands, claimed = _without_control_claims(answer.commands, missions, space_view)
+    for draft in claimed:
+        work.miss(
+            f"{draft.target}.{draft.type}",
+            "mission control: not sent; it announces the requested control before Core "
+            "confirmation, and the Core sends its own result",
+        )
     work.issue_commands(commands)
     issued_by_model = len(work.commands)
     dispatch = work.dispatch(answer.dispatch)
@@ -1590,7 +1602,7 @@ def assemble(
     work.tell_failed()
     work.fallback(acted=bool(dispatch is not None or plans or filter_ops or missions))
     work.tell_unplaced()
-    if not answer.missions and _repeats_feed_answer(
+    if not missions and _repeats_feed_answer(
         work.commands, issued_by_model, woke_by, dispatch, plans
     ):
         # Recorded as unmet, so the decision's explanation shows what was not sent and why.

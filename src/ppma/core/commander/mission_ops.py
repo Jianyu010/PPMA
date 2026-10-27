@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 MAX_SHOWN = 32
 """How many tasks MISSIONS shows; the same bound caps validation and dispatch reads."""
-_TERMINAL = frozenset({"completed", "failed"})
+_TERMINAL = frozenset({"revoked", "completed", "failed"})
 """``TaskLifecycle`` values whose task is no longer live (raw text, read before validating)."""
 NOTICE_REASON = "core Mission control result"
 FRAMING = (
@@ -124,7 +124,12 @@ async def load(state: StateReader, space: str, *, enabled: bool) -> MissionView:
             continue
         if task.managed and task.space == space:
             tasks.append(task)
-    tasks.sort(key=lambda task: (task.alive, task.updated_at, task.task_id), reverse=True)
+    # Same terminal set as ``_candidates``: a revoked task is history, not live work, so it must
+    # not sort ahead of live tasks the way ``MissionTask.alive`` alone would (#1569 F7).
+    tasks.sort(
+        key=lambda task: (task.lifecycle.value not in _TERMINAL, task.updated_at, task.task_id),
+        reverse=True,
+    )
     tasks = tasks[:MAX_SHOWN]
     dispatches = await asyncio.gather(
         *(state.get(space, records.dispatch_key(task.source_dispatch_id or "")) for task in tasks)
@@ -186,6 +191,12 @@ def feedback(notes: Sequence[str]) -> str:
         if note.endswith(": control requested; await execution confirmation"):
             operation = note.split(" ", 2)[1].capitalize()
             messages.append(f"{operation} requested. Waiting for execution confirmation.")
+        elif note.endswith(": control settled; no execution to confirm"):
+            operation = note.split(" ", 2)[1].capitalize()
+            messages.append(
+                f"{operation} complete: the task was already idle; "
+                "no execution confirmation is needed."
+            )
         elif note.endswith(": no new control required"):
             messages.append("No new control was needed. Check the latest task status.")
         elif "task revision changed" in note or "task owner changed" in note:
@@ -233,8 +244,15 @@ async def plan(
             continue
         deltas.extend(operations.committer.mission_deltas(planned))
         sends = sends or bool(planned.intents)
-        notes.append(
-            f"mission {command.op} {command.task_id}: control requested; "
-            "await execution confirmation"
-        )
+        if planned.intents:
+            notes.append(
+                f"mission {command.op} {command.task_id}: control requested; "
+                "await execution confirmation"
+            )
+        else:
+            # An idle task's pause/revoke commits final in the Core: no delivery is queued, so
+            # saying it awaits confirmation would name a result that never arrives (#1569 F9).
+            notes.append(
+                f"mission {command.op} {command.task_id}: control settled; no execution to confirm"
+            )
     return tuple(deltas), tuple(notes), sends
