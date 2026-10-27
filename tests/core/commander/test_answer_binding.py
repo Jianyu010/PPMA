@@ -75,6 +75,7 @@ def _ask_delta(
     option: int | None = None,
     options: tuple[str, ...] = (),
     about: tuple[str, ...] = (TENNIS,),
+    question: str = QUESTION,
 ) -> Any:
     result: dict[str, Any] = {"answer": said}
     if option is not None:
@@ -86,7 +87,7 @@ def _ask_delta(
         answer={"status": "executed", "result": result},
         target="inbox",
         type_=UI_ASK,
-        question=QUESTION,
+        question=question,
         options=options,
     )
 
@@ -121,6 +122,7 @@ async def _proposal(
     mission_about: tuple[str, ...] = (TENNIS,),
     mission_status: str = "answered",
     ask_about: tuple[str, ...] = (TENNIS,),
+    question: str = QUESTION,
 ) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (mail_manifest(),))
@@ -130,7 +132,7 @@ async def _proposal(
         [
             entry_delta(entry(TENNIS, "Tennis on Saturday")),
             *(entry_delta(contact(*person)) for person in contacts),
-            _ask_delta(said, option=option, options=options, about=ask_about),
+            _ask_delta(said, option=option, options=options, about=ask_about, question=question),
             _mission_delta(about=mission_about, status=mission_status),
             *cleared(MAIL),
         ],
@@ -564,6 +566,56 @@ def test_an_ask_about_the_recipient_is_no_authority() -> None:
     assert JORDAN in note
 
 
+def test_a_refusal_to_the_question_names_no_one() -> None:
+    """'No' to 'Should I email Jordan?' consents to nothing the question named (F13)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send(JORDAN)]),
+            said="No",
+            question="Should I email Jordan?",
+        )
+    )
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert JORDAN in note
+
+
+def test_a_partial_refusal_withholds_the_person_it_names() -> None:
+    """'Yes, but not Jordan' agrees and refuses him in one breath: he is no consent (F13)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send(JORDAN)]),
+            said="Yes, but not Jordan",
+            question="Should I email Jordan?",
+        )
+    )
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert JORDAN in note
+
+
+def test_yes_to_a_question_that_names_the_recipient_consents_to_him() -> None:
+    """The other half of F13: an answer that names nobody still consents to what it read."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send(JORDAN)]),
+            said="Yes",
+            question="Should I email Jordan?",
+        )
+    )
+
+    (issued,) = proposal.commands
+    assert issued.args["to"] == JORDAN
+
+
 def test_one_missions_answer_does_not_authorize_another_missions_recipient() -> None:
     """Two missions, two answers: each effect is held to its own mission's (#111 review F10)."""
     proposal = asyncio.run(_two_report_proposal(decide(commands=[_send(JORDAN)])))
@@ -620,7 +672,12 @@ def test_an_effect_that_binds_about_away_is_bound_too() -> None:
     assert JORDAN in note
 
 
-async def _two_report_proposal(answer: dict[str, Any]) -> CommandProposal:
+async def _two_report_proposal(
+    answer: dict[str, Any],
+    *,
+    kinds: tuple[str, ...] = ("mission_report",),
+    refs: tuple[str, ...] = (MISSION,),
+) -> CommandProposal:
     """The tennis mission reports while the choir mission's answer, naming Jordan, is on record."""
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (mail_manifest(),))
@@ -655,4 +712,22 @@ async def _two_report_proposal(answer: dict[str, Any]) -> CommandProposal:
         ],
     )
     agent = FakeAgent({"command.decide": answer}, clock=clock)
-    return await commander(state, agent).wake(SPACE, woke(("mission_report",), (MISSION,)))
+    return await commander(state, agent).wake(SPACE, woke(kinds, refs))
+
+
+def test_a_coalesced_wake_keeps_each_missions_consent_apart() -> None:
+    """Two missions' answers on one wake authorize only what both named (#111 review F10)."""
+    proposal = asyncio.run(
+        _two_report_proposal(
+            decide(commands=[_send(JORDAN)]),
+            kinds=("mission_report", "answer"),
+            refs=(MISSION, "d2"),
+        )
+    )
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert JORDAN in note

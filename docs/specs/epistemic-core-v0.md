@@ -1017,14 +1017,18 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     the mission answers to. What the answer authorizes is read from the user's side only: the
     active entries the answer's own words name, and the option the user picked. When the answer
     names no entry at all ("Yes, PPMA takes it"), what it consents to is the question the user
-    read, so the entries that question text names are authorized too. Neither the dispatch's own
+    read, so the entries that question text names are authorized too — unless the answer refuses:
+    "No" to "Should I email Jordan?" names nobody, and a name the answer refuses even as it agrees
+    ("Yes, but not Jordan") is no consent. Neither the dispatch's own
     `about`, written by the model with the plan, nor the ask's, a field the user never sees, is
     authority: a recipient put there is still one the user never named. A decision woken by an
     answered `ui.ask`, or one taken while a dispatch with `answers_to` is still on record (open
     or answered), may not act beyond the answer of the mission it serves: the dispatch whose work
     woke the decision, else the answer whose subject (what its question was about, or what the
     user named) touches the effect's `about`; an effect no answer attributes is held to every
-    answer on record, so binding `about` away from the mission it serves is no escape either. A
+    answer the wake carries and may name only what all of them named, so binding `about` away
+    from the mission it serves is no escape either, and two missions' answers arriving on one
+    wake do not merge into one consent. A
     value in an effect's arguments that names a *different* active entry of the space — a
     recipient the user never named — is withheld as unmet ("withheld by core rule 22: … which
     the user's answer to ask … never named"), on the mission's report wake, on any wake while its

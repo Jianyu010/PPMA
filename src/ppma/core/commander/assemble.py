@@ -564,26 +564,37 @@ def _claim_names(entry: Entry) -> frozenset[str]:
     return frozenset(word.casefold() for word in first)
 
 
-def _answer_words(answer: str) -> list[tuple[str, str]]:
-    """The words the answer says, as ``(as written, folded)``, minus those a refusal governs.
+def _answer_tokens(answer: str) -> list[tuple[str, str, bool]]:
+    """The words the answer says, as ``(as written, folded, refused)``.
 
     Read one clause at a time, and a refusal governs only the words just after it: "Alex isn't
     busy, invite him" still names Alex, while "Alex, not Jordan" does not name Jordan and
-    "I didn't mean Jordan" does not either (#111 review F1).
+    "I didn't mean Jordan" does not either (#111 review F1). The refused words are kept, not
+    dropped, so a question the answer refuses can be read for what it leaves standing
+    (#111 review F13).
     """
-    said: list[tuple[str, str]] = []
+    said: list[tuple[str, str, bool]] = []
     for clause in _CONSENT_CLAUSE.split(answer):
         tokens = [
             (match.group(0), match.group(0).casefold()) for match in _CONSENT_WORD.finditer(clause)
         ]
         for index, (raw, folded) in enumerate(tokens):
             window = [word for _, word in tokens[max(0, index - _CONSENT_REFUSAL_WINDOW) : index]]
-            if any(word in _CONSENT_REFUSAL for word in window):
-                continue
-            if tuple(window[-2:]) in _CONSENT_REFUSAL_PAIRS:
-                continue
-            said.append((raw, folded))
+            refused = any(word in _CONSENT_REFUSAL for word in window) or (
+                tuple(window[-2:]) in _CONSENT_REFUSAL_PAIRS
+            )
+            said.append((raw, folded, refused))
     return said
+
+
+def _answer_words(answer: str) -> list[tuple[str, str]]:
+    """The words the answer says, as ``(as written, folded)``, minus those a refusal governs."""
+    return [(raw, folded) for raw, folded, refused in _answer_tokens(answer) if not refused]
+
+
+def _refused_words(answer: str) -> frozenset[str]:
+    """The words of the answer a refusal governs: what it says no to (#111 review F13)."""
+    return frozenset(folded for _, folded, refused in _answer_tokens(answer) if refused)
 
 
 def _names_words(text: str, words: frozenset[str], names: frozenset[str]) -> bool:
@@ -900,10 +911,10 @@ class _Assembly:
         The effect is held to the answer of the mission it serves — the dispatch whose work woke
         this decision, else the answers whose scope the effect's ``about`` touches — never to
         every answer at once, or one mission's answer would authorize another's recipient
-        (#111 review F10). When nothing attributes it, every answer on record is authority, so
-        an effect cannot escape the rule by binding ``about`` at work no answer touched or by
-        leaving ``about`` empty: the gate is a grant, not the effect's own model-written `about`
-        (#111 review F6).
+        (#111 review F10). When nothing attributes it, the answers on record that woke the wake
+        are authority, and only what *all* of them named is authorized, so an effect cannot
+        escape the rule by leaving ``about`` empty or binding it off the mission (#111 review
+        F6) and a coalesced wake cannot merge two missions' consents into one (#111 review F10).
 
         A value in the arguments that names a *different* entry of the space is what a widened
         plan looks like — a recipient the user never named — and holds the command. An identity
@@ -916,7 +927,7 @@ class _Assembly:
         if not grants:
             return None
         serving = self._serving(grants, about)
-        named = frozenset().union(*(grant.entries for grant in serving))
+        named = self._named(serving)
         for value in _strings(args):
             item = value.strip()
             if not item:
@@ -954,9 +965,9 @@ class _Assembly:
         The dispatch whose work woke this decision serves every effect of that wake, and its
         report's effects are its own work's. Otherwise the scope of each answer — what its ask
         was about and what the user named — says which answer an effect belongs to. When no
-        answer matches, all of them are authority: an effect that names work no answer touched
-        must not thereby escape the rule, and the only value such an effect can legitimately
-        carry is one the answers on record named.
+        answer matches, every answer the wake carries is authority: an effect that names work no
+        answer touched must not thereby escape the rule, and the only value such an effect can
+        legitimately carry is one they all named (see :meth:`_named`).
         """
         woke = set(self._woke_by.plain_refs)
         by_work = tuple(grant for grant in grants if grant.work in woke)
@@ -965,6 +976,20 @@ class _Assembly:
         served = set(about)
         by_about = tuple(grant for grant in grants if (grant.about | grant.entries) & served)
         return by_about or tuple(grants)
+
+    @staticmethod
+    def _named(serving: Sequence["AnswerGrant"]) -> frozenset[str]:
+        """What the answers serving one effect together authorize (#111 review F10).
+
+        One effect is held to one answer. Where the wake serves more than one mission's answer —
+        a coalesced wake, or an effect whose ``about`` touches none — only what every one of
+        those answers named is authorized. A union there is exactly what a widened plan needs:
+        one mission's answer would authorize another mission's recipient.
+        """
+        allowed = [grant.entries for grant in serving]
+        if not allowed:
+            return frozenset()
+        return frozenset(allowed[0].intersection(*allowed[1:]))
 
     @staticmethod
     def _answer_refusal(
@@ -2156,6 +2181,9 @@ def _answer_shown(
     the ask's ``about`` is a field the user never sees and authorizes nothing (#111 review F9),
     while the question is what they answered. A question that lists candidates next to a choice
     ("Alex or Jordan?") is no wider than the answer, which names the one chosen.
+
+    A refusal is no consent to what the question named: "No" to "Should I email Jordan?" names
+    nobody, and "Yes, but not Jordan" withholds Jordan even as it agrees (#111 review F13).
     """
     texts = [ask.answer] if ask.answer else []
     record = work.get(ask.id)
@@ -2181,7 +2209,12 @@ def _answer_shown(
                 )
     if shown or not ask.question:
         return shown
+    if any(asked.refuses(text) for text in texts):
+        return shown
+    withholds = frozenset().union(*(_refused_words(text) for text in texts))
     for _, folded in _answer_words(ask.question):
+        if folded in withholds:
+            continue
         shown.update(entry_id for entry_id, claim in words.items() if folded in claim)
     return shown
 
