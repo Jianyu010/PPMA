@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,6 +16,7 @@ from ppma.core.calibration import (
     LearnedCalibrator,
     Learning,
     band,
+    fit,
     issued_key,
     judged,
     judged_pairs,
@@ -432,3 +434,113 @@ def test_ignored_outcomes_do_not_change_incremental_tallies() -> None:
         ].total == 1
 
     asyncio.run(exercise())
+
+
+def _versioned(version: str | None, *, confidence: float = 0.9) -> CommandDraft:
+    return replace(_draft(confidence=confidence), model_version=version)
+
+
+def test_a_new_engine_version_earns_its_self_rating_with_its_own_labels() -> None:
+    """#156, ADR-0006: swapping the S1 model is a config change, not a calibration carry-over.
+
+    A version's raw self-rating moves an emitted confidence only once that version has judged
+    labels of its own, so a new model starts from the configured prior and cannot inherit what
+    the old version's labels said about a different model's self-rating.
+    """
+
+    async def exercise() -> None:
+        state = InMemoryStateStore(clock=_clock)
+        calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=2))
+
+        async def learn(draft: CommandDraft) -> Learned:
+            return await calibrator.learn(state, SPACE, [draft], [0.5], ["next"])
+
+        old = _versioned("claude-sonnet-5-5")
+        await _history(state, calibrator, old, [("executed", "asked")] * 2)
+        # The configured prior 0.5 moved halfway toward the raw 0.9: the version is recalibrated.
+        learned = await learn(old)
+        assert learned.records[0].value["effective_prior"] == pytest.approx(0.7)
+        assert learned.records[0].value["model_version"] == "claude-sonnet-5-5"
+
+        new = _versioned("claude-opus-5-5")
+        waiting = await learn(new)
+        assert waiting.records[0].value["effective_prior"] is None, "the prior alone, no raw"
+        assert waiting.records[0].value["model_version"] == "claude-opus-5-5"
+        # The tool's labels still move it — the fit is about apps, not models — but the new
+        # version starts below what the old one's recalibrated self-rating emits.
+        assert waiting.confidences[0] < learned.confidences[0]
+
+        await _history(state, calibrator, new, [("executed", "asked")] * 2, start=2)
+        assert (await learn(new)).records[0].value["effective_prior"] == pytest.approx(0.7), (
+            "the new version's own labels recalibrate it"
+        )
+
+        # A source that names no engine has no self-rating to qualify: unchanged behaviour.
+        assert (await learn(_versioned(None))).records[0].value["effective_prior"] == pytest.approx(
+            0.7
+        )
+
+    asyncio.run(exercise())
+
+
+def test_a_space_backfilled_before_the_version_tallies_gains_them_once() -> None:
+    """#156: the backfill marker names the kinds it covered, so an older space backfills again
+    rather than reading a version fit that never existed."""
+
+    async def exercise() -> None:
+        state = InMemoryStateStore(clock=_clock)
+        calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=1))
+        draft = _versioned("claude-sonnet-5-5")
+        learned = await calibrator.learn(state, SPACE, [draft], [0.5], ["c1"])
+        await _commit(
+            state,
+            [
+                *[StateChange(r.key, dict(r.value or {})) for r in learned.records],
+                StateChange(
+                    "calibration/labels/c1",
+                    {"status": "executed", "path": "asked", "outcome_id": "o1"},
+                ),
+                # What a space backfilled by the earlier marker holds: no version tally, and a
+                # marker that only knows tool and band.
+                StateChange("calibration/tallies_ready", {"version": 1}),
+            ],
+        )
+        assert await state.get(SPACE, tally_key("version", "claude-sonnet-5-5")) is None
+        await _materialized_commit(
+            state,
+            (
+                Delta(
+                    "calibration/labels/c2",
+                    {"status": "executed", "path": "asked", "outcome_id": "o2"},
+                ),
+            ),
+        )
+        marks = await state.get(SPACE, "calibration/tallies_ready")
+        assert marks is not None
+        assert marks.value["version"] == 2
+        incremental = await tallied_fit(state, SPACE)
+        assert incremental == fit(await judged_pairs(state, SPACE))
+        assert incremental.versions["claude-sonnet-5-5"].total == 1
+
+    asyncio.run(exercise())
+
+
+def test_the_report_names_each_versions_own_evidence() -> None:
+    """ADR-0006's tracked metric, per engine version: what a recalibration check reads (#156)."""
+    state = InMemoryStateStore(clock=_clock)
+    calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=1))
+    asyncio.run(
+        _history(
+            state,
+            calibrator,
+            _versioned("claude-sonnet-5-5"),
+            [("executed", "asked"), ("rejected", "asked")],
+        )
+    )
+    report = reliability(asyncio.run(judged_pairs(state, SPACE)))
+    (graded,) = report["versions"]
+    assert graded["version"] == "claude-sonnet-5-5"
+    assert graded["judged"] == 2
+    assert graded["correct_rate"] == 0.5
+    assert graded["brier"] is not None
+    assert reliability([])["versions"] == []

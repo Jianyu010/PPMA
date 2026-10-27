@@ -218,6 +218,9 @@ class Commander:
             ask_lifetime=self._expiry.lifetime(UI_ASK),
             mission_seconds=self._mission_seconds,
             fast=fast,
+            # The version whose self-rating these confidences are (#156): the engine's reported
+            # build when it names one, else the configured model. A swap recalibrates.
+            model_version=raw.provenance.model_version or raw.provenance.model,
         )
         if refresh is not None:
             woke_by = await refresh()
