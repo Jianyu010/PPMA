@@ -96,7 +96,8 @@ a token is set, and — when one is — the GitHub login, how many items involve
 PPMA appears there (`acts_as`, and `ppma_account` with an acting token).
 
 Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma-suite/code`),
-`--no-dialogs` (log notifications and never ask; the default off a Mac).
+`--no-dialogs` (log notifications and never ask). Questions open in the PPMA desktop app on any
+OS; without it, a Mac shows its own dialog and other systems ask nobody (#1607).
 
 ## What PPMA can and cannot do here
 

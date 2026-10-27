@@ -3,6 +3,7 @@
 import asyncio
 import socket
 from collections.abc import Coroutine
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NoReturn
@@ -17,7 +18,11 @@ from ppma_bridge.client import ContractClient
 from ppma_bridge.connector_registry import definitions
 from ppma_bridge.connector_specs import ConnectorSpec, IncompleteSync, oauth_account
 from ppma_bridge.google.http import ProviderError, ServiceDisabledError
+from ppma_bridge.sdk.dialogs import NullAsker
 from ppma_bridge.vault import Vault
+
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
 
 
 def test_connector_test_account_is_optional_and_legacy_config_remains_valid() -> None:
@@ -54,7 +59,7 @@ async def test_failed_connector_server_is_closed_and_catalog_can_retry(
         raise RuntimeError("test server startup failure")
 
     monkeypatch.setattr(connector_host.ConnectorServer, "serve", fail_start)
-    catalog = Catalog(tmp_path, vault=vault, tokens=lambda *_: FakeTokens())
+    catalog = Catalog(tmp_path, asker=NullAsker(), vault=vault, tokens=lambda *_: FakeTokens())
     await catalog.refresh()
     assert catalog.hosts == {}
     await catalog.refresh()
@@ -77,7 +82,7 @@ async def test_discovery_failure_does_not_end_catalog_retries(
     monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
     configure(tmp_path, "gcal", ConnectorSpec(account="test", test_account=True))
     vault = Vault(tmp_path / "vault", master_key=Fernet.generate_key())
-    catalog = Catalog(tmp_path, vault=vault, tokens=lambda *_: FakeTokens())
+    catalog = Catalog(tmp_path, asker=NullAsker(), vault=vault, tokens=lambda *_: FakeTokens())
 
     def broken() -> NoReturn:
         raise ImportError("optional connector unavailable")
@@ -125,6 +130,7 @@ async def test_partial_host_construction_closes_bound_socket_and_client(
             tmp_path / "app",
             vault,
             FakeTokens(),
+            asker=NullAsker(),
         )
     assert len(closed) == 1
     with socket.socket() as sock:
@@ -228,3 +234,64 @@ async def test_a_rate_limit_is_degraded_and_says_so(monkeypatch: pytest.MonkeyPa
     assert "rate" in reason
     assert "consent" not in reason
     assert delays == [5.0]
+
+
+class RecordingAsker(NullAsker):
+    """Records each question it is shown; nobody answers (the window was closed)."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, str | None]] = []
+        self.shown = asyncio.Event()
+
+    async def choose(self, heading: str, prompt: str, *args: Any, **kwargs: Any) -> str | None:
+        self.asked.append((heading, kwargs.get("app")))
+        self.shown.set()
+        return None
+
+
+@pytest.mark.anyio
+async def test_a_hosted_connector_shows_its_asked_commands(tmp_path: Path) -> None:
+    """#1607: an unsure gcal write reaches the owner instead of waiting unseen until it expires."""
+    asker = RecordingAsker()
+    vault = Vault(tmp_path / "vault", master_key=Fernet.generate_key())
+    host = await connector_host.HostedConnector.create(
+        definitions()["gcal"],
+        ConnectorSpec(account="test", test_account=True),
+        tmp_path / "app",
+        vault,
+        FakeTokens(),
+        asker=asker,
+    )
+    try:
+        await host.start()
+        now = datetime.now(UTC)
+        command = Message(
+            id=new_ulid(),
+            kind=Kind.COMMAND,
+            type="gcal.add_block",
+            space="me",
+            source=Source(app="ppma", app_version="0"),
+            target="gcal",
+            occurred_at=now,
+            expires_at=now + timedelta(hours=1),
+            confidence=0.2,  # under the tool's 0.5 threshold: the runtime asks
+            rationale="a block for the owner's run",
+            decision_id=new_ulid(),
+            payload={
+                "title": "Run",
+                "start": (now + timedelta(days=1)).isoformat(),
+                "end": (now + timedelta(days=1, hours=1)).isoformat(),
+            },
+        )
+        await host.runtime._handle_command(command)
+        assert [item.command_id for item in host.runtime.pending_confirmations()] == [command.id]
+
+        await asyncio.wait_for(asker.shown.wait(), timeout=10)
+
+        heading, app = asker.asked[0]
+        assert heading == "PPMA wants to: Add one timed block to the connected test calendar"
+        assert app == "gcal"
+        # Closed without a choice: silence is not a refusal, so it is still asked.
+        assert [item.command_id for item in host.runtime.pending_confirmations()] == [command.id]
+    finally:
+        await host.stop()

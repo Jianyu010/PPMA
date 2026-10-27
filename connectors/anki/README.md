@@ -84,7 +84,8 @@ user message alone is not an approval. PPMA's confirmation gate runs in the app,
 ## Writes
 
 `anki.add_note` is a `create` tool that always requires confirmation, so PPMA asks the user before
-it runs. It accepts a deck that is selected on this connector, a note type, 1–20 fields and up to
+it runs: the connector shows each one in PPMA's question window (the PPMA desktop app on Windows
+or macOS; #1607), and `--no-dialogs` leaves it to expire. It accepts a deck that is selected on this connector, a note type, 1–20 fields and up to
 20 tags. It refuses an unselected deck, an empty note, an oversized field and a tag containing
 whitespace.
 

@@ -19,7 +19,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
-from ppma_bridge.sdk.dialogs import Asker, DesktopAsker, NullAsker
+from ppma_bridge.sdk.dialogs import Asker, default_asker
 
 from ppma_outlook.auth import AuthError, TokenSource, device_login
 from ppma_outlook.connector import FUTURE, PAST, Connector
@@ -30,17 +30,6 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 8792
 DEFAULT_DATA = Path("~/.local/share/ppma-outlook")
-
-
-def _asker(no_dialogs: bool) -> Asker:
-    """The PPMA desktop app's dialogs, or ``NullAsker`` with ``--no-dialogs``.
-
-    There is no native Windows dialog in the SDK yet, so without the desktop app nobody answers:
-    an asked command stays pending until it expires, which is the safe answer.
-    """
-    if no_dialogs:
-        return NullAsker()
-    return DesktopAsker(NullAsker())
 
 
 def build(
@@ -191,7 +180,7 @@ def main() -> None:
         args.data_dir.expanduser(),
         address,
         args.poll,
-        asker=_asker(args.no_dialogs),
+        asker=default_asker(no_dialogs=args.no_dialogs),
     )
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 

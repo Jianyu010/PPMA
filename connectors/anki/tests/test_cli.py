@@ -8,8 +8,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from ppma_bridge.sdk.confirmations import Confirmer
+from ppma_bridge.sdk.dialogs import NullAsker
 
-from ppma_anki.main import main
+from ppma_anki.main import build, main
 
 from .fake_anki import FakeAnki, serving
 
@@ -180,3 +182,18 @@ def test_a_non_loopback_add_on_url_is_a_usage_error_with_guidance(
     stderr = capsys.readouterr().err
     assert "local App address" in stderr
     assert "never changes the AnkiConnect port" in stderr
+
+
+def test_card_writes_need_an_asker_and_get_the_confirmation_loop(tmp_path: Path) -> None:
+    """#1607: every card write is asked, so a write-enabled connector must be able to ask."""
+    args = (["Spanish"], "http://127.0.0.1:8765", tmp_path / "data", "http://127.0.0.1:8796")
+    with pytest.raises(ValueError, match="asker"):
+        build(*args, allow_writes=True)
+    read_only = build(*args)
+    writes = build(*args, allow_writes=True, asker=NullAsker())
+    try:
+        assert read_only.state.confirmer is None
+        assert isinstance(writes.state.confirmer, Confirmer)
+    finally:
+        read_only.state.connector.runtime.close()
+        writes.state.connector.runtime.close()

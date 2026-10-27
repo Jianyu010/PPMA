@@ -26,17 +26,11 @@ from fastapi import FastAPI
 from keyring.errors import KeyringError
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
-from ppma_bridge.sdk import AppRuntime, SystemClock, accept, reject
+from ppma_bridge.sdk import AppRuntime, SystemClock
+from ppma_bridge.sdk.confirmations import Confirmer
 from ppma_bridge.sdk.dialogs import (
-    ALLOW,
-    DONT_ALLOW,
-    LATER,
     Asker,
-    NoAnswer,
-    NullAsker,
-    Snooze,
-    confirm_question,
-    mac_asker,
+    default_asker,
 )
 from ppma_bridge.sdk.pairing import NativePairing
 from ppma_bridge.sdk.paths import app_data_dir
@@ -57,20 +51,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 8792
 DEFAULT_POLL = 30.0
-CONFIRM_INTERVAL = 2.0
-MAX_DIALOG = 3600.0
-"""Longest a send's approval dialog waits: an hour, however far off its deadline."""
 LOG_LABEL = "com.ppma.connector.feishu.login"
 
 BASES = {"feishu": BASE_FEISHU, "lark": BASE_LARK}
 """The explicit region choice: a connector talks to exactly one open-platform root."""
-
-
-def choose_asker(no_dialogs: bool) -> Asker:
-    """PPMA's desktop app, else macOS dialogs; silent off a Mac or with ``--no-dialogs``."""
-    if no_dialogs or sys.platform != "darwin":
-        return NullAsker()
-    return mac_asker()
 
 
 async def _status(runtime: AppRuntime, state: str, reason: str, last: dict[str, str]) -> None:
@@ -133,71 +117,9 @@ async def poll_loop(
         await asyncio.sleep(delay)
 
 
-async def confirm_pending(
-    connector: FeishuConnector, asker: Asker, seen: set[str], snoozed: Snooze
-) -> None:
-    """Show each asked send; Allow/Don't allow answers it, anything else asks again later."""
-    runtime = connector.runtime
-    pending = runtime.pending_confirmations()
-    ids = {confirmation.command_id for confirmation in pending}
-    seen &= ids  # forget answered ones
-    snoozed.keep(ids)
-    for confirmation in pending:
-        now = datetime.now(UTC).timestamp()
-        if confirmation.command_id in seen or not snoozed.due(confirmation.command_id, now):
-            continue
-        seen.add(confirmation.command_id)
-        tool = manifest().tool(confirmation.tool)
-        question = confirm_question(
-            tool.description if tool is not None else confirmation.tool,
-            confirmation.args,
-            rationale=confirmation.rationale,
-            decision_id=confirmation.decision_id,
-            space=confirmation.space,
-        )
-        left = (
-            MAX_DIALOG
-            if confirmation.expires_at is None
-            else (confirmation.expires_at - datetime.now(UTC)).total_seconds()
-        )
-        try:
-            answer = await asker.choose(
-                question.heading,
-                question.prompt,
-                question.choices,
-                min(max(left, 0.0), MAX_DIALOG),
-                kind="decision",
-                why=question.why,
-                app=APP,
-            )
-        except NoAnswer:
-            # Nobody answered: show it again on a later pass; the SDK expires it at its deadline.
-            seen.discard(confirmation.command_id)
-            continue
-        try:
-            if answer == ALLOW:
-                await runtime.confirm(confirmation.command_id, accept)
-            elif answer == DONT_ALLOW:
-                await runtime.confirm(confirmation.command_id, reject)
-            else:
-                # Closed without a choice, or put off: silence is not a refusal; ask again.
-                seen.discard(confirmation.command_id)
-                if answer == LATER:
-                    snoozed.later(confirmation.command_id, now)
-        except KeyError:
-            logger.info("Confirmation %s was no longer pending.", confirmation.command_id)
-
-
 async def confirm_loop(connector: FeishuConnector, asker: Asker) -> None:
-    """Show pending approvals until cancelled."""
-    seen: set[str] = set()
-    snoozed = Snooze()
-    while True:
-        try:
-            await confirm_pending(connector, asker, seen, snoozed)
-        except Exception:
-            logger.exception("Showing a confirmation failed; trying again shortly.")
-        await asyncio.sleep(CONFIRM_INTERVAL)
+    """Show pending approvals until cancelled: the SDK's one confirmation loop (#1607)."""
+    await Confirmer(connector.runtime, asker).run()
 
 
 def build(
@@ -411,7 +333,7 @@ def main() -> None:
         data_dir,
         args.port,
         args.poll,
-        choose_asker(args.no_dialogs),
+        default_asker(no_dialogs=args.no_dialogs),
     )
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
