@@ -1,0 +1,1 @@
+- 2026-10-28 — **Regression producer publishes complete run.json atomically (#1287)**: a private sibling is fsynced before a create-only hard link publishes the final file; killed writers cannot expose a truncated envelope, retries ignore orphan temps, and collision/crash negative tests keep this advisory evidence fail-closed. No real runner baseline or release gate is claimed.
