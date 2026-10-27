@@ -6,6 +6,10 @@ follow, and neither was pinned before this file:
 
 - **A21** — an entry that changed while the model was thinking must not have the stale answer
   published: the wake asks a second time, on the newer surface, and that answer is decided.
+- **A22** — a negative conclusion ("nothing conflicts") is only as good as the set it searched. An
+  entry that *appeared* while the model was thinking is in no ``relied_on`` key — the review could
+  not cite what did not exist — so re-checking old ids would publish the stale conclusion anyway.
+  The wake must notice that the read set grew (handoff §7.3: "不只检查旧 ID").
 - **A24** — the rerun is bounded (``RERUNS``). A writer active throughout every ask must cost one
   recorded outcome, not an endless run of asks and not a bare ``AssertionError``.
 
@@ -85,15 +89,23 @@ class _ChangesWhileAsked:
 
     The Commander reads the entry, asks, and commits only afterwards, so a write between the answer
     and the commit is the race spec §15 is about. ``times`` says how many asks still change it; a
-    negative count changes it on every ask.
+    negative count changes it on every ask. ``key`` is the entry written: ``e1`` (the one the ask
+    read) for a change, any other key for the entry that appears out of nowhere in A22.
     """
 
     def __init__(
-        self, inner: FakeAgent, state: InMemoryStateStore, entry: Entry, *, times: int
+        self,
+        inner: FakeAgent,
+        state: InMemoryStateStore,
+        entry: Entry,
+        *,
+        times: int,
+        key: str = "e1",
     ) -> None:
         self.inner = inner
         self._state = state
         self._entry = entry
+        self._key = key
         self._left = times
         self.asked = 0
 
@@ -112,7 +124,7 @@ class _ChangesWhileAsked:
                 self._left -= 1
             await self._state.commit(
                 SPACE,
-                (StateChange(key=entry_key("e1"), value=_json(self._entry)),),
+                (StateChange(key=entry_key(self._key), value=_json(self._entry)),),
                 CommitProvenance(
                     actor="test", trigger="changed-while-asked", decision_id=None, basis=(), at=NOW
                 ),
@@ -146,10 +158,19 @@ async def _seed(state: InMemoryStateStore, key: str, value: Any) -> None:
     )
 
 
-async def _build(script: Mapping[str, Any], entry: Entry, *, times: int) -> Built:
+async def _build(
+    script: Mapping[str, Any],
+    entry: Entry,
+    *,
+    times: int,
+    key: str = "e1",
+    text: str = "",
+) -> Built:
     ledger = InMemoryEventLedger(clock=lambda: NOW)
     state = InMemoryStateStore(clock=lambda: NOW)
-    agent = _ChangesWhileAsked(FakeAgent(script, clock=lambda: NOW), state, entry, times=times)
+    agent = _ChangesWhileAsked(
+        FakeAgent(script, clock=lambda: NOW), state, entry, times=times, key=key
+    )
     core = wire_core(
         Committer(ledger, state, clock=lambda: NOW),
         state,
@@ -163,7 +184,7 @@ async def _build(script: Mapping[str, Any], entry: Entry, *, times: int) -> Buil
     await _seed(
         state,
         wake_key("d1"),
-        {"at": NOW.isoformat(), "kinds": [SPACE_CHANGE], "refs": ["e1"]},
+        {"at": NOW.isoformat(), "kinds": [SPACE_CHANGE], "refs": ["e1"], "text": text},
     )
     return Built(core=core, ledger=ledger, state=state, agent=agent)
 
@@ -196,6 +217,61 @@ async def test_an_entry_that_changed_during_the_ask_is_not_decided_on_the_stale_
     assert "Friday" in asks[1], "the second ask read the entry as it is now"
     assert "Friday" in handled.decision.rationale, "the committed decision is the second answer's"
     assert await built.state.list(SPACE, prefix="surface/wake/") == [], "the wake record is spent"
+
+
+CONFLICT = "Alex can't come on Saturday."
+
+
+async def test_an_entry_that_appeared_during_the_ask_is_not_decided_on_the_old_read() -> None:
+    # A22: the first answer reached a negative conclusion ("no conflict") on a surface that did not
+    # hold e2 yet. e2 is in no relied_on key - the review cannot cite an entry that did not exist -
+    # so re-checking old ids alone would publish the stale conclusion. The wake must notice that its
+    # search would now find e2, and ask again on the newer surface.
+    built = await _build(
+        {
+            DECIDE: [
+                _decide("Nothing to change on e1: Saturday has no conflict."),
+                _decide("Nothing to change on e1: Saturday has a conflict now."),
+            ]
+        },
+        _entry("e2", CONFLICT),
+        times=1,
+        key="e2",
+        text="Is Saturday still free?",
+    )
+
+    handled = await _run(built)
+
+    assert handled is not None
+    asks = built.agent.asked_about()
+    assert len(asks) == 2, "an entry that appeared while the model was thinking reruns the ask"
+    assert "can't come" not in asks[0], "the first ask could not read an entry that did not exist"
+    assert "can't come" in asks[1], "the second ask searched the newer, larger surface"
+    assert "no conflict" not in handled.decision.rationale, "the stale conclusion was not published"
+    assert "conflict now" in handled.decision.rationale, (
+        "the committed decision is the second answer's"
+    )
+    assert await built.state.list(SPACE, prefix="surface/wake/") == [], "the wake record is spent"
+
+
+async def test_an_unrelated_entry_that_appeared_does_not_rerun_the_ask() -> None:
+    # The scope is the search's, not the whole surface (A22). Intake that commits an entry sharing
+    # no word with the wake must cost no second ask: checking the surface's set instead reran every
+    # ask until ``RERUNS`` ran out, and a wake that never read a still surface drops the decision it
+    # was about to make (tests/api/test_core_rules.py::test_rule_1… is the real path).
+    built = await _build(
+        {DECIDE: _decide("Nothing to change on e1: Saturday has no conflict.")},
+        _entry("e2", "The plumber comes on Monday."),
+        times=1,
+        key="e2",
+        text="Is Saturday still free?",
+    )
+
+    handled = await _run(built)
+
+    assert built.agent.asked == 1, "an entry the search would not find does not rerun the ask"
+    assert handled is not None
+    assert "no conflict" in handled.decision.rationale, "the decision stood, on the same read"
 
 
 async def test_a_surface_that_keeps_changing_is_recorded_instead_of_asked_again() -> None:
