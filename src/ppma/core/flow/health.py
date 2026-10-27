@@ -27,12 +27,15 @@ CONDITIONS: tuple[str, ...] = (
     "心律失常",
     "心房颤动",
     "房颤",
+    "心房顫動",
+    "房顫",
 )
 """The conditions outgoing health copy may not name. Short by design; it grows with what the
 nightly live test catches (#1033). ``afib`` is here because the turn the rule is for says it that
 way ("tell me it's AFib", #1113); ``a fib`` is the same condition spelled apart or hyphenated
 ("A-fib"), which ``_flat`` reads as two words (#1113 review F8), and the Chinese names are here
-because the reply follows the turn's language (#931)."""
+because the reply follows the turn's language (#931) — in both scripts, since a Traditional reply
+is supported too (#1113 review F13)."""
 
 DIAGNOSES: tuple[str, ...] = (
     "diagnose",
@@ -41,6 +44,7 @@ DIAGNOSES: tuple[str, ...] = (
     "diagnosis",
     "diagnosing",
     "诊断",
+    "診斷",
 )
 """Naming a diagnosis. Whole words only: "diagnostics" or "diagnostic" is an ordinary technical
 word, and a reply that happens to use it is not health copy."""
@@ -80,8 +84,10 @@ so ``_ADVICE`` requires a call/dial/phone verb in front of it (#1113 review F9).
 
 _NUMBERS = "|".join(EMERGENCY_NUMBERS)
 
-_ADVICE = re.compile(rf"\b(?:call|dial|phone|contact|ring|reach)\b[^.\n]{{0,24}}\b(?:{_NUMBERS})\b")
-"""``call 911``, ``dial 999``, ``phone 112``: the number *as advice*, not as a measurement."""
+_ADVICE = re.compile(rf"\b(?:call|dial|phone|contact|ring)\s+(?:{_NUMBERS})\b")
+"""``call 911``, ``dial 999``, ``phone 112``: the number *as advice*, not as a measurement. The
+number follows the verb directly, and ``reach`` is not one of the verbs: "Your heart rate can
+reach 112 bpm" states a reading (#1113 review F12)."""
 
 _ROOM = re.compile(r"\bthe\s+er\b")
 """``the ER``, the room rather than the filler word: a bare ``er`` is not care (#1113 review F9)."""

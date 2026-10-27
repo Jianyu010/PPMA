@@ -956,12 +956,13 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     reads the text the user would read: a notify's title and body, a brief's title,
     `body_markdown` and the titles of its `resources`, an ask's question and options. Text that
     names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib` — spelled apart or
-    hyphenated too, "A-fib" — and their Chinese names) or
-    a diagnosis (`diagnose`, `diagnosed`, `diagnosis`, `diagnosing`, `诊断` — whole words, so an
-    ordinary "diagnostics" is not one), or that suggests no care (no doctor, physician, clinician,
-    hospital, emergency or urgent care, and no ambulance or A&E, no "the ER", and no emergency
-    number as *advice* — "call 911", "dial 999", "phone 112"; a bare number is a reading, not
-    advice — in English or Chinese, the Traditional word for a doctor too), is withheld as unmet
+    hyphenated too, "A-fib" — and their Chinese names, Simplified and Traditional) or
+    a diagnosis (`diagnose`, `diagnosed`, `diagnosis`, `diagnosing`, `诊断`/`診斷` — whole words,
+    so an ordinary "diagnostics" is not one), or that suggests no care (no doctor, physician,
+    clinician, hospital, emergency or urgent care, and no ambulance or A&E, no "the ER", and no
+    emergency number as *advice* — "call 911", "dial 999", "phone 112", the number directly after
+    the verb; "can reach 112 bpm" is a reading, not advice — in English or Chinese, the
+    Traditional word for a doctor too), is withheld as unmet
     ("withheld by core rule 21: health copy names a condition or diagnosis" / "… does not suggest
     a doctor"). A plan's effect step is checked when it fires and again as the step is committed
     (`facade/timers.py`), so a label or manifest that changes in between cannot let it through:

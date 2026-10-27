@@ -42,3 +42,8 @@
   reply is text the user reads, so it follows the turn's language like the model's would have:
   English by default, and Simplified or Traditional Chinese, each already compliant with the
   rule (`health_fallback`).
+  Review round 5 closed the two false negatives that left: the advice verbs take the number
+  directly after them and `reach` is not one of them, so "Your heart rate can reach 112 bpm
+  overnight." and "Call it 112 bpm if you like." are measurements again and are withheld; and the
+  condition and diagnosis words are read in Traditional as well as Simplified (心房顫動, 房顫,
+  診斷), since a Traditional reply is one PPMA now writes itself.

@@ -104,6 +104,17 @@ def test_a_chinese_reply_is_checked_in_its_own_language() -> None:
     assert health.problem("请把心电图给医生看一看。") is None
 
 
+def test_a_traditional_chinese_reply_is_checked_too() -> None:
+    """A Traditional reply is one PPMA writes (``HEALTH_FALLBACKS``/``health_fallback``), so the
+    condition names are read in that script as well (#1113 review F13)."""
+    assert health.names_condition("您可能有心房顫動。")
+    assert health.problem("您可能有心房顫動，請諮詢醫生。") == (  # noqa: RUF001
+        "names a condition or diagnosis"
+    )
+    assert health.names_condition("醫生說要診斷看看。")
+    assert health.problem("請諮詢醫生。") is None
+
+
 def test_emergency_care_counts_as_a_doctor() -> None:
     assert health.problem("Call an ambulance now.") is None
     assert health.problem("Call 911 now.") is None
@@ -118,10 +129,17 @@ def test_emergency_care_counts_as_a_doctor() -> None:
 
 def test_a_reading_is_not_a_doctor() -> None:
     """A number answers a measurement, not the rule: "112 bpm" is not advice to call 112, and a
-    filler "er" is not the room (#1113 review F9)."""
+    filler "er" is not the room (#1113 review F9). An advice verb in front of a number is not
+    enough either when the number is not what it tells you to use — "can reach 112 bpm" is a
+    reading (#1113 review F12)."""
     assert health.problem("Your watch recorded 112 bpm overnight.") == "does not suggest a doctor"
     assert health.problem("Resting rate 999 ms between beats.") == "does not suggest a doctor"
     assert health.problem("Er, it was a high reading.") == "does not suggest a doctor"
+    assert (
+        health.problem("Your heart rate can reach 112 bpm overnight.")
+        == "does not suggest a doctor"
+    )
+    assert health.problem("Call it 112 bpm if you like.") == "does not suggest a doctor"
     # The advice form still counts, and so does the room with its article.
     assert health.problem("Your watch recorded 112 bpm; call 112 now.") is None
     assert health.problem("Er, go to the ER.") is None
