@@ -15,45 +15,21 @@ when the engines are slow.
 """
 
 import asyncio
-import hashlib
 import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskBudget, AskRequest
-from ppma.hyper_agent.ports.shadow import ShadowedAnswer, ShadowLog, ShadowPolicy, ShadowRecord
+from ppma.hyper_agent.ports.shadow import (
+    ShadowedAnswer,
+    ShadowLog,
+    ShadowPolicy,
+    ShadowRecord,
+    question_id,
+)
 
 _log = logging.getLogger(__name__)
-
-
-def question_id(request: AskRequest) -> str:
-    """A stable id for the question ``request`` asks, independent of any counter or clock.
-
-    The task, framing, question, answer shape, context blocks and attachments decide it: two asks
-    with the same rendered content are the same question, so a replayed or retried take lands on
-    the record it already wrote. Sensitivity labels are excluded — the same question is the same
-    record whether or not the engine it is asked of is cleared for it.
-    """
-    digest = hashlib.blake2b(digest_size=16)
-    for part in (
-        request.task,
-        request.instructions,
-        request.question,
-        "\x1f".join(getattr(request.shape, "options", ())),
-    ):
-        digest.update(part.encode("utf-8"))
-        digest.update(b"\x00")
-    for block in request.context:
-        digest.update(f"{block.label}:{block.media_type}:".encode())
-        digest.update(block.content.encode("utf-8"))
-        digest.update(b"\x00")
-    for attachment in request.attachments:
-        digest.update(f"{attachment.name}:{attachment.mime_type}:".encode())
-        digest.update(attachment.data if attachment.data is not None else b"")
-        digest.update((attachment.uri or "").encode("utf-8"))
-        digest.update(b"\x00")
-    return digest.hexdigest()
 
 
 class ShadowAgent:
@@ -156,16 +132,22 @@ class ShadowAgent:
                 adapter=self._shadow.name, at=self._clock(), error=asyncio.CancelledError()
             )
             self._release(s2)
-            await self._write(record_id, request.task, now, answer, s2)
+            await self._write(record_id, request, now, answer, s2)
             raise
         except Exception as exc:
             # A shadow failure is a record, never an error the live path could see.
             s2 = ShadowedAnswer.failed(adapter=self._shadow.name, at=self._clock(), error=exc)
         self._release(s2)
-        await self._write(record_id, request.task, now, answer, s2)
+        await self._write(record_id, request, now, answer, s2)
 
     def _release(self, s2: ShadowedAnswer | None) -> None:
-        """Give the slot back and charge what the shadow cost, or its ceiling when unreported."""
+        """Give the slot back and charge what the shadow cost, or its ceiling when unreported.
+
+        A shadow that reported more than its ceiling is charged what it reported: the cap is a
+        record of what was spent, and understating it would hide real cost from the owner. The
+        day's cap can therefore be exceeded by at most the one shadow that overshot it — the next
+        admission sees the overspend and refuses.
+        """
         self._in_flight -= 1
         self._reserved -= self._policy.per_ask_usd
         usage = s2.usage if s2 is not None else None
@@ -178,7 +160,7 @@ class ShadowAgent:
     async def _write(
         self,
         record_id: str,
-        task: str,
+        request: AskRequest,
         at: datetime,
         answer: AskAnswer,
         s2: ShadowedAnswer,
@@ -186,7 +168,16 @@ class ShadowAgent:
         """Append the joined record; a store failure is logged, never raised."""
         try:
             await self._log.append(
-                ShadowRecord(id=record_id, task=task, at=at, s1=ShadowedAnswer.of(answer), s2=s2)
+                ShadowRecord(
+                    id=record_id,
+                    task=request.task,
+                    at=at,
+                    s1=ShadowedAnswer.of(answer),
+                    s2=s2,
+                    # What the Core named this question by (#160): the outcome that answers the
+                    # decision joins its shadows by it, long after the ask.
+                    correlation=request.correlation,
+                )
             )
         except Exception:
             _log.warning("shadow: could not record %s", record_id, exc_info=True)

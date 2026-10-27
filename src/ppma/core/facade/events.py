@@ -68,6 +68,7 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.harness import DispatchResult
+from ppma.hyper_agent.ports.shadow import OutcomeJoin
 from ppma.hyper_agent.ports.tasks import Task
 from ppma.storage.ports.read import EventLedgerReader, FileReader
 from ppma_contracts.converse import ConverseRequest
@@ -90,6 +91,34 @@ from ppma_contracts.standard import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def note_outcome(
+    join: OutcomeJoin | None,
+    command: Mapping[str, JsonValue] | None,
+    command_id: str,
+    payload: CommandOutcomePayload,
+) -> None:
+    """Tell the shadow edge which decision this outcome answers (#160).
+
+    The issued command record names the decision that issued it, so a shadow run of that
+    decision's question joins this outcome by a name the Core chose at ask time — long after the
+    question was asked. A decision nothing shadowed simply answers ``0`` there; a joiner that
+    fails is logged, because an unjoined label is a smaller loss than a failed outcome.
+    """
+    if join is None:
+        return
+    issued_by = None if command is None else command.get("decision_id")
+    if not isinstance(issued_by, str):
+        return
+    try:
+        await join(
+            issued_by,
+            {"command": command_id, "status": payload.status.value, "path": payload.path.value},
+        )
+    except Exception:
+        logger.warning("shadow: could not join the outcome of %s", command_id, exc_info=True)
+
 
 PPMA_MISSION_REPORTED = "ppma.mission_reported"
 """PPMA-internal ledger event carrying a mission's report into the Ingestor (plan §12 dev. 3)."""
@@ -306,11 +335,15 @@ class Events:
         missions_enabled: bool = False,
         fast: bool = False,
         profiling: ProfilingWiring = NO_PROFILING,
+        join_outcome: OutcomeJoin | None = None,
     ) -> None:
         self._commit = commit
         self._profiling = profiling
         self._ingestor = ingestor
         self._ledger = ledger
+        self._join_outcome = join_outcome
+        """Told each command outcome and the decision that issued it (#160): a shadow run of that
+        decision's question joins the outcome by its name. ``None``: nothing is joined."""
         self._artifacts = MissionArtifacts(commit.state, files)
         self._missions_enabled = missions_enabled
         self._reads = reads if reads is not None else IntakeReads(commit, ingestor)
@@ -892,6 +925,7 @@ class Events:
         decision_id = self._ids()
         work = (await self._commit.work(space)).get(command_id)
         command = await self._command(space, work)
+        await note_outcome(self._join_outcome, command, command_id, payload)
         manifests = await load_manifests(self._commit.state)
         shown = shown_only(payload, work)
         reason = stays_on_work(payload, work, manifests)

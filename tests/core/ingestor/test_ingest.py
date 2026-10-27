@@ -1187,3 +1187,17 @@ async def test_a_second_container_replaces_the_fact_instead_of_adding_one() -> N
     assert text.count("PPMA can read it but not change it") == 1
     assert "Work" in text
     assert "Gmail" not in text
+
+
+async def test_the_gate_names_the_decision_its_question_belongs_to() -> None:
+    """A shadow run of the gate question joins the outcome by that name (#160)."""
+    ingestor, agent, _ = build(
+        {
+            "ingest.gate": gate("digest", ["episode"], "a logged meal"),
+            "ingest.extract": extract(record("episode", "Lunch of 1200 kcal")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+        }
+    )
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    (asked,) = [request for request in agent.requests if request.task == "ingest.gate"]
+    assert asked.correlation == DECISION

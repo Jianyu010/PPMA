@@ -279,6 +279,9 @@ class Ingestor:
                         ),
                         categories=registered.categories,
                         filters=rows,
+                        # The decision this question belongs to: a shadow run of it joins its
+                        # outcome by that name, never by the question's content (#160).
+                        correlation=decision_id,
                     )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)
@@ -531,6 +534,9 @@ class Ingestor:
                         ),
                         categories=registered.categories,
                         filters=rows,
+                        # The decision this question belongs to: a shadow run of it joins its
+                        # outcome by that name, never by the question's content (#160).
+                        correlation=decision_id,
                     )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)

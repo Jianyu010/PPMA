@@ -5,9 +5,9 @@ JSON — so this adapter knows nothing about HyperAgent's ports (``bootstrap.sha
 that turns a ``ShadowRecord`` into a row and back).
 
 A record is written once, when its shadow answer (or its failure) is known, and an outcome is
-attached afterwards by the same id. ``put`` replaces a row with the same id: the id is derived
-from the question's content, so re-running a take rewrites its questions rather than piling up
-near-duplicates next to them.
+attached afterwards by the same id or by the correlation the Core named the question with.
+``put`` replaces a row with the same id: the id is derived from the question's content, so
+re-running a take rewrites its questions rather than piling up near-duplicates next to them.
 """
 
 import json
@@ -25,9 +25,11 @@ CREATE TABLE IF NOT EXISTS shadow_records (
     at TEXT NOT NULL,
     s1 TEXT NOT NULL,
     s2 TEXT NOT NULL,
-    outcome TEXT
+    outcome TEXT,
+    correlation TEXT
 );
-CREATE INDEX IF NOT EXISTS shadow_records_at ON shadow_records(at)
+CREATE INDEX IF NOT EXISTS shadow_records_at ON shadow_records(at);
+CREATE INDEX IF NOT EXISTS shadow_records_correlation ON shadow_records(correlation)
 """
 
 
@@ -41,6 +43,7 @@ class ShadowRow:
     s1: dict[str, Any]
     s2: dict[str, Any]
     outcome: dict[str, Any] | None = None
+    correlation: str | None = None
 
 
 def _dump(value: dict[str, Any]) -> str:
@@ -60,6 +63,10 @@ class SqliteShadowLog(SqliteStoreBase):
         """Join ``outcome`` to ``record_id``; ``False`` when no such record exists."""
         return await self._run(self._sync_attach, record_id, outcome)
 
+    async def attach_outcomes(self, correlation: str, outcome: dict[str, Any]) -> int:
+        """Join ``outcome`` to every record of the decision ``correlation`` names."""
+        return await self._run(self._sync_attach_correlated, correlation, outcome)
+
     async def recent(self, limit: int = 20) -> tuple[ShadowRow, ...]:
         """The newest rows, newest first."""
         if limit <= 0:
@@ -68,10 +75,13 @@ class SqliteShadowLog(SqliteStoreBase):
 
     def _sync_put(self, conn: sqlite3.Connection, row: ShadowRow) -> None:
         conn.execute(
-            "INSERT INTO shadow_records (id, task, at, s1, s2, outcome) VALUES (?, ?, ?, ?, ?, ?) "
+            "INSERT INTO shadow_records (id, task, at, s1, s2, outcome, correlation) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET task = excluded.task, at = excluded.at, "
             "s1 = excluded.s1, s2 = excluded.s2, "
-            "outcome = COALESCE(excluded.outcome, shadow_records.outcome)",
+            "outcome = COALESCE(excluded.outcome, shadow_records.outcome), "
+            # A re-run of the same question from an unnamed decision keeps the name it had.
+            "correlation = COALESCE(excluded.correlation, shadow_records.correlation)",
             (
                 row.id,
                 row.task,
@@ -79,6 +89,7 @@ class SqliteShadowLog(SqliteStoreBase):
                 _dump(row.s1),
                 _dump(row.s2),
                 None if row.outcome is None else _dump(row.outcome),
+                row.correlation,
             ),
         )
 
@@ -90,9 +101,18 @@ class SqliteShadowLog(SqliteStoreBase):
         )
         return cursor.rowcount > 0
 
+    def _sync_attach_correlated(
+        self, conn: sqlite3.Connection, correlation: str, outcome: dict[str, Any]
+    ) -> int:
+        cursor = conn.execute(
+            "UPDATE shadow_records SET outcome = ? WHERE correlation = ?",
+            (_dump(outcome), correlation),
+        )
+        return cursor.rowcount
+
     def _sync_recent(self, conn: sqlite3.Connection, limit: int) -> tuple[ShadowRow, ...]:
         rows = conn.execute(
-            "SELECT id, task, at, s1, s2, outcome FROM shadow_records "
+            "SELECT id, task, at, s1, s2, outcome, correlation FROM shadow_records "
             "ORDER BY at DESC, id DESC LIMIT ?",
             (limit,),
         ).fetchall()
@@ -104,6 +124,7 @@ class SqliteShadowLog(SqliteStoreBase):
                 s1=json.loads(row[3]),
                 s2=json.loads(row[4]),
                 outcome=None if row[5] is None else json.loads(row[5]),
+                correlation=row[6],
             )
             for row in rows
         )

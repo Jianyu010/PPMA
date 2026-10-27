@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
-from ppma.hyper_agent.adapters.agents.shadow import ShadowAgent, question_id
+from ppma.hyper_agent.adapters.agents.shadow import ShadowAgent
 from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
@@ -18,7 +18,7 @@ from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
 )
-from ppma.hyper_agent.ports.shadow import ShadowPolicy, ShadowRecord
+from ppma.hyper_agent.ports.shadow import ShadowPolicy, ShadowRecord, question_id
 
 NOW = datetime(2026, 10, 27, 12, 0, tzinfo=UTC)
 GATE = "ingest.gate"
@@ -35,8 +35,16 @@ def _policy(**overrides: Any) -> ShadowPolicy:
     return ShadowPolicy(**values)
 
 
-def _request(*, task: str = GATE, question: str = "q") -> AskRequest:
-    return AskRequest(task=task, instructions="instructions", question=question, shape=TextShape())
+def _request(
+    *, task: str = GATE, question: str = "q", correlation: str | None = None
+) -> AskRequest:
+    return AskRequest(
+        task=task,
+        instructions="instructions",
+        question=question,
+        shape=TextShape(),
+        correlation=correlation,
+    )
 
 
 def _answer(text: str, *, cost: float = 0.0, known: bool = True) -> AskAnswer:
@@ -122,6 +130,13 @@ class _Log:
             return False
         self.outcomes[record_id] = outcome
         return True
+
+    async def attach_outcomes(self, correlation: str, outcome: Mapping[str, Any]) -> int:
+        """Join an outcome to every question of one decision."""
+        matched = [r for r in self.records if r.correlation == correlation]
+        for record in matched:
+            self.outcomes[record.id] = outcome
+        return len(matched)
 
     async def recent(self, limit: int = 20) -> tuple[ShadowRecord, ...]:
         """The newest records first."""
@@ -303,3 +318,19 @@ def test_the_policy_refuses_a_value_it_cannot_mean() -> None:
         _policy(daily_cap_usd=0)
     with pytest.raises(ValueError, match="at least one task"):
         _policy(tasks=frozenset())
+
+
+@pytest.mark.anyio
+async def test_the_record_carries_the_decision_the_core_named() -> None:
+    log = _Log()
+    agent = ShadowAgent(_Engine(), _Engine("shadow"), log, policy=_policy(), clock=lambda: NOW)
+    await agent.ask(_request(correlation="decision-1"))
+    await agent.ask(_request(question="another", correlation="decision-1"))
+    await agent.aclose()
+    assert [record.correlation for record in log.records] == ["decision-1", "decision-1"], (
+        "two questions of one decision stay joinable by it"
+    )
+
+
+def test_a_decision_name_does_not_change_the_question() -> None:
+    assert question_id(_request(correlation="decision-1")) == question_id(_request())

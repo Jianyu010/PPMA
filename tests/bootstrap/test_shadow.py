@@ -72,14 +72,20 @@ class _Runtime:
         return self._engine
 
 
-def _gate_request() -> AskRequest:
-    return AskRequest(task="ingest.gate", instructions="i", question="q", shape=TextShape())
+def _gate_request(*, question: str = "q", correlation: str | None = None) -> AskRequest:
+    return AskRequest(
+        task="ingest.gate",
+        instructions="i",
+        question=question,
+        shape=TextShape(),
+        correlation=correlation,
+    )
 
 
 @pytest.mark.anyio
 async def test_nothing_is_wrapped_or_opened_when_shadowing_is_off(tmp_path: Path) -> None:
     inner = _Engine("live")
-    agent, closers = with_shadow(
+    wiring = with_shadow(
         inner,
         fallback=_Engine("fallback"),
         runtime=None,
@@ -87,15 +93,16 @@ async def test_nothing_is_wrapped_or_opened_when_shadowing_is_off(tmp_path: Path
         environ={},
         clock=lambda: AT,
     )
-    assert agent is inner, "CI and every un-opted deployment keep the agent they built"
-    assert closers == ()
+    assert wiring.agent is inner, "CI and every un-opted deployment keep the agent they built"
+    assert wiring.closers == ()
+    assert wiring.join is None, "nothing joins outcomes when nothing is shadowed"
     assert not (tmp_path / "ppma.db").exists(), "no shadow store is opened for nothing"
 
 
 @pytest.mark.anyio
 async def test_the_opt_in_shadows_onto_the_named_purpose(tmp_path: Path) -> None:
     runtime = _Runtime(_Engine("shadow"))
-    agent, closers = with_shadow(
+    wiring = with_shadow(
         _Engine("live"),
         fallback=_Engine("fallback"),
         runtime=runtime,
@@ -103,11 +110,11 @@ async def test_the_opt_in_shadows_onto_the_named_purpose(tmp_path: Path) -> None
         environ={"PPMA_SHADOW": "1", "PPMA_SHADOW_PURPOSE": "judging"},
         clock=lambda: AT,
     )
-    assert isinstance(agent, ShadowAgent)
+    assert isinstance(wiring.agent, ShadowAgent)
     assert runtime.purposes == ["judging"], "the shadow engine is the configured purpose"
-    assert len(closers) == 2, "build() closes the shadows and their store"
-    await agent.ask(_gate_request())
-    for close in closers:
+    assert len(wiring.closers) == 2, "build() closes the shadows and their store"
+    await wiring.agent.ask(_gate_request())
+    for close in wiring.closers:
         await close()
 
 
@@ -116,7 +123,7 @@ async def test_an_unrouted_purpose_shadows_onto_the_fallback(tmp_path: Path) -> 
     """#1770 F2: the default purpose is usually unpinned, and that must not fail every shadow."""
     runtime = _Runtime(_Engine("shadow"), routed=())
     path = tmp_path / "ppma.db"
-    agent, closers = with_shadow(
+    wiring = with_shadow(
         _Engine("live"),
         fallback=_Engine("fallback"),
         runtime=runtime,
@@ -124,10 +131,11 @@ async def test_an_unrouted_purpose_shadows_onto_the_fallback(tmp_path: Path) -> 
         environ={"PPMA_SHADOW": "1"},
         clock=lambda: AT,
     )
-    assert isinstance(agent, ShadowAgent)
+    assert isinstance(wiring.agent, ShadowAgent)
     assert runtime.purposes == [], "an unpinned purpose is not asked for an engine"
-    await agent.ask(_gate_request())
-    for close in closers:
+    await wiring.agent.ask(_gate_request())
+    await wiring.agent.aclose()
+    for close in wiring.closers:
         await close()
     store = SqliteShadowLog(path)
     (record,) = await ShadowRecords(store).recent()
@@ -139,7 +147,7 @@ async def test_an_unrouted_purpose_shadows_onto_the_fallback(tmp_path: Path) -> 
 @pytest.mark.anyio
 async def test_a_shadowed_ask_lands_in_the_store_build_opened(tmp_path: Path) -> None:
     path = tmp_path / "ppma.db"
-    agent, closers = with_shadow(
+    wiring = with_shadow(
         _Engine("live"),
         fallback=_Engine("shadow"),
         runtime=None,
@@ -147,9 +155,9 @@ async def test_a_shadowed_ask_lands_in_the_store_build_opened(tmp_path: Path) ->
         environ={"PPMA_SHADOW": "1"},
         clock=lambda: AT,
     )
-    answer = await agent.ask(_gate_request())
+    answer = await wiring.agent.ask(_gate_request())
     assert answer.text == "live", "the live answer is the one the Core sees"
-    for close in closers:
+    for close in wiring.closers:
         await close()
     store = SqliteShadowLog(path)
     (record,) = await ShadowRecords(store).recent()
@@ -251,4 +259,36 @@ async def test_a_rewritten_question_keeps_the_outcome_it_earned() -> None:
     )
     (loaded,) = await records.recent()
     assert loaded.outcome == {"digested": True}, "re-running a take must not erase its label"
+    await store.close()
+
+
+@pytest.mark.anyio
+async def test_an_outcome_joins_every_question_of_its_decision(tmp_path: Path) -> None:
+    path = tmp_path / "ppma.db"
+    wiring = with_shadow(
+        _Engine("live"),
+        fallback=_Engine("shadow"),
+        runtime=None,
+        store=path,
+        environ={"PPMA_SHADOW": "1"},
+        clock=lambda: AT,
+    )
+    assert wiring.join is not None
+    assert isinstance(wiring.agent, ShadowAgent)
+    # A shadow writes its record after the live answer returns, so drain between asks: the
+    # policy's concurrency bound would otherwise skip the third question.
+    asks = (("one", "decision-1"), ("two", "decision-1"), ("three", "decision-2"))
+    for question, decision in asks:
+        await wiring.agent.ask(_gate_request(question=question, correlation=decision))
+        await wiring.agent.aclose()
+    joined = await wiring.join("decision-1", {"command": "c1", "status": "executed"})
+    assert joined == 2, "both questions of that decision carry its outcome"
+    for close in wiring.closers:
+        await close()
+    store = SqliteShadowLog(path)
+    loaded = await ShadowRecords(store).recent()
+    assert {(record.correlation, record.outcome is not None) for record in loaded} == {
+        ("decision-1", True),
+        ("decision-2", False),
+    }, "an outcome reaches its own decision's questions and no other"
     await store.close()

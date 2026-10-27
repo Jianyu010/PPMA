@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -22,7 +23,12 @@ from typing import Any, Protocol
 from ppma.hyper_agent.adapters.agents.shadow import ShadowAgent
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.settings import PURPOSES, Purpose
-from ppma.hyper_agent.ports.shadow import ShadowedAnswer, ShadowPolicy, ShadowRecord
+from ppma.hyper_agent.ports.shadow import (
+    OutcomeJoin,
+    ShadowedAnswer,
+    ShadowPolicy,
+    ShadowRecord,
+)
 from ppma.hyper_agent.ports.tasks import Task
 from ppma.hyper_agent.ports.types import Usage
 from ppma.storage.adapters.shadow_log import ShadowRow, SqliteShadowLog
@@ -88,6 +94,16 @@ def shadow_purpose(environ: Mapping[str, str]) -> Purpose:
     return raw
 
 
+@dataclass(frozen=True, slots=True)
+class Shadowing:
+    """What ``with_shadow`` built: the agent the Core asks, what closes it, the outcome joiner."""
+
+    agent: Agent
+    closers: tuple[Closer, ...] = ()
+    join: OutcomeJoin | None = None
+    """Told each command outcome and the decision that issued it (#160); ``None`` when off."""
+
+
 def with_shadow(
     agent: Agent,
     *,
@@ -96,26 +112,27 @@ def with_shadow(
     store: Path | None,
     environ: Mapping[str, str],
     clock: Callable[[], datetime],
-) -> tuple[Agent, tuple[Closer, ...]]:
+) -> Shadowing:
     """``agent`` behind a shadow edge when the owner opted in, with what must close with it.
 
-    Returns the agent unchanged and nothing to close when shadowing is off: CI, and every
-    deployment that did not set ``PPMA_SHADOW``, opens no store and wraps nothing. The shadow
-    engine is the named purpose's engine when that purpose has its own route, and ``fallback``
-    (the agent every ask already goes through) when it does not — a purpose the owner never
-    pinned must not turn every shadow into an ``EngineUnavailableError`` (#1770 F2).
+    Returns the agent unchanged, nothing to close and no joiner when shadowing is off: CI, and
+    every deployment that did not set ``PPMA_SHADOW``, opens no store and wraps nothing. The
+    shadow engine is the named purpose's engine when that purpose has its own route, and
+    ``fallback`` (the agent every ask already goes through) when it does not — a purpose the owner
+    never pinned must not turn every shadow into an ``EngineUnavailableError`` (#1770 F2).
     """
     policy = shadow_policy(environ)
     if policy is None:
-        return agent, ()
+        return Shadowing(agent)
     log = SqliteShadowLog(store)
+    records = ShadowRecords(log)
     purpose = shadow_purpose(environ)
     engine: Agent = fallback
     if runtime is not None and runtime.has_purpose(purpose):
         engine = runtime.purpose_agent(purpose)
-    shadowed = ShadowAgent(agent, engine, ShadowRecords(log), policy=policy, clock=clock)
+    shadowed = ShadowAgent(agent, engine, records, policy=policy, clock=clock)
     # The agent drains its shadows before the log closes, so shutdown truncates no record.
-    return shadowed, (shadowed.aclose, log.close)
+    return Shadowing(shadowed, (shadowed.aclose, log.close), records.attach_outcomes)
 
 
 def _number(environ: Mapping[str, str], name: str, fallback: float) -> float:
@@ -144,12 +161,17 @@ class ShadowRecords:
                 s1=_dump(record.s1),
                 s2=_dump(record.s2),
                 outcome=None if record.outcome is None else dict(record.outcome),
+                correlation=record.correlation,
             )
         )
 
     async def attach_outcome(self, record_id: str, outcome: Mapping[str, Any]) -> bool:
         """Join ``outcome`` to the record ``record_id``; ``False`` when there is none."""
         return await self._log.attach_outcome(record_id, dict(outcome))
+
+    async def attach_outcomes(self, correlation: str, outcome: Mapping[str, Any]) -> int:
+        """Join ``outcome`` to every record of the decision ``correlation`` names."""
+        return await self._log.attach_outcomes(correlation, dict(outcome))
 
     async def recent(self, limit: int = 20) -> tuple[ShadowRecord, ...]:
         """The newest records, newest first."""
@@ -199,4 +221,5 @@ def _record(row: ShadowRow) -> ShadowRecord:
         s1=_load(row.s1),
         s2=_load(row.s2),
         outcome=row.outcome,
+        correlation=row.correlation,
     )

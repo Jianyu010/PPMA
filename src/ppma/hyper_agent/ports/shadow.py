@@ -17,13 +17,44 @@ The rules the port exists to keep (issue #160):
 - **off unless asked for**: a deployment with no shadow policy runs no shadow at all.
 """
 
-from collections.abc import Mapping
+import hashlib
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-from ppma.hyper_agent.ports.ask import AskAnswer
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.hyper_agent.ports.types import Usage
+
+
+def question_id(request: AskRequest) -> str:
+    """A stable id for the question ``request`` asks, independent of any counter or clock.
+
+    The task, framing, question, answer shape, context blocks and attachments decide it: two asks
+    with the same rendered content are the same question, so a replayed or retried take lands on
+    the record it already wrote. Sensitivity labels are excluded — the same question is the same
+    record whether or not the engine it is asked of is cleared for it — and so is ``correlation``,
+    which names the decision the question belongs to rather than the question itself.
+    """
+    digest = hashlib.blake2b(digest_size=16)
+    for part in (
+        request.task,
+        request.instructions,
+        request.question,
+        "\x1f".join(getattr(request.shape, "options", ())),
+    ):
+        digest.update(part.encode("utf-8"))
+        digest.update(b"\x00")
+    for block in request.context:
+        digest.update(f"{block.label}:{block.media_type}:".encode())
+        digest.update(block.content.encode("utf-8"))
+        digest.update(b"\x00")
+    for attachment in request.attachments:
+        digest.update(f"{attachment.name}:{attachment.mime_type}:".encode())
+        digest.update(attachment.data if attachment.data is not None else b"")
+        digest.update((attachment.uri or "").encode("utf-8"))
+        digest.update(b"\x00")
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +75,10 @@ class ShadowPolicy:
     """The shadow's own cap over a UTC day; it must be positive, so a policy shadows something.
     Shadowing is off when the deployment has no policy at all, not by a zero here."""
     per_ask_usd: float = 0.05
-    """What one shadow may cost; also what an unreported cost is charged against the cap."""
+    """What one shadow is reserved and charged against the cap, and what an unreported cost is
+    charged instead. The shadow ask itself carries no engine cost ceiling: a live adapter refuses
+    an unverifiable hard cap before egress (#157 B3), and a shadow that never reaches its engine
+    records no label. A shadow that reports more than this is charged what it reported."""
     ask_seconds: float = 120.0
     max_tokens: int | None = None
     concurrency: int = 2
@@ -128,7 +162,10 @@ class ShadowRecord:
 
     ``id`` is stable for a question: the same task, instructions, question, context and
     attachments hash to the same id, so a replayed take re-records the same question rather than
-    a near-duplicate, and the outcome can be attached to it afterwards.
+    a near-duplicate, and the outcome can be attached to it afterwards. ``correlation`` is the
+    Core's name for the decision the question belongs to (``AskRequest.correlation``, ``None``
+    when the Core named none): the outcome that answers that decision joins every question the
+    decision asked by it, which a content hash alone cannot do.
     """
 
     id: str
@@ -137,6 +174,17 @@ class ShadowRecord:
     s1: ShadowedAnswer | None = None
     s2: ShadowedAnswer | None = None
     outcome: Mapping[str, Any] | None = None
+    correlation: str | None = None
+
+
+OutcomeJoin = Callable[[str, Mapping[str, Any]], Awaitable[int]]
+"""Told one command outcome and the decision that issued it (#160).
+
+The Core names the decision the command record says issued it and the outcome it just received;
+what stands behind this is the shadow log (``bootstrap.shadow``), which joins the outcome to
+every question that decision shadowed. The result is how many records it reached: ``0`` is an
+ordinary answer, an outcome for a decision nothing shadowed.
+"""
 
 
 class ShadowLog(Protocol):
@@ -145,6 +193,8 @@ class ShadowLog(Protocol):
     ``append`` replaces the record with the same id, so a re-run rewrites its question instead of
     duplicating it. ``attach_outcome`` returns whether a record matched: an outcome without a
     shadowed question is not an error, it is simply not part of the dataset yet.
+    ``attach_outcomes`` does the same for a whole decision, and returns how many questions it
+    reached, so an outcome that arrives late — or never — needs no bookkeeping at ask time.
     """
 
     async def append(self, record: ShadowRecord) -> None:
@@ -153,6 +203,14 @@ class ShadowLog(Protocol):
 
     async def attach_outcome(self, record_id: str, outcome: Mapping[str, Any]) -> bool:
         """Join ``outcome`` to the record ``record_id``; ``False`` when there is none."""
+        ...
+
+    async def attach_outcomes(self, correlation: str, outcome: Mapping[str, Any]) -> int:
+        """Join ``outcome`` to every record of the decision ``correlation`` names.
+
+        Returns how many records it reached: ``0`` is an outcome for a decision nothing shadowed,
+        which is the common case and not an error.
+        """
         ...
 
     async def recent(self, limit: int = 20) -> tuple[ShadowRecord, ...]:
