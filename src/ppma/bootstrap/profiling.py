@@ -99,13 +99,18 @@ class ProfilingController:
             return
         if not requested:
             return
-        writer = ProfileWriter(self._log_path)
-        try:
-            writer.start()
-        except OSError as failure:
-            # Requested but not effective: the GUI must show that, not a bare saved boolean.
-            self._error = _error_code(failure)
-            return
+        # A second start() while collection is already on keeps the writer it has: opening a
+        # second one would leak a thread and a descriptor on the same log, and would strand the
+        # records the first one still holds (F17).
+        writer = self._writer if self._writer is not None and self._writer.running else None
+        if writer is None:
+            writer = ProfileWriter(self._log_path)
+            try:
+                writer.start()
+            except OSError as failure:
+                # Requested but not effective: the GUI must show that, not a bare saved boolean.
+                self._error = _error_code(failure)
+                return
         self._writer = writer
         self._collector.set_writer(writer)
         self._collector.set_enabled(True)
@@ -317,7 +322,7 @@ def _write_settings(path: Path, *, revision: int, enabled: bool) -> None:
         0o600,
     )
     try:
-        os.write(fd, payload)
+        _write_all(fd, payload)
         os.fsync(fd)
     except OSError:
         os.close(fd)
@@ -330,6 +335,20 @@ def _write_settings(path: Path, *, revision: int, enabled: bool) -> None:
     except OSError:
         _unlink(temporary)
         raise
+
+
+def _write_all(fd: int, payload: bytes) -> None:
+    """Write every byte of ``payload`` or raise: a short write is not a saved preference (F18).
+
+    ``os.write`` on a regular file may write less than asked. A truncated payload would be
+    chmod-ed and renamed into place as the owner's preference, and the next start would report
+    ``settings_corrupt`` with the previous good file already gone, so the loop is the difference
+    between a retryable failure and silent loss.
+    """
+    view = memoryview(payload)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
 
 
 def _unlink(path: Path) -> None:

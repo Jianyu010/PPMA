@@ -16,7 +16,7 @@ import re
 import stat
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -38,7 +38,12 @@ from ppma.bootstrap.profile_writer import (
     QUEUE_CAPACITY,
     ProfileWriter,
 )
-from ppma.bootstrap.profiling import ProfilingController, provider_observer
+from ppma.bootstrap.profiling import (
+    ProfilingController,
+    _write_all,
+    _write_settings,
+    provider_observer,
+)
 from ppma.common.profiling import (
     NO_PROFILING,
     Component,
@@ -386,6 +391,13 @@ def test_the_tally_never_mistakes_a_default_for_a_measurement() -> None:
     assert (partial.known_input_tokens, partial.known_output_tokens) == (7, 0)
     assert partial.unknown_usage_calls == 1
     assert partial.complete is False
+
+    # Both counts present but the cost unknown is still a partial call: the two honesty
+    # signals must agree, so it counts as an unknown call as well (F16).
+    counted = UsageTally()
+    counted.add(UsageObservation(status=UsageStatus.PARTIAL, input_tokens=7, output_tokens=3))
+    assert (counted.known_input_tokens, counted.known_output_tokens) == (7, 3)
+    assert (counted.calls, counted.unknown_usage_calls, counted.complete) == (1, 1, False)
 
     replay = UsageTally()
     replay.add(UsageObservation(mode=UsageMode.REPLAY, input_tokens=5, output_tokens=5))
@@ -813,11 +825,39 @@ def test_a_writer_that_was_never_started_accepts_nothing() -> None:
 # ---------------------------------------------------------------------- the switch (§12, T17)
 
 
+def _writer_threads() -> list[threading.Thread]:
+    """The writer threads alive right now, so a leaked writer is visible as an extra one."""
+    return [thread for thread in threading.enumerate() if thread.name == "ppma-profile-writer"]
+
+
+#: Every controller a test built, so teardown can stop the ones a test left collecting.
+_controllers: list[ProfilingController] = []
+
+
+def _controller(*, settings_path: Path, log_path: Path) -> ProfilingController:
+    controller = ProfilingController(settings_path=settings_path, log_path=log_path)
+    _controllers.append(controller)
+    return controller
+
+
+@pytest.fixture(autouse=True)
+def _stop_collecting_after_each_test(tmp_path: Path) -> Iterator[None]:
+    """Stop what a test left on: a live writer would keep writing into a directory pytest deletes.
+
+    ``tmp_path`` is requested so this fixture is set up after it and torn down before it, which is
+    what lets a late ``shutdown`` still drain into a directory that exists.
+    """
+    del tmp_path  # requested for its ordering only
+    yield
+    while _controllers:
+        _controllers.pop().shutdown()
+
+
 def controller_at(tmp_path: Path) -> tuple[ProfilingController, Path, Path]:
     """A controller on temporary paths: the preference beside ``engines.json``, the log in data."""
     settings = tmp_path / "config" / "profiling.json"
     log = tmp_path / "data" / "logs" / "profile.jsonl"
-    return ProfilingController(settings_path=settings, log_path=log), settings, log
+    return _controller(settings_path=settings, log_path=log), settings, log
 
 
 def test_the_switch_starts_off_and_reading_it_starts_nothing(tmp_path: Path) -> None:
@@ -919,7 +959,7 @@ def test_a_requested_switch_that_cannot_open_its_log_is_an_error_not_an_on(
     settings.write_text(saved, encoding="utf-8")
     log = tmp_path / "data" / "logs"
     log.mkdir(parents=True)  # a directory where the log file must be
-    controller = ProfilingController(settings_path=settings, log_path=log)
+    controller = _controller(settings_path=settings, log_path=log)
     asyncio.run(controller.start())
     status = controller.status()
     assert (status.enabled_requested, status.enabled_effective, status.state) == (
@@ -936,7 +976,7 @@ def test_an_enable_that_cannot_be_saved_leaves_collection_off(tmp_path: Path) ->
     """A switch that cannot persist is a failure, not a quiet success (§12)."""
     blocker = tmp_path / "config"
     blocker.write_text("not a directory", encoding="utf-8")
-    controller = ProfilingController(
+    controller = _controller(
         settings_path=blocker / "profiling.json",
         log_path=tmp_path / "data" / "logs" / "profile.jsonl",
     )
@@ -956,6 +996,8 @@ def test_the_status_reports_a_degraded_writer_as_not_effective(tmp_path: Path) -
     settings.parent.mkdir(parents=True)
     settings.write_text('{"schema_version": 1, "revision": 2, "enabled": true}', encoding="utf-8")
     asyncio.run(controller.start())
+    started = controller._writer
+    assert started is not None, "an enabled preference must have started a real writer"
     writer = MemoryWriter()
     writer.degrade()
     controller._writer = writer  # the only seam: status() maps the writer it actually holds
@@ -967,6 +1009,7 @@ def test_the_status_reports_a_degraded_writer_as_not_effective(tmp_path: Path) -
     )
     assert status.last_error_code == "disk_full"
     assert status.dropped_records >= 3
+    assert started.stop(timeout=5.0) is True  # the replaced writer still owns a thread to close
 
 
 def test_repeated_start_and_shutdown_are_harmless(tmp_path: Path) -> None:
@@ -980,6 +1023,66 @@ def test_repeated_start_and_shutdown_are_harmless(tmp_path: Path) -> None:
     asyncio.run(controller.start())
     assert controller.status().state == "off"
     assert not log.exists()  # nothing was collected, so no file was ever created
+
+
+def test_a_short_write_is_finished_rather_than_installed_truncated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that accepts one byte per call still ends up whole, never half a preference (F18).
+
+    ``os.write`` may accept less than it was given. Trusting that return value would rename a
+    truncated ``profiling.json`` into place, so the next start would report ``settings_corrupt``
+    with the last good file already gone.
+    """
+    real_write = os.write
+    calls = {"count": 0}
+
+    def one_byte(fd: int, data: bytes | memoryview) -> int:
+        calls["count"] += 1
+        return real_write(fd, bytes(data)[:1])
+
+    monkeypatch.setattr("ppma.bootstrap.profiling.os.write", one_byte)
+    settings = tmp_path / "config" / "profiling.json"
+    _write_settings(settings, revision=2, enabled=True)
+    assert calls["count"] > 1  # the payload needed more than one call
+    assert json.loads(settings.read_text(encoding="utf-8")) == {
+        "schema_version": 1,
+        "revision": 2,
+        "enabled": True,
+    }
+
+    target = tmp_path / "payload.bin"
+    payload = b'{"a":1,"b":2}'
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        _write_all(fd, payload)
+    finally:
+        os.close(fd)
+    assert target.read_bytes() == payload
+
+
+def test_a_second_start_keeps_the_one_writer_it_has(tmp_path: Path) -> None:
+    """Two starts over an enabled preference share one writer, and its records still land (F17).
+
+    Opening a second writer for the same log would leak a thread and a descriptor and strand
+    whatever the first one still queued, so ``start`` reuses a live writer instead.
+    """
+    controller, _, log = controller_at(tmp_path)
+    asyncio.run(controller.set_enabled(True))
+    # Compared against the set this test inherited: other tests in the same process may still
+    # hold a live writer, and their threads are not this controller's business.
+    writers = _writer_threads()
+    first = controller._writer
+    assert first is not None
+    asyncio.run(controller.start())
+    asyncio.run(controller.start())
+    assert controller._writer is first, "a live writer must be reused, not replaced"
+    assert _writer_threads() == writers  # same thread, not two more
+    with controller.profiler.trace("dispatch.run"):
+        pass
+    assert controller.shutdown() is True
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [r["event"] for r in records].count("trace_start") == 1
 
 
 def test_shutdown_closes_open_traces_and_flushes_what_it_has(tmp_path: Path) -> None:

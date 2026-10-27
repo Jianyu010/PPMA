@@ -112,7 +112,10 @@ class UsageTally:
             return
         self.known_input_tokens += observation.input_tokens
         self.known_output_tokens += observation.output_tokens
-        if observation.status is UsageStatus.PARTIAL:
+        if observation.status is not UsageStatus.REPORTED:
+            # A partial observation keeps the values it did report and still counts as an
+            # unknown call, so a partial total never poses as an exact one (§6 rule 5).
+            self.unknown_usage_calls += count
             self.complete = False
 
     def merge(self, other: UsageTally) -> None:
