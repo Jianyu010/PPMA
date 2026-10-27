@@ -104,7 +104,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     say "Removing the ppma command"
     uv tool uninstall ppma >/dev/null 2>&1 || true
   fi
-  rm -f "$CONFIG_DIR/desktop.json"
+  # desktop.json holds the port, auth mode and the app's own settings; keep it as promised (#344).
   say "Done. Your settings and data in $CONFIG_DIR were kept; delete that folder to remove them too."
   exit 0
 fi
@@ -326,6 +326,12 @@ uv tool install --force --quiet --python 3.12 --with "keyring>=25.0" \
   "$WORK"/wheels/ppma-[0-9]*.whl
 PPMA_BIN="$(uv tool dir --bin)/ppma"
 [ -x "$PPMA_BIN" ] || die "ppma was not installed where expected ($PPMA_BIN)"
+# uv is installed without modifying shell startup files. The desktop finds ppma by absolute path,
+# but say how to use the command in a new terminal (#344).
+case ":$PATH:" in
+  *:"$(dirname "$PPMA_BIN")":*) ;;
+  *) warn "To run 'ppma' from a new terminal, add $(dirname "$PPMA_BIN") to your PATH (or run 'uv tool update-shell')." ;;
+esac
 
 # Connectors are offered, not installed (#543): their wheels go into the tool environment, and the
 # owner adds one from Configure app, which installs it in the bridge. Core ppma depends on none.

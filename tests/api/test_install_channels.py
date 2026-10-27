@@ -525,3 +525,30 @@ def test_the_hand_over_state_does_not_reach_the_opened_app(tmp_path: Path) -> No
     leak = tmp_path / "leak.txt"
     assert leak.exists(), result.stderr  # the child ran
     assert leak.read_text(encoding="utf-8") == "|\n"
+
+
+def test_uninstall_keeps_desktop_json(tmp_path: Path) -> None:
+    """--uninstall promises to keep settings, and desktop.json holds the port, auth and app ones."""
+    config = tmp_path / ".config" / "ppma"
+    config.mkdir(parents=True)
+    settings = config / "desktop.json"
+    settings.write_text('{"port": 8765, "auth": "strict"}\n', encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("pkill", "uv"):
+        _stub(bin_dir, name, "exit 0\n")
+    result = subprocess.run(
+        ["sh", str(INSTALL), "--uninstall"],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert settings.read_text(encoding="utf-8") == '{"port": 8765, "auth": "strict"}\n'
+
+
+def test_the_installer_says_how_to_reach_ppma_from_a_new_terminal() -> None:
+    """uv is installed without editing shell startup files, so a fresh shell may not find ppma."""
+    assert "uv tool update-shell" in INSTALL.read_text(encoding="utf-8")
