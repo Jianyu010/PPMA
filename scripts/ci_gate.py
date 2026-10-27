@@ -361,24 +361,39 @@ class GitHub:
         """Every open PR."""
         return self.pages("/pulls?state=open")
 
+    def gate_statuses(self, sha: str) -> list[dict[str, Any]]:
+        """Every ``merge-gate`` status on ``sha``, newest first.
+
+        The history, not the combined status: that one keeps only the latest status per context,
+        and the merger's note (``merger: …``, #1670) would be the one it kept.
+        """
+        found = self.call("GET", f"/commits/{sha}/statuses?per_page=100") or []
+        return [s for s in found if s.get("context") == CONTEXT]
+
     def gate_description(self, sha: str) -> str:
         """The description of the gate's latest ``merge-gate`` status on ``sha`` ("" if none).
 
         The merger posts its own ``merger: …`` pending when it refuses a green head (#1670). It
-        is not a gate verdict: the sweep decides what to evaluate from this description, so
-        reading the note would stop the gate from ever judging that head again. The statuses
-        *history* is read, because the combined status keeps only the latest one per context and
-        the note replaces the gate's success there.
+        is not a gate verdict, so the merger's notes are skipped: the sweep decides what to
+        evaluate from this description, and reading the note would stop the gate from ever
+        judging that head again.
         """
-        statuses = self.call("GET", f"/commits/{sha}/statuses?per_page=100") or []
-        verdicts = [
-            (str(s.get("updated_at") or s.get("created_at") or ""), -index, s)
-            for index, s in enumerate(statuses)
-            if s.get("context") == CONTEXT
-            and not str(s.get("description") or "").startswith(MERGER_PENDING)
-        ]
-        # GitHub lists them newest first, so an index's sign breaks a tie in its favour.
-        return str(max(verdicts)[2].get("description") or "") if verdicts else ""
+        newest = _newest_status(self.gate_statuses(sha), verdict=True)
+        return str(newest.get("description") or "") if newest else ""
+
+    def merger_note(self, sha: str) -> bool:
+        """Whether the newest ``merge-gate`` status on ``sha`` is the merger's own note (#1670).
+
+        Skipping the note in ``gate_description`` is right for judging a head but wrong for the
+        automatic route's "already posted" check: the note is what the combined status shows, so
+        a head whose verdict already reads success needs that verdict posted *again* once the
+        note's refusal no longer holds. Otherwise the note stays newest — and the PR pending,
+        with a reason that is no longer true (#1670 F4).
+        """
+        newest = _newest_status(self.gate_statuses(sha), verdict=False)
+        return newest is not None and str(newest.get("description") or "").startswith(
+            MERGER_PENDING
+        )
 
     def remove_label(self, number: int) -> None:
         """Remove ``ready`` from the PR (absent is fine)."""
@@ -402,6 +417,19 @@ class GitHub:
         if url:
             body["target_url"] = url
         self.call("POST", f"/statuses/{sha}", body)
+
+
+def _newest_status(statuses: list[dict[str, Any]], *, verdict: bool) -> dict[str, Any] | None:
+    """The newest status in ``statuses``; ``verdict`` skips the merger's own notes (#1670).
+
+    GitHub lists a commit's statuses newest first, so a later index loses a same-second tie.
+    """
+    found = [
+        (str(s.get("updated_at") or s.get("created_at") or ""), -index, s)
+        for index, s in enumerate(statuses)
+        if not (verdict and str(s.get("description") or "").startswith(MERGER_PENDING))
+    ]
+    return max(found)[2] if found else None
 
 
 def _started(run: dict[str, Any]) -> tuple[int, str]:
@@ -1034,7 +1062,8 @@ def _judge(
         if _changed(now, pull):
             print(f"auto: #{number}: the PR changed while it was judged; nothing posted")
             return _recomputing(now, pull)
-        if gh.gate_description(pull["head"]["sha"]) == AUTO_SUCCESS:
+        sha = pull["head"]["sha"]
+        if gh.gate_description(sha) == AUTO_SUCCESS and not gh.merger_note(sha):
             return False  # identical periodic evaluations are a no-op
         return _post(gh, pull, "success", AUTO_SUCCESS, run_url, required)
     # Only tier 1's own wording, never a model-written reason that happens to say "concluded".
@@ -1047,7 +1076,8 @@ def _judge(
     # author or agent sees a red check to act on (#1063); everything else waits as pending.
     failed = is_stale_verdict(problems[0]) or problems[0].startswith(RELEVANCE_EXHAUSTED)
     description = f"{AUTO_PENDING}{problems[0]}"
-    if gh.gate_description(pull["head"]["sha"]) != description[:STATUS_LIMIT]:
+    sha = pull["head"]["sha"]
+    if gh.gate_description(sha) != description[:STATUS_LIMIT] or gh.merger_note(sha):
         _post(gh, pull, "failure" if failed else "pending", description, run_url, required)
     if failed:  # every judgement, so a comment whose first post failed is retried; it dedupes
         relevance_failed(gh, pull, problems[0])

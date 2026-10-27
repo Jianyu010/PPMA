@@ -28,7 +28,10 @@ One run looks at every open PR into ``main``; the job's concurrency group keeps 
 - **pending**: a PR whose head reads a green ``merge-gate`` but which the merger will not take —
   a check running again, a stale relevance judgement, or a finding that arrived after the gate
   went green — gets ``merge-gate: pending`` with the reason. The gate cannot know those (#1670),
-  and a green check next to a merger that skips the PR every run tells nobody why;
+  and a green check next to a merger that skips the PR every run tells nobody why. The note is
+  written only while the gate still reads green on the same head of an open PR into ``main``
+  (re-read at the write, since a run visits several PRs) and only for a note's own sake: it is
+  informational, so a failed read or write leaves the run alone instead of failing it;
 - **unqueue**: the label ``merge-queue`` of the old one-at-a-time queue (#441) is removed.
 
 The merger's own pending status is marked ``merger: …`` and is not read back as the gate's
@@ -78,8 +81,6 @@ BASE = "main"
 RELEASES = (("contracts/", "release-contracts.yml"), ("CHANGELOG.md", "release-ppma.yml"))
 CONFLICT_MARK = "<!-- ci-merge:conflict sha={sha} -->"
 REFUSED_MARK = "<!-- ci-merge:refused-{action} sha={sha} -->"
-# Head facts that make a pending status pointless: the PR is gone, or its gate no longer applies.
-NO_PENDING = frozenset({"no longer open", "pushed since"})
 
 
 @dataclass(frozen=True)
@@ -183,12 +184,53 @@ def _post_pending(gh: GitHub, sha: str, why: str, run_url: str) -> None:
     ``why`` is one of the merger's own findings, which the gate never sees. One status per
     distinct reason: the 15-minute sweep must not append one per run.
     """
+    if gate_state(gh, sha) != "success":
+        # The note explains why a head the gate still calls green is not merged. Once the
+        # gate has gone to pending, failure or error its own verdict and reason are newer and
+        # more important; overlaying them with the merger's note would hide the failure
+        # (#1670 F2).
+        return
     text = f"{MERGER_PENDING}{why}"[:STATUS_LIMIT]
     found = _statuses(gh, sha)
     newest = max(found, key=_status_time) if found else None
     if newest and newest.get("state") == "pending" and str(newest.get("description") or "") == text:
         return
     gh.status(sha, "pending", text, run_url)
+
+
+def _stale_note(gh: GitHub, number: int, sha: str) -> str:
+    """Why ``number``'s head may not be noted now (``""`` when it still may).
+
+    ``facts`` and ``plan`` decide from a snapshot and one run visits several PRs, so these are
+    read again at the write: a closed PR, a base other than ``main`` or a moved head would put
+    the note on a commit that is no longer the head, or on a PR the gate does not apply to
+    (#1670 F2/F5). ``_post_pending`` reads the gate itself; see it for why that one matters.
+    """
+    pull = gh.call("GET", f"/pulls/{number}") or {}
+    if pull.get("state", "open") != "open":
+        return "no longer open"
+    if (pull.get("base") or {}).get("ref", BASE) != BASE:
+        return f"its base is no longer `{BASE}`"
+    if (pull.get("head") or {}).get("sha", sha) != sha:
+        return "pushed since"
+    return ""
+
+
+def _pending(gh: GitHub, number: int, sha: str, why: str, run_url: str) -> None:
+    """Note a refusal on ``sha``, unless it no longer holds or the write itself fails.
+
+    The note tells people why a green PR is not merged: worth a read and a write, never the
+    run's remaining merges. An expired token or a GitHub hiccup here must not skip every PR
+    after this one, so a failure is printed and the run goes on (#1670 F3).
+    """
+    try:
+        stale = _stale_note(gh, number, sha)
+        if stale:
+            print(f"pending: #{number} skipped ({stale})")
+            return
+        _post_pending(gh, sha, why, run_url)
+    except Exception as exc:  # informational only: see the docstring
+        print(f"pending: #{number} not noted ({type(exc).__name__}: {str(exc)[:180]})")
 
 
 def still_mergeable(
@@ -346,7 +388,7 @@ def apply(
                 if exc.code != 404:
                     raise
         elif step.action == "pending":
-            _post_pending(gh, step.sha, step.reason, run_url)
+            _pending(gh, n, step.sha, step.reason, run_url)
         elif step.action == "merge":
             try:
                 why = still_mergeable(gh, n, step.sha, required=required, checks=checks)
@@ -362,9 +404,9 @@ def apply(
                 continue
             if why:
                 print(f"merge: #{n} skipped ({why})")
-                if why not in NO_PENDING:
-                    # The gate is still green on this head; say why the merger will not take it.
-                    _post_pending(gh, step.sha, why, run_url)
+                # The gate is still green on this head; say why the merger will not take it.
+                # ``_pending`` re-reads: the PR may have closed or moved since the check.
+                _pending(gh, n, step.sha, why, run_url)
                 continue
             try:
                 gh.call("PUT", f"/pulls/{n}/merge", {"merge_method": "merge", "sha": step.sha})

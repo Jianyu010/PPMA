@@ -289,8 +289,8 @@ releases. This amendment says how, and what each step replaces.
   because an update drops `ready`; it is told to update instead. (b) A branch update or a merge made
   with the workflow's `GITHUB_TOKEN` starts no workflows, so an updated branch would never be judged
   again. Updating therefore needs a token the owner provides (`PPMA_MERGE_TOKEN`, a fine-grained
-  token on this repository with read and write on contents, pull requests, issues, actions and
-  workflows, and read on commit statuses); without it the merger merges with the workflow token and
+  token on this repository with read and write on contents, pull requests, issues, actions,
+  workflows and commit statuses); without it the merger merges with the workflow token and
   comments once per head on behind PRs. A merge with the workflow token also starts no push workflow
   on `main`, so after such a merge the merger dispatches the contracts release itself (a merge with
   the merge token starts the release's own push trigger). (c) GitHub starts no `pull_request`
@@ -595,6 +595,17 @@ the combined status keeps only the latest status per context, where the note rep
 success, so neither the merger nor the gate's own sweep (whose `gate_description` skips the note
 the same way) would ever see the verdict again. A refusal that leaves the head itself unusable
 (the PR closed, a new push) posts nothing, because the gate no longer applies to it.
+
+The note is written only where it explains something. It goes on an open PR into `main` at the
+commit the run planned for — re-read at the write, since one run visits several PRs — and only
+while the gate still reads `success`: once a revoke or a relevance failure has posted its own
+verdict, that verdict and its reason are newer and must not be covered by the merger's note. A
+status read or write that fails costs the note and nothing else; it is informational, so it must
+not skip the run's remaining merges. The write needs `statuses: write` — the merge job's
+permission, and a permission `PPMA_MERGE_TOKEN` must also carry. Because only a gate run can
+restore the gate, the automatic route's "the verdict is already posted" check reads the newest
+status too: while the note is the newest, the verdict is posted again, so a refusal that has
+cleared does not leave a stale `pending` with a reason that is no longer true.
 
 ## Amendment 8 (Accepted 2026-10-22, #943): the sweep is dispatched by the runner's host
 

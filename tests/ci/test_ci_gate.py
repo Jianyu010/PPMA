@@ -360,3 +360,28 @@ def test_the_gate_never_reads_the_mergers_note_as_its_own_description() -> None:
     )
     gh.status_history = gh.status_history[:1]
     assert gh.gate_description("abc1234def") == ""
+
+
+def test_the_newest_status_is_the_one_the_pr_shows() -> None:
+    """#1670 F4: the automatic route's "already posted" check needs the note it skips elsewhere."""
+    note = {
+        "context": "merge-gate",
+        "state": "pending",
+        "description": "merger: a draft now",
+        "updated_at": "2026-10-17T11:00:00Z",
+    }
+    verdict = {
+        "context": "merge-gate",
+        "state": "success",
+        "description": AUTO_SUCCESS,
+        "updated_at": "2026-10-17T10:00:00Z",
+    }
+    gh = FakeGitHub()
+    gh.status_history = [note, verdict]
+    assert gh.merger_note("abc1234def")
+    assert gh.gate_description("abc1234def") == AUTO_SUCCESS
+    # a gate run after the note: the verdict is newest again, so nothing needs re-posting
+    gh.status_history = [{**verdict, "updated_at": "2026-10-17T12:00:00Z"}, note]
+    assert not gh.merger_note("abc1234def")
+    gh.status_history = []
+    assert not gh.merger_note("abc1234def")

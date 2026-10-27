@@ -191,6 +191,9 @@ class FakeGitHub(GitHub):
     def gate_description(self, sha: str) -> str:
         return self.gates.get(sha, "")
 
+    def merger_note(self, sha: str) -> bool:
+        return False  # the note and the verdict are separate reads; see test_ci_gate.py
+
 
 def _state(gh: FakeGitHub) -> str:
     auto(gh, 7, REQUIRED, "run")
@@ -407,6 +410,25 @@ def test_sweep_rechecks_unanswered_findings_after_a_reply() -> None:
     gh.discussion_list = [_comment("F1: Not needed, API contract already covers it.")]
     sweep(gh, REQUIRED, "run")
     assert gh.posted[-1][1] == "success"
+
+
+def test_the_mergers_note_does_not_hide_the_verdict_that_replaced_it() -> None:
+    """#1670 F4: the note is the newest status, so the same verdict must be posted again."""
+
+    class Noted(FakeGitHub):
+        def gate_description(self, sha: str) -> str:
+            return AUTO_SUCCESS
+
+        def merger_note(self, sha: str) -> bool:
+            return True
+
+    gh = Noted()
+    auto(gh, 7, REQUIRED, "run")
+    assert gh.posted == [(SHA, "success", AUTO_SUCCESS)]
+    gh = FakeGitHub()  # without the note the identical verdict is still a no-op
+    gh.gates[SHA] = AUTO_SUCCESS
+    auto(gh, 7, REQUIRED, "run")
+    assert gh.posted == []
 
 
 def test_an_unresolved_codex_p0_or_p1_keeps_it_pending() -> None:

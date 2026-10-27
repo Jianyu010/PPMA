@@ -203,6 +203,9 @@ class Judge:
     def gate_description(self, sha: str) -> str:
         return ""
 
+    def merger_note(self, sha: str) -> bool:
+        return False
+
 
 def _judge(monkeypatch: pytest.MonkeyPatch, problems: list[str]) -> list[list[str]]:
     asked: list[list[str]] = []
