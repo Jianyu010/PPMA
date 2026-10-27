@@ -64,9 +64,14 @@ DOCTORS: tuple[str, ...] = (
     "醫生",
     "大夫",
     "医师",
+    "醫師",
+    "医院",
+    "醫院",
     "急诊",
+    "急診",
     "急救",
     "救护车",
+    "救護車",
 )
 """Whom outgoing health copy must suggest: somebody who can tell the user. A device and an app
 are not one, and neither is PPMA (the framing says the same). Emergency care counts: for a real
@@ -74,8 +79,9 @@ emergency, "call an ambulance" is the advice that helps, and so is "go to the ER
 "urgent care" or the hospital (#1113 review F7). Every ASCII name matches as a whole word (and,
 where the plural is the word plus ``s``, in the plural too — ``_pattern``; ``emergencies`` is
 listed because its plural is not), so nothing here fires inside a longer ordinary word. The
-Traditional word for a doctor is here too: the Core's own fallback reply follows the turn's
-language (#1113 review F11)."""
+Chinese care words come in both scripts — doctor, physician, hospital, urgent care and
+ambulance — because the Core's own fallback reply follows the turn's language (#1113 review F11)
+and a Chinese reply may be Traditional (#1113 review F14)."""
 
 EMERGENCY_NUMBERS: tuple[str, ...] = ("911", "999", "112")
 """The emergency numbers, useful advice only beside a way to reach them. A bare number is a

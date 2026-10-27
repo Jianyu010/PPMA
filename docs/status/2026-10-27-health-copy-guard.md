@@ -47,3 +47,8 @@
   overnight." and "Call it 112 bpm if you like." are measurements again and are withheld; and the
   condition and diagnosis words are read in Traditional as well as Simplified (心房顫動, 房顫,
   診斷), since a Traditional reply is one PPMA now writes itself.
+  Review round 6 closed the matching false positive on the care side: every Chinese care word is
+  now read in both scripts (医院/醫院, 醫師, 急診, 救護車 beside the Simplified forms already
+  listed), so a compliant Chinese notice that names a hospital, a physician, urgent care or an
+  ambulance is not withheld for lacking a doctor, and a converse reply is not re-asked and replaced
+  for it.

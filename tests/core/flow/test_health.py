@@ -115,6 +115,17 @@ def test_a_traditional_chinese_reply_is_checked_too() -> None:
     assert health.problem("請諮詢醫生。") is None
 
 
+def test_chinese_care_words_come_in_both_scripts() -> None:
+    """A hospital, a physician, urgent care or an ambulance is care in either script, so a
+    compliant Chinese reply is not withheld for it (#1113 review F14)."""
+    assert health.problem("请去医院检查。") is None
+    assert health.problem("請去醫院檢查。") is None
+    assert health.problem("请叫救护车。") is None
+    assert health.problem("請叫救護車。") is None
+    assert health.problem("請諮詢醫師。") is None
+    assert health.problem("去急診看看。") is None
+
+
 def test_emergency_care_counts_as_a_doctor() -> None:
     assert health.problem("Call an ambulance now.") is None
     assert health.problem("Call 911 now.") is None
