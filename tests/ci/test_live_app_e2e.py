@@ -98,9 +98,7 @@ def test_claimed_json_without_trusted_executor_cannot_forge_pass() -> None:
         ("result", "SKIP"),
     ],
 )
-def test_fake_replay_missing_ack_and_unexecuted_cases_are_blocked(
-    field: str, value: Any
-) -> None:
+def test_fake_replay_missing_ack_and_unexecuted_cases_are_blocked(field: str, value: Any) -> None:
     receipt = _receipt()
     receipt["cases"][0][field] = value
     assert _check(receipt, trusted=True)["status"] == "BLOCKED"
