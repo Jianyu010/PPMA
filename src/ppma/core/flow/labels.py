@@ -17,7 +17,10 @@ from ppma_contracts.manifest import AppManifest
 GENERAL = "general"
 """The label that needs no clearance."""
 
-SENSITIVE = frozenset({"health", "financial", "personal"})
+HEALTH = "health"
+"""The label the health-copy check reads (rule 21)."""
+
+SENSITIVE = frozenset({HEALTH, "financial", "personal"})
 
 ANY_TYPE = "*"
 """The type of a source or filter pattern that stands for every type of its app (``code:*``):
@@ -49,16 +52,41 @@ class Labeller:
             for item in emits:
                 found |= self.labels(EventSource(app=source.app, type=item.type))
             return frozenset(found)
-        if source.type is not None:
-            owned = self.owner_labels.get(source.type)
-            if owned is not None:
-                return frozenset({owned})
-            manifest = self.manifests.get(source.app) if source.app is not None else None
-            if manifest is not None:
-                for declared in manifest.emits:
-                    if declared.type == source.type and declared.sensitivity is not None:
-                        return frozenset({declared.sensitivity.value})
-        return SENSITIVE
+        declared = self._declared(source)
+        return frozenset({declared}) if declared is not None else SENSITIVE
+
+    def declared_labels(self, source: EventSource) -> frozenset[str]:
+        """The labels ``source`` declares, and only those.
+
+        Unlike :meth:`labels` this never falls back to ``SENSITIVE``: a source nothing declares
+        is not *known* health copy (rule 21), even though it fails closed for a clearance.
+        """
+        if source.type == ANY_TYPE and source.app is not None:
+            manifest = self.manifests.get(source.app)
+            emits = manifest.emits if manifest is not None else ()
+            return frozenset(
+                label
+                for item in emits
+                for label in self.declared_labels(EventSource(app=source.app, type=item.type))
+            )
+        declared = self._declared(source)
+        return frozenset({declared}) if declared is not None else frozenset()
+
+    def _declared(self, source: EventSource) -> str | None:
+        """The one label ``source`` carries by declaration, or ``None`` when it declares none."""
+        if source.owner_label is not None:
+            return source.owner_label
+        if source.type is None or source.type == ANY_TYPE:
+            return None
+        owned = self.owner_labels.get(source.type)
+        if owned is not None:
+            return owned
+        manifest = self.manifests.get(source.app) if source.app is not None else None
+        if manifest is not None:
+            for declared in manifest.emits:
+                if declared.type == source.type and declared.sensitivity is not None:
+                    return declared.sensitivity.value
+        return None
 
     def pairs(self, sources: Iterable[EventSource]) -> frozenset[Pair]:
         """Every ``(app, label)`` the sources carry, ``general`` included."""
