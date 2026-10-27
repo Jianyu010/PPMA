@@ -386,7 +386,8 @@ The profiler is a passenger: when it fails, the business path still succeeds.
 | cancellation | the span records `cancelled` and `CancelledError` propagates unchanged |
 | unknown span name | nothing is recorded, one fault line per minute |
 | the profiler raises while recording a usage atom | the atom is lost and logged; the
-  dispatch keeps the outcome and the proposal it would have had |
+  dispatch keeps the outcome and the proposal it would have had, and the line obeys the
+  1-per-60 s fault bound above |
 | settings unreadable/corrupt | `state: "error"` with `settings_corrupt`/`settings_unreadable`; the file is not rewritten |
 | shutdown mid-trace | open traces are closed as `profiling_stopped` + `partial`, then the queue is flushed with a 1 s bound |
 
