@@ -12,11 +12,14 @@ from ppma.api.app_links import (
     AccountStatus,
     AppCandidate,
     AppLink,
+    ConfirmationAnswer,
+    ConfirmationResult,
     ConnectorOffer,
     DownloadState,
     FolderRequest,
     Folders,
     LinkRequest,
+    PendingConfirmation,
 )
 from ppma.api.bridge_proxy import BridgeError, local_url
 from ppma.api.local import LOCAL_SPACE
@@ -46,6 +49,16 @@ class Connectors(Protocol):
     async def account(self, app_id: str) -> AccountStatus: ...
     async def connect_account(self, app_id: str, request: AccountRequest) -> AccountStatus: ...
     async def cancel_account(self, app_id: str) -> AccountStatus: ...
+
+
+@runtime_checkable
+class AppConfirmations(Protocol):
+    """Linked apps' own pending confirmations, listed and answered in the Feed (#1650)."""
+
+    async def confirmations(self) -> list[PendingConfirmation]: ...
+    async def confirm(
+        self, app_id: str, command_id: str, answer: ConfirmationAnswer
+    ) -> ConfirmationResult: ...
 
 
 @runtime_checkable

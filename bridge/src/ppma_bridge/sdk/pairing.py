@@ -20,7 +20,9 @@ from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
+from ppma_bridge.sdk.confirmations import Action, Confirmer, NotOffered, Stale
 from ppma_bridge.sdk.credentials import ConnectionStorage
+from ppma_bridge.sdk.dialogs import NullAsker
 from ppma_bridge.sdk.files import write_private
 from ppma_bridge.sdk.runtime import AppRuntime
 from ppma_contracts.manifest import AppManifest
@@ -106,6 +108,14 @@ def _write(path: Path, body: dict[str, Any]) -> None:
     write_private(path, body)
 
 
+class ConfirmationAnswer(BaseModel):
+    """The owner's answer to one pending confirmation, from PPMA's Feed (#1650)."""
+
+    action: Action
+    digest: str = Field(min_length=64, max_length=64)
+    """The ``digest`` of the words the owner saw; a stale one is refused (409)."""
+
+
 class Connection(BaseModel):
     """Credential saved by the owning app only; never returned over HTTP."""
 
@@ -142,6 +152,9 @@ class NativePairing:
         self.ready = asyncio.Event()
         self.kind = kind
         self.storage = storage
+        self.confirmer = Confirmer(runtime, NullAsker())
+        """Words and answers for the pairing port's ``/_ppma/confirmations`` (#1650); an app
+        that shows its own confirmations sets its :class:`Confirmer` here, so both agree."""
 
     def _saved(self) -> dict[str, Any] | None:
         if self.storage is not None:
@@ -386,5 +399,23 @@ class NativePairing:
         async def disconnect() -> Response:
             await self.disconnect()
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+        # The app's own pending confirmations, for PPMA's Feed through the bridge (#1650). The
+        # answer still goes through this app's runtime: it rechecks the deadline and runs once.
+        @router.get("/_ppma/confirmations")
+        async def confirmations() -> dict[str, Any]:
+            return {"confirmations": self.confirmer.listing()}
+
+        @router.post("/_ppma/confirmations/{command_id}")
+        async def confirm(command_id: str, body: ConfirmationAnswer) -> dict[str, Any]:
+            try:
+                status = await self.confirmer.decide(command_id, body.action, body.digest)
+            except KeyError as exc:
+                raise HTTPException(404, "Nothing waits for that answer any more") from exc
+            except Stale as exc:
+                raise HTTPException(409, "The question changed; look at it again") from exc
+            except NotOffered as exc:
+                raise HTTPException(422, "That answer is not one the question offers") from exc
+            return {"command_id": command_id, "status": status}
 
         return router

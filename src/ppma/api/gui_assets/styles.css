@@ -203,6 +203,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .card-title { margin: 10px 0 2px; font-size: 17px; font-weight: 600; line-height: 1.35; }
 .card-body { margin: 4px 0 0; color: var(--muted); white-space: pre-line; }
 .card-body-preview { overflow-wrap: anywhere; }
+/* An app's confirmation shows its words exactly as its window does: a diff keeps its columns. */
+.card-body-exact { white-space: pre-wrap; font-family: var(--mono, ui-monospace, monospace); font-size: 0.85em; }
 .card-body:not(.card-body-preview) { overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }

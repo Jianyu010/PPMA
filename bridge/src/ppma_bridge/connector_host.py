@@ -78,6 +78,7 @@ class HostedConnector:
             kind="connector",
             storage=VaultConnection(vault, manifest.app),
         )
+        self.pairing.confirmer = self.confirmer  # the Feed lists what the window asks (#1650)
         self.webhook_key = webhook_key or secrets.token_urlsafe(32)
         self.wake = asyncio.Event()
         self.app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)

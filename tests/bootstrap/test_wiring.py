@@ -64,6 +64,9 @@ class _BridgeThatWillNotClose:
     async def endpoint(self) -> tuple[str, str]:
         raise AssertionError("no management call is made here")
 
+    async def running(self) -> tuple[str, str] | None:
+        return None  # never started
+
     async def close(self) -> None:
         raise RuntimeError("the Bridge child did not stop")
 

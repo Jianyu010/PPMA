@@ -24,7 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ppma.api.apps import Apps, apps_router
+from ppma.api.apps import AppConfirmations, Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
 from ppma.api.dismissals import Dismissals
 from ppma.api.engine_settings import owner_proof_router, router_for
@@ -669,7 +669,8 @@ def create_app(
         app.include_router(proactivity_router(guards))
         app.include_router(interruptions_router(guards, inbox))
         app.include_router(imports_router(guards))
-        app.include_router(feed_router(views, guards, inbox))
+        asked = apps if isinstance(apps, AppConfirmations) else None
+        app.include_router(feed_router(views, guards, inbox, confirmations=asked))
         if apps is not None:
             app.include_router(apps_router(apps, guards, liveness=runtime.liveness))
     mount_gui(app)

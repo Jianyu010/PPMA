@@ -5,7 +5,7 @@
 - Issues: #153 (this ADR), #331 (port rules), #333 (task registry), #157 (call policy),
   #161 (conformance kit), #159 (trust levels); tracker #162
 - Amended: 2026-10-17 (Amendment 1, owner: no rate limits); 2026-10-19 (Amendment 2, proposed,
-  #855: the dispatch roster)
+  #855: the dispatch roster); 2026-10-27 (Amendment 3, #763: decision 4 landed)
 - Amends: `docs/specs/epistemic-core-v0.md` §15 (who retries a transport failure), once #157's
   call policy exists
 
@@ -64,10 +64,8 @@ redesign than this ADR; it would need its own).
    only the rendering for its engine: chat roles, CLI flags, how a schema is shown, the repair
    message of the one re-ask. An adapter adds no task-specific or domain text. What an app's data
    means reaches the model through plug-in descriptions and memory (ADR-0013, ADR-0025), never
-   through adapter prompts. One exception exists today and is to be removed: `AskHarness`
-   (`adapters/harnesses/ask.py`) holds the mission framing and the `MissionAnswer` shape, because
-   `DispatchEnvelope` carries no instructions or answer shape. The next `Harness` port change adds
-   them to the envelope, and the framing moves to the Core.
+   through adapter prompts. The exception this decision recorded is gone (Amendment 3, #763): the
+   framing and the `MissionAnswer` shape now live in the Core and ride on `DispatchEnvelope`.
 
 5. **Adapters classify failures; they don't hide them.** Every adapter raises
    `TransientInferenceError` (a retry may succeed: timeout, 429, 5xx, dropped connection),
@@ -138,3 +136,18 @@ capable CLIs before URL engines — and `RosterHarness` runs the mission on it (
 the `mission_harness` agent; codex and opencode as workspace-write `CliAgent`s under the mission
 sandbox). The choice is recorded on the result (`engine`), with the agent in its provenance; with
 nothing checked in the fallback is today's `AskHarness` over the main agent, so nothing regresses.
+
+## Amendment 3 (2026-10-27, #763): decision 4's exception removed — the Core owns mission framing
+
+Decision 4's exception is closed. The mission framing and answer shape moved out of
+`AskHarness` into the Core: `core/mission_control/framing.py` holds `MISSION_FRAMING` (the text
+the prompts doc §8 documents) and `MISSION_ANSWER_SCHEMA` (the shared
+`hyper_agent/ports/mission.py` `MissionAnswer` model). `DispatchEnvelope` gains two optional
+fields, `instructions` and `answer_schema`, and every runtime envelope construction site fills
+them. Both mission harnesses now render the Core's framing verbatim and advertise the Core's
+shape, parsing the answer with the same shared model that schema is derived from; the
+`WorkspaceHarness` adds only what its own capability needs — its sandbox
+paragraph and the `artifacts` property — so the Core stays unaware of which harness runs. A
+mission envelope with empty `instructions` fails closed instead of reaching a model with no task
+text. The conformance kit covers the round trip for both harnesses, and the migration is
+additive: `""` and `None` keep their documented defaults, so no stored dispatch changes meaning.

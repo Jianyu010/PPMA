@@ -12,11 +12,14 @@ from ppma.api.app_links import (
     AccountStatus,
     AppCandidate,
     AppLink,
+    ConfirmationAnswer,
+    ConfirmationResult,
     ConnectorOffer,
     DownloadState,
     FolderRequest,
     Folders,
     LinkRequest,
+    PendingConfirmation,
 )
 
 
@@ -56,9 +59,12 @@ class BridgeProxy:
         self,
         endpoint: Callable[[], Awaitable[tuple[str, str]]],
         *,
+        running: Callable[[], Awaitable[tuple[str, str] | None]] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.endpoint = endpoint
+        self.running = running
+        """The Bridge's address only if it is already up; reads that must not start it use it."""
         self.transport = transport
 
     async def _request(
@@ -70,8 +76,9 @@ class BridgeProxy:
         ppma_url: str = "",
         owner: str = "",
         timeout: float = 10,
+        endpoint: tuple[str, str] | None = None,
     ) -> Any:
-        url, key = await self.endpoint()
+        url, key = endpoint or await self.endpoint()
         headers = {"Authorization": f"Bearer {key}"}
         if owner:
             headers["X-PPMA-Owner-Token"] = owner
@@ -160,6 +167,39 @@ class BridgeProxy:
         except ValueError as exc:
             raise BridgeError("Bridge returned an invalid folder list.") from exc
 
+    async def confirmations(self) -> list[PendingConfirmation]:
+        """Linked apps' pending confirmations, for the Feed (#1650); none while no Bridge runs.
+
+        Read on every Feed refresh, so it never starts the Bridge: no Bridge, no linked app
+        running, nothing waiting.
+        """
+        endpoint = await self.running() if self.running is not None else None
+        if endpoint is None:
+            return []
+        try:
+            return TypeAdapter(list[PendingConfirmation]).validate_python(
+                await self._request(
+                    "GET", "/confirmations", timeout=CONFIRMATIONS_TIMEOUT_S, endpoint=endpoint
+                )
+            )
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid confirmation list.") from exc
+
+    async def confirm(
+        self, app_id: str, command_id: str, answer: ConfirmationAnswer
+    ) -> ConfirmationResult:
+        """The owner's answer to one app's confirmation; the app records the outcome."""
+        try:
+            return ConfirmationResult.model_validate(
+                await self._request(
+                    "POST",
+                    f"/apps/{app_id}/confirmations/{command_id}",
+                    answer.model_dump(mode="json"),
+                )
+            )
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid answer.") from exc
+
     async def connectors(self) -> list[ConnectorOffer]:
         try:
             return TypeAdapter(list[ConnectorOffer]).validate_python(
@@ -245,6 +285,8 @@ GOOGLE_SIGNIN = "https://accounts.google.com/"
 
 # Listing and adding may read this install's release from GitHub (#543): a signed index, a wheel.
 DOWNLOAD_TIMEOUT_S = 120.0
+CONFIRMATIONS_TIMEOUT_S = 3.0
+"""The Feed reads apps' confirmations on every refresh: a slow bridge must not hold it up."""
 
 # The daemon's own text never reaches the browser, so each refusal the GUI can meet has its own.
 # Linking by address still requires the App's authenticated discovery record.

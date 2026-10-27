@@ -245,11 +245,6 @@ def confirmer(connector: FeishuConnector, asker: Asker) -> Confirmer:
     return Confirmer(connector.runtime, asker, describe=describer(connector))
 
 
-async def confirm_loop(connector: FeishuConnector, asker: Asker) -> None:
-    """Show pending approvals until cancelled: the SDK's one confirmation loop (#1607)."""
-    await confirmer(connector, asker).run()
-
-
 def build(
     api: FeishuAPI,
     data_dir: Path,
@@ -271,6 +266,9 @@ def build(
     connector = FeishuConnector(runtime, api, clock=SystemClock(), poll_interval=poll_seconds)
     address = f"http://127.0.0.1:{port}"
     pairing = NativePairing(runtime, declared, data_dir / "app.db", address)
+    # Pending approvals: shown on this computer and listed in PPMA's Feed (#1607, #1650).
+    asking = confirmer(connector, asker)
+    pairing.confirmer = asking  # the Feed shows the same words as the window (#1650)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -287,7 +285,7 @@ def build(
             asyncio.create_task(
                 poll_loop(connector, runtime, pairing, poll_seconds), name=f"{APP}-poll"
             ),
-            asyncio.create_task(confirm_loop(connector, asker), name=f"{APP}-confirm"),
+            asyncio.create_task(asking.run(), name=f"{APP}-confirm"),
         ]
         try:
             yield
