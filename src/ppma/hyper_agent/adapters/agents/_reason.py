@@ -21,17 +21,35 @@ _VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s,;&"']+)"""
 # characters: a CLI writing to a terminal may colour its errors, and none of it is text (#1353).
 _ESCAPES = re.compile(
     r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC, to BEL or ST (or the end)
-    r"|\x1b[@-Z\\-_]"  # other Fe escapes
-    r"|[\x00-\x1f\x7f-\x9f]"  # C0, DEL and C1 controls (whitespace becomes a space)
+    r"|\x1b\][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"  # OSC, to BEL, ST or C1 ST (or the end)
+    r"|\x1b[ -/]*[0-~]"  # nF, Fp, Fe and Fs escapes (#1363)
+    r"|[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]"  # C0, DEL and C1 controls, line breaks aside
+)
+
+# Schemes an Authorization value may start with: kept, since they say what was refused. Any
+# other first word may be the credential itself (#1362).
+_SCHEMES = (
+    r"bearer|basic|digest|token|oauth|signature|negotiate|ntlm|hoba|mutual|dpop|vapid"
+    r"|scram-sha-1|scram-sha-256|aws4-hmac-sha256|gssapi|kerberos"
+)
+
+# The rest of an Authorization header value: every parameter, quoted ones (``name="v, w"``)
+# whole, up to the end of the line, an enclosing quote or the next ``Name:`` header (#1362).
+_HEADER_VALUE = (
+    r"""(?:=[ \t]*"[^"\r\n]*"|=[ \t]*'[^'\r\n]*'"""
+    r"""|(?![ \t]+[A-Za-z][A-Za-z0-9_\-]*:(?:\s|$))[^"'\r\n])+"""
 )
 
 _SECRETS = (
-    # An Authorization header of any scheme (Bearer, Basic, token, Digest, …): the scheme
-    # is kept, its value redacted (#1355). A bare value with no scheme is redacted too.
+    # An Authorization header of any scheme (Bearer, Basic, token, Digest, …): a known scheme
+    # is kept, all of its value redacted (#1355, #1362). A quoted value (JSON) is redacted whole.
     re.compile(
-        r"""(?i)(?P<keep>["']?[A-Za-z0-9_\-]{0,64}?authorization["']?\s*[:=]\s*"""
-        r"""(?:[A-Za-z][A-Za-z0-9_\-]*\s+(?=[^\s,;&]))?)""" + _VALUE
+        r"""(?i)(?P<keep>["']?[A-Za-z0-9_\-]{0,64}?authorization["']?[ \t]*[:=][ \t]*"""
+        r"""(?:(?:"""
+        + _SCHEMES
+        + r""")[ \t]+(?=[^\s,;&]))?)(?:"[^"]*"|'[^']*'|"""
+        + _HEADER_VALUE
+        + ")"
     ),
     # A Bearer or Basic credential outside a header.
     re.compile(r"(?i)(?P<keep>\b(?:bearer|basic)\s+)" + _VALUE),
@@ -53,10 +71,12 @@ def safe_reason(text: object) -> str | None:
     """``text`` as one redacted line of at most ``MAX_REASON_CHARS``; ``None`` when empty."""
     if not isinstance(text, str):
         return None
-    # Only the start can be shown; the rest is never scanned (#1345 review F5).
-    line = " ".join(_ESCAPES.sub(" ", text[:_MAX_SCANNED_CHARS]).split())
+    # Only the start can be shown; the rest is never scanned (#1345 review F5). Line breaks
+    # survive redaction, since they end a header's value (#1362), and are joined after it.
+    line = _ESCAPES.sub(" ", text[:_MAX_SCANNED_CHARS])
     for pattern in _SECRETS:
         line = pattern.sub(_redacted, line)
+    line = " ".join(line.split())
     if not line:
         return None
     if len(line) > MAX_REASON_CHARS:
