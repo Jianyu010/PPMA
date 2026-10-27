@@ -1661,16 +1661,17 @@ def test_f44_activating_a_connection_restores_the_purpose_route_the_slot_lost(
 
 @pytest.mark.parametrize(
     "unreadable",
-    ["{not json at all", "[]", '{"version": 7}'],
-    ids=["invalid json", "root is not an object", "unknown root version"],
+    ["{not json at all", "[]", '"a string at the root"'],
+    ids=["invalid json", "root is not an object", "root is a string"],
 )
 def test_f46_an_ordinary_save_on_a_file_that_did_not_load_is_refused(
     tmp_path: Path, unreadable: str
 ) -> None:
     """A slot save composes the whole document, so it may not publish over a file it cannot read.
 
-    Every root this build does not read fails before it ever reaches the connections, so the
-    save would publish an empty saved-connections region over however many the file holds.
+    A root that does not parse, or that is not an object, names no region at all — there is
+    nothing to carry, so the save would publish an empty saved-connections region over however
+    many the file holds.
     """
     instance = manager(tmp_path, MemorySecrets())
     saved = instance.create_profile(create("A"))
@@ -1686,6 +1687,38 @@ def test_f46_an_ordinary_save_on_a_file_that_did_not_load_is_refused(
     assert path.read_text(encoding="utf-8") == unreadable, (
         f"the refused save leaves the file exactly as it was, keeping {saved.id} (#1464 F46)"
     )
+
+
+def test_f46_a_version_this_build_does_not_know_keeps_the_regions_it_names(tmp_path: Path) -> None:
+    """A readable object still says what its regions are: the write puts those bytes back.
+
+    The same rule main applies to ``chains`` (F4): a newer file's saved connections, markers and
+    slot revisions survive the ordinary save that repairs something else, instead of being
+    replaced by this build's empty ones (#1464 F46).
+    """
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    document = save_document(tmp_path)
+    newer = {
+        "version": 7,
+        "slots": document["slots"],
+        "connection_profiles": document["connection_profiles"],
+        "active_profiles": {"main": {"id": saved.id, "revision": 3}, "system1": None},
+        "slot_revisions": {"main": 9, "system1": 2},
+    }
+    path = tmp_path / "engines.json"
+    path.write_text(json.dumps(newer), encoding="utf-8")
+    restarted = manager(tmp_path, MemorySecrets())
+    assert restarted.profiles().items == [], "a newer file is never read as this version"
+
+    restarted.update("main", EngineUpdate(kind="claude-code"))
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    assert on_disk["version"] == 1, "the write is this build's document"
+    assert on_disk["connection_profiles"] == newer["connection_profiles"], (
+        "the region is carried verbatim, not replaced by this build's empty one (#1464 F46)"
+    )
+    assert on_disk["active_profiles"] == newer["active_profiles"], "the markers survive too"
+    assert on_disk["slot_revisions"] == newer["slot_revisions"], "and so do the revisions"
 
 
 def test_f46_a_save_on_a_file_that_did_not_load_is_a_503_on_the_route(tmp_path: Path) -> None:

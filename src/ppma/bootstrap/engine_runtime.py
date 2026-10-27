@@ -754,10 +754,16 @@ class EngineManager:
         # Whether the saved connections were read, from the file or as "there are none". A write
         # publishes the book, so one that runs before that read would put an empty region over
         # the owner's named connections — and orphan every keychain entry behind them (#1464 F46).
-        # A file that does not parse at all is the case: it fails before `_load_profiles` runs.
-        # A file that parses and only fails later is not: those connections were read, and the
-        # section that failed is put back verbatim, so an ordinary write stays safe (main, #156).
         self._book_read = False
+        # Whether the file was readable as an object at all, and — when the load failed before
+        # `_load_profiles` ran — the three regions it named, captured verbatim beside main's
+        # `_raw_chains` rule (#156 F1/F4): a file this build does not interpret still says what
+        # its regions are, so an ordinary write publishes those bytes back rather than empty ones.
+        # A root that is not an object names nothing, and every write is refused for it instead.
+        self._root_read = False
+        self._raw_profiles: Any = _MISSING
+        self._raw_active: Any = _MISSING
+        self._raw_revisions: Any = _MISSING
         self._credentials = ProfileCredentials(self._secrets)
         self._journal = CredentialJournal(CredentialJournal.path_for(self.path))
         self._active: dict[str, dict[str, Any] | None] = {slot: None for slot in SLOTS}
@@ -868,10 +874,15 @@ class EngineManager:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             # Captured before any section validates, the version included: whatever a readable
-            # object says about chains is what a later settings write puts back, so a failed load
-            # never erases the table (F1, F4). A value that is not an object says nothing.
+            # object says about chains, or about the saved connections below, is what a later
+            # settings write puts back, so a failed load never erases it (F1, F4; #1464 F46).
+            # A root that is not an object says nothing, and is refused a write instead.
             if isinstance(data, dict):
+                self._root_read = True
                 self._raw_chains = data.get("chains", _MISSING)
+                self._raw_profiles = data.get("connection_profiles", _MISSING)
+                self._raw_active = data.get("active_profiles", _MISSING)
+                self._raw_revisions = data.get("slot_revisions", _MISSING)
             if not isinstance(data, dict) or data.get("version") != 1:
                 raise ValueError("Unsupported settings version")
             # The saved connections are read first, before anything that can fail: a later
@@ -1093,8 +1104,12 @@ class EngineManager:
         """
         self._book = ProfileBook.load(data.get("connection_profiles"))
         # From here the region is known: whatever it holds, a later write republishes exactly
-        # this, so it can no longer publish an empty region over an unread one (#1464 F46).
+        # this, so it can no longer publish an empty region over an unread one (#1464 F46). The
+        # bytes captured before the version check are this build's empty ones no longer.
         self._book_read = True
+        self._raw_profiles = _MISSING
+        self._raw_active = _MISSING
+        self._raw_revisions = _MISSING
         active = data.get("active_profiles", {})
         if not self._book.supported and isinstance(active, dict):
             # Every marker names an item this build cannot read, so filtering them here would
@@ -1216,12 +1231,26 @@ class EngineManager:
         revisions: dict[str, int] | None = None,
         purposes: dict[Purpose, dict[str, Any]] | None = None,
     ) -> None:
-        if not self._book_read:
+        if not self._book_read and not self._root_read:
             # The one choke point every write goes through, so no path can be added without it.
-            # The payload below is composed from what the load held: if the saved connections
-            # were never read, publishing it would drop them — with their slot revisions and
-            # markers — and orphan every keychain entry behind them (#1464 F46).
+            # The payload below is composed from what the load held, so a file it could not even
+            # parse — invalid JSON, a root that is not an object — would be written over with an
+            # empty region: the saved connections, their markers and their slot revisions gone,
+            # and every keychain entry behind them orphaned (#1464 F46).
             raise ProfileUnavailable("These settings could not be read; restart PPMA and try again")
+        # A readable object this build did not interpret (an unknown ``version``, or a section
+        # that failed later) still says what its regions are: those bytes are published back
+        # untouched, the way ``chains`` already is (main's F1/F4 rule, #1464 F46).
+        book_document = (self._book if book is None else book).document()
+        markers = self._markers(active)
+        revisions_for_disk = self._slot_revisions if revisions is None else revisions
+        if not self._book_read:
+            if self._raw_profiles is not _MISSING:
+                book_document = self._raw_profiles
+            if self._raw_active is not _MISSING:
+                markers = self._raw_active
+            if self._raw_revisions is not _MISSING:
+                revisions_for_disk = self._raw_revisions
         # Every save path writes the saved connections too, so no set_trust, roster change,
         # Disconnect or Forget can ever drop the owner's named connections (#1464 §9.3).
         payload = {
@@ -1234,9 +1263,9 @@ class EngineManager:
             "dispatch_models": self._dispatch_models
             if dispatch_models is None
             else dispatch_models,
-            "connection_profiles": (self._book if book is None else book).document(),
-            "active_profiles": self._markers(active),
-            "slot_revisions": self._slot_revisions if revisions is None else revisions,
+            "connection_profiles": book_document,
+            "active_profiles": markers,
+            "slot_revisions": revisions_for_disk,
             "purposes": self._purposes if purposes is None else purposes,
             # Kept verbatim on any other update: a slot change must not erase a chain (#156).
             # A file whose load failed never populated ``_chains``, so what was read is written
