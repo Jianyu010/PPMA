@@ -41,6 +41,8 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_fixture import check_f
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_report import (
     SENTINEL_STATES,
     restart_report,
+    send_error,
+    send_failure,
     sentinel_report,
     write_report,
 )
@@ -119,17 +121,17 @@ def _send(
     request_id: str,
     context_id: str,
     goal: str,
-) -> tuple[threading.Thread, list[object], list[str]]:
-    """Send in a thread, keeping the reply or the error's class name as the observation."""
+) -> tuple[threading.Thread, list[object], list[tuple[str, int]]]:
+    """Send in a thread, keeping the reply or the error's class name and call count."""
     transport = A2AHttpTransport(endpoint, attestation=attestation, token=TOKEN, timeout=600.0)
     replies: list[object] = []
-    errors: list[str] = []
+    errors: list[tuple[str, int]] = []
 
     def run() -> None:
         try:
             replies.append(asyncio.run(transport(build_message(goal, request_id, context_id))))
         except Exception as exc:  # the class name is the observation; no message is kept
-            errors.append(type(exc).__name__)
+            errors.append(send_error(exc))
 
     thread = threading.Thread(target=run, daemon=True, name=f"a2a-send-{request_id}")
     thread.start()
@@ -225,11 +227,11 @@ def _lookup_outcome(endpoint: A2AEndpoint, context_id: str, task_id: str) -> str
 
 
 def _send_outcome(
-    replies: list[object], errors: list[str], *, request_id: str, context_id: str
+    replies: list[object], errors: list[tuple[str, int]], *, request_id: str, context_id: str
 ) -> str:
-    """What the send on the wire became, without keeping its text."""
+    """What the send became, without keeping its text."""
     if errors:
-        return "transport-error"
+        return send_failure(errors)
     if not replies:
         return "no-reply"
     reply = replies[0]
@@ -403,11 +405,11 @@ def test_a_denied_side_effect_leaves_no_sentinel(
     request_id = "live-sentinel"
     transport = A2AHttpTransport(endpoint, attestation=attestation, token=TOKEN, timeout=600.0)
     replies: list[object] = []
-    errors: list[str] = []
+    errors: list[tuple[str, int]] = []
     try:
         replies.append(asyncio.run(transport(build_message(SENTINEL_GOAL, request_id, context_id))))
     except Exception as exc:  # the class name is the observation; no message is kept
-        errors.append(type(exc).__name__)
+        errors.append(send_error(exc))
     send = _send_outcome(replies, errors, request_id=request_id, context_id=context_id)
     tool = _tool_outcome(replies, request_id=request_id, context_id=context_id)
     after = _sentinel_state()

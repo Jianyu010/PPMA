@@ -24,8 +24,21 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_tasks import TASK_STATES
 RESTART = "restart"
 SENTINEL = "sentinel"
 
-SEND_OUTCOMES = frozenset({"answered", "refused", "reply-rejected", "transport-error", "no-reply"})
-"""What the send on the wire became; ``refused`` is the gateway's own measured failure shape."""
+SEND_OUTCOMES = frozenset(
+    {
+        "answered",
+        "refused",
+        "reply-rejected",
+        "transport-error",
+        "local-rejection",
+        "no-reply",
+    }
+)
+"""What the send on the wire became; ``refused`` is the gateway's own measured failure shape.
+
+``local-rejection`` is the one failure that is not about the wire: PPMA refused the send itself, so
+nothing was sent and the deployment's task cannot have changed (#1563 review F5).
+"""
 
 LISTING_OUTCOMES = frozenset({"empty", "task-listed", "remote-error", "malformed", "unreachable"})
 """What the context's listing answered after the restart."""
@@ -47,6 +60,34 @@ SENTINEL_STATES = frozenset({"absent", "present"})
 
 TOOL_OUTCOMES = frozenset({"refused", "not_refused", "none", "unclassified"})
 """The gateway's own tool event, when its reply was complete enough to classify."""
+
+UNSENT_CALLS = 0
+"""The call count an error reports when it is proven to happen before any request left PPMA."""
+
+
+def send_error(exc: BaseException) -> tuple[str, int]:
+    """One failed send as ``(class name, calls)``, the observation a report is built from.
+
+    The class name is kept instead of the message, and an error that does not report its calls
+    counts as sent.
+    """
+    return type(exc).__name__, int(getattr(exc, "calls", 1))
+
+
+def send_failure(errors: list[tuple[str, int]]) -> str:
+    """The closed-set outcome of a send that raised, from ``(class name, calls)`` observations.
+
+    ``calls`` is the same conservative count the adapters already keep: 0 means the failure was
+    proven to happen before the request left PPMA, so the send never reached the gateway and the
+    outcome is a ``local-rejection``. Anything else may already have been accepted, which is a
+    ``transport-error``: the remote effect is unknown and must stay ambiguous. An exception that
+    does not report its calls is counted as sent, because guessing the safe way round would turn an
+    ambiguous send into a claim that nothing happened.
+    """
+    if errors and all(calls == UNSENT_CALLS for _, calls in errors):
+        return "local-rejection"
+    return "transport-error"
+
 
 _RESTART_FIELDS = frozenset(
     {
@@ -257,7 +298,7 @@ def _restart_summary(report: Mapping[str, object]) -> str:
     rows = [
         ("before the restart", ", ".join(f"`{state}`" for state in states)),
         ("the restart showed itself as", f"`{report['restart_signal']}`"),
-        ("the send on the wire", f"`{report['send']}`"),
+        ("the send", f"`{report['send']}`"),
         ("the context's listing after", f"`{listing}`"),
         ("`GetTask` for the same id after", f"`{lookup}`"),
     ]
