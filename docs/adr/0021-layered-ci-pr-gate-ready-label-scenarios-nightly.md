@@ -580,6 +580,19 @@ their severity classification.
 inline resolution or eligible reply, review-body-only comments, forged replies, stale comments,
 malformed ledgers, and the sweep's transition from pending to success.
 
+### Amendment 7 as built (2026-10-27, #1670)
+
+Points 2 and 3 make the merger, not the gate, the last judge of each head: a check that starts
+running again, a relevance judgement that has gone stale, or a finding that arrived after the gate
+went green are all facts only the merger reads. Refusing such a PR left a green `merge-gate` on a
+PR that no run would merge, and the reason lived only in the Gate queue run's log. As built, a
+refusal of a head whose gate reads green posts `merge-gate: pending` with the reason as the
+description (`merger: <why>`, so it is visibly the merger's note), once per distinct reason rather
+than once per sweep. The merger skips its own `merger: ` statuses when it reads the gate back:
+only a gate run can restore the gate, and reading the note as the verdict would deadlock a PR that
+an answer to the finding has made mergeable again. A refusal that leaves the head itself unusable
+(the PR closed, a new push) posts nothing, because the gate no longer applies to it.
+
 ## Amendment 8 (Accepted 2026-10-22, #943): the sweep is dispatched by the runner's host
 
 **Why.** Amendment 7 point 2 promised that a reply or a resolved thread is re-evaluated within
