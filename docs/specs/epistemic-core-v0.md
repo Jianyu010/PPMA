@@ -617,7 +617,9 @@ A plan is versioned state attached to its entries' open work. Minimal step forma
 A dispatch is an `ask` with tools allowed and a larger budget. In v0 a mission is one-shot. Its
 report returns through the doorbell as an event. Consent to send on the user's behalf is the
 app's execution policy and the user's own answer (#111), not a scope language the model writes
-(the `authorized_scope` rules of #244 go). Long-lived missions and injecting updates into a
+(the `authorized_scope` rules of #244 go): a dispatch that follows the user's answer keeps that
+answer on its work record (`answers_to`), and the effects the mission's report leads to act only
+on what the answer named (rule 22). Long-lived missions and injecting updates into a
 running mission come later (#170, #279).
 
 A mission does not start before the answers its decision asked for (#252). When one Commander
@@ -1038,6 +1040,41 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     labels are read only for a reply that may be health copy, so an ordinary turn pays nothing
     extra; when the labels cannot be read, a reply that copies and suggests no doctor is kept
     back as if it were health copy, so a state miss cannot let one out.
+22. **A mission's effects act only on what the user's answer named** (#111,
+    `core/commander/assemble.py`). A dispatch decided on a wake that brought an answered
+    `ui.ask` records that answer on its work (`WorkRecord.answers_to`) and in its basis (an
+    `answer` ref, "the user's answer to it authorizes this mission"), so `explain` shows what
+    the mission answers to. What the answer authorizes is read from the user's side only: the
+    active entries the answer's own words name, and the option the user picked. When the answer
+    names no entry at all ("Yes, PPMA takes it"), what it consents to is the question the user
+    read, so the entries that question text names are authorized too — unless the answer refuses:
+    "No" to "Should I email Jordan?" names nobody, and a name the answer refuses even as it agrees
+    ("Yes, but not Jordan") is no consent. Neither the dispatch's own
+    `about`, written by the model with the plan, nor the ask's, a field the user never sees, is
+    authority: a recipient put there is still one the user never named. A decision woken by an
+    answered `ui.ask`, or one taken while a dispatch with `answers_to` is still on record (open
+    or answered), may not act beyond the answer of the mission it serves: the dispatch whose work
+    woke the decision, else the answer whose subject (what its question was about, or what the
+    user named) touches the effect's `about`; an effect no answer attributes is held to every
+    answer the wake carries and may name only what all of them named, so binding `about` away
+    from the mission it serves is no escape either, and two missions' answers arriving on one
+    wake do not merge into one consent. A
+    value in an effect's arguments that names a *different* active entry of the space — a
+    recipient the user never named — is withheld as unmet ("withheld by core rule 22: … which
+    the user's answer to ask … never named"), on the mission's report wake, on any wake while its
+    work is still on record, and for an effect that names no entry at all, so a widening cannot
+    be moved one wake away, put in an effect with an empty `about`, or installed in a plan before
+    the report. A value in an identity argument (`to`, `recipient`, per the tool's schema) may
+    name an entry by its claim as well as by its id or handle, since a tool writing to someone
+    often takes the name; a value that names one active entry exactly is read as that entry
+    alone, so "Alex" does not reach an "Alexandra", while a capitalized word that names no entry
+    itself may be the start of one. A plan with such a step is not installed, and
+    the reason names the step and the ask of the mission the step serves. A refusal word in the
+    answer ("not", "instead of", "rather than", "didn't mean") governs the words just after it,
+    an option the user did not pick authorizes nothing, and a period ends a clause only where it
+    ends a sentence, so an address ("alex@example.com") stays one word. A value no entry places
+    is left alone, as rule 12 leaves an unplaced premise, and a dispatch woken by anything else
+    (a request, an app's event) grants nothing: its effects are checked as they always were.
 
 ## 15. Concurrency, ordering, failures
 

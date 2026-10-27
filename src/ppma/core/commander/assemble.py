@@ -394,6 +394,261 @@ _READ_ONLY_FACT = re.compile(
 _FACT_WORDS = frozenset({"your", "calendar", "list", "that", "this", "with", "from"})
 """Words of the read-only fact and filler that do not identify an item (#1092)."""
 
+_CONSENT_WORD = re.compile(r"[\w'@.+-]+")
+"""A word of an answer or of an entry's claim, an address or a work URI included (#111)."""
+
+_CONSENT_CLAUSE = re.compile(r"[,;!?\n]|\.(?=\s|$)|\bbut\b", re.IGNORECASE)
+"""Where one thing the answer says ends and another begins (#111).
+
+A full stop ends a clause only when it ends a sentence: ``alex@example.com`` is one word, and
+splitting it at the dot left neither half naming the person the user chose (#111 review F11)."""
+
+_CONSENT_REFUSAL = frozenset(
+    {
+        "not",
+        "never",
+        "no",
+        "none",
+        "nobody",
+        "nothing",
+        "except",
+        "without",
+        "skip",
+        "avoid",
+        "cannot",
+        "nor",
+        "neither",
+        "don't",
+        "didn't",
+        "doesn't",
+        "won't",
+        "wouldn't",
+        "shouldn't",
+        "couldn't",
+        "can't",
+        "isn't",
+        "aren't",
+        "wasn't",
+        "weren't",
+        "haven't",
+        "hasn't",
+        "hadn't",
+    }
+)
+"""A word that refuses what follows it (#111): "not Jordan" is no consent to write to him."""
+
+_CONSENT_REFUSAL_PAIRS = frozenset(
+    {("instead", "of"), ("rather", "than"), ("other", "than"), ("opposed", "to")}
+)
+"""Words that refuse what follows them as plainly as ``not`` does ("Alex instead of Jordan")."""
+
+_CONSENT_REFUSAL_WINDOW = 3
+"""How far before a name a refusal word still governs it ("didn't mean Jordan" has two)."""
+
+_CONSENT_STOP = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "do",
+        "does",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "his",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "me",
+        "my",
+        "no",
+        "of",
+        "on",
+        "or",
+        "our",
+        "she",
+        "so",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "to",
+        "up",
+        "us",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+    }
+)
+"""Words a claim may share with any answer without naming it (#111)."""
+
+_IDENTITY_ARGS = frozenset(
+    {
+        "to",
+        "from",
+        "cc",
+        "bcc",
+        "recipient",
+        "recipients",
+        "email",
+        "emails",
+        "address",
+        "addresses",
+        "attendee",
+        "attendees",
+        "invitee",
+        "invitees",
+        "guest",
+        "guests",
+        "person",
+        "people",
+        "contact",
+        "contacts",
+        "user",
+        "users",
+        "user_id",
+        "member",
+        "members",
+        "owner",
+        "assignee",
+        "assignees",
+        "target",
+        "phone",
+        "handle",
+        "handles",
+    }
+)
+"""Argument names that say who or what an effect acts on (#111 review F3): a value there is an
+identity, so it may name an entry by its claim as well as by its id or handle."""
+
+
+def _claim_words(entry: Entry) -> frozenset[str]:
+    """The words that name the entry's item: its ids and handles, and its claim's words (#111).
+
+    Read without the read-only fact and without the container's own name, as ``_mentions`` does.
+    Short names (``Sam``, ``Li``) are words too: a consent matcher may not need four letters.
+    """
+    data = entry.claim.data
+    words = {
+        str(data[key]).strip().casefold()
+        for key in ("id", "work")
+        if isinstance(data.get(key), str) and str(data[key]).strip()
+    }
+    words.update(handle.item_id.strip().casefold() for handle in entry.handles if handle.item_id)
+    container = {
+        word
+        for key in ("calendar", "list")
+        if isinstance(data.get(key), str)
+        for word in _CONSENT_WORD.findall(str(data[key]).casefold())
+    }
+    claim = _READ_ONLY_FACT.sub("", entry.claim.text).casefold()
+    words.update(
+        word
+        for word in _CONSENT_WORD.findall(claim)
+        if len(word) > 1
+        and word not in _FACT_WORDS
+        and word not in _CONSENT_STOP
+        and word not in container
+    )
+    return frozenset(word for word in words if word)
+
+
+def _claim_names(entry: Entry) -> frozenset[str]:
+    """The words that are the entry's name: its claimed name, or the claim's first word (#111).
+
+    Only these may be named by a prefix ("Alex" for "Alexandra"), because a common word of a
+    claim would otherwise name an unrelated entry (#111 review F7).
+    """
+    named = entry.claim.data.get("name")
+    if isinstance(named, str) and named.strip():
+        return frozenset(_CONSENT_WORD.findall(named.casefold()))
+    first = entry.claim.text.split()[:1]
+    return frozenset(word.casefold() for word in first)
+
+
+def _answer_tokens(answer: str) -> list[tuple[str, str, bool]]:
+    """The words the answer says, as ``(as written, folded, refused)``.
+
+    Read one clause at a time, and a refusal governs only the words just after it: "Alex isn't
+    busy, invite him" still names Alex, while "Alex, not Jordan" does not name Jordan and
+    "I didn't mean Jordan" does not either (#111 review F1). The refused words are kept, not
+    dropped, so a question the answer refuses can be read for what it leaves standing
+    (#111 review F13).
+    """
+    said: list[tuple[str, str, bool]] = []
+    for clause in _CONSENT_CLAUSE.split(answer):
+        tokens = [
+            (match.group(0), match.group(0).casefold()) for match in _CONSENT_WORD.finditer(clause)
+        ]
+        for index, (raw, folded) in enumerate(tokens):
+            window = [word for _, word in tokens[max(0, index - _CONSENT_REFUSAL_WINDOW) : index]]
+            refused = any(word in _CONSENT_REFUSAL for word in window) or (
+                tuple(window[-2:]) in _CONSENT_REFUSAL_PAIRS
+            )
+            said.append((raw, folded, refused))
+    return said
+
+
+def _answer_words(answer: str) -> list[tuple[str, str]]:
+    """The words the answer says, as ``(as written, folded)``, minus those a refusal governs."""
+    return [(raw, folded) for raw, folded, refused in _answer_tokens(answer) if not refused]
+
+
+def _refused_words(answer: str) -> list[tuple[str, str]]:
+    """The words of the answer a refusal governs, as written and folded (#111 review F13)."""
+    return [(raw, folded) for raw, folded, refused in _answer_tokens(answer) if refused]
+
+
+def _names_token(raw: str, folded: str, words: frozenset[str], names: frozenset[str]) -> bool:
+    """Whether one written word names an entry's claim: the word itself, or the start of its name.
+
+    A word the text writes with a capital may be the start of a longer name — "Alex" for
+    "Alexander Smith" — but only of a *name*, never of any word of a claim (#111 review F7),
+    and the word itself still counts ("Sam" for a contact claimed "Sam").
+    """
+    if folded in words:
+        return True
+    return (
+        raw[:1].isupper()
+        and len(folded) >= 3
+        and any(name.startswith(folded) for name in names if len(name) > len(folded))
+    )
+
+
+def _names_words(text: str, words: frozenset[str], names: frozenset[str]) -> bool:
+    """Whether ``text`` says one of ``words``: the word itself, or the start of a name."""
+    return any(_names_token(raw, folded, words, names) for raw, folded in _answer_words(text))
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -451,6 +706,14 @@ class _Assembly:
         self.commands: list[CommandDraft] = []
         self.unmet: list[str] = []
         self.unmet_refs: list[BasisRef] = []
+        self.answer_grants = answer_grants(
+            woke_by.plain_refs, space_view.work, space_view.entries, space_view.asked
+        )
+        """The answers this decision acts on (#111): the answered asks that woke it and every
+        dispatch in view that followed an answer. What each answer showed is what the effects of
+        those missions (and of a plan installed while their work is open) may act on."""
+        self.answer_refs: list[BasisRef] = []
+        """The answers a dispatch follows, recorded in its decision's basis (#111)."""
         self.held_dispatch: HeldDispatch | None = None
         """The mission held for this decision's queries or asks (#252, #839)."""
         self.about: list[str] = []
@@ -733,6 +996,150 @@ class _Assembly:
             "a preview is not the entry"
         )
 
+    def _answer_note(
+        self,
+        args: Mapping[str, Any],
+        about: Sequence[str],
+        target: str | None = None,
+        type_: str | None = None,
+    ) -> str | None:
+        """Rule 22 (#111): a mission's effect acts only on what the user's answer named.
+
+        The effect is held to the answer of the mission it serves — the dispatch whose work woke
+        this decision, else the answers whose scope the effect's ``about`` touches — never to
+        every answer at once, or one mission's answer would authorize another's recipient
+        (#111 review F10). When nothing attributes it, every answer on record is authority, and
+        then only what *all* of them named is authorized, so an effect cannot escape the rule by
+        leaving ``about`` empty or binding it off the mission (#111 review F6) and a coalesced
+        wake cannot merge two missions' consents into one (#111 review F10).
+
+        A value in the arguments that names a *different* entry of the space is what a widened
+        plan looks like — a recipient the user never named — and holds the command. An identity
+        argument (``to``, ``recipient``) is read by its claim as well, since a tool writing to
+        someone often takes the name (#111 review F3); a value that exactly names one entry is
+        read as that entry alone, so ``Alex`` does not reach an ``Alexandra`` (#111 review F12).
+        A value no entry places is left alone, as rule 12 leaves an unplaced premise.
+        """
+        grants = self.answer_grants
+        if not grants:
+            return None
+        serving = self._serving(grants, about)
+        named = self._named(serving)
+        for value in _strings(args):
+            item = value.strip()
+            if not item:
+                continue
+            for entry in self._view.entries.values():
+                if entry.entry_id in named or not entry.active or not names_item(entry, item):
+                    continue
+                return self._answer_refusal(serving, entry, item, about)
+        for item in self._identity_values(target, type_, args):
+            exact = [
+                entry
+                for entry in self._view.entries.values()
+                if entry.active and item.casefold() in _claim_words(entry)
+            ]
+            candidates = (
+                [entry for entry in exact if entry.entry_id not in named]
+                if exact
+                else [
+                    entry
+                    for entry in self._view.entries.values()
+                    if entry.active and entry.entry_id not in named
+                ]
+            )
+            for entry in candidates:
+                if not _names_words(item, _claim_words(entry), _claim_names(entry)):
+                    continue
+                return self._answer_refusal(serving, entry, item, about)
+        return None
+
+    def _serving(
+        self, grants: Sequence["AnswerGrant"], about: Sequence[str]
+    ) -> tuple["AnswerGrant", ...]:
+        """The grants one effect answers to (#111 review F10, F6), never an empty tuple.
+
+        The dispatch whose work woke this decision serves every effect of that wake, and its
+        report's effects are its own work's. Otherwise the scope of each answer — what its ask
+        was about and what the user named — says which answer an effect belongs to. When no
+        answer matches, every answer on record is authority: an effect that names work no answer
+        touched must not thereby escape the rule, and the only value such an effect can
+        legitimately carry is one they all named (see :meth:`_named`).
+
+        Two missions' reports may share one wake, and then the effect's ``about`` still says
+        which of them it serves: the grants bound to it are read alone, so one mission's report
+        arriving beside another's does not withhold the recipient its own answer named
+        (#111 review F15). Only an effect bound to none of them is held to all of them.
+        """
+        woke = set(self._woke_by.plain_refs)
+        served = set(about)
+        by_work = tuple(grant for grant in grants if grant.work in woke)
+        if by_work:
+            bound = tuple(grant for grant in by_work if (grant.about | grant.entries) & served)
+            return bound or by_work
+        by_about = tuple(grant for grant in grants if (grant.about | grant.entries) & served)
+        return by_about or tuple(grants)
+
+    @staticmethod
+    def _named(serving: Sequence["AnswerGrant"]) -> frozenset[str]:
+        """What the answers serving one effect together authorize (#111 review F10).
+
+        One effect is held to one answer. Where the wake serves more than one mission's answer —
+        a coalesced wake, or an effect whose ``about`` touches none — only what every one of
+        those answers named is authorized. A union there is exactly what a widened plan needs:
+        one mission's answer would authorize another mission's recipient.
+        """
+        allowed = [grant.entries for grant in serving]
+        if not allowed:
+            return frozenset()
+        return frozenset(allowed[0].intersection(*allowed[1:]))
+
+    @staticmethod
+    def _answer_refusal(
+        grants: Sequence["AnswerGrant"], entry: Entry, item: str, about: Sequence[str] = ()
+    ) -> str:
+        """The unmet reason for one effect argument the user's answer never named (#111).
+
+        The ask named is the one whose mission this effect serves — the grant the effect's
+        ``about`` points at — so ``explain`` does not cite an unrelated mission's question
+        (#111 review F8).
+        """
+        served = set(about)
+        grant = next(
+            (grant for grant in grants if grant.about.intersection(served)),
+            grants[0],
+        )
+        ask = grant.asks[0]
+        return (
+            f"withheld by core rule 22: {item!r} is {entry.entry_id} "
+            f"({entry.claim.text!r}), which the user's answer to ask {ask.id} "
+            f"({ask.question!r}) never named"
+        )
+
+    def _identity_values(
+        self, target: str | None, type_: str | None, args: Mapping[str, Any]
+    ) -> list[str]:
+        """The values of a tool's identity-like arguments (#111 review F3).
+
+        The tool's schema says which arguments name who or what the effect acts on; without a
+        schema, the argument's own name does. Only those values are matched against an entry's
+        claim — a body that mentions someone is not an effect on them.
+        """
+        manifest = self._view.manifests.get(target) if target is not None else None
+        tool = (
+            next((tool for tool in manifest.tools if tool.name == type_), None)
+            if manifest is not None
+            else None
+        )
+        schema = tool.input_schema if tool is not None else None
+        properties = schema.get("properties") if isinstance(schema, Mapping) else None
+        keys = (
+            [key for key in properties if key.casefold() in _IDENTITY_ARGS]
+            if isinstance(properties, Mapping)
+            else [key for key in args if key.casefold() in _IDENTITY_ARGS]
+        )
+        return [text.strip() for key in keys for text in _strings(args.get(key)) if text.strip()]
+
     def _premise_note(self, premises: Sequence[str], *, to_user: bool) -> str | None:
         """Why a command's declared premises do not hold, or ``None`` when they all resolve.
 
@@ -853,6 +1260,10 @@ class _Assembly:
             reason = self._premise_note(answered.premises, to_user=to_user)
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
+        if reason is None and not to_user and self._is_effect(answered.target, answered.type):
+            reason = self._answer_note(
+                answered.args, answered.about, answered.target, answered.type
+            )
         if reason is None:
             reason = self._read_only_note(answered)
         bound = self.rule15.bound((*answered.about, *answered.premises), (answered.args,))
@@ -1427,6 +1838,13 @@ class _Assembly:
         # Missions carry copied content under its true flow; HyperAgent checks the engine.
         bound = self._entry_ids((*answered.about, *holds)) or self.external_ids
         about = self.bind((*answered.about, *holds, *copied))
+        # The user's answer this mission follows (#111) travels with it: what the answer showed
+        # is what its effects may act on, whatever plan the model wrote around it.
+        answers_to = self._answered_asks(about, ())
+        self.answer_refs.extend(
+            BasisRef("answer", ask_id, "the user's answer to it authorizes this mission")
+            for ask_id in answers_to
+        )
         sources = {
             *entry_sources(self._view.entries, (*bound, *self.woke_entries, *copied)),
             *self.answers,
@@ -1488,6 +1906,7 @@ class _Assembly:
             tool_scope=tuple(dict.fromkeys(answered.tools)),
             deadline=deadline,
             sources=about,
+            answers_to=answers_to,
             flow_sources=sorted_sources(sources),
             sensitivity=self._view.labeller.sensitivity(sources) | self._view.missions.labels,
             difficulty=answered.difficulty,
@@ -1551,6 +1970,7 @@ class _Assembly:
                 held = (
                     self._plan_read_only_note(op)
                     or self._effect_note(op.about)
+                    or self._plan_answer_note(op)
                     or self._plan_flow_note(op, copied, copied_args)
                     or self._plan_hold_note(op)
                 )
@@ -1593,6 +2013,22 @@ class _Assembly:
             note = self._read_only_note(draft)
             if note is not None:
                 return note
+        return None
+
+    def _plan_answer_note(self, op: PlanOp) -> str | None:
+        """Rule 22 (#111) for each effect step of a plan being installed or amended.
+
+        A plan's steps run later with no model call, so the check is now, against the answer the
+        mission followed: a step that would send to someone the user never named is withheld
+        with the whole plan.
+        """
+        for step in op.steps:
+            command = step.command
+            if step.kind != "effect" or command is None:
+                continue
+            note = self._answer_note(command.args, op.about, command.target, command.type)
+            if note is not None:
+                return f"step {step.step_id}: {note}"
         return None
 
     def _plan_flow_note(
@@ -1890,6 +2326,181 @@ def answered_missions(work: Iterable[WorkRecord]) -> tuple[str, ...]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class AnswerGrant:
+    """What the user's answer authorized a mission to act on (#111).
+
+    ``asks`` are the answered ``ui.ask`` records the dispatch followed and ``entries`` what those
+    answers showed: the entries the answer's own words name, or the option it picked. The model's
+    plan is no part of it — not the dispatch's ``about`` (#111 review F4), and not the ask's
+    ``about`` either, which the user never sees: that is ``about`` here, and it says only which
+    work the rule applies to (#111 review F9). ``work`` is the record the grant came from, so an
+    effect is checked against the answer of the mission it serves, never another's (#111 F10).
+    """
+
+    asks: tuple[asked.PastAsk, ...]
+    entries: frozenset[str]
+    about: frozenset[str] = frozenset()
+    work: str = ""
+
+
+def answer_grants(
+    woke: Iterable[str],
+    work: Mapping[str, WorkRecord],
+    entries: Mapping[str, Entry],
+    past: Sequence[asked.PastAsk],
+) -> tuple[AnswerGrant, ...]:
+    """The user's answers this decision acts on (#111), not only the ones its wake shows.
+
+    Two sources, because a mission's effects are decided on more wakes than its report: an
+    answered ``ui.ask`` that woke this decision (a direct effect on an answer is bound to what
+    the answer showed, whether or not a dispatch follows it), and every dispatch still on record
+    that followed an answer (``WorkRecord.answers_to``), open or answered. The dispatch one stays
+    while its work is on record, so a plan installed after the answer — even while the mission
+    runs, before it reports — is held to the same answer; once the work is settled the mission's
+    plan was checked when installed. A dispatch woken by anything else (a request, an app's
+    event, a plan) grants nothing and its effects are checked as they always were.
+
+    What a grant permits is read from the user's side only: the entries their answer named, and
+    the option they picked. Neither the dispatch's own ``about`` (#111 review F4) nor the ask's
+    (#111 review F9) is authority — both are written by the model, and the user answers only the
+    question text. They say which work an effect serves, so the rule can apply to it, and nothing
+    else; the entries the answer itself named are what an effect may name.
+    """
+    found: list[AnswerGrant] = []
+    seen: set[str] = set()
+    asks = {ask.id: ask for ask in past}
+
+    def grant(record: WorkRecord, ids: Iterable[str]) -> AnswerGrant | None:
+        followed = tuple(asks[ask_id] for ask_id in dict.fromkeys(ids) if ask_id in asks)
+        if not followed:
+            return None
+        shown: set[str] = set()
+        scope: set[str] = set()
+        for ask in followed:
+            shown.update(_answer_shown(entries, ask, work))
+            scope.update(ask.about)
+        return AnswerGrant(
+            asks=followed,
+            entries=frozenset(shown),
+            about=frozenset(scope),
+            work=record.id,
+        )
+
+    for ref in woke:
+        record = work.get(ref)
+        if (
+            record is None
+            or record.kind != "command"
+            or record.type != UI_ASK
+            or record.status != "answered"
+        ):
+            continue
+        found_grant = grant(record, (record.id,))
+        if found_grant is not None:
+            seen.update(ask.id for ask in found_grant.asks)
+            found.append(found_grant)
+    for record in work.values():
+        if record.kind != "dispatch" or not record.answers_to:
+            continue
+        if set(record.answers_to) <= seen:
+            continue
+        found_grant = grant(record, record.answers_to)
+        if found_grant is not None:
+            seen.update(ask.id for ask in found_grant.asks)
+            found.append(found_grant)
+    return tuple(found)
+
+
+def _answer_shown(
+    entries: Mapping[str, Entry], ask: asked.PastAsk, work: Mapping[str, WorkRecord]
+) -> set[str]:
+    """The active entries the user's answer showed (#111): its words, or the option it picked.
+
+    The picked option is what the user chose, so the entries it names are shown; the options the
+    user did not pick are the model's wording and authorize nothing (#111 review F1). A word is
+    read as a name's beginning only when it names no entry itself, so "Alex" does not reach a
+    contact claimed "Alexandra" while one claimed "Alex" is active (#111 review F7).
+
+    When the answer names no entry at all — "Yes, PPMA takes it" — what it consents to is the
+    question the user read, so the entries *that* text names are shown. Only the question text:
+    the ask's ``about`` is a field the user never sees and authorizes nothing (#111 review F9),
+    while the question is what they answered. A question that lists candidates next to a choice
+    ("Alex or Jordan?") is no wider than the answer, which names the one chosen.
+
+    A refusal is no consent to what the question named: "No" to "Should I email Jordan?" names
+    nobody, and "Yes, but not Jordan" withholds Jordan even as it agrees (#111 review F13). The
+    refused words are resolved to entries the way the answer's own words are, so a refusal by one
+    form withholds the entry the question names by another — "Yes, but not Sam" against a question
+    about "Samantha", "not Jordan" against "jordan@example.com" (#111 review F14) — and with the
+    same exact-wins rule, so a refusal of "Sam" does not withhold a "Samantha" it does not name
+    while a "Sam" is active (#111 review F16) — applied among the entries the question named, so a
+    short form refused while a different exact namesake is active still withholds the person the
+    question named (#111 review F18).
+    """
+    texts = [ask.answer] if ask.answer else []
+    record = work.get(ask.id)
+    if record is not None and ask.option is not None and 0 <= ask.option < len(record.options):
+        texts.append(record.options[ask.option])
+    if not texts:
+        return set()
+    active = [entry for entry in entries.values() if entry.active]
+    words = {entry.entry_id: _claim_words(entry) for entry in active}
+    names = {entry.entry_id: _claim_names(entry) for entry in active}
+    shown: set[str] = set()
+    for text in texts:
+        for raw, folded in _answer_words(text):
+            exact = {entry_id for entry_id, claim in words.items() if folded in claim}
+            if exact:
+                shown.update(exact)
+                continue
+            if raw[:1].isupper() and len(folded) >= 3:
+                shown.update(
+                    entry_id
+                    for entry_id, name in names.items()
+                    if any(word.startswith(folded) for word in name if len(word) > len(folded))
+                )
+    if shown or not ask.question:
+        return shown
+    if any(asked.refuses(text) for text in texts):
+        return shown
+    asked_words = {folded for _, folded in _answer_words(ask.question)}
+    asked_named = {entry_id for entry_id, claim in words.items() if claim & asked_words}
+    withheld: set[str] = set()
+    for text in texts:
+        for raw, folded in _refused_words(text):
+            exact = {entry_id for entry_id, claim in words.items() if folded in claim}
+            # A refusal is resolved within what the question named: "Yes, but not Sam" against
+            # "Should I invite Samantha?" withholds her even though another contact is claimed
+            # "Sam", because that exact "Sam" is not someone the question named (#111 review
+            # F18). Exact-wins still decides among the entries the question did name (#111
+            # review F16); the space-wide set only matters when it named none of them.
+            named_exact = exact & asked_named
+            if named_exact:
+                withheld.update(named_exact)
+                continue
+            prefixed = {
+                entry_id
+                for entry_id in (asked_named or set(words))
+                for name in (names[entry_id],)
+                if raw[:1].isupper()
+                and len(folded) >= 3
+                and any(word.startswith(folded) for word in name if len(word) > len(folded))
+            }
+            if prefixed:
+                withheld.update(prefixed)
+            elif not asked_named:
+                withheld.update(exact)
+    shown.update(
+        entry_id
+        for entry_id, claim in words.items()
+        if entry_id not in withheld
+        for _, folded in _answer_words(ask.question)
+        if folded in claim
+    )
+    return shown
+
+
 def sorted_sources(sources: Iterable[EventSource]) -> tuple[EventSource, ...]:
     """``sources`` once each, in a stable order."""
     return tuple(
@@ -2074,6 +2685,7 @@ def assemble(
     basis.extend(item.basis() for item in withheld)
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     basis.extend(work.unmet_refs)
+    basis.extend(work.answer_refs)
     basis.extend(
         BasisRef(
             "mission",
