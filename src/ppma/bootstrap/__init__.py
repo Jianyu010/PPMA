@@ -95,6 +95,7 @@ from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine, RosterHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent
+from ppma.hyper_agent.ports.engine_profiles import EngineProfiles
 from ppma.hyper_agent.ports.harness import Harness
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
@@ -439,6 +440,7 @@ def _app(
     data_dir: DataDir | None = None,
     inference: Callable[[], Any] | None = None,
     engine_settings: EngineManager | None = None,
+    engine_profiles: EngineProfiles | None = None,
     engines: Callable[[], list[dict[str, Any]]] | None = None,
     profiling: ProfilingController | None = None,
 ) -> FastAPI:
@@ -514,6 +516,7 @@ def _app(
             workers=wired.workers,
         ),
         engine_settings=engine_settings,
+        engine_profiles=engine_profiles,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
         apps=BridgeProxy(bridge.endpoint, running=bridge.running),
         dismissed=data_dir.path / "inbox" / "dismissed.json" if data_dir is not None else None,
@@ -985,6 +988,7 @@ def build(
         data_dir=directory,
         inference=_tally(built_agent),
         engine_settings=manager,
+        engine_profiles=manager,
         engines=_refusal_engines(
             manager, agent_instance, built_agent, agent, agent_trust, agent_clear
         ),
