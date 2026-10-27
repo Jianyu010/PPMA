@@ -758,12 +758,12 @@ async def test_code_capabilities_advertise_local_commits_but_no_push() -> None:
 
 @pytest.mark.anyio
 async def test_code_capabilities_name_the_fallback_as_command_capable() -> None:
-    source = FixedSource([])
-    harness, _ = _harness(
-        source,
-        fallback=WorkspaceHarness(
-            lambda workspace: RecordingAgent("x"), clock=lambda: datetime.now(UTC)
-        ),
+    harness = RosterHarness(
+        FixedSource([]),
+        WorkspaceHarness(lambda workspace: RecordingAgent("x"), clock=lambda: datetime.now(UTC)),
+        clock=lambda: datetime.now(UTC),
+        claude=lambda workspace, model: RecordingAgent("claude-code"),
+        cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
         repos=("owner/repo",),
         code=True,
     )
