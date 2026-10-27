@@ -36,6 +36,7 @@ from ppma.bootstrap.profile_writer import (
     MAX_ACTIVE_BYTES,
     MAX_RECORD_BYTES,
     QUEUE_CAPACITY,
+    STOP_SECONDS,
     ProfileWriter,
 )
 from ppma.bootstrap.profiling import (
@@ -186,6 +187,29 @@ class DroppingWriter(MemoryWriter):
         if record.get("event") == self.drop:
             return False
         return super().submit(record)
+
+
+class StoppingWriter(MemoryWriter):
+    """A writer whose ``stop`` began: its first bound is missed, the second finds it gone.
+
+    ``leaves=False`` is the pathological owner that never closes its file at all. It has no
+    thread of its own, so a test can model the stop-timeout state without one.
+    """
+
+    def __init__(self, *, leaves: bool = True) -> None:
+        super().__init__()
+        self.leaves = leaves
+        self.stops = 0
+
+    @property
+    def running(self) -> bool:
+        # Alive after the first stop, gone after the second (the real thread's drain order).
+        return self.stops < 2 if self.leaves else True
+
+    def stop(self, *, timeout: float = STOP_SECONDS) -> bool:
+        self.stops += 1
+        self._closing.set()
+        return not self.running
 
 
 def number(record: Mapping[str, object], key: str) -> int:
@@ -1010,6 +1034,122 @@ def test_the_status_reports_a_degraded_writer_as_not_effective(tmp_path: Path) -
     assert status.last_error_code == "disk_full"
     assert status.dropped_records >= 3
     assert started.stop(timeout=5.0) is True  # the replaced writer still owns a thread to close
+
+
+def test_a_stop_that_missed_its_bound_is_never_reported_as_on(tmp_path: Path) -> None:
+    """F32: a shutdown that could not close the log must not leave the switch saying "on"."""
+    controller, _, _ = controller_at(tmp_path)
+    asyncio.run(controller.start())
+    asyncio.run(controller.set_enabled(True))
+    real = controller._writer
+    assert real is not None
+    controller._writer = StoppingWriter()  # the seam: a stop that missed its one-second bound
+    assert real.stop(timeout=5.0) is True
+
+    assert controller.shutdown() is False  # the log could not be drained in time
+    status = controller.status()
+    # The owner never switched it off, and nothing is being collected: "on" would hide that
+    # every later record is refused and only counted as dropped.
+    assert (status.enabled_requested, status.enabled_effective, status.state) == (
+        True,
+        False,
+        "degraded",
+    )
+    assert status.last_error_code == "stop_timeout"
+
+
+def test_an_enable_waits_out_a_writer_whose_stop_began_and_replaces_it(tmp_path: Path) -> None:
+    """F32: an enable must never reuse a writer that is already leaving."""
+    controller, _, log = controller_at(tmp_path)
+    asyncio.run(controller.start())
+    writer = StoppingWriter()
+    controller._writer = writer
+    controller._requested = True
+    controller._collector.set_writer(writer)
+    controller._collector.set_enabled(True)
+
+    off = asyncio.run(controller.set_enabled(False))
+    assert (off.enabled_requested, off.enabled_effective, off.state) == (False, False, "degraded")
+    assert writer.stops == 1
+
+    on = asyncio.run(controller.set_enabled(True))
+    assert (on.enabled_requested, on.enabled_effective, on.state) == (True, True, "on")
+    assert writer.stops == 2, "the old writer was waited out, not handed the new generation"
+    assert controller._writer is not writer
+    replacement = controller._writer
+    assert replacement is not None
+    assert replacement.running
+    assert controller.collector.enabled is True
+    assert log.exists()  # the replacement opened its own log on the same path
+    assert controller.shutdown() is True
+
+
+def test_an_enable_is_refused_while_the_old_writer_will_not_leave(tmp_path: Path) -> None:
+    """F32: a second writer would rotate the log under the first, so the switch refuses."""
+    controller, _, _ = controller_at(tmp_path)
+    asyncio.run(controller.start())
+    writer = StoppingWriter(leaves=False)
+    controller._writer = writer
+    controller._requested = True
+    controller._collector.set_writer(writer)
+    controller._collector.set_enabled(True)
+
+    off = asyncio.run(controller.set_enabled(False))
+    assert (off.enabled_requested, off.enabled_effective, off.state) == (False, False, "degraded")
+
+    with pytest.raises(OSError, match="has not closed"):
+        asyncio.run(controller.set_enabled(True))
+    status = controller.status()
+    assert (status.enabled_requested, status.enabled_effective, status.state) == (
+        False,
+        False,
+        "degraded",
+    )
+    assert status.last_error_code == "stop_timeout"
+    assert controller.collector.enabled is False
+    assert controller._writer is writer
+
+
+def test_a_start_cannot_replace_the_writer_while_a_toggle_holds_the_lock(
+    tmp_path: Path,
+) -> None:
+    """F2: ``start()`` mutates the writer under the same lock a toggle and a shutdown take."""
+    controller, _, _ = controller_at(tmp_path)
+    asyncio.run(controller.set_enabled(True))
+    writer = controller._writer
+    assert writer is not None
+    finished = threading.Event()
+
+    def start() -> None:
+        controller._start_sync()
+        finished.set()
+
+    # A toggle or a shutdown is in flight. Without the lock, this thread would stop the writer
+    # and install its own, which is the two-writers-on-one-log interleaving F32 removes.
+    with controller._toggle:
+        thread = threading.Thread(target=start, daemon=True)
+        thread.start()
+        assert not finished.wait(0.3), "start() touched the writer while the lock was held"
+        assert controller._writer is writer
+    thread.join(5)
+    assert finished.is_set(), "start() never resumed after the lock was released"
+    assert controller._writer is writer, "a second start() opened another writer on one log"
+    assert controller.collector.enabled is True
+    assert controller.shutdown() is True
+
+
+def test_a_start_that_succeeds_clears_the_error_the_last_one_left(tmp_path: Path) -> None:
+    """F4: ``on`` must not carry the code of a failure this start has just made good."""
+    controller, _, _ = controller_at(tmp_path)
+    asyncio.run(controller.set_enabled(True))
+    controller._error = "stop_timeout"  # what a refused start or a corrupt preference left behind
+    assert controller.status().last_error_code == "stop_timeout"
+
+    asyncio.run(controller.start())
+    status = controller.status()
+    assert (status.enabled_requested, status.enabled_effective, status.state) == (True, True, "on")
+    assert status.last_error_code is None, "a healthy switch still reported the old failure"
+    assert controller.shutdown() is True
 
 
 def test_repeated_start_and_shutdown_are_harmless(tmp_path: Path) -> None:

@@ -899,6 +899,15 @@ def build(
         # Outermost but the tally, so every other live agent goes through it.
         inner = per_call(inner)
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
+    if manager is not None:
+        # Only the runtime knows a System-1 ask fell back to the main engine; the tally above it
+        # sees one answer. Bind it so ``/_local/status`` can report the rate per class (#161).
+        manager.agent.bind_fallback_observer(built_agent.note_fallback)
+        # The rate is measurable only while the runtime is in the ask path: reply answers from
+        # the cassette and never reaches it (``_with_cassette``). The runtime reports whether
+        # both slots exist, so a deployment with no System-1 engine reports null, not zero.
+        if store is None or inference != "replay":
+            manager.agent.bind_fallback_route(built_agent.observe_fallbacks)
     # The Core's asks share one class-aware pool (#154): a System-2 flood — an extraction or
     # dispatch burst — cannot take the slots a System-1 decision needs, so triage never waits
     # behind work that has no deadline to miss. Missions stay on the tally below, unpooled (the
@@ -910,9 +919,13 @@ def build(
         # The dispatch roster (#855): one checked-in engine per dispatch, chosen by the
         # difficulty the Core judged. Record and replay keep AskHarness, so the cassette sees
         # the mission's ask. A mission's own agent is counted in the same tally as every other
-        # ask, behind the call policy (ADR-0028 §6) like the main one.
+        # ask, behind the call policy (ADR-0028 §6) like the main one — and behind the same
+        # profiling wiring, so a mission engine call reports ``engine.attempt`` and its retry
+        # waits like every other real call (#1667 F33).
         def mission_wrap(agent: Agent) -> Agent:
-            return built_agent.over(CallPolicyAgent(reserved(agent), clock=_utcnow))
+            return built_agent.over(
+                CallPolicyAgent(reserved(agent), clock=_utcnow, profiling=wiring)
+            )
 
         engine_home = mission_engine_home(sandbox_root)
         roster_claude = mission_agent_for(

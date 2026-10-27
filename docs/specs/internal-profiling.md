@@ -138,7 +138,7 @@ for span names and fails if the code and the vocabulary drift apart in either di
 | `core.reply` | core | `core/facade/events.py` | one reply is assembled for an app |
 | `core.mission_review` | core | `core/facade/__init__.py` | a mission report is reviewed |
 | `model.ask` | hyper_agent | `core/asking.py` | one logical `ask`, across retries |
-| `engine.attempt` | hyper_agent | `hyper_agent/adapters/agents/call_policy.py` | one real call attempt |
+| `engine.attempt` | hyper_agent | `hyper_agent/adapters/agents/call_policy.py` | one real call attempt, each retry included and each roster mission's engine call included |
 | `engine.retry_wait` | hyper_agent | `hyper_agent/adapters/agents/call_policy.py` | the wait before a retry |
 | `engine.repair` | hyper_agent | `hyper_agent/adapters/agents/openai_compat.py` | one repair re-ask |
 | `ingest.prepare` | ingestor | `core/ingestor/ingestor.py` | preparation of one event |
@@ -220,7 +220,15 @@ Rules that the code enforces and the tests pin:
    `engine.attempt` durations show the retry structure without merging the calls (T09).
 7. **Pre-egress refusals spend nothing.** A call refused before it left the process records no
    atom; a model failure, timeout or cancellation after the request went out records what the
-   provider reported, or `unknown` (T12).
+   provider reported, or `unknown` (T12). An opaque harness that outlives its budget is the same
+   case one level up: it ran for its whole wall clock, so the worker records one `unknown` atom for
+   it rather than leaving a complete-looking zero-token trace (#1667 F31).
+8. **An atom belongs to the stage that spent it.** The `span_id` on a `model_usage` line names the
+   span that was current when it was recorded, so the enclosing `span_end` carries it in its
+   inclusive rollup. A root span has no `span_end`, so an atom recorded after its stage closed
+   would be attributable to nothing: the mission worker records its aggregate *inside*
+   `missions.harness` (#1667 F30).
+
 
 ### 6.2 One source per app
 
@@ -230,7 +238,7 @@ Rules that the code enforces and the tests pin:
 |---|---|---|
 | `provider` | the engine is the OpenAI-compatible adapter reached through `LLMClient`, and inference is not replay | the transport-level `provider_observer` in `bootstrap/profiling.py`, one atom per real POST, *before* any answer-shape validation — so a response that carries usage but a wrong shape is still counted, and a POST that fails after it left the process (timeout, 4xx/5xx, dropped connection, cancellation, or a body that cannot be decoded) records one `unknown` atom with no numbers rather than vanishing |
 | `adapter_aggregate` | every other case | `core/asking.py`, one atom per logical ask, so an opaque CLI/harness that reports one cumulative number is not multiplied by retries |
-| `external_aggregate` | a mission worker reports one aggregate for a whole sandboxed engine run | `missions/worker.py`, with `engine_internal_breakdown: false`; suppressed when the source is `provider` so the same run is not counted twice |
+| `external_aggregate` | a mission worker reports one aggregate for a whole sandboxed engine run | `missions/worker.py`, with `engine_internal_breakdown: false`, recorded while `missions.harness` is the current span and one `unknown` atom when the run timed out; suppressed when the source is `provider` so the same run is not counted twice |
 
 `Asks` records nothing when the source is `provider`; the observer records nothing when it is not
 configured (no `LLMClient`). That is the whole de-duplication mechanism: one decision, made in the
@@ -317,6 +325,14 @@ lines make a gap distinguishable from a quiet period.
   a newer one, and a usage atom from an older generation is dropped instead of being attributed to a
   new trace (T14). Disabling closes every open trace with `status: "profiling_stopped"` and
   `partial: true`, so a truncated execution never looks finished.
+- One log has exactly one writer. When a `stop` missed its 1 s bound the writer is kept, never
+  replaced, because two writers appending and rotating one file would interleave. It is also never
+  reused: its thread ends on the flag that `stop` already set, so handing it new records would
+  collect a few and then refuse every later one. The next enable waits it out (in the worker
+  thread, at most one more stop bound) and opens a fresh writer on the same path; if it will not
+  leave at all, the enable is refused with `503`, nothing is saved, and the switch stays
+  `degraded`/`stop_timeout`. `on` therefore always means a live writer that is not leaving
+  (#1667 F32).
 
 Failure mapping at the route: `403` for a cross-origin request, a `Sec-Fetch-Site: cross-site`
 request, an app token or a non-loopback peer; `415` when the body is not JSON; `422` for a bad
@@ -369,6 +385,9 @@ The profiler is a passenger: when it fails, the business path still succeeds.
 | exception inside a traced body | the span records `error` + the class name and the exception propagates unchanged |
 | cancellation | the span records `cancelled` and `CancelledError` propagates unchanged |
 | unknown span name | nothing is recorded, one fault line per minute |
+| the profiler raises while recording a usage atom | the atom is lost and logged; the
+  dispatch keeps the outcome and the proposal it would have had, and the line obeys the
+  1-per-60 s fault bound above |
 | settings unreadable/corrupt | `state: "error"` with `settings_corrupt`/`settings_unreadable`; the file is not rewritten |
 | shutdown mid-trace | open traces are closed as `profiling_stopped` + `partial`, then the queue is flushed with a 1 s bound |
 
@@ -436,13 +455,13 @@ or a confirmed miss.
 | T03 (event → queue → Core → ingest → Commander → commit tree) | `tests/common/test_profiling.py` (coverage scan), `tests/runtime`, `tests/core` |
 | T04 (two spaces / concurrent tasks do not mix) | `tests/runtime/test_lanes.py`, `tests/bootstrap/test_profiling.py` |
 | T05 (worker queue, `create_task`, `to_thread` correlation) | `tests/bootstrap/test_profiling.py` (adopt/generation), `tests/missions/test_profiling.py` |
-| T06 (mission proxy/inbox/control/executor/worker/stage/stop) | `tests/missions/test_profiling.py` |
+| T06 (mission proxy/inbox/control/executor/worker/stage/stop) | `tests/missions/test_profiling.py`, `tests/bootstrap/test_wiring.py` (the roster's mission wrap carries the wiring) |
 | T07 (old dispatch vs new `MissionExecutor`; no double count) | `tests/missions/test_profiling.py`, `tests/runtime` |
 | T08 (known usage 100/20/60 ⇒ 120, cache is a subset) | `tests/bootstrap/test_profiling.py` |
 | T09 (two calls, repair, retry) | `tests/core/test_asking.py`, `tests/bootstrap/test_profiling.py`, `tests/hyper_agent/adapters/agents/test_llm_client.py` |
 | T10 (missing vs default 0 vs explicit 0, partial, unknown cost) | `tests/bootstrap/test_profiling.py`, `tests/core/test_asking.py` (an aggregate that reports nothing records no zero) |
 | T11 (replay + live, opaque aggregate, no double count) | `tests/bootstrap/test_profiling.py`, `tests/core/test_asking.py` |
-| T12 (pre-egress refusal, model failure, timeout, cancel) | `tests/core/test_asking.py`, `tests/bootstrap/test_profiling.py`, `tests/hyper_agent/adapters/agents/test_llm_client.py` (a POST that failed after egress is one `unknown` atom), `tests/missions/test_profiling.py` (a failed harness closes its span as an error) |
+| T12 (pre-egress refusal, model failure, timeout, cancel) | `tests/core/test_asking.py`, `tests/bootstrap/test_profiling.py`, `tests/hyper_agent/adapters/agents/test_llm_client.py` (a POST that failed after egress is one `unknown` atom), `tests/missions/test_profiling.py` (a failed harness closes its span as an error; a timed-out one records one `unknown` atom under that span) |
 | T13 (overlapping children, late mission end) | `tests/missions/test_profiling.py` |
 | T14 (ON→OFF→ON mid-request; generation isolation) | `tests/bootstrap/test_profiling.py` |
 | T15 (sentinels never reach the log/status/errors) | `tests/bootstrap/test_profiling.py`, `tests/api/test_profiling.py` |

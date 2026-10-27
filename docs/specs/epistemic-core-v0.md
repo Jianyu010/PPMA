@@ -528,7 +528,13 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   `command.outcome` says `executed`. In a decision that issues an effect command, the Core
   withholds a model-written `ui.notify` or `ui.deliver_brief` about the same work (the same app,
   or the PPMA inbox naming a shared `about` entry or none): the effect has not run yet, and the
-  notice is withheld before any rule 2 or rule 12 bookkeeping counts it as told. When a command
+  notice is withheld before any rule 2 or rule 12 bookkeeping counts it as told. When an effect
+  or claim (a rule 15 hold change) on the same work is withheld instead, the model's notice would
+  announce work PPMA is not doing ("I'm taking it on", #1765): it is withheld too, and the Core
+  sends one plain-words `ui.notify` per withheld command ("I did not go ahead") naming the app,
+  the tool and the kind of check that stopped it (privacy settings, someone else's hold, or
+  another check), never the command's content or the reason's labels. A claim that went out
+  leaves its notice alone, and a notice beside no effect or claim is unchanged. When a command
   the user chose comes back `failed` or `rejected`, the Core sends one plain-words `ui.notify`
   that names the user's own chosen answer and the app, says the app did not confirm the change and how to go on (never the app's error text).
   "Chose" is read from the work record: the decision that issued the command woke on an
@@ -840,8 +846,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     reduction it did not get.
     A claim or release (a tool tagged `holding`, rule 15) whose args are only the URI of work
     its target app reported is not checked: it carries the app's own information back to it, as
-    the Core's own claims do (#791); one with any other arg is checked as usual, and the
-    copied-content check applies to both. Each held label is also a `flow_hold` basis ref (`<label>/<target>`, the owner's answer
+    the Core's own claims do (#791); one with any other arg is checked as usual. The
+    copied-content check reads only the rationale of such a claim or release, and every arg of
+    any other; for any command it ignores the URIs of work its target app reported and their
+    parts (an account handle, a repository), which that app already has (#1764). Each held label is also a `flow_hold` basis ref (`<label>/<target>`, the owner's answer
     `ask` or `deny`), so how often the policy blocks is counted (`/_local/status.flow`, the
     soak), a `limited` hold among them. When the owner pins a pair to `full` that PPMA held
     commands for (pending, `deny` before, or `limited` before — work that had to be withheld
@@ -977,7 +985,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `premises` naming work rather than an entry is read as that record's own `about`, as rule 13
     reads it, and a text that copies a surface entry is about it too, as rule 13's flow reads a
     copied fact: a notice that leaves `about` empty and repeats a health entry's words is still
-    checked. The check
+    checked. Naming a piece of work by its URI, or a part of it (an account handle), copies
+    nothing when the target or an entry the notice is about reported that work (#1764). The
+    check
     reads the text the user would read: a notify's title and body, a brief's title,
     `body_markdown` and the titles of its `resources`, an ask's question and options. Text that
     names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib` — spelled apart or

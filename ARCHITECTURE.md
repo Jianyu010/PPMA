@@ -472,7 +472,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   sources, and effect plans retain them for execution-time checks. Matched entries participate
   in optimistic validation. Normalization folds Unicode/case, surrounding punctuation and
   digit/letter spacing; apostrophes inside words are not quote delimiters. This deterministic
-  safeguard does not detect paraphrases, inferred facts or short generic values.
+  safeguard does not detect paraphrases, inferred facts or short generic values. The URIs of
+  work the target app reported, and their parts (`work_parts`), are not fingerprints for that
+  app: they are its own information (#1764).
 - **Flow policy** (`core/flow/`, ADR-0033) ─ every entry records the `(app, type)` of the events
   that shaped it; labels come from the manifests' `sensitivity` and the owner's labels (unknown
   counts as every sensitive label); the Commander withholds a command whose flow (its bound
@@ -652,7 +654,7 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   agent can run tests and linters and commit locally, but still holds no credentials and cannot
   push. Its work reaches the Core as PPMA-collected artifacts — `mission.patch` (the whole work
   tree against the clone's base) and `mission-commits.txt` — collected by `CheckoutHarness` after
-  the run, not named by the agent, so the result remains a proposal (ADR-0029 decision 3, ADR-0048).
+  the run, not named by the agent, so the result remains a proposal (ADR-0029 decision 3, ADR-0047).
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions, the Worker key the dispatch runs on. The Core decides it; the Runtime assembles it.
   Missions get context as data in the envelope and never read memory.

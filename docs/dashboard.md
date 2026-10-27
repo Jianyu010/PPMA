@@ -51,6 +51,36 @@ nightly's jobs are inspected even when the PR gate has dominated the newest runs
 `release_anchor` and `release_period_days` can be set in `dashboard/board-config.ppma.json`; both
 default to the values above, so existing configurations need no change.
 
+## Performance: a release-manager and developer reading guide
+
+The **性能** tab is a read-only projection of the Nightly **real-model soak** watchdog's
+`soak-perf.json` (not a fresh model call). It is **advisory** under ADR-0021 Amendment 16:
+confirmed regressions create/update issues, not release-blocking checks. The release manager
+still uses the morning brief's actual CI, soak/live, release-candidate and upgrade evidence.
+
+1. **Read the latest Nightly, not the newest available artifact.** The top verdict follows
+   the most recent selected Nightly attempt; if its report is missing, the verdict is **无评估**.
+   The last assessed night is explicitly historical and has its own Actions link. A previous
+   stable run cannot make a missing current run green. A window's `assessed/nights` is coverage,
+   not success rate; the missing-night list distinguishes old pre-watchdog nights from missing,
+   expired, too-large, unreadable, or unlisted artifacts (fixed reason codes only).
+2. **Confirm comparison readiness.** For P95 model ask latency, tokens per completed ask and
+   failed-ask rate, three *prior passing nights with the same model/agent/call cap/timeout* are
+   needed to establish each indicator's baseline. The card shows `n/3` and the number of current
+   physical asks/latency samples when available. A metric marked normal is not an overall pass if
+   another metric has no baseline. A zero failure rate with few asks is not a reliability proof.
+3. **Drill down before acting.** Charts connect only records with the same comparable scope;
+   changed model/config records remain in the evidence table but are excluded from that line.
+   Each Nightly and artifact has an Actions/SHA link. The alert list links to any existing
+   watchdog issue; missing results require inspecting the corresponding soak job/artifact.
+
+The P95 is **physical model-request duration**, not time-to-first-token, entire PPMA task or
+GUI E2E duration. Token volume is a **cost proxy**, not a USD bill. Accuracy/judge, cache
+read/write, real USD cost, CPU/RSS and cross-scenario/release baselines are **not present** in
+this tab: the full release metrics work remains #1287, with cadence evidence tracked by #1284
+and GUI evidence by #1293. Never synthesize those figures, infer a trend from two points or
+promote a performance warning into a release gate without the #1283 policy decision.
+
 ## Hosting
 
 `Jianyu010/PPMA` is a private repository on a personal Free account, so GitHub Pages cannot host

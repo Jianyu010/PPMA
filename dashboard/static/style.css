@@ -726,3 +726,17 @@ td.nowrap { white-space: nowrap; }
 @media (prefers-color-scheme: dark) { .perf-night.warn { color: var(--warning); } }
 a.perf-night:hover { border-color: var(--ink-2); }
 .perf-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.perf-decision { margin-top: 12px; border-left: 4px solid var(--border); }
+.perf-decision.good { border-left-color: var(--good); }
+.perf-decision.warn { border-left-color: var(--warning); }
+.perf-decision.bad { border-left-color: var(--critical); }
+.perf-decision h3 { margin-bottom: 7px; }
+.perf-decision p { color: var(--ink-2); font-size: 12px; line-height: 1.65; }
+.perf-decision-links { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 9px; font-size: 12px; }
+.perf-baseline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; color: var(--ink-2); font-size: 11px; }
+.perf-baseline progress { width: 82px; height: 8px; accent-color: var(--s1); }
+.perf-footnote { margin: 9px 0 0; }
+.perf-missing { margin-top: 12px; }
+.perf-missing > summary { cursor: pointer; font-weight: 650; }
+.perf-missing .checks { margin-top: 10px; }
+.perf-missing p { margin-top: 8px; }
