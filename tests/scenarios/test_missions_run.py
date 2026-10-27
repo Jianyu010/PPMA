@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -97,3 +98,61 @@ def test_live_entrypoint_still_refuses_zero_call_ceiling() -> None:
     case, _ = next(row for row in cases if row[0].id == "dispatch-with-review")
     with pytest.raises(ValueError, match="insufficient call budget"):
         run(case.model_dump(mode="json"), {"backend": "openai-compat", "max_calls": 0})
+
+
+def _fake_case(tmp_path: Path, body: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Path]:
+    """A one-test entrypoint run through the real adapter, offline (fake: no model call)."""
+
+    _, cases = next(
+        row
+        for row in load_reservoir(Path(__file__).parent)
+        if row[0].id == "missions-lifecycle-control"
+    )
+    case, _ = next(row for row in cases if row[0].id == "app-forged-control-result")
+    entry = tmp_path / "test_entry.py"
+    entry.write_text(body, encoding="utf-8")
+    monkeypatch.setattr("tests.scenarios.missions_run._entrypoint_file", lambda *_: entry)
+    setup = {**case.setup, "pytest_entrypoint": f"{entry}::test_it"}
+    return case.model_copy(update={"setup": setup}), tmp_path / "out"
+
+
+_RATE_LIMITED = """
+import urllib.error
+from ppma.hyper_agent.adapters.agents.llm_client import LLMTransientError
+from tests.live.test_live import Counting
+import asyncio
+
+class Limited:
+    name = "limited"
+    async def ask(self, request):
+        try:
+            raise urllib.error.HTTPError("u", {code}, "x", None, None)
+        except urllib.error.HTTPError as exc:
+            raise LLMTransientError("failed") from exc
+
+def test_it():
+    counter = Counting(Limited())
+    try:
+        asyncio.run(counter.ask(None))
+    except LLMTransientError:
+        pass
+    assert counter.requests
+"""
+
+
+def test_rate_limited_only_failure_is_blocked_not_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.scenarios import missions_run
+
+    case, out = _fake_case(tmp_path, _RATE_LIMITED.replace("{code}", "429"), monkeypatch)
+    result = missions_run.execute(case, out, live=False)
+    assert result == {"verdict": "BLOCKED", "reason": "model_gateway_rate_limited"}
+
+
+def test_other_provider_failure_stays_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.scenarios import missions_run
+
+    case, out = _fake_case(tmp_path, _RATE_LIMITED.replace("{code}", "500"), monkeypatch)
+    result = missions_run.execute(case, out, live=False)
+    assert result == {"verdict": "FAIL", "reason": "entrypoint_failed_or_skipped"}

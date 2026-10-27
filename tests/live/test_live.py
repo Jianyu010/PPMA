@@ -21,6 +21,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -81,6 +82,35 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def is_rate_limited(exc: BaseException) -> bool:
+    """True when ``exc`` or its cause chain is an HTTP 429 from the model gateway."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, urllib.error.HTTPError) and seen.code == 429:
+            return True
+        seen = seen.__cause__
+    return False
+
+
+def _rate_limit_marker() -> Path | None:
+    destination = os.environ.get("PPMA_MISSIONS_OBSERVATION")
+    return Path(destination + ".rate_limited") if destination else None
+
+
+def mark_rate_limited() -> None:
+    """Leave a marker for the Missions cadence adapter: the gateway answered 429."""
+    marker = _rate_limit_marker()
+    if marker is not None:
+        marker.write_text("429\n", encoding="utf-8")
+
+
+def clear_rate_limited() -> None:
+    """A later answered ask means the rate limit did not stop the case."""
+    marker = _rate_limit_marker()
+    if marker is not None:
+        marker.unlink(missing_ok=True)
+
+
 class Counting:
     """An ``Agent`` wrapper that keeps every answered request and its answer for the report.
 
@@ -108,14 +138,17 @@ class Counting:
         self.last_activity = time.monotonic()
         try:
             answer = await self._inner.ask(request)
-        except BaseException:
+        except BaseException as exc:
             self.failed += 1
             self.last_failed = True
+            if is_rate_limited(exc):
+                mark_rate_limited()
             raise
         finally:
             self.in_flight -= 1
             self.last_activity = time.monotonic()
         self.last_failed = False
+        clear_rate_limited()
         self.requests.append(request)
         self.answers.append(answer)
         return answer
