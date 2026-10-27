@@ -223,7 +223,10 @@ class Commander:
                 plugin_refs=space_view.plugin_refs,
             )
         settings = assemble.Settings(
-            now=now,
+            # The clock as the decision is made, not as the wake started: an authorization whose
+            # window the ask spent is closed, and a dispatch whose deadline it passed is not sent
+            # (A23). ``now`` above is still the wake's own time, which the ask's prompt needs.
+            now=self._clock(),
             ids=self._ids,
             default_deadline=self._expiry.default,
             ask_lifetime=self._expiry.lifetime(UI_ASK),

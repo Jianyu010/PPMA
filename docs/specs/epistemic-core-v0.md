@@ -495,7 +495,11 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - An `expires_at` the Commander sets for a `ui.ask` is capped at the expiry policy's lifetime for
   it (24 h by default, ADR-0011): the desktop question window closes at the expiry it is given
   even while the feed cannot be read, so a model may shorten a question's life, never stretch it
-  (#1043). Other commands keep the deadline they are given; none at all gets the policy's.
+  (#1043). The cap is counted from the clock the decision is **made** on, not the one the wake
+  started on, so a model that thought for hours does not spend hours of the owner's window. Other
+  commands keep the deadline they are given; none at all gets the policy's. A command whose
+  `expires_at` has already passed when it would be issued is withheld rather than sent (ADR-0011:
+  an app could only ever answer it `expired`), and that is read at the commit (#1767 A23).
 - **Open work** (#377) is the Commander's record of what PPMA did and what came of it: one record
   per issued command or dispatch, written by the facade (never a model) and never on `about_me`.
   Its status is `open`, `answered` (an outcome or report came back), `silent` (the deadline passed
