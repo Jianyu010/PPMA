@@ -675,3 +675,28 @@ def test_a_sensitive_entry_the_menu_only_lists_still_labels_the_request() -> Non
     assert part.coverage.full_versions == {}, "nothing was expanded for a wake that names nothing"
     assert _lines(part) == ["secret"]
     assert part.labels == frozenset({"health", "financial", "personal"})
+
+
+async def test_a_wake_naming_a_departed_entry_reads_nothing_of_it() -> None:
+    # A19: the menu format rebuilds each ask from the live surface, so unlike the append-only layout
+    # it has no history in which a departed entry's old line could survive - the layout's side of
+    # that is pinned by ``test_reduction`` (#1387). What the menu must not do instead is resurrect
+    # one: an id still in the store but off the surface is "it exists and you may not read it",
+    # never a menu line and never an expansion - so no text of it is sent, and no label has to
+    # cover one.
+    gone = _plain(entry("gone", "Card ending 4417 is the one to use", retired=True))
+    view = _view([_plain(entry("named", "A named change"))], internal=[gone])
+
+    bundle = lookup_entries(("gone", "named"), reading.entry_view(view))
+
+    assert bundle.not_allowed == ("gone",), "a retired id exists; this view may not read it"
+    assert bundle.missing == (), "it is not a reference the view cannot resolve at all"
+    assert [item.entry_id for item in bundle.entries] == ["named"], "the other id still reads"
+
+    part = _read(view, _wake("gone"))
+
+    assert _lines(part) == ["named"], "the menu lists the live surface, never the store"
+    assert _details(part) == [], "a retired id expands nothing"
+    assert "4417" not in "".join(block.content for block in part.blocks), (
+        "no line of the departed entry is sent, so no label has to cover one"
+    )
