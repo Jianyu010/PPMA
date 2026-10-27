@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from ppma.missions.checkout import stage_checkout
+from ppma.missions.checkout import (
+    repository_key,
+    stage_approved_checkout,
+    stage_checkout,
+    work_repository,
+)
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -80,3 +85,56 @@ def test_rejects_invalid_timeout(repository: Path, tmp_path: Path) -> None:
     workspace.mkdir()
     with pytest.raises(ValueError, match="timeout must be positive"):
         stage_checkout(repository, workspace, timeout=0)
+
+
+def test_work_repository_reads_the_github_work_keys() -> None:
+    assert work_repository("code://github/Owner/Repo/issues/12") == "owner/repo"
+    assert work_repository("code://github/owner/repo/pulls/7") == "owner/repo"
+    assert work_repository(None) is None
+    assert work_repository("") is None
+    assert work_repository("code://github/owner/repo/issues/") is None
+    assert work_repository("note://local/item") is None
+    assert work_repository("code://gitlab/owner/repo/issues/1") is None
+
+
+def test_repository_key_rejects_a_non_key() -> None:
+    assert repository_key("Owner/Repo") == "owner/repo"
+    with pytest.raises(ValueError, match="owner/name"):
+        repository_key("owner")
+    with pytest.raises(ValueError, match="owner/name"):
+        repository_key("owner/repo/extra")
+
+
+def test_approved_checkout_stages_only_an_approved_repository(
+    repository: Path, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    assert stage_approved_checkout("code://github/owner/repo/issues/1", {}, workspace) is None
+    assert not (workspace / "repo").exists()
+    assert (
+        stage_approved_checkout(
+            "code://github/other/repo/issues/1", {"owner/repo": repository}, workspace
+        )
+        is None
+    )
+    assert not (workspace / "repo").exists()
+    staged = stage_approved_checkout(
+        "code://github/Owner/Repo/issues/1", {"owner/repo": repository}, workspace
+    )
+    assert staged == workspace / "repo"
+    assert (staged / "tracked.txt").read_text() == "approved"
+    assert not (staged / "untracked-token").exists()
+
+
+def test_approved_checkout_keeps_a_resumed_checkout(repository: Path, tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "repo").mkdir()
+    (workspace / "repo" / "in-progress.txt").write_text("kept")
+    staged = stage_approved_checkout(
+        "code://github/owner/repo/issues/1", {"owner/repo": repository}, workspace
+    )
+    assert staged == workspace / "repo"
+    assert (staged / "in-progress.txt").read_text() == "kept"
+    assert not (staged / "tracked.txt").exists()

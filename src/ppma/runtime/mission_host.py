@@ -2,9 +2,10 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from ppma.common import mission_protocol as wire
@@ -19,6 +20,7 @@ from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
 from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.harness import ContextItem, DispatchEnvelope, DispatchResult, Harness
+from ppma.missions.checkout import approved_source, stage_source
 from ppma.missions.execution import StopRequest
 from ppma.missions.executor import MissionExecutor
 from ppma.missions.inbox import MissionProtocolInbox
@@ -61,9 +63,11 @@ class MissionHost:
         submit: Submit,
         *,
         clock: Callable[[], datetime],
+        mission_repos: Mapping[str, Path] | None = None,
     ) -> None:
         self.core, self.state, self.gateway = core, state, gateway
         self.sandbox, self.submit, self.clock = sandbox, submit, clock
+        self._mission_repos = dict(mission_repos or {})
         self.on_change: Callable[[], None] = lambda: None
         self.executor = MissionExecutor(
             harness, self._result, clock=clock, on_finished=lambda: self.on_change()
@@ -214,6 +218,9 @@ class MissionHost:
         if self.sandbox.path(workspace_id).is_symlink():
             raise ValueError("task workspace cannot be a symbolic link")
         workspace = await asyncio.to_thread(self.sandbox.reopen, workspace_id)
+        source = approved_source(request.work, self._mission_repos)
+        if source is not None:
+            await asyncio.to_thread(stage_source, source, workspace)
         context = request.context
         claimed = await self.state.get(message.space, records.dispatch_key(message.dispatch_id))
         for assignment_key in claimed.value.get("mission_context", []) if claimed else []:

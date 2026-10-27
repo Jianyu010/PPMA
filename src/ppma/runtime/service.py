@@ -13,6 +13,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 from ppma.common.mission_protocol import MissionInbox
@@ -239,6 +240,7 @@ class Runtime:
         engine_sleep: Sleeper = default_sleep,
         mission_committer: MissionCommitter | None = None,
         mission_inbox: MissionInbox | None = None,
+        mission_repos: Mapping[str, Path] | None = None,
     ) -> None:
         self._core = core
         self.mission_host: MissionHost | None = None
@@ -316,7 +318,14 @@ class Runtime:
         }
         self._lanes: Lanes = lanes
         self._dispatches = DispatchRunner(
-            core, harness, sandbox, lanes, clock=clock, sleep=sleep, state=state
+            core,
+            harness,
+            sandbox,
+            lanes,
+            clock=clock,
+            sleep=sleep,
+            state=state,
+            mission_repos=mission_repos,
         )
         # The Host gateway Missions reaches: it validates an envelope, queues it as a typed trigger
         # on the missions lane and reads the Core's committed receipt back. It never commits, so the

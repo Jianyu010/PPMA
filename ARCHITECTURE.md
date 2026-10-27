@@ -585,6 +585,14 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   opencode mission runs the same way, in its CLI's workspace-write mode under the same wall
   (#855). Record/replay and the other agents keep the in-process `AskHarness`, which runs no
   tools.
+- **Approved checkout (#862, `PPMA_MISSION_REPOS`):** when a dispatch's Worker key is a
+  `code://github/<owner>/<repo>/issues|pulls/<n>` URI and the owner approved that repository
+  (`{"owner/repo": "/absolute/worktree"}`), the Runtime stages its tracked `HEAD` at `repo/` in
+  the workspace before the harness runs (`missions/checkout.py`). The agent reads and edits it in
+  place and names changed files as artifacts; the checkout carries no `.git` directory and no
+  credentials, so it cannot commit or push, and the result is still a proposal. A resumed
+  attempt keeps the checkout it was working on; a staging failure becomes a failed result for
+  Core review.
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
   envelope and never read memory.

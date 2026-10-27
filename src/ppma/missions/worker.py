@@ -110,6 +110,15 @@ def _failure(
     )
 
 
+def failed_proposal(harness_name: str, dispatch_id: str, log: str, at: datetime) -> DispatchResult:
+    """A FAILED proposal for a step that never reached the harness (e.g. workspace preparation).
+
+    Same shape as a harness exception's proposal, so the Core reviews a failed checkout exactly
+    as it reviews any other failed run.
+    """
+    return _failure(harness_name, dispatch_id, DispatchOutcome.FAILED, log, at)
+
+
 async def run_dispatch(
     harness: Harness,
     envelope: DispatchEnvelope,

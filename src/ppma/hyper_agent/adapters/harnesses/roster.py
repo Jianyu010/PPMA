@@ -372,6 +372,7 @@ class RosterHarness:
         files: FileResolver | None = None,
         wrap: Callable[[Agent], Agent] = lambda agent: agent,
         fallback_engine: FallbackEngine | Callable[[], FallbackEngine] | None = None,
+        repos: Sequence[str] = (),
     ) -> None:
         """``claude`` builds the bare tool-using Claude Code agent of a workspace and model
         (``wiring.mission_agent_for``); ``cli_sandbox`` the mission sandbox of a codex or
@@ -379,7 +380,9 @@ class RosterHarness:
         ``fallback_engine`` names the engine a fallback run is recorded as (#1054): the default
         is the main agent, so bootstrap passes the one engine it knows where it is known. A
         callable is read before each fallback run, so a configured main engine whose model or
-        trust changes at runtime is recorded as the engine it then is."""
+        trust changes at runtime is recorded as the engine it then is. ``repos`` are the
+        ``owner/name`` repositories the owner approved for checkout (#862): a mission whose work
+        names one gets its tracked revision staged at ``repo/`` in its workspace."""
         self._source = source
         self._fallback = fallback
         if isinstance(fallback_engine, FallbackEngine):
@@ -392,6 +395,7 @@ class RosterHarness:
         self._hidden = tuple(hidden)
         self._files = files
         self._wrap = wrap
+        self._repos = tuple(repos)
 
     @property
     def name(self) -> str:
@@ -463,6 +467,15 @@ class RosterHarness:
                     + "); the selected tool capability is not guaranteed until dispatch"
                 )
             levels.append(f"{difficulty}: {description}")
+        checkout = (
+            " A mission whose work names an owner-approved repository starts with that "
+            "repository's tracked files staged at `repo/`, which it may read and edit; it holds "
+            "no credentials, so it cannot commit, push or open a pull request. Approved "
+            f"repositories: {', '.join(self._repos)}."
+            if self._repos
+            else " Mission workspaces start empty: no repository checkout, GitHub credentials "
+            "or access to the owner's files is implied."
+        )
         return (
             f"{'; '.join(levels)}. "
             "These are current runtime capabilities; historical capability failures do not "
@@ -473,9 +486,8 @@ class RosterHarness:
             "PPMA's persistent artifact store for Core review before cleaning up the workspace. "
             "Saving a task artifact does not require a repository checkout, a file-writing "
             "app connector, or access to the owner's folders. Saving to an arbitrary owner "
-            "folder is a separate capability and is not implied. "
-            "Mission workspaces start empty: no repository checkout, GitHub credentials "
-            "or access to the owner's files is implied. "
+            "folder is a separate capability and is not implied."
+            f"{checkout} "
             "A mission's result is a proposal for Core review."
         )
 
