@@ -394,7 +394,8 @@ About { version, commit: str | null, install: { channel, ref, version, commit } 
 ```
 
 `version` is `build_version()` (ADR-0021 Amendment 13), never parsed by the GUI. `install` is the
-tool environment's `install.json` from `scripts/install.sh`; `null` for a run from a checkout.
+tool environment's `install.json`, written by `scripts/install.sh` and, since #1315, by
+`scripts/install.ps1` on Windows; `null` for a run from a checkout.
 
 ### 3.7 Timezone — the Core's per-space setting (#668)
 

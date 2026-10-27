@@ -170,6 +170,41 @@ class CadenceAuditTests(unittest.TestCase):
         self.gh.artifacts[0]["digest"] = "sha256:" + "0" * 64
         assert audit(self.gh, self.gh.download)["latest_proven_nightly"]["state"] == "BLOCKED"
 
+    def test_summary_renders_each_stage_from_its_own_evidence(self) -> None:
+        """A checkpoint or candidate the report carries must appear, with its SHA and tag."""
+        report = audit(self.gh, self.gh.download)
+        assert "- Weekly rollback checkpoint: BLOCKED — full Weekly lane not run" in summary(report)
+        report["weekly_checkpoint"] = {
+            "state": "PASS",
+            "sha": SHA,
+            "tag": "weekly-2026-10-27",
+            "reason": "full Weekly suite PASS",
+        }
+        report["biweekly_candidate"] = {"state": "PASS", "sha": "b" * 40, "tag": "ppma-v0.2.0"}
+        text = summary(report)
+        assert (
+            f"- Weekly rollback checkpoint: PASS (sha {SHA}, tag weekly-2026-10-27)"
+            " — full Weekly suite PASS"
+        ) in text
+        assert f"- Tuesday candidate: PASS (sha {'b' * 40}, tag ppma-v0.2.0)" in text
+        assert "- Friday stable release: BLOCKED — no release authorization" in text
+
+    def test_summary_never_echoes_unexpected_fields_and_bounds_text(self) -> None:
+        """Only a 40-hex SHA and a plain tag are printed; reason text stays one bounded line."""
+        report = audit(self.gh, self.gh.download)
+        report["stable_release"] = {
+            "state": "PASS",
+            "sha": "Authorization: Bearer SECRET",
+            "tag": "bad tag`",
+            "reason": "x" * 500 + "\n## injected",
+        }
+        text = summary(report)
+        assert "SECRET" not in text
+        assert "bad tag" not in text
+        assert "## injected" not in text
+        assert "Authorization" not in text
+        assert max(len(line) for line in text.splitlines()) < 300
+
     def test_concurrent_rerun_does_not_preserve_old_green(self) -> None:
         original = self.gh.download
 

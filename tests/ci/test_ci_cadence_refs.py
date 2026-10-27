@@ -14,7 +14,7 @@ from scripts.ci_cadence_refs import create_weekly_checkpoint
 
 A = "a" * 40
 B = "b" * 40
-NAME = "weekly/2026-10-26"
+NAME = "weekly-2026-10-26"
 PROOF = Decision("PASS", "synthetic verified weekly", A, NAME, "f" * 64)
 
 
@@ -105,11 +105,12 @@ class CheckpointTests(unittest.TestCase):
 
     def test_invalid_inputs_never_touch_server(self) -> None:
         variants = (
-            ("weekly/2026-02-30", A, PROOF),
-            ("weekly/2026-10-26/../../main", A, PROOF),
+            ("weekly-2026-02-30", A, PROOF),
+            ("weekly/2026-10-26", A, PROOF),
+            ("weekly-2026-10-26/../../main", A, PROOF),
             (NAME, B, PROOF),
             (NAME, A, Decision("BLOCKED", "no proof", A, NAME, "f" * 64)),
-            (NAME, A, Decision("PASS", "wrong ref", A, "weekly/2026-10-20", "f" * 64)),
+            (NAME, A, Decision("PASS", "wrong ref", A, "weekly-2026-10-20", "f" * 64)),
             (NAME, A, Decision("PASS", "missing hash", A, NAME, None)),
         )
         for name, sha, proof in variants:

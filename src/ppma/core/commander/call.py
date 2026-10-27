@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from ppma.core import changeability
 from ppma.core.asking import Withheld, now_block
-from ppma.core.commander import failures, filter_ops, mission_ops, prompts
+from ppma.core.commander import decide_slice, failures, filter_ops, mission_ops, prompts
 from ppma.core.commander.asked import PastAsk, past_asks, recent
 from ppma.core.commander.failures import PastOutcome
 from ppma.core.commander.holding import TAKE_OPEN_PREFIX
@@ -48,7 +48,7 @@ from ppma.core.proactivity import load as load_proactivity
 from ppma.core.records import STREAMS_PREFIX, SYSTEM_SPACE
 from ppma.core.surface.entry import Entry, EventSource
 from ppma.core.surface.layout import SurfaceLayouts
-from ppma.core.surface.render import OpenWorkItem, split
+from ppma.core.surface.render import OpenWorkItem, estimate_tokens, split
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader, StateRecord
 from ppma_contracts.manifest import AppManifest
@@ -212,6 +212,14 @@ class SurfacePart:
     blocks: tuple[ContextBlock, ...]
     labels: frozenset[str]
     render: Callable[[frozenset[str]], tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]]
+    sliced: bool = False
+    """The blocks are one part of a larger surface (#1244): the ask is told so, and a retry picks
+    the part again from the permitted entries rather than rendering the whole surface. False for
+    a surface decide reads whole — through the stable layout when the Core has one (#677), plain
+    otherwise (#1114)."""
+    shown: frozenset[str] = frozenset()
+    """The entries the blocks carry, by id: the ask's stamp covers those, not every external entry
+    the surface holds but the blocks do not (#1244, review F1)."""
 
     def less(
         self, allowed: frozenset[str]
@@ -239,15 +247,47 @@ def _surface_blocks(
 
 
 def surface_part(
-    space_view: SpaceView, *, now: datetime, layouts: SurfaceLayouts | None = None
+    space_view: SpaceView,
+    woke_by: WokeBy,
+    *,
+    now: datetime,
+    layouts: SurfaceLayouts | None = None,
 ) -> SurfacePart | None:
-    """The external surface as a reducible part (#447), or ``None`` where it cannot be reduced.
+    """The decide ask's surface, sliced to what the wake is about when the surface is large
+    (#1244), else whole and reducible when it can be (#447), else ``None`` where it cannot.
 
-    The stable, append-only layout (#677) is not a rendering of a subset of entries — its base
-    and changes log were built for what a differently cleared ask saw — so with ``layouts``
-    wired a refused ask stays refused. Open work stays in a reduced surface: its answers are the
-    ask's fixed material, and a refusal over them is never reduced away.
+    A surface within ``decide_slice.DECIDE_SLICE_TOKENS`` is read whole. Without a layout registry
+    that whole surface is still a plain rendering of the entries, so a refused ask is retried from
+    the permitted ones; with one, the stable, append-only layout (#677) is not a rendering of a
+    subset of entries — its base and changes log were built for what a differently cleared ask
+    saw — so a refused ask stays refused. Past the budget the stable layout is not used at all: a
+    part that differs per wake has no base the next ask could share, and it is the slice, not the
+    cache, that keeps decide out of the long-context tier (#1244). Open work stays in a reduced
+    surface either way: its answers are the ask's fixed material, and a refusal over them is
+    never reduced away.
     """
+    plain = prompts.surface_block(space_view.external, space_view.open_work)
+    # Measured on the block the ask would carry, which is then carried as it is: the budget is
+    # about that block, and rendering the whole surface a second time to learn its size is a
+    # cost every wake would pay (#1244, review F4).
+    measured = estimate_tokens(plain.content)
+    if measured > decide_slice.DECIDE_SLICE_TOKENS:
+        sliced = decide_slice.part(
+            space_view.external,
+            space_view.open_work,
+            space_view.labeller,
+            woke_by,
+            event_apps=decide_slice.apps(woke_by, space_view.event_sources),
+            now=now,
+            size=measured,
+        )
+        return SurfacePart(
+            sliced.blocks,
+            sliced.labels,
+            sliced.less,
+            sliced=sliced.sliced,
+            shown=sliced.shown,
+        )
     if layouts is not None:
         return None
     shown = tuple(entry.entry_id for entry in space_view.external)
@@ -271,7 +311,7 @@ def surface_part(
             withheld_of(shown, every(), kept),
         )
 
-    return SurfacePart(_surface_blocks(space_view, now=now, layouts=layouts), labels, less)
+    return SurfacePart((plain,), labels, less, shown=frozenset(shown))
 
 
 def decide_blocks(
@@ -342,6 +382,7 @@ def decide_labels(
     fast: bool = False,
     external: bool = True,
     held: Iterable[str] = (),
+    carried: Iterable[str] | None = None,
 ) -> frozenset[str]:
     """What a ``command.decide`` ask carries (ADR-0033): the external surface, the entries the
     wake names, the entries the open work and the recent asks and failures (``now`` given) hang
@@ -349,9 +390,16 @@ def decide_labels(
     information). ``held`` names what the stable layout still carries with the surface, departed
     entries included (#1387), so their old lines stay covered.
 
+    ``carried`` is the entries the surface block shows when it carries only a part of the surface
+    (#1244): the stamp covers those, not every external entry, so a space holding one entry the
+    engine lacks clearance for does not cost every wake a refusal and a retry over a part that
+    never held it. ``None`` is the whole external surface.
+
     ``external=False`` leaves the surface out: that is the ask's fixed material, what a retry
     with less surface still carries (#447, ``Reduction.fixed``)."""
     refs = [entry.entry_id for entry in space_view.external] if external else []
+    if carried is not None and external:
+        refs = list(carried)
     if external:
         refs.extend(held)
     refs.extend((*woke_by.plain_refs, *woke_by.newly_unplaced))

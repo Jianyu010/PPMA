@@ -18,7 +18,9 @@ from tests.scenarios import runner
 from tests.scenarios.schema import Scenario
 
 
-def _case(*, implementation: str = "documented", calls: int = 2) -> Any:
+def _case(
+    *, implementation: str = "documented", calls: int = 2, setup: dict[str, Any] | None = None
+) -> Any:
     return SimpleNamespace(
         id="synthetic",
         tier="weekly",
@@ -28,6 +30,7 @@ def _case(*, implementation: str = "documented", calls: int = 2) -> Any:
         implementation=implementation,
         entrypoint="tests/scenarios/fake.py::run" if implementation != "documented" else None,
         budget=SimpleNamespace(calls=calls, minutes=1),
+        setup=setup if setup is not None else {"profile": "fake"},
     )
 
 
@@ -37,6 +40,7 @@ def _invoke(
     cases: list[Any],
     max_calls: int = 30,
     expected_exit: int = 2,
+    gui: bool = False,
 ) -> dict[str, Any]:
     scenario = SimpleNamespace(id="synthetic-family", status="active")
     monkeypatch.setattr(
@@ -53,6 +57,7 @@ def _invoke(
         max_calls=max_calls,
         out=out,
         sha="b" * 40,
+        gui=gui,
     )
     assert result == expected_exit
     report = json.loads((out / "scenario-execution.json").read_text())
@@ -96,6 +101,19 @@ def test_over_budget_blocks_before_execution(
     assert report["planned_attempts"] == 3
     assert report["attempts_skipped"] == 3
     assert report["cases"] == []
+
+
+def test_ui_web_cases_are_selected_only_by_a_gui_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A general fake job has no Chromium, so it never selects a `ui: web` case (#1293 F7)."""
+    case = _case(setup={"profile": "fake", "ui": "web"})
+    plain = _invoke(tmp_path / "plain", monkeypatch, [case])
+    assert plain["selected_cases"] == 0
+    assert plain["reason"] == "no applicable cases or cumulative budget exceeds cap"
+    gui = _invoke(tmp_path / "gui", monkeypatch, [case], gui=True)
+    assert gui["selected_cases"] == 1
+    assert gui["reason"] == "required scenario execution is not implemented"
 
 
 def test_missing_entrypoint_blocks_before_any_other_case_executes(
@@ -147,6 +165,114 @@ def test_all_local_assertions_allow_soak_but_never_promotion(
     assert [item["repeat"] for item in report["cases"]] == [1, 2, 3]
     assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
     assert report["stable_release"] == "NOT_AUTHORIZED"
+
+
+def test_three_repeats_write_to_separate_attempt_artifact_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later vote cannot consume an earlier repeat's local evidence (#1286)."""
+    observed: list[Path] = []
+
+    def record(*args: Any, evidence_dir: Path, **kwargs: Any) -> dict[str, Any]:
+        target = evidence_dir / "synthetic-family" / "synthetic"
+        assert evidence_dir.is_dir()
+        target.mkdir(parents=True)
+        (target / "marker.txt").write_text(str(len(observed) + 1), encoding="utf-8")
+        observed.append(target)
+        return {"state": "OBSERVED_PASS", "calls_used": 0}
+
+    monkeypatch.setattr(runner, "_case_result", record)
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("unexpected network"))
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
+    assert report["repeats_per_case"] == 3
+    assert len(observed) == len(set(observed)) == 3
+    assert [path.parents[1].name for path in observed] == [
+        "attempt-0001",
+        "attempt-0002",
+        "attempt-0003",
+    ]
+    assert report["evidence_layout"] == "v2"
+    run_root = tmp_path / "receipt" / report["evidence_root"]
+    assert run_root.parent.name == "v2"
+    assert run_root.is_dir()
+    assert {path.parents[2] for path in observed} == {run_root}
+    assert [(path / "marker.txt").read_text(encoding="utf-8") for path in observed] == [
+        "1",
+        "2",
+        "3",
+    ]
+    assert [item["evidence_path"] for item in report["cases"]] == [
+        (run_root / f"attempt-{repeat:04d}").relative_to(tmp_path / "receipt").as_posix()
+        for repeat in (1, 2, 3)
+    ]
+
+
+def test_preexisting_attempt_artifacts_block_without_executing_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repeated invocation of the same run root cannot adopt a stale attempt."""
+    monkeypatch.setattr(runner, "_new_run_id", lambda: "fixed-run")
+    stale = (
+        tmp_path
+        / "receipt"
+        / "cases"
+        / "v2"
+        / "fixed-run"
+        / "attempt-0001"
+        / "synthetic-family"
+        / "synthetic"
+    )
+    stale.mkdir(parents=True)
+    (stale / "marker.txt").write_text("old-pass", encoding="utf-8")
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: pytest.fail("stale attempt ran")
+    )
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("unexpected network"))
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert report["cases"] == []
+    assert report["reason"] == "run evidence root exists; stale evidence refused"
+    assert report["observed_calls_complete"] is True
+    assert report["attempts_skipped"] == 3
+    assert (stale / "marker.txt").read_text(encoding="utf-8") == "old-pass"
+
+
+def test_failed_prior_run_does_not_block_a_later_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A killed attempt leaves evidence, but a new run gets its own root (#1286 F2)."""
+    out = tmp_path / "receipt"
+    stale = out / "cases" / "v2" / "earlier-run" / "attempt-0001" / "synthetic-family" / "synthetic"
+    stale.mkdir(parents=True)
+    (stale / "marker.txt").write_text("old-failure", encoding="utf-8")
+    monkeypatch.setattr(
+        runner,
+        "_case_result",
+        lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1},
+    )
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
+    assert len(report["cases"]) == 3
+    assert report["evidence_root"] != "cases/v2/earlier-run"
+    assert (stale / "marker.txt").read_text(encoding="utf-8") == "old-failure"
+    assert all(item["state"] == "OBSERVED_PASS" for item in report["cases"])
+
+
+def test_legacy_unversioned_artifacts_are_refused_before_any_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pre-isolation layout cannot ship stale PASS evidence beside this run (#1286 F3)."""
+    stale = tmp_path / "receipt" / "cases" / "synthetic-family" / "synthetic"
+    stale.mkdir(parents=True)
+    (stale / "marker.txt").write_text("old-pass", encoding="utf-8")
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: pytest.fail("legacy attempt ran")
+    )
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("unexpected network"))
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert report["cases"] == []
+    assert report["reason"] == "legacy scenario artifacts present; use a fresh out"
+    assert report["legacy_evidence"] == ["synthetic-family"]
+    assert (stale / "marker.txt").read_text(encoding="utf-8") == "old-pass"
+    assert not (tmp_path / "receipt" / "cases" / "v2").exists()
 
 
 def test_three_repeats_reserve_budget_before_any_model_call(

@@ -33,7 +33,9 @@ def test_workflow_cold_starts_exact_trusted_source_without_git() -> None:
     assert 'cmp "$BOOTSTRAP" "$SOURCE/scripts/ci_e2e_evidence.py"' in source
     assert "astral-sh/setup-uv@v7" in source
     assert "uv python install" in source
-    assert "uv sync --locked" in source
+    # The clean executor leaves PPMA_UV_LOCK unset, so this still resolves to --locked; the
+    # package-mirror runners swap in --frozen, which a hardcoded flag could not do (#1284).
+    assert "uv sync ${PPMA_UV_LOCK:---locked}" in source
     assert 'UV_PROJECT_ENVIRONMENT="$RUN_ROOT/.venv"' in source
     assert "Record a bootstrap, source or install block" in source
     assert '--blocked-reason "$reason"' in source

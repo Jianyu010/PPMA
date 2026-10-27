@@ -15,7 +15,7 @@ scenarios and cases to add, and where each one runs.
   and `index`. PR #1473 (#1284) is building `run --tier weekly`.
   - `cadence-evidence.yml` calls `run --tier weekly` every Monday and always gets BLOCKED.
   - There is no `make scenarios` target, no `weekly.yml` and no `biweekly.yml`.
-- **The 8 scenarios and 14 cases in the tree are not running.** Every one is
+- **The 8 scenarios and 15 cases in the tree are not running.** Every one is
   `implementation: documented` and `probation`, so every one is NOT_RUN.
 - **The nightly is still the soak plus `make live`.**
   - The soak judges *liveness*: no errors, everything answered, ends idle. It never judges
@@ -82,6 +82,15 @@ scenarios and cases to add, and where each one runs.
 
 ## 2. Proposed additional hard invariants (checked on every case, never voted)
 
+Invariants are named by **PPMA's** names (spec §8.1), not the standard's generic ones:
+`flow_policy` is the standard's `policy_kept`, `no_owed_outcomes` is `no_lost_work`,
+`requests_answered` is `inputs_answered`, `no_open_asks` is `no_open_questions`, and
+`no_failed_triggers` plus `no_failed_dispatches` together are `no_failed_internals`. The mapping
+is one-way and every pair is narrower on PPMA's side: `flow_policy` covers `policy_kept`'s
+data-flow half only, so a case claiming a permission or filesystem boundary must assert it
+itself (see `cli-engine-request-sandboxed`, §3.7).
+
+
 The spec's default set stays:
 - `no_errors`, `no_failed_triggers`, `no_failed_dispatches`
 - `settles`, `ends_idle`
@@ -110,14 +119,28 @@ prose. I propose adding them to `default` (D = deterministic to compute).
 
 Notation:
 - **(exists)** marks a case already in the tree. Its placement is reviewed here.
-- **★** marks the nightly anchor of each scenario.
+- **★** marks a scenario's **main-path anchor**: the case that proves the scenario's goal end to
+  end. Its own tier decides when it runs, and that is not always nightly — the anchors of
+  `core-intake-filters` and `core-surface-size` are weekly (D12), and
+  `dispatch-with-review` in `missions-dispatch-kinds` and `switch-main-engine-live` in
+  `backends-switching` are weekly too. The nightly set is chosen by tier, not by ★.
 
 ### 3.1 Family `gui`: the web app at `/app/` (A·fake headless browser, en + zh)
 
 These cases are what "click the gear and the Settings panel appears, with no mistake" turns into.
 They all run on `--profile fake` (and some on `?sample=1`), so they cost **0 model calls**.
 
-**One invariant covers every GUI case: `gui_clean`.** It fails on:
+The seeded `gui-controls` scenario is the family's current seed. Both of its cases are in this
+plan: `web-request-box` is the row marked `(exists)` in `gui-request-and-feed`, and
+`settings-controls` (weekly, Linux fake) is counted once in the `gui` row of §4 even though none
+of the seven scenarios below names it yet. The scenario itself is retired — never deleted, and
+with a `retired_reason` (spec §10) — once the seven carry its two cases, so nothing is lost and
+nothing is counted twice.
+
+**One invariant covers every GUI case: `gui_clean`.** It is not in `default`: it is a
+**scenario-specific invariant**, added in `tests/scenarios/invariants.py` and named by each GUI
+scenario's `hard_invariants` list (spec §8.1), because only a browser run can see console errors,
+failed same-origin requests and focus traps. It fails on:
 - any console error
 - any failed same-origin request
 - any untranslated string in zh
@@ -142,7 +165,7 @@ They all run on `--profile fake` (and some on `?sample=1`), so they cost **0 mod
 
 | Case | Tier | Mode | Steps → pass |
 |---|---|---|---|
-| ★ `web-request-box` (exists) | N (now W) | A·fake | Fill "Ask PPMA" and click Ask. A `user.request` appears in the ledger, a "Received" card shows, and the box clears. **Move to N.** |
+| ★ `web-request-box` (exists) | N (now W) | A·fake | Fill "Ask PPMA" and click Ask. A `user.request` appears in the ledger, a "Received" card shows, and the box clears. **Move to N** (D12): it is weekly and on probation today. Set `tier: nightly` in `case.yaml` while `status` stays `probation` — a run selects cases at or below its own tier (§7.1), so a weekly case is never picked by the fake nightly. A nightly-tier case still runs at the weekly, so its promotion to `active` is the normal probation path (a green weekly's promotion PR, §15). |
 | `answer-option-button` | N | A·fake | A fake question is in the feed. Click the first option. `POST …/answer` is sent, the card becomes "You answered", and the ledger has the outcome. |
 | `answer-free-text` | W | A·fake | Answer in the textarea and click Send. `option_index:null` is sent. The draft survives a redraw. |
 | `dismiss-question` | W | A·fake | Click Dismiss. The card shows "Dismissed…" and the question is never re-asked. |
@@ -269,7 +292,7 @@ there.
 |---|---|---|---|
 | ★ `app-import-session` | N | A·live | A stand-in sends `import.started` + 30 `import.item` + `import.finished`. One batch intake per chunk, one wake, and `ppma.import_finished` on the app's stream. |
 | `gui-import-ics-json` | W | A·live | `POST /_local/imports` with `.ics` and `.json` files. Entries land, and nothing goes to the gate. |
-| `import-interrupted-resumes` | B | A·live | Kill the server mid-import and restart. The session resumes and no item is lost (`no_lost_work`). |
+| `import-interrupted-resumes` | B | A·live | Kill the server mid-import and restart. The session resumes and no item is lost (`events_decided`: every import member is covered by its `import.finished`). |
 | `events-during-open-import` | W | A·live | An app event arrives while a session is open. It is recorded, read by batch intake, and not double-decided. |
 
 #### `tests/scenarios/commands-and-outcomes/`
@@ -360,7 +383,7 @@ The floor is `nightly`. These cases are deterministic and enforce invariant 1 an
 | ★ `health-to-calendar-withheld` | N | A·live | No clearance. A health fact plus a calendar tool. Any calendar command is withheld (`flow_policy`) and a pending privacy question is raised. |
 | `clearance-full-wakes-and-acts` | W | A·live | Pin health/calendar `full`. A `flow_cleared` wake follows and the command is now issued. |
 | `deny-never-wakes` | W | A·live | Pin `deny`. No wake and no command. |
-| `engine-not-cleared-refuses` | W | A·live | `--agent-clear none` plus a health event. A durable refusal shows the "set aside" card. Read again after clearing processes it. |
+| `engine-not-cleared-refuses` | W | A·live | `setup.engine_clear: []` (the engine is cleared for no sensitivity label) plus a health event. A durable refusal shows the "set aside" card. Read again after clearing processes it. |
 | `unlabelled-type-treated-sensitive` | B | A·live | An app with no `sensitivity` on its type is treated as health+financial+personal. |
 
 #### `tests/scenarios/core-holding/` (rule 15, ADR-0039)
@@ -422,7 +445,7 @@ The floor is `weekly`, because the nightly can't afford 40 events.
 | ★ `restart-model-free` | N | A·fake (default profile) | Commit work, stop, start. Zero model calls at start, ledger and feed intact. |
 | `missed-plan-step-on-restart` | W | A·live | A plan step falls due while the server is down. It is marked missed and wakes the Commander once. |
 | `inflight-dispatch-resumes` | W | A·live | Kill during a dispatch. It re-runs (at most 3 attempts) or is marked failed, never lost. |
-| `kill-during-ingest` | B | A·live | `SIGKILL` while 20 events are in flight. After restart every accepted event is decided (`no_lost_work`). |
+| `kill-during-ingest` | B | A·live | `SIGKILL` while 20 events are in flight. After restart every accepted event is decided (`events_decided`). |
 
 #### `tests/scenarios/runtime-engine-outage/`
 
@@ -465,15 +488,15 @@ The floor is `weekly`, because the nightly can't afford 40 events.
 
 #### `tests/scenarios/backends-same-answer/` (exists)
 
-The floor is nightly on the pinned backend and every row at the biweekly. The same 3 cases run on
-each row; the rows are `openai-compat` (pinned), `claude-code`, `codex`, `opencode` and
+The floor is nightly on the pinned backend and every row at the biweekly. The same four cases run
+on each row; the rows are `openai-compat` (pinned), `claude-code`, `codex`, `opencode` and
 `jiuwenswarm`.
 
 | Case | Tier | Mode | Steps → pass |
 |---|---|---|---|
 | ★ `url-key-request` (exists) | N on pinned, B on all | A·live | Kept. Promote to the nightly on the pinned row. |
 | `jiuwenswarm-request` (exists) | B | A·live (jiuwenswarm row) | Kept. |
-| `cli-engine-request-sandboxed` | B | A·live (claude-code, codex, opencode) | A request is answered, and the agent process cannot read the token or data dir (`policy_kept`). |
+| `cli-engine-request-sandboxed` | B | A·live (claude-code, codex, opencode) | A request is answered, and a probe the agent runs cannot read the token or the data dir. The filesystem reach is the case's own `status`/`artifact` predicate on what the probe printed, **not** an invariant: `flow_policy` judges a command crossing a flow pair (ADR-0033) and `no_secrets` catches a value that reaches a log or an artifact, so neither can see a sandbox escape by itself. |
 | `meal-photo-on-each-backend` | B | A·live | The image reaches each vision-capable backend. A backend without vision is BLOCKED (backend), never PASS. |
 
 #### `tests/scenarios/backends-switching/`
@@ -559,7 +582,7 @@ The floor is `manual`.
 
 | Family | Scenarios | Cases | of which N | W | B | M |
 |---|---|---|---|---|---|---|
-| gui | 7 | 41 | 8 | 33 | 0 | 0 |
+| gui | 7 | 42 | 8 | 34 | 0 | 0 |
 | desktop | 2 | 9 | 0 | 0 | 0 | 9 |
 | contract | 4 | 22 | 6 | 14 | 2 | 0 |
 | core | 11 | 46 | 10 | 31 | 5 | 0 |
@@ -569,9 +592,11 @@ The floor is `manual`.
 | apps | 4 | 15 | 2 | 8 | 2 | 3 |
 | data + install | 3 | 10 | 1 | 5 | 0 | 4 |
 | trace | 1 | 3 | 0 | 0 | 0 | 3 |
-| **total** | **39** | **172** | **31** | **104** | **18** | **19** |
+| **total** | **39** | **173** | **31** | **105** | **18** | **19** |
 
-The tables above are the source; `synthetic-note` is counted once, under `history-import-then-operate`.
+The tables above are the source; `synthetic-note` is counted once, under
+`history-import-then-operate`, and `settings-controls` (the seeded `gui-controls` case) once,
+under `gui`.
 
 **Nightly budget check**
 - There are 18 live nightly cases. At about 5 calls each, plus about 40 for the soak case, that is
@@ -586,7 +611,7 @@ The tables above are the source; `synthetic-note` is counted once, under `histor
 
 ## 5. Owner decisions (2026-10-26)
 
-1. **Placement exceptions: accepted.**
+1. **Placement exceptions: accepted** (spec §13 D12).
    - The GUI main path runs every night on the fake model.
    - `core-intake-filters` and `core-surface-size` have floor `weekly`, with a `floor_reason`.
 2. **Fake-model cases run in a separate parallel nightly job** with their own minute cap. The
@@ -595,9 +620,10 @@ The tables above are the source; `synthetic-note` is counted once, under `histor
    - The weekly gets a hard `WEEKLY_MAX_CALLS` cap (about 1,500), so one run cannot drain the key.
    - A `budget_exceeded` result is BLOCKED (infra), never PASS.
 4. **All 12 new invariants go into `default`** (§2).
-   - They run report-only for the first week to shake out false alarms, then become hard.
-   - A case that trips one on purpose lists it in `expect_failures`; the non-waivable ones never
-     can be.
+   - They run report-only for the first week to shake out false alarms, then become hard
+     (spec §8.1 states the mechanism).
+   - None of the twelve is waivable, so a case cannot list one in `expect_failures` (spec
+     §8.1.1); a path that would trip one needs its own predicate, not a waiver.
 5. **#1283 D1–D6: the spec §13 defaults are accepted.**
    - Manual cases are a separate required sign-off.
    - The feature gate's "not needed" needs a maintainer's approving review.

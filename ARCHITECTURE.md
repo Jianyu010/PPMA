@@ -99,7 +99,11 @@ Standalone connectors run as their own tools rather than inside the bridge. `con
 Scheduled Task. `connectors/eventkit` uses Apple EventKit and remains macOS-only. `connectors/obsidian`
 (#1000, #1521) is an explicitly selected Markdown-vault sensor; it supports Windows and other
 hosts, labels its events `personal`, and keeps excerpts and write tools off unless the owner opts
-in to each separately. Its write-enabled manifest exposes bounded create/update only.
+in to each separately. Its write-enabled manifest exposes bounded create/update only. `connectors/anki`
+(#1002) reads review outcomes from decks the owner names, through the local AnkiConnect add-on on
+loopback: it labels its events `personal`, reports scheduling numbers and tags but never card text,
+and exposes `anki.add_note` only with `--allow-writes`, where every write is confirmed first and
+verified in the collection before its outcome claims success.
 
 ### 2.3 Interfaces between components
 
@@ -894,7 +898,8 @@ chosen (the installer's `stable` channel, the release job, the upgrade test, sig
 is `X.Y.0` only; `PPMA_CHANNEL=nightly` installs the newest `X.Y.Z`.
 `scripts/install.sh` runs the module by path before PPMA is installed (git for a checkout with
 history, the compare API for its shallow clone) and records the result in `desktop.json` and the
-tool environment's `install.json`. The running PPMA (`build_version()`) reads that record, then
+tool environment's `install.json`; `scripts/install.ps1` does the same on Windows (#1315). The
+running PPMA (`build_version()`) reads that record, then
 its own checkout's git (`+dirty` with local edits), then the installed floor `+unknown`, and names
 it in `ppma --version`, `/_local/status` (`version`), `/_local/about` (with the commit, the
 install record and the platform, for Settings → General → About PPMA, #1314), provenance (`Source.app_version`) and the
@@ -990,8 +995,8 @@ labels, so each line it sends stays covered (ADR-0033). It rebases to the plain 
 departed line showed an answered command or dispatch, or a shown answered open work settled,
 when idle, when the log outgrows the base, when departed lines pass `FLUSH_SHARE` of it, or once
 re-sending the log and those lines has cost one rebase at `PPMA_CACHE_PRICE_RATIO` (rent or
-buy), so a provider's token-prefix cache holds across asks. The gate's slice and a
-sliced trim are partial views and always render plain.
+buy), so a provider's token-prefix cache holds across asks. The gate's slice, the jurisdiction
+slice (#1114) and a sliced trim are partial views and always render plain.
 
 **The only memory rules** are nine primitives in pure code (`core/surface/primitives.py`):
 `create_entry`, `set_claim`, `set_confidence`, `set_tier`, `set_until`, `add_evidence`,
@@ -1022,7 +1027,12 @@ enter prompts as untrusted text; the primitives bound what they can cause.
 - **Abnormal things surface.** Jurisdiction is asked what in the input deviates from what PPMA
   holds (goals, patterns, preferences); an over-target meal becomes a situation because it is
   abnormal, not because meals are tracked.
-- **Size is a trigger, not a budget.** Every model question carries the whole relevant surface.
+- **Size is a trigger, not a budget.** The surface itself has no limit; one ask does. Every ask
+  that reads a surface reads the part of it closest to what the ask is about, under its own budget
+  and by one deterministic ranking (`core/ingestor/closeness.py`): the gate (4k, #950), the stages
+  that create entries (32k, #1114), the Commander's decide (32k, `core/commander/decide_slice.py`,
+  #1244) and the exit check (6k, `core/commander/exit_slice.py`, #1169); below the budget the ask
+  carries the surface whole.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
   jurisdiction ask with the same verbs, recorded with the size before and after. The surface has
@@ -1047,11 +1057,11 @@ an ingestion commit is two calls, one commit each, and never a second commit per
 - **Ingestor** — one event at a time per space, in ledger order: **gate** (noise or digest, which
   categories; `user.*` events, outcomes, answers and mission reports skip it), **extract** (records
   from the event alone, each marked `asserted` when it is the app's own record), **jurisdiction**
-  (verbs over both surfaces), one commit. An outcome lives on its command's work record and
-  becomes an entry only when it can change a belief: a query's answer, an `expired` or `failed`
-  outcome and a plainly shown notice (#688) reach no model; a plain auto-shown notice also
-  leaves its answer and label on record without waking the Commander (#721). Any other outcome
-  is extracted with its `COMMAND` (#297). A
+  (verbs over the slice of both surfaces closest to the records, #1114), one commit. An outcome
+  lives on its command's work record and becomes an entry only when it can change a belief: a
+  query's answer, an `expired` or `failed` outcome and a plainly shown notice (#688) reach no
+  model; a plain auto-shown notice also leaves its answer and label on record without waking the
+  Commander (#721). Any other outcome is extracted with its `COMMAND` (#297). A
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
@@ -1067,7 +1077,8 @@ an ingestion commit is two calls, one commit each, and never a second commit per
 - **Commander** — wakes on an external surface change, an answer or outcome tied to open work
   (except a plain auto-shown notice, whose answered work waits for the next wake, #721), a
   due plan step, an `until` passing, or a finished batch. Wakes are `surface/wake/*` records, so
-  they coalesce and survive a restart. **One `ask`** with the external surface, what woke it, the
+  they coalesce and survive a restart. **One `ask`** with the external surface (the part of it
+  closest to the wake past `DECIDE_SLICE_TOKENS`, #1244), what woke it, the
   open work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide
   returns a review, commands, a dispatch, plans or a reason for silence. `about` binds each to the
   entries it serves, and answers come back to those entries' open work, so the next wake continues
@@ -1143,7 +1154,8 @@ an ingestion commit is two calls, one commit each, and never a second commit per
 - **North contract.** The only thing app repos share with this repo (`docs/contract.md`): events in,
   commands out, over one ingestion path. Apps report facts; PPMA decides. Registering a manifest grants
   event receipt, resource reads and the right to *propose* tools; executing effectful tools stays guarded
-  by the app's execution policy (ADR-0011). Additive changes only; breaking changes need a version bump.
+  by the app's execution policy (ADR-0011), whose manifest defaults follow the tool's effect
+  (ADR-0045). Additive changes only; breaking changes need a version bump.
 - **Missions.** Delegated work launched on `DISPATCH`, sandboxed, possibly long-lived (§3, #172). Its
   results are proposals until the Core accepts them. Missions propose, never commit.
 - **Bridge** (planned, #137). `ppma-bridge` is a package in this repo that imports only

@@ -26,6 +26,9 @@
 - Proposed 2026-10-24 (#1337): `devN` counts merges into `main` (first parents), not every
   commit; supersedes Amendment 13's count and its "Rejected: exactly +1 per merge". See
   "Amendment 15" at the end.
+- Proposed 2026-10-27 (#1553, #1293): the GUI browser lane runs on the CN tier-1 pool, because no
+  `ppma-gate` host can install the pinned Chromium; supersedes Amendment 12's "no other job joins
+  a CN pool" for that one workflow. See "Amendment 17" at the end.
 
 ## Context
 
@@ -630,7 +633,9 @@ covers the nightly, and points 2 and 3 apply to it as follows:
   (`source/nightly`, `type/ci`, `priority/high`) naming the last run and the expected night, or
   comments once per further missed night on the open one. Only the next completed night closes it,
   not one that merely started, so a nightly that starts every night and never finishes still
-  alarms.
+  alarms. The timer and the fallback share no lock, so both can open one within seconds: `check`
+  closes the duplicates it finds, keeping the lowest number, and a write whose response was lost
+  is never repeated — the state is re-read instead (#1312).
 - **Install.** `sh tools/ci/install-nightly-timers` from a checkout of `main` copies the script,
   the units and main's `gate-job-started` hook (which admits `nightly-watch.yml`) to hp-laptop
   over ssh. Until then `nightly.yml`'s schedule starts the night as before, best-effort, and the
@@ -819,8 +824,8 @@ no meaning.
   (`version`), the tray (from `desktop.json`), provenance (`Source.app_version`), backup and
   export manifests.
 - A dev checkout counts its own local tags; one without `ppma-v*` tags fetched reads `0.1.0.devN`.
-- `scripts/install.ps1` still records the floor on Windows, and the installed PPMA there reads
-  `+unknown` until it writes the record too.
+- `scripts/install.ps1` recorded the floor on Windows, and the installed PPMA there read
+  `+unknown`; #1315 makes it record the build version and the `install.json` record too.
 
 ## Amendment 14 (Proposed 2026-10-23, #1303): the patch number belongs to the nightly
 
@@ -897,8 +902,14 @@ version of its own.
   moment a fixed commit's number changes besides a stable tag.
 - The first nightly tag can only be verified after the first green full nightly with this job
   on `main`.
-- `scripts/install.ps1` still records the floor on Windows (Amendment 13), so a Windows nightly
-  install reads `+unknown` until it writes the build version too.
+- `scripts/install.ps1` now records the build version too (#1315): it asks the same
+  `common.version` rule `install.sh` asks and writes the tool environment's `install.json`, so a
+  Windows install of `ppma-vX.Y.Z` reads `X.Y.Z` there as well, and one whose history is out of
+  reach reads `<floor>+unknown` as on the other platforms.
+- Both installers take a `ppma-vX.Y.Z` tag as its own version when the module cannot run
+  (#1559 F1, Amendment 13 point 5): a tag from before `common.version` — the current stable
+  `ppma-v0.1.0` is one — has no module to ask, and reading its `<floor>+unknown` would name a
+  build PEP 440 orders above the release it is.
 
 ## Amendment 15 (Proposed 2026-10-24, #1337): `devN` counts merges into `main`
 
@@ -1026,3 +1037,44 @@ changes before any linked implementation starts.
 - Fixing a candidate after the freeze costs a full proof on the new SHA, not an incremental check.
 - Nothing changes in CI until #1284 wires the state machine in; this amendment only aligns the
   ADR with the policy the owner accepted.
+
+## Amendment 17 (Proposed 2026-10-27, #1553, #1293): the GUI browser lane runs on the CN pool
+
+Status: **Proposed**; needs the owner's acceptance. It records what #1553 had to change to run
+the pinned browser at all. Until the owner accepts it, Amendment 12's "no other job joins a CN
+pool" no longer holds literally: `tests/ci/test_ci_hosts.py` lists this one exception and pins
+its trust boundary in its own test.
+
+**Why.** #1293's browser lane pins Playwright 1.57.0 and therefore Chromium 1200. That build
+publishes no `ubuntu26.04-x64` archive, which is the `ppma-gate` host's distribution, and the
+hosted minutes that would supply `ubuntu-24.04` are billing-blocked (#342, #1545). Nightly run
+`40316116551` failed at `playwright install chromium` for exactly that reason, and the 2026-10-26
+validation dispatch `40367573273` on `hp-laptop-ppma-gate-2` failed at `Set up runner` before any
+step. The CN host accepts the browser — Playwright falls back to its generic
+`chromium-linux.zip` — once the host carries the browser's shared libraries, a one-time root
+install there (docs/specs/gui-browser-checks.md, "Runner platform").
+
+1. **`gui-report.yml` runs on `[self-hosted, ppma-ci-cn-check]`**, both its `admission` and its
+   `report` job. This is the one exception to Amendment 12's verification clause; no other job
+   joins a CN pool, and no job lists both pools.
+2. **The trust boundary is unchanged.** The lane accepts only `refs/heads/main`, fetches `main`'s
+   exact `GITHUB_SHA` tree through the API, asks for `contents: read`, holds no model credential,
+   has no `pull_request`/`pull_request_target` trigger and never checks out an event ref. It
+   therefore brings the pool no privilege the pool does not already have: under Amendment 11
+   point 2 the CN host already runs PR-controlled code as the unprivileged `ppma-ci` user.
+3. **The browser's system libraries are host state, not workflow state.** `--with-deps` is not
+   used — the host is EulerOS with `dnf`, not `apt` — so the packages are installed once as root
+   and recorded in the spec. The browser download itself stays in the job's `$RUNNER_TEMP`.
+4. **Acceptance.** A dispatch of `gui-report.yml` on `main` lands on a CN runner, downloads the
+   pinned Chromium and produces the SHA-bound EN/ZH artifact. **Met on 2026-10-27**: run
+   [40377307929](https://github.com/Jianyu010/PPMA/actions/runs/40377307929) on `main` at
+   `4604498b` succeeded end to end — `admission` on `ppma-ci-cn-check-06`, `report` on
+   `ppma-ci-cn-check-05` — with both cases `PASS` in `en`/`zh` normal, their `en`/`zh`
+   broken-route runs in the expected `FAIL` state, and `verified: true` on all eight rows
+   (docs/specs/gui-browser-checks.md, "First CN-pool execution"). What remains Proposed is the
+   *policy* — that this lane, alone among main-only jobs, may share a CN pool — not the plumbing.
+
+**Consequences.** The GUI lane shares the six stage runners, and its ~172 MB browser download can
+delay a PR's `check` while it runs; the alternative was no browser evidence at all. If the owner
+later provides a `ppma-gate`-class host on `ubuntu-24.04` or older, the labels move back and this
+amendment retires.

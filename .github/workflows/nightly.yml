@@ -208,13 +208,16 @@ jobs:
           tar -xzf "$RUNNER_TEMP/missions-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
             --strip-components=1 --no-same-owner
       - name: Install locked dependencies
-        run: uv sync --locked
+        # A package-mirror runner cannot match the lock's pypi.org URLs, so the hp-laptop
+        # runners set PPMA_UV_LOCK=--frozen (Makefile, #342); a hardcoded --locked fails there
+        # and turns the whole night red before any case runs (#1284).
+        run: uv sync ${PPMA_UV_LOCK:---locked}
       - name: Execute reservoir cases and committed-state predicates
         run: |
           set -euo pipefail
           if [ -n "$MISSION_MODEL" ]; then export PPMA_LLM_MODEL="$MISSION_MODEL"; fi
-          uv run python -m tests.scenarios check
-          uv run python -m tests.scenarios.missions_run \
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios check
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios.missions_run \
             --tier "$TIER" --backend "$BACKEND" --output .ppma/missions-cadence
       - name: Publish diagnostics (not release attestation)
         if: always()
@@ -236,6 +239,9 @@ jobs:
     name: GUI controls (fake, report-only)
     needs: [night]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
+    # This job is the only caller allowed to borrow the advisory tolerance: gui-report.yml's
+    # admission job recognises the caller by this file's path in `github.workflow_ref` (#1293).
+    # `continue-on-error` is not a legal keyword on a `uses:` job, so tolerance stays callee-side.
     uses: ./.github/workflows/gui-report.yml
     with:
       soft_fail: true
@@ -255,6 +261,7 @@ jobs:
     permissions:
       actions: read # list and download the previous soak report (#563)
       contents: read
+      issues: write # performance regression issue, only from trusted main (#nightly)
     outputs:
       summary: ${{ steps.soak.outputs.summary }}
     env:
@@ -326,14 +333,20 @@ jobs:
           SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
           SOAK_MODEL: ${{ steps.params.outputs.model }}
           SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+          SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+          SOAK_LLM_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
         run: |
           out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
           mkdir -p "$out"
+          # The night's own budget: a report from another cap or ask limit is a different
+          # configuration, so it must not take one of the three baseline nights (#1553 F2).
+          budget="--max-calls $SOAK_MAX_CALLS"
+          if [ -n "${SOAK_LLM_TIMEOUT:-}" ]; then budget="$budget --agent-timeout $SOAK_LLM_TIMEOUT"; fi
           # Each runner has its own $HOME, so fetch the newest matching report from Actions:
           # whichever runner wrote it, this night compares with it (#563). Read-only and soft:
           # a miss leaves only this runner's local reports as baselines.
           python3 -m scripts.ci_soak_previous --out "$out" --agent "$SOAK_AGENT" \
-            --model "$SOAK_MODEL" || \
+            --model "$SOAK_MODEL" --history-count 3 $budget || \
             echo "::warning::could not fetch the previous soak report; comparing only local reports"
 
       - name: Soak night (make soak)
@@ -376,6 +389,33 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           find "$out" -maxdepth 1 -type f -name 'soak-*' -mtime +30 -delete || true
           exit "$status"
+
+      # A real-model performance regression is an alert, never an invisible warning — and, until
+      # the owner approves thresholds (#1287), never a failed Nightly either: the step warns and
+      # files/updates its issue, and `continue-on-error` keeps a reporting failure off the night.
+      - name: Cross-night real-model performance alert
+        id: model_perf
+        if: ${{ success() && env.SOAK_ON == 'true' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+        run: |
+          set -euo pipefail
+          report=$(sed -n 's/^report: //p' "$RUNNER_TEMP/soak.log" | tail -n 1)
+          # A model answer in the log is untrusted; only a generated soak report basename
+          # inside the designated directory is accepted.
+          [[ "$(basename "$report")" =~ ^soak-[0-9]{8}T[0-9]{12}Z\.json$ ]] || {
+            echo "::error::soak completed without a valid report path"; exit 2;
+          }
+          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
+          [[ "$(realpath -m "$report")" == "$(realpath -m "$out/$(basename "$report")")" ]] || {
+            echo "::error::soak report outside the expected output directory"; exit 2;
+          }
+          python3 scripts/ci_nightly_perf.py --report "$report" \
+            --output "$RUNNER_TEMP/soak-perf.json"
 
       # Publish the night's report, log and (only if synthetic) cassette (#900, ADR-0035 Amendment
       # 1). `continue-on-error` on every step here: an upload or collection failure never turns a
@@ -420,6 +460,9 @@ jobs:
             fi
           fi
           cp "$log" "$artifact/"
+          if [ -f "$RUNNER_TEMP/soak-perf.json" ]; then
+            cp "$RUNNER_TEMP/soak-perf.json" "$artifact/"
+          fi
 
       - name: Upload the soak artifact
         id: soak_upload

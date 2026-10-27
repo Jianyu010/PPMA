@@ -117,7 +117,7 @@ row labels (12.2); the standard does not assume a particular vendor or operating
 | When | What happens |
 |---|---|
 | Every night | Nightly on the tip of main. After a fix for a red nightly merges, someone starts the nightly by hand on the new tip, so the day's version is tagged the same day. |
-| Weekly day (section 13) | Weekly on the latest green nightly. Promotes probation cases that passed (11.1) and refreshes the reservoir index (11.5). A repository may put the weekly on the cutoff day: then, in a release week, the automated biweekly on the candidate is that week's weekly (it is a superset), and a green biweekly also tags the rollback point. |
+| Weekly day (section 13) | Weekly on the latest green nightly. Promotes probation cases that passed (11.1) and refreshes the reservoir index (11.5). A repository may put the weekly on the cutoff day: then, in a release week, the automated biweekly on the candidate is that week's weekly (it is a superset), and a green biweekly also tags the rollback point — and, standing in for the weekly, **also promotes probation cases and refreshes the reservoir index**, so a release week never skips them. |
 | Second Tuesday | **Cutoff:** that morning's green nightly becomes the candidate. Its SHA, dependency lock, fixture revision, backend and model pins and the case-tree revision are frozen. Later merges wait for the next cycle. |
 | Tue to Thu | Testers run the manual cases on the candidate; the automated biweekly runs on it in parallel on every platform row. |
 | Thursday evening | Someone stamps the candidate PASS or FAIL from the combined evidence. |
@@ -518,6 +518,17 @@ A repository may already have run-level checks (a soak, a smoke run). It **reuse
 refactor them into functions over one case's observation. Then the old run and the runner share
 code, and no existing proof is weakened.
 
+**Adopting a new invariant.** A newly added invariant may start **report-only** for a fixed
+window while its first real runs shake out false alarms. The repository keeps the windows in one
+versioned place — an invariant name, a start and an inclusive expiry — and records the state in
+each run's results (`run.json`): every invariant result says whether it was report-only for that
+run and until when. Inside the window a failure is recorded and shown but does not fail the case;
+past the expiry the same result is hard, with no code change. Removing or renewing a window is a
+change in review, so a window that lapses cannot stay soft by accident. Report-only is not a
+waiver (9.2): a waivable invariant is still waived by `expect_failures`, and a non-waivable one
+still cannot be. A report-only invariant also never turns missing evidence into a pass — a check
+that cannot see its input reports that instead.
+
 ### 9.2 Expected failures
 
 Some cases test a failure path, such as a receiver answering `failed` or a job that is stopped.
@@ -658,8 +669,10 @@ These run in every PR's checks, with no model calls and no network:
     row: a case whose only backend is the no-model backend, on the nightly platform, meets a
     nightly or weekly floor. The repository names that backend label (12.2).
     Biweekly/manual floors require at least one supported biweekly matrix row, not necessarily
-    the nightly row. Every applicable row of a counted manual case still needs a current
-    sign-off (6.3, 10.4).
+    the nightly row, and a floor-meeting manual case must name at least one **required** row:
+    an optional row never stands in for coverage. Every applicable **required** row of a counted
+    manual case still needs a current sign-off (6.3, 10.4); an optional row is recorded and
+    never blocks.
   - A floor met only by probation or quarantined cases is valid; such runs show the scenario
     BLOCKED until a case counts.
 - **Case count:** `activated_at` is a real date **not in the future**; at least 3 non-retired
@@ -675,8 +688,10 @@ These run in every PR's checks, with no model calls and no network:
   - **Deterministic cases** (every backend they list is the repository's no-model backend, such as
     a fake profile) make no model calls. A repository may run them in a separate job **at every
     cadence** (nightly, weekly and biweekly), with its own minute budget. They then count against
-    neither the call nor the minute budget above, and twice their summed minutes must stay within
-    that job's nightly budget. The live jobs never select them, and a backend wildcard never
+    neither the call nor the minute budget above, and twice the summed minutes of the
+    **nightly-tier** ones (in non-retired scenarios) must stay within that job's nightly budget.
+    Weekly- and biweekly-tier deterministic cases are not summed into it: their own jobs are
+    bounded by their timeouts, and a large weekly grid would otherwise reject a valid tree. The live jobs never select them, and a backend wildcard never
     matches the no-model backend. Each such job's verdict is part of its cadence's verdict.
 - **Expected failures:** every `expect_failures[].invariant` is waivable (9.1), each entry has a
   non-empty `reason` and a valid **zero-based `predicate` index**. The referenced predicate must
@@ -795,6 +810,9 @@ the scenarios replacing them have proved themselves.
   and a Linux run never stands in for another platform.
 - Where results and baselines are stored and shown.
 - The pinned backend and model per cadence, and the judge model.
+- The label of its **no-model backend** (11.2, 3): the one the deterministic jobs run, which a
+  backend wildcard never matches and which therefore needs its own name in the repository's
+  field documentation.
 - The days of the cycle, if the team's week differs.
 - Which manual platform rows are **optional** (10.4). Every row not named is required.
 
