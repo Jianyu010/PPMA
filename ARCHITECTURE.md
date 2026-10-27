@@ -1012,7 +1012,12 @@ enter prompts as untrusted text; the primitives bound what they can cause.
 - **Abnormal things surface.** Jurisdiction is asked what in the input deviates from what PPMA
   holds (goals, patterns, preferences); an over-target meal becomes a situation because it is
   abnormal, not because meals are tracked.
-- **Size is a trigger, not a budget.** Every model question carries the whole relevant surface.
+- **Size is a trigger, not a budget.** The surface itself has no limit; one ask does. Every ask
+  that reads a surface reads the part of it closest to what the ask is about, under its own budget
+  and by one deterministic ranking (`core/ingestor/closeness.py`): the gate (4k, #950), the stages
+  that create entries (32k, #1114), the Commander's decide (32k, `core/commander/decide_slice.py`,
+  #1244) and the exit check (6k, `core/commander/exit_slice.py`, #1169); below the budget the ask
+  carries the surface whole.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
   jurisdiction ask with the same verbs, recorded with the size before and after. The surface has
@@ -1057,7 +1062,8 @@ an ingestion commit is two calls, one commit each, and never a second commit per
 - **Commander** — wakes on an external surface change, an answer or outcome tied to open work
   (except a plain auto-shown notice, whose answered work waits for the next wake, #721), a
   due plan step, an `until` passing, or a finished batch. Wakes are `surface/wake/*` records, so
-  they coalesce and survive a restart. **One `ask`** with the external surface, what woke it, the
+  they coalesce and survive a restart. **One `ask`** with the external surface (the part of it
+  closest to the wake past `DECIDE_SLICE_TOKENS`, #1244), what woke it, the
   open work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide
   returns a review, commands, a dispatch, plans or a reason for silence. `about` binds each to the
   entries it serves, and answers come back to those entries' open work, so the next wake continues

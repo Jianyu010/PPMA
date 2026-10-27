@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from ppma.core import changeability
 from ppma.core.asking import Withheld, now_block
-from ppma.core.commander import failures, filter_ops, prompts
+from ppma.core.commander import decide_slice, failures, filter_ops, prompts
 from ppma.core.commander.asked import PastAsk, past_asks, recent
 from ppma.core.commander.failures import PastOutcome
 from ppma.core.commander.holding import TAKE_OPEN_PREFIX
@@ -209,7 +209,10 @@ class SurfacePart:
     labels: frozenset[str]
     render: Callable[[frozenset[str]], tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]]
     sliced: bool = False
-    """Decide reads the surface whole: no wake is told it sees a part (#1114)."""
+    """The blocks are one part of a larger surface (#1244): the ask is told so, and a retry picks
+    the part again from the permitted entries rather than rendering the whole surface. False for
+    a surface decide reads whole — through the stable layout when the Core has one (#677), plain
+    otherwise (#1114)."""
 
     def less(
         self, allowed: frozenset[str]
@@ -237,15 +240,37 @@ def _surface_blocks(
 
 
 def surface_part(
-    space_view: SpaceView, *, now: datetime, layouts: SurfaceLayouts | None = None
+    space_view: SpaceView,
+    woke_by: WokeBy,
+    *,
+    now: datetime,
+    layouts: SurfaceLayouts | None = None,
 ) -> SurfacePart | None:
-    """The external surface as a reducible part (#447), or ``None`` where it cannot be reduced.
+    """The decide ask's surface, sliced to what the wake is about when the surface is large
+    (#1244), else whole and reducible when it can be (#447), else ``None`` where it cannot.
 
-    The stable, append-only layout (#677) is not a rendering of a subset of entries — its base
-    and changes log were built for what a differently cleared ask saw — so with ``layouts``
-    wired a refused ask stays refused. Open work stays in a reduced surface: its answers are the
-    ask's fixed material, and a refusal over them is never reduced away.
+    A surface within ``decide_slice.DECIDE_SLICE_TOKENS`` is read whole. Without a layout registry
+    that whole surface is still a plain rendering of the entries, so a refused ask is retried from
+    the permitted ones; with one, the stable, append-only layout (#677) is not a rendering of a
+    subset of entries — its base and changes log were built for what a differently cleared ask
+    saw — so a refused ask stays refused. Past the budget the stable layout is not used at all: a
+    part that differs per wake has no base the next ask could share, and it is the slice, not the
+    cache, that keeps decide out of the long-context tier (#1244). Open work stays in a reduced
+    surface either way: its answers are the ask's fixed material, and a refusal over them is
+    never reduced away.
     """
+    measured = decide_slice.size(space_view.external, space_view.open_work)
+    if measured > decide_slice.DECIDE_SLICE_TOKENS:
+        sliced = decide_slice.part(
+            space_view.external,
+            space_view.open_work,
+            space_view.labeller,
+            woke_by,
+            event_apps=decide_slice.apps(woke_by, space_view.event_sources),
+            now=now,
+            size=measured,
+        )
+        return SurfacePart(sliced.blocks, sliced.labels, sliced.less, sliced=sliced.sliced)
     if layouts is not None:
         return None
     shown = tuple(entry.entry_id for entry in space_view.external)

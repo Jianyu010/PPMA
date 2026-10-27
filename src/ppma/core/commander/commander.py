@@ -92,7 +92,7 @@ class Commander:
                 EventSource(app=event.source.app, type=event.type) for event in events
             ),
         )
-        part = call.surface_part(space_view, now=now, layouts=self._layouts)
+        part = call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
         blocks = call.decide_blocks(
             space_view, woke_by, now=now, fast=fast, layouts=self._layouts, part=part
         )
@@ -121,9 +121,11 @@ class Commander:
         try:
             # A label failure is a contained skipped decision, as before #861.
             # Rendered above: what the stable layout holds now is exactly what this ask carries.
+            # A sliced ask renders plain (``part`` is not None, #1244), so its labels count the
+            # slice alone and no departed entry's old base line is still in view (#1387).
             held = (
                 self._layouts.held(space, SURFACE_EXTERNAL, prompts.DECIDE_TASK)
-                if self._layouts is not None
+                if self._layouts is not None and part is None
                 else frozenset()
             )
             labels = call.decide_labels(space_view, woke_by, now=now, fast=fast, held=held)
@@ -168,6 +170,7 @@ class Commander:
                             else ""
                         )
                     ),
+                    sliced=part is not None and part.sliced,
                 ),
                 prompts.DECIDE_QUESTION,
                 CommanderAnswer,

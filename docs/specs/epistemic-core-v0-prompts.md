@@ -499,7 +499,7 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
 the last two weeks failed or was rejected), `NOW`.
 
 > You decide what PPMA does next for the user, through the user's apps. Something changed
-> (`WOKE_BY`). Look at the whole surface and the open work, then decide: issue commands, ask the
+> (`WOKE_BY`). Look at the surface and the open work, then decide: issue commands, ask the
 > user, hand a larger piece of work to a mission, install or change a plan, or do nothing.
 >
 > - Act when acting helps the user now; doing nothing is a valid answer, with a reason.
@@ -686,6 +686,32 @@ The level also sets which wake kinds reach this ask at all (Off: `user_request`;
 `answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`,
 `noise_pattern`, `filter_probe`; the
 others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
+
+**The slice (#1244).** `SURFACE_EXTERNAL` is the whole external surface while it fits
+`DECIDE_SLICE_TOKENS` (32k), rendered through the stable layout where the Core has one (#677).
+Above it, the ask carries the part of the surface the wake is about, picked with no model by the
+ranking every slice shares (`core/ingestor/closeness.py`, #950):
+
+- the entries the wake names (`WOKE_BY`'s refs) and the entries they link to, one hop;
+- the entries PPMA has work open on (commands, dispatches and plans) and those that hold work
+  (ADR-0039), so a decision never repeats or contradicts work it cannot see;
+- the durable `profile` tier, within half the part at most, so a long tier cannot crowd out the
+  entries the wake touches;
+- then the entries closest to the wake: its ids, its text, the apps its events came in
+  (`from:`), and the situations expiring within a day, which a wake can still act on before the
+  exit check asks (§6).
+
+A sliced ask is told so: the framing gains, after the proactivity and filter bullets,
+
+> The surface is too large to show whole, so you see the part of it closest to this wake: the
+> entries it names and the entries they link to, the entries PPMA has work open on or holds from a
+> claim, the entries expiring soon, and the profile entries, which take at most half the part. What
+> the wake is about is here, and a later wake reaches its own part: decide from the entries you were
+> shown, and bind what you decide to them with `about` and `premises`.
+
+Like the other slices, it renders plain — a base that changes with every wake has no prefix to
+cache — and a refused ask is retried once from the entries the engine's trust permits, still
+under the same budget (ADR-0033 decision 9, #447).
 
 ## 6. Exit check (`command.exit_check`)
 
