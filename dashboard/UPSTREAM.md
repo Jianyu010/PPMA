@@ -85,3 +85,10 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 
 Everything else is upstream. Prefer fixing a defect upstream and re-vendoring over growing this
 list.
+
+13. `gsb/collectors.py`, `static/app.js`: #1726 replaces opaque per-person Issue/PR bars with a
+    read-only lifecycle table. Current open counts come from the sampled lists (a clipped list is
+    explicitly a lower bound); historical Issue closed-assignee and authored totals, and the last
+    30 days of merged/closed-unmerged PRs, come from one bounded batched GraphQL search per section.
+    Missing search data is unknown, not zero; bot history is not inferred. `tests/test_person_lifecycle.py`
+    exercises the new counters and their negative cases.
