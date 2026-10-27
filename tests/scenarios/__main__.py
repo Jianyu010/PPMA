@@ -24,6 +24,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backend")
     parser.add_argument("--platform")
     parser.add_argument("--max-calls", type=int)
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="allow `ui: web` cases; needs the opt-in gui group and a browser",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument(
         "recording", type=Path, nargs="?", help="export zip of a recorded manual run (distill)"
@@ -81,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
             max_calls=args.max_calls,
             out=args.out,
             sha=os.environ.get("CANDIDATE_SHA", ""),
+            gui=args.gui,
         )
     try:
         entries = load_reservoir(args.root)
