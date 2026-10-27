@@ -36,7 +36,15 @@ export function renderOrbit(root, { onCount, openApps }) {
   let field = null;
   let caption = null;
   let count = null; // null until the first app list
+  let heard = null; // the count the home screen last heard: a repeat is never announced (#1528)
   let currentLinks = [];
+  // The home screen redraws on what it hears, so it hears a count once: on the first list (even 0),
+  // then only when the number of linked apps really changes (#1528 §5.1).
+  const announce = (n) => {
+    if (heard === n) return;
+    heard = n;
+    onCount(n);
+  };
   const drawCaption = () => {
     if (caption) fill(caption, modelCopy() ? `${modelCopy().title} ${modelCopy().detail}` : summary(currentLinks));
   };
@@ -125,7 +133,7 @@ export function renderOrbit(root, { onCount, openApps }) {
     for (const [id, node] of nodes) if (!seen.has(id)) node.leaving = true;
     const first = count === null;
     count = links.length;
-    if (count > 0 || (first && nodes.size === 0)) onCount(count);
+    if (count > 0 || (first && nodes.size === 0)) announce(count);
     if (field) {
       field.setAttribute(
         "aria-label",
@@ -187,7 +195,7 @@ export function renderOrbit(root, { onCount, openApps }) {
       if (count === 0) {
         field = null;
         fill(root);
-        onCount(0);
+        announce(0);
       }
       return;
     }
@@ -276,7 +284,7 @@ export function renderOrbit(root, { onCount, openApps }) {
         if (mine !== seq) return;
         if (shown === null) {
           shown = "[]";
-          onCount(0);
+          announce(0);
         }
         return;
       }

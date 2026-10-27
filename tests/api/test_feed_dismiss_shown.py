@@ -128,8 +128,25 @@ def test_notices_and_briefs_have_dismiss_and_leave_the_feed() -> None:
           this.tag = tag; this.text = text; this.children = []; this.attrs = {};
           this.events = {}; this.dataset = {}; this.style = {}; this.className = "";
         }
-        append(child) { this.children.push(child); }
-        replaceChildren() { this.children = []; }
+        append(child) { child.parent = this; this.children.push(child); }
+        // Keyed reconciliation (#1528) needs the moves a browser does: insert, detach, remove.
+        insertBefore(child, ref) {
+          const from = child.parent?.children.indexOf(child) ?? -1;
+          if (from >= 0) child.parent.children.splice(from, 1);
+          const at = ref == null ? this.children.length : this.children.indexOf(ref);
+          this.children.splice(at < 0 ? this.children.length : at, 0, child);
+          child.parent = this;
+          return child;
+        }
+        remove() {
+          const from = this.parent?.children.indexOf(this) ?? -1;
+          if (from >= 0) this.parent.children.splice(from, 1);
+          this.parent = null;
+        }
+        replaceChildren() {
+          for (const child of this.children) child.parent = null;
+          this.children = [];
+        }
         setAttribute(k, v) { this.attrs[k] = v; }
         removeAttribute(k) { delete this.attrs[k]; }
         addEventListener(k, fn) { this.events[k] = fn; }

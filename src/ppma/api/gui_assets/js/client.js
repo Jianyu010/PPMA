@@ -637,7 +637,12 @@ export async function refusals() {
 // Explanation  { decision_id, rationale, basis: [{ kind, ref, note }] }   (north contract)
 
 export const feed = {
-  list: () => live("feed", () => call("GET", "/_local/feed"), preview.feed.list, PROBE),
+  // Once the Feed has been live, a read failure is an error the caller shows, never a fallback to
+  // preview samples: real messages are never swapped for stand-ins (#1528 §8.3).
+  list: () =>
+    sources.feed.mode === "live"
+      ? call("GET", "/_local/feed")
+      : live("feed", () => call("GET", "/_local/feed"), preview.feed.list, PROBE),
   answer: (id, answer) =>
     live(
       "feed",
@@ -672,23 +677,31 @@ export const feed = {
    * Keep `onItems(items)` current: the full list, oldest first. Live over SSE
    * (`/_local/feed/events`, each `data:` frame the whole list), read with fetch so the setup token
    * header goes along (EventSource can't send headers, and the token never goes in a URL). Polls
-   * every 5 s while the stream is down. Returns a stop function.
+   * every 5 s while the stream is down. A read that fails calls `onError(error)` and changes
+   * nothing: the page keeps the last real messages instead of an empty list (#1528 §8.3).
+   * Returns a stop function.
    */
-  subscribe(onItems) {
+  subscribe(onItems, { onError = () => {} } = {}) {
     const abort = new AbortController();
     let timer = null;
     const stopped = () => abort.signal.aborted;
-    const poll = async () => {
+    // One read that either lands or reports; an early failure must not look like an empty Feed.
+    const deliver = async () => {
       try {
         onItems(await feed.list());
-      } catch {
-        /* try again next tick */
+      } catch (error) {
+        if (stopped()) return;
+        onError(error);
       }
+    };
+    const poll = async () => {
+      await deliver();
       if (!stopped()) timer = window.setTimeout(connect, 5000);
     };
     const connect = async () => {
       timer = null;
       try {
+        // A dropped or refused stream is not a Feed failure: polling takes over, quietly.
         await readEvents("/_local/feed/events", onItems, abort.signal);
       } catch {
         /* fall through to polling */
@@ -696,7 +709,7 @@ export const feed = {
       if (!stopped()) poll();
     };
     (async () => {
-      onItems(await feed.list().catch(() => []));
+      await deliver();
       if (stopped()) return;
       if (sources.feed.mode === "preview") preview.feed.watch(onItems);
       else connect();
