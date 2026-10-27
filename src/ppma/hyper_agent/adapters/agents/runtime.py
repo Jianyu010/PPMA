@@ -39,6 +39,15 @@ from ppma.hyper_agent.ports.tasks import check_route_key
 
 _log = logging.getLogger(__name__)
 
+FAILURE_COOLDOWN = 30.0
+"""Seconds a slot's engine sits out of its chains after a failed ask (#156).
+
+Without it a down engine costs one failed call — a timeout each time — on every ask, even
+though the chain would answer from the next engine anyway. The cooldown ends by itself rather
+than waiting for a health probe (which only runs while the settings page polls), so an engine
+comes back through its next real ask; a success clears the breaker at once.
+"""
+
 
 @dataclass
 class _PurposeMeasurement:
@@ -92,7 +101,7 @@ class _PurposeEngine:
 class RuntimeAgent:
     """One stable Agent implementation with independently configured main and S1 slots."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._main: Agent | None = None
         self._system1: Agent | None = None
         self._on_result: Callable[[str, bool, str | None], None] | None = None
@@ -101,6 +110,9 @@ class RuntimeAgent:
         self._purpose_routes: dict[Purpose, tuple[str, Effort | None, bool | None]] = {}
         self._chains: dict[str, tuple[Purpose, ...]] = {}
         self._measurements = {name: _PurposeMeasurement() for name in PURPOSES}
+        self._clock = clock
+        # Each slot's breaker: monotonic time until which its engine sits out of its chains.
+        self._down: dict[str, float] = {}
 
     @property
     def name(self) -> str:
@@ -207,9 +219,8 @@ class RuntimeAgent:
         """A configured chain wins; then an explicit purpose route; then the optional-S1 default."""
         chain_key = matching_key(self._chains, request.task, media_class(request))
         if chain_key is not None:
-            return await ChainAgent(
-                [_PurposeEngine(self, entry) for entry in self._chains[chain_key]]
-            ).ask(request)
+            entries = self._live(self._chains[chain_key])
+            return await ChainAgent([_PurposeEngine(self, entry) for entry in entries]).ask(request)
         if purpose is not None and purpose in self._purpose_routes:
             return await self._ask_purpose(request, purpose)
 
@@ -239,6 +250,28 @@ class RuntimeAgent:
                 fallback_error.calls += spent
                 raise
             return replace(answer, calls=answer.calls + spent)
+
+    def _live(self, entries: tuple[Purpose, ...]) -> tuple[Purpose, ...]:
+        """The chain entries whose engine is not sitting out, or the whole chain if none is left.
+
+        An engine that failed an ask is out of its chains for ``FAILURE_COOLDOWN``, so a down
+        engine costs one failed call rather than one per ask; a success, or the end of the
+        cooldown, puts it back. When every engine is out the whole chain is tried anyway: there is
+        nothing to skip to, and trying is how an engine proves it is back.
+        """
+        now = self._clock()
+        live = tuple(entry for entry in entries if self._ready(self._slot_of(entry), now))
+        return live or entries
+
+    def _slot_of(self, purpose: Purpose) -> str | None:
+        """The slot ``purpose`` routes to, or ``None`` when it has no configured model."""
+        route = self._purpose_routes.get(purpose)
+        return None if route is None else route[0]
+
+    def _ready(self, slot: str | None, now: float) -> bool:
+        """Whether ``slot``'s engine may be asked now: not failing, or its cooldown is over."""
+        until = self._down.get(slot) if slot is not None else None
+        return until is None or until <= now
 
     async def _ask_purpose(self, request: AskRequest, purpose: Purpose) -> AskAnswer:
         """Ask the engine ``purpose`` routes to, with that purpose's effort and thinking."""
@@ -291,7 +324,15 @@ class RuntimeAgent:
             # The engine's own words, already redacted: what the log needs to explain a failure.
             _log.warning("%s engine %s failed: %s", slot, used.name, reason)
         # A superseded in-flight call must not change the NEW engine's health.
-        if self.selected(slot) is used and self._on_result is not None:
+        if self.selected(slot) is not used:
+            return
+        # The breaker follows the same evidence as the slot's health (#156): an engine failure
+        # sits the engine out of its chains, a success puts it back.
+        if ok:
+            self._down.pop(slot, None)
+        else:
+            self._down[slot] = self._clock() + FAILURE_COOLDOWN
+        if self._on_result is not None:
             try:
                 self._on_result(slot, ok, reason)
             except Exception as exc:

@@ -88,3 +88,17 @@ def test_a_write_after_an_earlier_failed_section_keeps_the_table(tmp_path: Path)
     manager.update("main", EngineUpdate(kind="claude-code"))
     on_disk = json.loads(path.read_text(encoding="utf-8"))
     assert on_disk["chains"] == chains, "an unrelated section's failure must not erase the table"
+
+
+def test_a_write_after_a_version_mismatch_keeps_the_table(tmp_path: Path) -> None:
+    chains = {"ingest.extract": ["extract"]}
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps({"version": 2, "slots": {}, "dispatch": {}, "chains": chains}),
+        encoding="utf-8",
+    )
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    assert manager.views()[0].status == "failing", "a newer file is never read as this version"
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    assert on_disk["chains"] == chains, "an unreadable version must not erase the table (F4)"
