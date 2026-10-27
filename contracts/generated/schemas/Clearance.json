@@ -1,11 +1,12 @@
 {
   "$defs": {
     "ClearanceLevel": {
-      "description": "Whether a label may flow to a target app (ADR-0033 decision 4).",
+      "description": "Whether a label may flow to a target app (ADR-0033 decisions 4 and 9).\n\n``limited`` lets a command through only in a reduced form: the arguments the tool's\n``input_schema`` marks as carrying values are removed, times and generic titles stay. A\nconsumer that does not know the value reads it as ``ask`` (undecided, so commands are held).",
       "enum": [
         "ask",
         "full",
-        "deny"
+        "deny",
+        "limited"
       ],
       "title": "ClearanceLevel",
       "type": "string"

@@ -35,13 +35,34 @@ def test_holds_are_counted_by_pair_and_answer() -> None:
         "total": 3,
         "ask": 2,
         "deny": 1,
+        "limited": 0,
         "pairs": [
-            {"label": "health", "target": "calendar", "ask": 1, "deny": 1},
-            {"label": "personal", "target": "mail", "ask": 1, "deny": 0},
+            {"label": "health", "target": "calendar", "ask": 1, "deny": 1, "limited": 0},
+            {"label": "personal", "target": "mail", "ask": 1, "deny": 0, "limited": 0},
         ],
     }
     assert holds.snapshot("other")["total"] == 1
-    assert holds.snapshot("empty") == {"total": 0, "ask": 0, "deny": 0, "pairs": []}
+    assert holds.snapshot("empty") == {
+        "total": 0,
+        "ask": 0,
+        "deny": 0,
+        "limited": 0,
+        "pairs": [],
+    }
+
+
+def test_a_limited_clearance_that_could_not_reduce_is_counted() -> None:
+    """ADR-0033 decision 9: a command a ``limited`` pair could not reduce is a hold like any
+    other, named by the owner's answer so the over-block can be seen."""
+    holds = FlowHolds()
+    holds.observe(_decision("d1", _hold("health/calendar", "limited")))
+    assert holds.snapshot("s") == {
+        "total": 1,
+        "ask": 0,
+        "deny": 0,
+        "limited": 1,
+        "pairs": [{"label": "health", "target": "calendar", "ask": 0, "deny": 0, "limited": 1}],
+    }
 
 
 def test_a_decision_is_counted_once_and_malformed_refs_are_skipped() -> None:

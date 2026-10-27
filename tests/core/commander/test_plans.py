@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -71,6 +71,18 @@ def _plan(*steps: Step, ends: Any = None, version: int = 1) -> Plan:
         installed_at=NOW,
         updated_at=NOW,
     )
+
+
+def test_copied_args_stay_in_the_record_but_not_in_open_work() -> None:
+    """#446 F1: the fire reads which arguments copied surface content at install (a ``limited``
+    clearance drops them); the model-facing OPEN_WORK does not need them."""
+    plan = _plan(_effect("ecg", copied_args=("lead",)))
+
+    assert plan.stored()["steps"][0]["copied_args"] == ["lead"]
+    shown = plan.rendered()["steps"]
+    assert isinstance(shown, list)
+    (step,) = shown
+    assert "copied_args" not in cast(dict[str, Any], step)
 
 
 def _timers(deltas: tuple[Delta, ...]) -> dict[str, dict[str, Any]]:

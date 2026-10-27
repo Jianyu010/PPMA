@@ -2,10 +2,10 @@
 
 ADR-0033 expects the flow policy to over-block at first and says how often it blocks is
 measurable. A commit observer, like the ledger tap: every committed decision's basis names each
-held label as a ``flow_hold`` ref (``<label>/<target>``, note ``ask`` or ``deny``), and this
-counts them since the server started. ``GET /_local/status`` serves the counts beside the agent
-tally's engine refusals; the soak reports both. Diagnostic only: it reads the commit stream and
-writes nothing.
+held label as a ``flow_hold`` ref (``<label>/<target>``, note ``ask``, ``deny`` or ``limited``),
+and this counts them since the server started. ``GET /_local/status`` serves the counts beside
+the agent tally's engine refusals; the soak reports both. Diagnostic only: it reads the commit
+stream and writes nothing.
 """
 
 from typing import Any
@@ -14,7 +14,10 @@ from ppma.core.flow.check import HOLD_KIND
 from ppma.core.observations import Observation, StateObserved
 
 _DECISIONS = "decisions/"
-_LEVELS = ("ask", "deny")
+_LEVELS = ("ask", "deny", "limited")
+"""The owner's answers a ``flow_hold`` can carry. ``limited`` counts a command a ``limited``
+clearance could not reduce (a required value, or a tool with no argument schema): the reduction
+itself is a ``flow_reduced`` ref, not a hold."""
 
 SEEN_LIMIT = 10_000
 """Hold-bearing decision ids remembered so a rewritten decision record is not counted twice."""
@@ -65,9 +68,16 @@ class FlowHolds:
                 counts[level] += 1
 
     def snapshot(self, space: str) -> dict[str, Any]:
-        """``total``, ``ask``, ``deny`` and ``pairs`` (one row per held pair, sorted)."""
+        """``total``, ``ask``, ``deny``, ``limited`` and ``pairs`` (one row per held pair)."""
         pairs = sorted(self._counts.get(space, {}).items())
         rows = [{"label": label, "target": target, **counts} for (label, target), counts in pairs]
         ask = sum(counts["ask"] for _, counts in pairs)
         deny = sum(counts["deny"] for _, counts in pairs)
-        return {"total": ask + deny, "ask": ask, "deny": deny, "pairs": rows}
+        limited = sum(counts["limited"] for _, counts in pairs)
+        return {
+            "total": ask + deny + limited,
+            "ask": ask,
+            "deny": deny,
+            "limited": limited,
+            "pairs": rows,
+        }

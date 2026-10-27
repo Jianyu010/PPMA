@@ -9,7 +9,7 @@ call; a review step and an ``until`` that needs action leave a wake record for t
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -33,11 +33,13 @@ from ppma.core.facade.wake import Wake, WakeInput
 from ppma.core.flow import check as flow_check
 from ppma.core.flow import health as health_copy
 from ppma.core.flow import state as flow_state
-from ppma.core.flow.labels import Labeller, flow_of
+from ppma.core.flow.content import ContentIndex
+from ppma.core.flow.labels import Labeller, entry_sources, flow_of
 from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.ingestor.surfaces import Thresholds
+from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import split
 from ppma.core.triggers import TimerTrigger
 from ppma.core.workers.keys import parse_worker, worker_record_key
@@ -312,8 +314,17 @@ class Timers:
         if problem is None and not proactivity.allowed(level, ("plan_step",)):
             problem = f"proactivity is {level.name}"
             holds = (BasisRef("owner", f"proactivity:{level.name}"),)
+        flow_refs: tuple[BasisRef, ...] = ()
         if problem is None and command is not None:
-            problem, pending, holds = await self._flow_hold(space, plan, command)
+            problem, pending, holds, reduced, flow_refs = await self._flow_hold(
+                space, plan, command, copied_args=step.copied_args
+            )
+            if reduced is not None:
+                # A ``limited`` clearance (ADR-0033 decision 9): the step goes out with its
+                # values removed, and the refs name what it lost.
+                command = reduced
+                step = step.model_copy(update={"command": reduced})
+                holds = ()
         if problem is None and command is not None:
             problem, holds = await self._holder_hold(space, plan, command)
         if problem is None and command is not None:
@@ -364,9 +375,21 @@ class Timers:
             if issued.commands:
                 # Rule 13 again inside every attempt: a clearance, a label, a manifest or an
                 # entry may have changed since the check above, or since a stale attempt.
-                held, again, refs = await self._flow_hold(space, plan, command)
+                held, again, holds, narrowed, _ = await self._flow_hold(
+                    space, plan, command, copied_args=step.copied_args
+                )
                 if held is not None:
-                    raise _HeldAtCommit(held, again, refs)
+                    raise _HeldAtCommit(held, again, holds)
+                if narrowed is not None:
+                    # The pair became ``limited`` after the check above: the command about to be
+                    # committed still carries its values, and it cannot be rewritten here. Its
+                    # basis names the held labels, not a reduction: nothing went out reduced.
+                    raise _HeldAtCommit(
+                        f"{flow_check.RULE}: the owner now allows times and generic titles only, "
+                        "and this command was already approved with its values",
+                        again,
+                        holds,
+                    )
                 # Rule 15 again too: someone may have taken the work in the app meanwhile.
                 taken, refs = await self._holder_hold(space, plan, command)
                 if taken is not None:
@@ -378,7 +401,11 @@ class Timers:
             return decision(
                 decision_id,
                 rationale=rationale,
-                basis=(*basis, *(BasisRef("memory", entry) for entry in plan.about)),
+                basis=(
+                    *basis,
+                    *(BasisRef("memory", entry) for entry in plan.about),
+                    *flow_refs,
+                ),
                 deltas=deltas,
                 commands=issued.commands,
                 expected_version=version_,
@@ -407,14 +434,32 @@ class Timers:
         return reason, tuple(rule.refs)
 
     async def _flow_hold(
-        self, space: str, plan: Plan, command: StepCommand
-    ) -> tuple[str | None, tuple[Delta, ...], tuple[BasisRef, ...]]:
+        self,
+        space: str,
+        plan: Plan,
+        command: StepCommand,
+        *,
+        copied_args: tuple[str, ...] = (),
+    ) -> tuple[
+        str | None,
+        tuple[Delta, ...],
+        tuple[BasisRef, ...],
+        StepCommand | None,
+        tuple[BasisRef, ...],
+    ]:
         """Rule 13 for a firing effect step, read fresh: the reason it is held (``None`` when it
-        may go), its pending records and its ``flow_hold`` basis refs. The flow is the plan's
-        entries as they are now, plus what the decision that installed it carried
-        (``Plan.flow_sources``). A ``ui.*`` step to the inbox is never held (``to_owner``)."""
+        may go), its pending records, its ``flow_hold`` refs, the reduced command a ``limited``
+        clearance issues (ADR-0033 decision 9; ``None`` otherwise) and its ``flow_reduced`` refs.
+        The flow is the plan's entries as they are now, plus what the decision that installed it
+        carried (``Plan.flow_sources``). A ``ui.*`` step to the inbox is never held
+        (``to_owner``).
+
+        ``copied_args`` are the arguments the plan recorded as copying surface content when it
+        was installed: the source entry may have left the surface since, so they are never
+        re-derived and always dropped under ``limited`` — a kept title or time carries a value
+        like any other (#446)."""
         if flow_check.to_owner(command.target, command.type, space):
-            return None, (), ()
+            return None, (), (), None, ()
         manifests = await load_manifests(self._commit.state)
         entries = await self._commit.entries(space)
         policy = await flow_state.load(self._commit.state, space)
@@ -423,24 +468,72 @@ class Timers:
             Thresholds(await self._commit.registry.thresholds(), self._commit.threshold),
             {},
         )
-        surface = [entry.entry_id for entry in external]
+        labeller = Labeller(manifests, policy.owner_labels())
         flow = flow_of(
-            Labeller(manifests, policy.owner_labels()),
+            labeller,
             entries,
             bound=plan.about,
-            surface=surface,
+            surface=[entry.entry_id for entry in external],
             also=plan.flow_sources,
         )
         found = flow_check.holds(command.target, flow, policy)
         if not found:
-            return None, (), ()
+            return None, (), (), None, ()
+        reduced = flow_check.reduce(
+            found,
+            command.target,
+            command.type,
+            command.args,
+            manifests,
+            drop=self._copied_drop(entries, external, labeller, policy, command, copied_args),
+        )
+        holds = flow_check.hold_refs(found)
+        if reduced is not None:
+            # An already-reduced command reduces to itself (nothing removed), so the re-check
+            # inside the commit passes once the step has been rewritten here.
+            return (
+                None,
+                (),
+                holds,
+                (
+                    command.model_copy(update={"args": reduced.args})
+                    if reduced.args != command.args
+                    else None
+                ),
+                flow_check.reduced_refs(found, reduced.removed),
+            )
         pending = flow_check.pending(found, command.type)
         at = self._commit.clock()
         return (
             flow_check.reason(found),
             flow_state.pending_deltas(pending, policy, at=at),
-            flow_check.hold_refs(found),
+            holds,
+            None,
+            (),
         )
+
+    def _copied_drop(
+        self,
+        entries: Mapping[str, Entry],
+        external: Sequence[Entry],
+        labeller: Labeller,
+        policy: flow_state.FlowState,
+        command: StepCommand,
+        recorded: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """The arguments a firing step must not send although its schema would keep them: the ones
+        the plan recorded as copied when it was installed, plus the ones that copy a visible
+        entry's content now, judged by the owner's current clearances (#446)."""
+        index = ContentIndex.build(external)
+        drop = list(recorded)
+        for name in index.copied_args(command.args):
+            if name in drop:
+                continue
+            copied = index.copied_from({name: command.args[name]})
+            pairs = labeller.pairs(entry_sources(entries, copied))
+            if flow_check.holds(command.target, pairs, policy):
+                drop.append(name)
+        return tuple(drop)
 
     async def _health_step(self, space: str, plan: Plan, command: StepCommand) -> str | None:
         """Rule 21 for a firing effect step (#1113): the model wrote its text when it installed
