@@ -77,6 +77,7 @@ _TOKEN = re.compile(
     """,
     re.VERBOSE,
 )
+_STRING = re.compile(r"'(?:[^']|'')*'")
 _INPUT_REF = re.compile(r"(?<![\w.-])inputs\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*'([^']*)'\s*\])", re.I)
 
 
@@ -266,13 +267,23 @@ def check_workflow(path: Path) -> list[str]:
             expressions.append(expression)
             errors.extend(f"{name}: {where}: {why}" for why in check_expression(expression))
 
+    # `on: workflow_dispatch` and `on: [push, workflow_dispatch]` declare a trigger with no inputs.
+    if isinstance(triggers, str):
+        triggers = {triggers: None}
+    elif isinstance(triggers, list):
+        triggers = {str(trigger): None for trigger in triggers}
     if isinstance(triggers, dict):
-        used = {a or b for text in expressions for a, b in _INPUT_REF.findall(text)}
+        # A quoted 'inputs.x' inside an expression is text, not a reference.
+        bare = [_STRING.sub("''", text) for text in expressions]
+        used = {a or b for text in bare for a, b in _INPUT_REF.findall(text)}
         for trigger in DISPATCH_TRIGGERS:
             if trigger not in triggers:
                 continue
             spec = triggers[trigger] if isinstance(triggers[trigger], dict) else {}
-            declared = set((spec.get("inputs") or {}).keys())
+            inputs = spec.get("inputs")
+            if inputs is not None and not isinstance(inputs, dict):
+                errors.append(f"{name}: on.{trigger}.inputs is not a mapping")
+            declared = set(inputs) if isinstance(inputs, dict) else set()
             for missing in sorted(used - declared):
                 errors.append(
                     f"{name}: inputs.{missing} is used but not declared on {trigger}; "

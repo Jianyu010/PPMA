@@ -107,6 +107,38 @@ def test_input_undeclared_on_a_dispatch_trigger_fails(tmp_path: Path) -> None:
     assert not any("workflow_call" in error for error in errors), errors
 
 
+@pytest.mark.parametrize("on", ["workflow_dispatch", "[push, workflow_dispatch]"])
+def test_input_used_with_a_scalar_or_list_dispatch_trigger_fails(tmp_path: Path, on: str) -> None:
+    # Review F1: the scalar and list spellings declare workflow_dispatch with no inputs.
+    path = _write(
+        tmp_path,
+        f"on: {on}\njobs:\n  a:\n    runs-on: x\n    if: inputs.run_me\n"
+        "    steps: [{run: 'true'}]\n",
+    )
+    assert any("inputs.run_me" in error for error in check_workflow(path))
+
+
+def test_non_mapping_inputs_is_named_not_a_traceback(tmp_path: Path) -> None:
+    # Review F2.
+    path = _write(
+        tmp_path,
+        "on: {workflow_dispatch: {inputs: [foo]}}\njobs:\n  a:\n    runs-on: x\n"
+        "    steps: [{run: 'true'}]\n",
+    )
+    assert any("on.workflow_dispatch.inputs is not a mapping" in e for e in check_workflow(path))
+
+
+def test_inputs_text_inside_a_string_literal_is_not_a_reference(tmp_path: Path) -> None:
+    # Review F3.
+    path = _write(
+        tmp_path,
+        "on: [push, workflow_dispatch]\njobs:\n  a:\n    runs-on: x\n"
+        "    if: contains(github.event.head_commit.message, 'inputs.soft_fail')\n"
+        "    steps: [{run: 'true'}]\n",
+    )
+    assert check_workflow(path) == []
+
+
 def test_input_declared_on_every_trigger_passes(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
