@@ -13,7 +13,7 @@ translates, invokes and validates. See ADR-0028, ADR-0029 and ADR-0033.
 | Command (task, **not** an app Command) | `task`, `instructions`, `question` | `goal`, `completion_criteria` | Core / Missions |
 | Config (bounds) | `AskBudget`, `deadline` | `Budget`, `deadline`, `stop_conditions`, `workspace`, `tool_scope` | Caller sets, HA / Missions enforces |
 | InputContext (read-only facts) | `ContextBlock`, `Attachment`, `HistoryMessage`; approved `ToolSpec` | `ContextItem(ref, content)`, `transcript` | Caller selects and stamps |
-| OutputContract | `TextShape`, `JsonShape`, `OptionsShape` | Completion criteria and the existing staged `MissionAnswer` schema | Caller / harness |
+| OutputContract | `TextShape`, `JsonShape`, `OptionsShape` | Completion criteria and the existing staged `MissionAnswer` schema | Caller (Core); harness may add a capability field |
 
 The Core never sends provider keys, endpoint URLs, SDK objects or vendor-specific
 payloads. Bootstrap and the adapter own those. A task is a semantic routing key
@@ -71,11 +71,29 @@ envelope = DispatchEnvelope(
     stop_conditions=(),
     workspace=mission_workspace,
     sensitivity=frozenset({"general"}),
+    instructions=MISSION_FRAMING,  # ppma.core.mission_control.framing
+    answer_schema=MISSION_ANSWER_SCHEMA,
 )
 result = await harness.run(envelope)
 # result.evidence, result.artifacts and result.proposed_delta are staged;
 # the Core reviews them before any authoritative state changes.
 ```
+
+`instructions` and `answer_schema` are the dispatch's OutputContract, and they
+are the **Core's** (ADR-0028 decision 4, #763): the framing text and the
+`MissionAnswer` JSON schema live in `core/mission_control/framing.py`, the
+runtime copies both onto every envelope, and a harness renders the framing
+verbatim and parses the answer with the shared model that schema comes from.
+A harness may add only what its own capability needs — the
+`WorkspaceHarness` appends its sandbox paragraph and the `artifacts` property —
+and writes no task text of its own. Empty instructions mean the Core supplied
+none: a mission harness fails that dispatch closed rather than inventing a
+framing.
+
+**Migration.** Both fields are optional with defaults (`""` and `None`), so an
+existing envelope keeps its meaning: no framing is an explicit failure on a
+mission harness, and no schema means "use the shared `MissionAnswer` shape".
+Nothing else on the envelope or in storage changed.
 
 The `Harness` receives bounded, explicitly selected context. A future
 dispatch gets earlier material only when Core/Missions explicitly places it

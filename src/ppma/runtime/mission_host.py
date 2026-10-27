@@ -12,6 +12,7 @@ from ppma.common import mission_protocol as wire
 from ppma.core import records
 from ppma.core.core import Core, Handled
 from ppma.core.mission_control import keys
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.core.mission_control.models import MissionAttempt, MissionControl, MissionOutbox
 from ppma.core.mission_control.operations import RESULT_ADAPTER, STAGED_PREFIX
 from ppma.core.mission_control.review_retry import review_due
@@ -266,6 +267,8 @@ class MissionHost:
             preferred_engine=request.preferred_engine,
             preferred_trust_generation=request.preferred_trust_generation,
             work=request.work,
+            instructions=MISSION_FRAMING,
+            answer_schema=MISSION_ANSWER_SCHEMA,
         )
         self.bindings[key] = (message.space, message, envelope)
         return envelope

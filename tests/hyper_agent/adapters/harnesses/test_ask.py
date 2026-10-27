@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.hyper_agent.adapters.agents._render import render_body, shape_instruction
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
-from ppma.hyper_agent.adapters.harnesses.ask import AskHarness, MissionAnswer
+from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.ports import (
     Budget,
     ContextItem,
@@ -19,6 +20,7 @@ from ppma.hyper_agent.ports import (
     DispatchOutcome,
     EngineTrust,
     HistoryMessage,
+    MissionAnswer,
     TrustLevel,
 )
 from ppma.hyper_agent.ports.ask import JsonShape
@@ -48,6 +50,8 @@ def _envelope(tmp_path: Path, seconds: int = 60) -> DispatchEnvelope:
         deadline=NOW,
         stop_conditions=(),
         workspace=tmp_path,
+        instructions=MISSION_FRAMING,
+        answer_schema=MISSION_ANSWER_SCHEMA,
     )
 
 
@@ -88,6 +92,47 @@ def test_mission_answer_becomes_a_proposal(tmp_path: Path) -> None:
     ]
     assert request.budget.max_seconds == 60.0
     assert request.budget.max_tokens == 5000
+
+
+def test_the_core_supplies_the_framing_and_the_harness_renders_it_verbatim(
+    tmp_path: Path,
+) -> None:
+    """ADR-0028 decision 4 (#763): the adapter holds no task text of its own."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    envelope = replace(_envelope(tmp_path), instructions="CORE-FRAMING-MARKER")
+    asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+
+    (request,) = agent.requests
+    assert request.instructions == "CORE-FRAMING-MARKER"
+
+
+def test_the_core_supplies_the_answer_schema_and_the_harness_advertises_it(
+    tmp_path: Path,
+) -> None:
+    """ADR-0028 decision 4 (#763): the Core's answer contract, not the adapter's, is asked for."""
+    schema = {
+        "type": "object",
+        "properties": {"outcome": {"enum": ["completed", "failed", "stopped"]}},
+        "required": ["outcome"],
+    }
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    envelope = replace(_envelope(tmp_path), answer_schema=schema)
+    asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+
+    (request,) = agent.requests
+    assert isinstance(request.shape, JsonShape)
+    assert request.shape.schema == schema
+
+
+def test_a_mission_without_the_cores_framing_fails_closed(tmp_path: Path) -> None:
+    """A harness never invents the task text the Core owns: an unframed mission is a failure."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    envelope = replace(_envelope(tmp_path), instructions="  ")
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+
+    assert result.outcome is DispatchOutcome.FAILED
+    assert "no instructions" in result.log
+    assert agent.requests == []
 
 
 def test_stop_conditions_reach_the_request_as_advice(tmp_path: Path) -> None:

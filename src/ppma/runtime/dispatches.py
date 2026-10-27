@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from ppma.core import records
 from ppma.core.core import Core, ResumedDispatch
 from ppma.core.decisions import ActivationDecision, DispatchRequest
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.core.triggers import DispatchResultTrigger
 from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
@@ -137,6 +138,8 @@ class DispatchRunner:
             preferred_engine=dispatch.preferred_engine,
             preferred_trust_generation=dispatch.preferred_trust_generation,
             work=dispatch.work,
+            instructions=MISSION_FRAMING,
+            answer_schema=MISSION_ANSWER_SCHEMA,
         )
         result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)

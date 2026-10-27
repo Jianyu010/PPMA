@@ -8,49 +8,39 @@ file tools in an OS sandbox that hides PPMA's config and data dirs and lets it w
 workspace and the engine's own state; the worker kills it, with everything it started, on the
 mission's wall time or deadline. The files are proposals like the rest of the answer: the worker
 drops any path that escapes the workspace and staging any file that does not exist.
+
+The framing and answer shape are the Core's (ADR-0028 decision 4, #763). This harness only adds
+its own capability to them: the workspace rule in the instructions and the ``artifacts`` property
+in the schema. It adds no task or domain text.
 """
 
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field
-
-from ppma.hyper_agent.adapters.harnesses.ask import FRAMING, MissionAnswer, MissionHarness
-from ppma.hyper_agent.ports import Artifact, DispatchEnvelope
+from ppma.hyper_agent.adapters.harnesses.ask import MissionHarness
+from ppma.hyper_agent.ports import (
+    Artifact,
+    DispatchEnvelope,
+    MissionAnswer,
+    WorkspaceMissionAnswer,
+)
 from ppma.hyper_agent.ports.ask import Agent
 
-WORKSPACE_FRAMING = (
-    f"{FRAMING}\n\n"
+WORKSPACE_RULE = (
     "You work in the current directory, which is this task's private workspace. You may read "
     "and write files there and must not write anywhere else. If it holds a `repo` directory, "
     "it is this task's repository checkout: read and change it in place. Name every file you "
     "created or changed under `artifacts`, with its path relative to the current directory."
 )
-"""The mission framing plus the workspace rule (prompts doc §8)."""
-
-
-class ProducedFile(BaseModel):
-    """A file the mission wrote in its workspace."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    path: str
-    description: str = ""
-
-
-class WorkspaceMissionAnswer(MissionAnswer):
-    """``mission.run``'s answer with the files the mission produced."""
-
-    artifacts: list[ProducedFile] = Field(default_factory=list)
+"""This harness's sandbox rule (prompts doc §8), appended to the Core's mission framing."""
 
 
 class WorkspaceHarness(MissionHarness):
     """Runs each dispatch as one ``mission.run`` ask of an agent made for its workspace."""
 
     answer_shape: ClassVar[type[MissionAnswer]] = WorkspaceMissionAnswer
-    framing: ClassVar[str] = WORKSPACE_FRAMING
 
     def __init__(
         self, agent_for: Callable[[Path], Agent], *, clock: Callable[[], datetime]
@@ -65,6 +55,22 @@ class WorkspaceHarness(MissionHarness):
 
     def _agent_for(self, envelope: DispatchEnvelope) -> Agent:
         return self._make(envelope.workspace)
+
+    def _instructions(self, envelope: DispatchEnvelope) -> str:
+        """The Core's framing plus this harness's workspace rule."""
+        return f"{envelope.instructions}\n\n{WORKSPACE_RULE}"
+
+    def _schema(self, envelope: DispatchEnvelope) -> dict[str, Any]:
+        """The Core's answer schema plus ``artifacts``, the field only this harness can fill."""
+        schema = super()._schema(envelope)
+        extension = WorkspaceMissionAnswer.model_json_schema()
+        properties = dict(schema.get("properties", {}))
+        properties["artifacts"] = extension["properties"]["artifacts"]
+        defined = {**schema.get("$defs", {}), **extension.get("$defs", {})}
+        extended = {**schema, "properties": properties}
+        if defined:
+            extended["$defs"] = defined
+        return extended
 
     def _artifacts(self, parsed: MissionAnswer) -> tuple[Artifact, ...]:
         if not isinstance(parsed, WorkspaceMissionAnswer):
