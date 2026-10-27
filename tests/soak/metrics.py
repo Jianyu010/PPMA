@@ -2,7 +2,8 @@
 
 Metrics are reported, never judged as pass/fail. They are the measurable factors a later
 automatic rollback will read, so each has a threshold here and ``compare`` lists the breaches;
-nothing acts on them yet. No dollar cost is measured, only counts.
+nothing acts on them yet. The only dollar figure is the per-class ``cost_usd``, which is what the
+provider reported and ``null`` when any of the class's answers left it unknown.
 
 - ``model_calls``: calls made to the model: ``live.calls`` (re-asks included) plus one per failed
   ask (a lower bound: a failed ask reports no count of its own).
@@ -25,6 +26,11 @@ nothing acts on them yet. No dollar cost is measured, only counts.
   ``flow_holds_deny`` denied ones, and ``flow`` has the per-pair rows and the refusals by task.
 - ``engine_refusals``: asks an engine was not cleared for (``NotClearedError``), refused unsent.
   The soak clears every label for its engine, so a night should have none.
+- ``classes``: the night's asks by service class (``system1``/``system2``, #154), as
+  ``/_local/status.inference.classes`` gives them (#161): asks, calls, re-asks, mean latency,
+  provider-reported cost (``null`` while any answer's cost is unknown) and failures/refusals.
+  ``fallbacks``/``fallback_rate`` are ``null`` here because a soak take has one engine route and
+  no System-1 slot to fall back from; the configured-engines deployment reports them instead.
 """
 
 from dataclasses import dataclass
@@ -134,6 +140,8 @@ def measure(seen: Observation) -> dict[str, Any]:
         "flow_holds_ask": int(holds.get("ask") or 0),
         "flow_holds_deny": int(holds.get("deny") or 0),
         "engine_refusals": int(refused.get("total") or 0),
+        # Per-service-class ask counts, latency, cost and refusals (#161).
+        "classes": dict(tally.get("classes") or {}),
         "flow": {
             "holds": list(holds.get("pairs") or []),
             "refused": dict(refused.get("tasks") or {}),

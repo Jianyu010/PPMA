@@ -254,3 +254,52 @@ def test_configured_engines_retry_inside_the_runtime_agent(
     tester = agent.retrying(agent.selected("main"))
     assert isinstance(tester, CallPolicyAgent)
     assert tester._policy.max_attempts == 2, "Test connection answers within seconds"
+
+
+@pytest.mark.anyio
+async def test_the_fallback_rate_is_unknown_until_a_system1_engine_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#161 F1: no System-1 slot means no fallback route; the rate is null, never zero."""
+    engine = FakeAgent({})
+    monkeypatch.setattr(EngineManager, "_build", lambda self, value, secret: engine)
+    settings = tmp_path / "config" / "engines.json"
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "data",
+        engine_settings_path=settings,
+        engine_secrets=MemorySecrets(),
+        # A configured engine is cloud (ADR-0033); this file is synthetic, so it may see it all.
+        agent_clear=("health", "financial", "personal"),
+    )
+    token = settings.with_name("setup-token").read_text().strip()
+
+    async def connect(slot: str) -> None:
+        response = await helpers.request(
+            app,
+            "PUT",
+            f"/_local/engines/{slot}",
+            headers={"host": "127.0.0.1", "X-PPMA-Setup-Token": token, **helpers.JSON_HEADERS},
+            body=json.dumps(
+                {
+                    "kind": "openai",
+                    "base_url": "https://models.example/v1",
+                    "model": "stub",
+                    "api_key": "offline-test-key",
+                }
+            ).encode(),
+        )
+        assert response.status == 200, response.body
+
+    async def fallbacks() -> Any:
+        response = await helpers.request(app, "GET", "/_local/status", headers=helpers.AUTH)
+        assert response.status == 200, response.body
+        return response.json()["inference"]["classes"]["system1"]["fallbacks"]
+
+    async with app.router.lifespan_context(app):
+        assert await fallbacks() is None  # no engine at all: no route, no measurement
+        await connect("main")
+        assert await fallbacks() is None  # a main engine alone cannot fall back
+        await connect("system1")
+        assert await fallbacks() == 0  # a route now exists, and it has not been used

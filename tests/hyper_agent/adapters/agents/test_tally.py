@@ -26,6 +26,8 @@ from ppma.hyper_agent.ports import (
     EngineTrust,
     JsonShape,
     NotClearedError,
+    OptionsShape,
+    ServiceClass,
     TransientInferenceError,
     TrustLevel,
     Usage,
@@ -633,3 +635,111 @@ def test_cache_tokens_are_counted_per_task_too() -> None:
     assert (task["cache_read_unreported"], task["cache_write_unreported"]) == (0, 0)
     other = unreported.snapshot()["tasks"]["mission.run"]
     assert (other["cache_read_tokens"], other["cache_read_unreported"]) == (0, 1)
+
+
+# --- per-service-class metrics (#161) -------------------------------------------------------
+
+
+def _s1_request(question: str = "q") -> AskRequest:
+    """A System-1 ask: the closed-option shape is what makes it one (``ports.service``)."""
+    return replace(_request(question), shape=OptionsShape(("attend", "ignore")))
+
+
+class _Priced:
+    """Answers any shape, reporting the usage it was given (so cost can be known or not)."""
+
+    def __init__(self, usage: Usage) -> None:
+        self._usage = usage
+
+    @property
+    def name(self) -> str:
+        return "priced"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        answer = await FakeAgent({}, clock=lambda: FIXED_TIME).ask(request)
+        return replace(answer, usage=self._usage)
+
+
+def test_the_classes_split_asks_and_latency_by_service_class() -> None:
+    """#161: the same take, read per class — the split is by the request's shape."""
+    tally = TallyAgent(FakeAgent({}, clock=lambda: FIXED_TIME))
+    asyncio.run(tally.ask(_request()))
+    asyncio.run(tally.ask(_s1_request()))
+    asyncio.run(tally.ask(_s1_request()))
+    classes = tally.snapshot()["classes"]
+    assert (classes["system1"]["asks"], classes["system1"]["calls"]) == (2, 2)
+    assert (classes["system2"]["asks"], classes["system2"]["calls"]) == (1, 1)
+    assert classes["system1"]["reasks"] == 0
+    assert classes["system1"]["mean_latency_ms"] is not None
+    assert classes["system2"]["mean_latency_ms"] is not None
+    # No runtime agent is bound, so a fallback was never measurable: unknown, not zero.
+    assert classes["system1"]["fallbacks"] is None
+    assert classes["system1"]["fallback_rate"] is None
+
+
+def test_failures_and_refusals_are_counted_in_their_own_class() -> None:
+    """A refused System-1 ask leaves the System-2 row untouched, and vice versa."""
+    tally = TallyAgent(
+        ClearedAgent(FakeAgent({}, clock=lambda: FIXED_TIME), EngineTrust.of(TrustLevel.CLOUD))
+    )
+    with pytest.raises(NotClearedError):
+        asyncio.run(tally.ask(_s1_request()))
+    # Stamped ``general`` only, so the cloud engine is cleared for it (ADR-0033).
+    asyncio.run(
+        tally.ask(
+            replace(
+                _request(),
+                sensitivity=frozenset({"general"}),
+                context=(ContextBlock("NOW", '"t"', sensitivity=frozenset({"general"})),),
+            )
+        )
+    )
+    classes = tally.snapshot()["classes"]
+    assert classes["system1"]["asks"] == 0
+    assert classes["system1"]["refusals"] == 1
+    assert classes["system1"]["failures"] == {"transient": 0, "permanent": 1}
+    assert classes["system1"]["mean_latency_ms"] is None
+    assert classes["system2"]["asks"] == 1
+    assert classes["system2"]["refusals"] == 0
+    assert classes["system2"]["failures"] == {"transient": 0, "permanent": 0}
+
+
+def test_a_class_cost_is_summed_and_unknown_stays_null() -> None:
+    """A provider-reported cost sums per class; one unknown answer makes it unknown (#161)."""
+    known = TallyAgent(_Priced(Usage(cost_usd=0.25, cost_known=True)))
+    asyncio.run(known.ask(_request()))
+    asyncio.run(known.ask(_s1_request()))
+    asyncio.run(known.ask(_s1_request()))
+    classes = known.snapshot()["classes"]
+    assert classes["system1"]["cost_usd"] == 0.5
+    assert classes["system2"]["cost_usd"] == 0.25
+    unknown = TallyAgent(_Priced(Usage(input_tokens=1, output_tokens=1)))
+    asyncio.run(unknown.ask(_s1_request()))
+    assert unknown.snapshot()["classes"]["system1"]["cost_usd"] is None
+
+
+def test_a_reported_fallback_counts_in_its_class_and_sets_the_rate() -> None:
+    """The runtime reports a fallback; the tally above it could not have seen one (#161)."""
+    tally = TallyAgent(FakeAgent({}, clock=lambda: FIXED_TIME))
+    tally.observe_fallbacks()
+    asyncio.run(tally.ask(_s1_request()))
+    asyncio.run(tally.ask(_s1_request()))
+    tally.note_fallback(ServiceClass.SYSTEM1)
+    classes = tally.snapshot()["classes"]
+    assert classes["system1"]["fallbacks"] == 1
+    assert classes["system1"]["fallback_rate"] == 0.5
+    assert classes["system2"]["fallbacks"] == 0
+    # Observed but never asked at that class: there is no rate to report.
+    assert classes["system2"]["fallback_rate"] is None
+
+
+def test_a_fallback_route_that_goes_away_reports_null_again() -> None:
+    """#161 F1: a System-1 slot cleared later turns the measurement off, never to a zero."""
+    tally = TallyAgent(FakeAgent({}, clock=lambda: FIXED_TIME))
+    tally.observe_fallbacks()
+    asyncio.run(tally.ask(_s1_request()))
+    assert tally.snapshot()["classes"]["system1"]["fallbacks"] == 0
+    tally.observe_fallbacks(False)
+    classes = tally.snapshot()["classes"]
+    assert classes["system1"]["fallbacks"] is None
+    assert classes["system2"]["fallbacks"] is None
