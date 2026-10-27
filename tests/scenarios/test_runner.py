@@ -18,14 +18,26 @@ import pytest
 from tests.scenarios import invariants, runner
 from tests.scenarios.schema import Scenario
 
+# The runner terminates a timed-out child through its process group, a POSIX notion. Windows
+# kills the worker process directly, so the group-cleanup assertions have no Windows analogue.
+POSIX_PROCESS_GROUP = pytest.mark.skipif(
+    os.name != "posix",
+    reason="process-group cleanup is POSIX-only; Windows kills the worker directly",
+)
+
 
 def _case(
-    *, implementation: str = "documented", calls: int = 2, setup: dict[str, Any] | None = None
+    *,
+    implementation: str = "documented",
+    calls: int = 2,
+    status: str = "active",
+    setup: dict[str, Any] | None = None,
+    tier: str = "weekly",
 ) -> Any:
     return SimpleNamespace(
         id="synthetic",
-        tier="weekly",
-        status="active",
+        tier=tier,
+        status=status,
         platforms=["linux"],
         backends=["openai-compat"],
         implementation=implementation,
@@ -42,6 +54,7 @@ def _invoke(
     max_calls: int = 30,
     expected_exit: int = 2,
     gui: bool = False,
+    tier: str = "weekly",
 ) -> dict[str, Any]:
     scenario = SimpleNamespace(id="synthetic-family", status="active")
     monkeypatch.setattr(
@@ -50,7 +63,7 @@ def _invoke(
     out = tmp_path / "receipt"
     result = runner.run(
         root=tmp_path,
-        tier="weekly",
+        tier=tier,
         agent="openai",
         model="synthetic-model",
         backend="openai-compat",
@@ -87,6 +100,28 @@ def test_documented_cases_block_before_process_or_network(
     assert report["attempts_skipped"] == 3
     assert report["cases"][0]["repeat"] is None
     assert report["cases"][0]["attempted"] is False
+
+
+def test_probation_cases_run_but_are_never_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1283 D4: a probation case executes but cannot satisfy the counted-case bar."""
+    monkeypatch.setattr(
+        runner,
+        "_case_result",
+        lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1},
+    )
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite", status="probation")],
+        expected_exit=0,
+    )
+    assert [row["counts"] for row in report["cases"]] == [False, False, False]
+    assert all(row["state"] == "OBSERVED_PASS" for row in report["cases"])
+
+    documented = _invoke(tmp_path, monkeypatch, [_case()])
+    assert documented["cases"][0]["counts"] is True
 
 
 def test_over_budget_blocks_before_execution(
@@ -314,6 +349,133 @@ def test_failure_on_second_repeat_stops_remaining_paid_attempts(
     assert report["stable_release"] == "NOT_AUTHORIZED"
 
 
+def test_nightly_predicate_failure_is_retried_once_and_the_second_decides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec §7.2: the one nightly retry decides, and the failure it answered stays visible."""
+    observations = iter(
+        [
+            {"state": "FAIL", "reason": "declared predicate failed", "calls_used": 1},
+            {"state": "OBSERVED_PASS", "calls_used": 1},
+        ]
+    )
+    monkeypatch.setattr(runner, "_case_result", lambda *args, **kwargs: next(observations))
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite", calls=1, tier="nightly")],
+        expected_exit=0,
+        tier="nightly",
+    )
+    assert [item["state"] for item in report["cases"]] == ["FAIL", "OBSERVED_PASS"]
+    assert [item["retry"] for item in report["cases"]] == [0, 1]
+    assert report["retried_attempts"] == 1
+    assert report["observed_calls_used"] == 2
+    assert report["planned_attempts"] == 1
+    assert report["attempts_skipped"] == 0
+
+
+def test_a_retry_cannot_make_an_unrun_case_look_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry row covers its own slot only; a later planned case must stay visibly unrun."""
+    failed = {
+        "state": "FAIL",
+        "reason": "declared predicate failed",
+        "calls_used": 1,
+        "d9_invariants": {"state": "VERIFIED"},
+    }
+    monkeypatch.setattr(runner, "_case_result", lambda *args, **kwargs: dict(failed))
+    first = _case(implementation="in-suite", calls=1, tier="nightly")
+    second = _case(implementation="in-suite", calls=1, tier="nightly")
+    second.id = "synthetic-second"
+    report = _invoke(tmp_path, monkeypatch, [first, second], tier="nightly")
+    assert [item["retry"] for item in report["cases"]] == [0, 1]
+    assert report["planned_attempts"] == 2
+    assert report["retried_attempts"] == 1
+    assert report["attempts_skipped"] == 1
+    assert report["d9_invariants"] == "NOT_VERIFIED"
+
+
+def test_a_hard_invariant_failure_is_never_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry cannot launder a broken privacy/auth/causality assertion (§7.2, D9)."""
+    attempted: list[int] = []
+
+    def failed(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        attempted.append(1)
+        return {"state": "FAIL", "reason": "hard invariant failed: no_secrets", "calls_used": 1}
+
+    monkeypatch.setattr(runner, "_case_result", failed)
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite", calls=1, tier="nightly")],
+        tier="nightly",
+    )
+    assert attempted == [1]
+    assert report["retried_attempts"] == 0
+    assert [item["retry"] for item in report["cases"]] == [0]
+
+
+def test_a_declared_step_failure_is_never_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only predicate failures are retryable; a step failure is not a stochastic miss."""
+    attempted: list[int] = []
+
+    def failed(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        attempted.append(1)
+        return {"state": "FAIL", "reason": "declared step failed", "calls_used": 1}
+
+    monkeypatch.setattr(runner, "_case_result", failed)
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite", calls=1, tier="nightly")],
+        tier="nightly",
+    )
+    assert attempted == [1]
+    assert report["retried_attempts"] == 0
+
+
+def test_weekly_predicate_failure_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeats are independent weekly samples, not a retry of a failed predicate."""
+    attempted: list[int] = []
+
+    def failed(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        attempted.append(1)
+        return {"state": "FAIL", "reason": "declared predicate failed", "calls_used": 1}
+
+    monkeypatch.setattr(runner, "_case_result", failed)
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite", calls=1)])
+    assert attempted == [1]
+    assert report["retried_attempts"] == 0
+
+
+def test_nightly_reserves_its_retry_before_any_model_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec §7.2's second sample is budgeted up front, never borrowed from the cap."""
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: pytest.fail("budget bypassed")
+    )
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite", calls=2, tier="nightly")],
+        max_calls=3,
+        tier="nightly",
+    )
+    assert report["reserved_call_ceiling"] == 4
+    assert report["reason"] == "no applicable cases or cumulative budget exceeds cap"
+    assert report["cases"] == []
+
+
 def test_second_attempt_os_error_preserves_prior_evidence_and_unknown_cost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -457,9 +619,10 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
         return Completed()
 
     monkeypatch.setattr(subprocess, "Popen", launch)
-    monkeypatch.setattr(
-        os, "killpg", lambda *args: pytest.fail("reaped child must not be signaled")
-    )
+    if os.name == "posix":
+        monkeypatch.setattr(
+            os, "killpg", lambda *args: pytest.fail("reaped child must not be signaled")
+        )
     result = runner._case_result(
         tmp_path,
         cast(Scenario, SimpleNamespace(id="family")),
@@ -603,6 +766,42 @@ def test_run_claim_requires_every_planned_attempt_even_when_one_verified(
     assert report["d9_invariants"] == "NOT_VERIFIED"
 
 
+def test_predicate_only_failure_is_named_for_the_nightly_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retry decision depends on a predicate-specific reason, not on a broad FAIL."""
+    monkeypatch.setattr(subprocess, "Popen", _failing_assertion_writer())
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "FAIL"
+    assert result["reason"] == "declared predicate failed"
+
+
+@pytest.mark.parametrize(
+    ("receipt", "reason"),
+    [
+        ({"steps": [False], "predicates": [True], "hard_invariants": True}, "declared step failed"),
+        (
+            {"steps": [True], "predicates": [True], "hard_invariants": False},
+            "declared hard invariant failed",
+        ),
+    ],
+)
+def test_non_predicate_declared_failures_keep_their_own_reason(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    receipt: dict[str, Any],
+    reason: str,
+) -> None:
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        Path(args[0][-1]).write_text(json.dumps({**receipt, "calls_used": 1}), encoding="utf-8")
+        return _Reaped()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "FAIL"
+    assert result["reason"] == reason
+
+
 def test_a_single_attempt_hard_failure_cannot_leave_the_run_verified(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -718,6 +917,7 @@ def test_report_claims_d9_verification_only_for_verified_attempts(
         assert (attempt / "synthetic-family" / "synthetic" / "ledger.json").is_file()
 
 
+@POSIX_PROCESS_GROUP
 def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -760,6 +960,7 @@ def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
     assert hung.killed
 
 
+@POSIX_PROCESS_GROUP
 def test_timed_out_case_kills_process_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -968,7 +1169,10 @@ def test_timeout_cleanup_does_not_inflate_child_wall_seconds(
 
     hung = Hung()
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: hung)
-    monkeypatch.setattr(os, "killpg", lambda *args: None)
+    if os.name == "posix":
+        monkeypatch.setattr(os, "killpg", lambda *args: None)
+    else:
+        monkeypatch.setattr(Hung, "kill", lambda self: None, raising=False)
     result = runner._case_result(
         tmp_path,
         cast(Scenario, SimpleNamespace(id="family")),

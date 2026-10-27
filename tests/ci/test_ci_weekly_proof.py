@@ -90,7 +90,7 @@ def fake_data() -> tuple[
         "backend": "fake",
         "repeats_per_case": 1,
         "planned_attempts": 1,
-        "cases": [{"state": "OBSERVED_PASS"}],
+        "cases": [{"state": "OBSERVED_PASS", "counts": True}],
         "observed_calls_used": 0,
         "observed_calls_complete": True,
     }
@@ -99,7 +99,7 @@ def fake_data() -> tuple[
         "backend": "openai-compat",
         "repeats_per_case": 3,
         "planned_attempts": 3,
-        "cases": [{"state": "OBSERVED_PASS"} for _ in range(3)],
+        "cases": [{"state": "OBSERVED_PASS", "counts": True} for _ in range(3)],
         "observed_calls_used": 3,
     }
     payloads: dict[str, dict[str, object]] = {
@@ -166,6 +166,12 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["source_sha"] == A
         assert report["proven_nightly_sha"] == B
         assert set(report["artifact_sha256"]) == set(ARTIFACTS)
+        # The verdict is derived from the authenticated job steps and case rows.
+        assert report["weekly_verdict"] == {
+            "steps": {"scenarios": "success", "soak": "success", "live": "success"},
+            "attempts": 3,
+            "counted_attempts": 3,
+        }
         assert gh.calls == 2
         assert all(
             report[field] == "NOT_AUTHORIZED"
@@ -198,6 +204,26 @@ class WeeklyProofTests(unittest.TestCase):
         gh.archives[2] = zipped(payload)
         gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
         assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_probation_only_or_unlabelled_case_rows_never_count(self) -> None:
+        """D4/F1: a lane of probation cases runs but cannot authorize a checkpoint."""
+
+        def probation(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [dict(row, counts=False) for row in rows]
+
+        def unlabelled(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [{key: value for key, value in row.items() if key != "counts"} for row in rows]
+
+        for mutation in (probation, unlabelled):
+            gh = MockGH()
+            with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+                payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            live["cases"] = mutation(live["cases"])
+            gh.archives[2] = zipped(payload)
+            gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+            with self.subTest(mutation=mutation.__name__):
+                assert self.assess(gh)["state"] == "BLOCKED"
 
     def test_candidate_must_match_the_authenticated_nightly_not_workflow_main(self) -> None:
         gh = MockGH()
@@ -418,6 +444,7 @@ class WeeklyReceiptTests(unittest.TestCase):
                     "proven_nightly_sha": None,
                     "job_results": {},
                     "artifact_sha256": {},
+                    "weekly_verdict": None,
                 }
                 assert self.fallback(json.dumps(report), outcome="failure") == report
 

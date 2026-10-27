@@ -44,6 +44,13 @@ ARTIFACTS = {
     "weekly": ("weekly-execution", "weekly-execution.json"),
     "weekly_fake": ("weekly-fake", "weekly-fake-execution.json"),
 }
+# The three authenticated Weekly steps that authorize a rollback point (#1283 D4).
+# The proof derives them from job receipts; nothing downstream may hardcode success.
+WEEKLY_VERDICT_STEPS = {
+    "scenarios": "Execute every applicable Weekly scenario",
+    "soak": "Full live-model soak (make soak)",
+    "live": "Full live system tests (make live)",
+}
 MAX_ZIP = 32 * 1024 * 1024
 MAX_MEMBER = 8 * 1024 * 1024
 
@@ -118,10 +125,13 @@ def inspect(
         "source_attempt": attempt,
         "source_sha": sha,
         "proven_nightly_sha": None,
+        "proven_nightly_run_id": None,
+        "proven_nightly_attempt": None,
         "state": "BLOCKED",
         "reason": "evidence unavailable",
         "job_results": {},
         "artifact_sha256": {},
+        "weekly_verdict": None,
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "latest_weekly_pass": "NOT_AUTHORIZED",
         "biweekly_candidate": "NOT_AUTHORIZED",
@@ -155,6 +165,11 @@ def inspect(
         jobs = gh.pages(f"/actions/runs/{run_id}/attempts/{attempt}/jobs", key="jobs", limit=3)
         if not isinstance(jobs, list):
             return block("job listing unavailable")
+        # Filled from the authenticated Weekly job/steps and its scenario receipts;
+        # the checkpoint writer consumes these instead of inventing success.
+        verdict_steps: dict[str, str] = {}
+        verdict_attempts = 0
+        verdict_counted = 0
         for job_name, required_steps in JOBS.items():
             matches = [j for j in jobs if isinstance(j, Mapping) and j.get("name") == job_name]
             if len(matches) != 1:
@@ -170,6 +185,7 @@ def inspect(
             steps = job.get("steps")
             if not isinstance(steps, list):
                 return block(f"{job_name}: missing step receipts")
+            step_states: dict[str, str] = {}
             for required in required_steps:
                 # The fake executor's step label includes additional detail.
                 matches_steps = [
@@ -189,6 +205,11 @@ def inspect(
                     or matches_steps[0].get("conclusion") != "success"
                 ):
                     return block(f"{job_name}: mandatory step not proven: {required}")
+                step_states[required] = matches_steps[0]["conclusion"]
+            if job_name == "weekly":
+                verdict_steps = {
+                    key: step_states[name] for key, name in WEEKLY_VERDICT_STEPS.items()
+                }
             result["job_results"][job_name] = "success"
 
         artifacts = gh.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=3)
@@ -240,6 +261,8 @@ def inspect(
                     or nightly_attempt <= 0
                 ):
                     return block("audit: source Nightly attempt missing")
+                result["proven_nightly_run_id"] = nightly_id
+                result["proven_nightly_attempt"] = nightly_attempt
             else:
                 if (
                     evidence.get("candidate_sha") != nightly_sha
@@ -270,11 +293,16 @@ def inspect(
                     or not isinstance(observed, list)
                     or len(observed) != count
                     or any(
-                        not isinstance(row, dict) or row.get("state") != "OBSERVED_PASS"
+                        not isinstance(row, dict)
+                        or row.get("state") != "OBSERVED_PASS"
+                        # ``counts`` is the runner's active-vs-probation flag; a
+                        # receipt without it cannot support the D4 counted bar.
+                        or type(row.get("counts")) is not bool
                         for row in observed
                     )
                 ):
                     return block(f"{job_name}: complete scenario attempts not proven")
+                counted = sum(1 for row in observed if row["counts"])
                 if job_name == "weekly" and (
                     scenario.get("backend") not in ("openai-compat", "claude-code", "jiuwenswarm")
                     or scenario.get("repeats_per_case") != 3
@@ -284,6 +312,12 @@ def inspect(
                     or scenario.get("observed_calls_complete") is not True
                 ):
                     return block("weekly: real three-repeat paid lane not proven")
+                # #1283 D4: a Weekly PASS needs at least one counted (active) case;
+                # a probation-only lane runs but may not authorize a rollback point.
+                if job_name == "weekly" and counted < 1:
+                    return block("weekly: no counted (active) case passed")
+                if job_name == "weekly":
+                    verdict_attempts, verdict_counted = count, counted
                 if job_name == "weekly_fake" and (
                     scenario.get("backend") != "fake"
                     or scenario.get("repeats_per_case") != 1
@@ -299,6 +333,13 @@ def inspect(
             or refreshed.get("conclusion") != "success"
         ):
             return block("source reran or changed while collecting evidence")
+        if set(verdict_steps) != set(WEEKLY_VERDICT_STEPS) or verdict_counted < 1:
+            return block("weekly: counted-case verdict evidence incomplete")
+        result["weekly_verdict"] = {
+            "steps": dict(verdict_steps),
+            "attempts": verdict_attempts,
+            "counted_attempts": verdict_counted,
+        }
         return block(
             "all source artifacts and required steps verified; "
             "Weekly full-suite release authorization not yet established",

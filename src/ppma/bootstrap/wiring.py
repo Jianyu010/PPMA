@@ -547,6 +547,7 @@ def wire_core(
     fast_events: bool = False,
     default_zone: str = "UTC",
     cache_price_ratio: float = PRICE_RATIO,
+    missions_enabled: bool = False,
     files: FileReader | None = None,
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
@@ -582,6 +583,7 @@ def wire_core(
         expiry=policy,
         dispatch_capabilities=dispatch_capabilities,
         layouts=layouts,
+        missions_enabled=missions_enabled,
     )
     core = EpistemicCore(
         committer,
@@ -600,6 +602,7 @@ def wire_core(
         fast_events=fast_events,
         default_zone=default_zone,
         files=files,
+        missions_enabled=missions_enabled,
     )
     return WiredCore(
         core=core,
