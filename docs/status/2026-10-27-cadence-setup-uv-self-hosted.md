@@ -1,1 +1,0 @@
-- 2026-10-27 — **Cadence evidence's Weekly jobs no longer download uv on the self-hosted runner (Part of #1284)**: `cadence-evidence.yml` now skips `astral-sh/setup-uv` unless `runner.environment == 'github-hosted'`, as `ci.yml` and `nightly.yml` do; on hp-laptop the action's version fetch from raw.githubusercontent.com hung five minutes and failed `weekly` and `weekly_fake`.

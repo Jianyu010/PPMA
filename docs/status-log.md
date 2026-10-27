@@ -662,6 +662,20 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   scheduled nightly runs `make soak` on `ppma-soak` (`openai`, `DeepSeek-V4.1-Flash`, 300 calls)
   from 2026-10-18. The trial after #512 passed: history 59 s, operations 989 s, 61 calls, no
   failed asks, dead ends or re-asks. Unset the variable to turn it off.
+- 2026-10-17 — **Since the last nightly** (56 changes, in `docs/status-log.md`): One real default
+  path (#113, ADR-0031): `ppma serve` keeps everything in SQLite under `~/.local/share/ppma`,
+  restarts model-free (missed steps and expiries caught up, imports and dispatches resumed), and
+  observation is loopback, owner-only `/_local/*` (`ledger`, `status`, `settle`); `--profile fake`
+  stays the mock. Auth v0 (#332): an owner token and app tokens bound to their app (contracts
+  0.4.0); agent processes run sandboxed and cannot read the token or the data dir. Engines: one
+  retry level (`CallPolicyAgent`), trust levels and clearances (`--agent-trust`, `--agent-clear`),
+  flow policy rule 13 with sensitivity labels (ADR-0033), unplaced responses rule 12 (ADR-0032),
+  pictures attached and described, decisions name the agent that answered. Missions run as sandboxed
+  Claude Code processes with file tools. Data at rest (ADR-0035): automatic backup, `ppma
+  backup|restore|export`, cassettes in the data dir. GUI: engines, Privacy, Backup and export, file
+  import. First connector: `connectors/eventkit`. CI runs on hp-laptop's `ppma-ci` and `ppma-gate`
+  runners without git fetches; the merger merges green PRs whether or not they are up to date
+  (ADR-0021 Amendments 3 and 5); contracts release from `main`; the nightly soak is on.
 - 2026-10-18 — **Google connectors use the system proxy (#709, part of #658)**: with
   `PPMA_GOOGLE_PROXY` unset, the bridge sends its calls to Google's official hosts (sign-in code
   exchange, token refresh, the gmail/gcal APIs) through the macOS system proxy, as #581 does for
@@ -1703,6 +1717,9 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   whole reply in that language whatever the rest of the request is written in, never
   translating identifiers, code or quoted text. The Commander's `ui.*` commands are tracked
   separately.
+- 2026-10-21 — **Record/Replay preserves prompt-cache usage (#158)**: Version 1 cassettes now
+  store reported cache read/write token counts for replay hits and inference tallies. Older
+  cassettes still load with unknown (`None`) counts; zero stays distinct from unknown.
 - 2026-10-22 — **Old PRs are re-checked by the AI review, not a person (#1027, #1057, #1063)**: the relevance
   gate waits for twenty merges (was five) or a linked Issue change, then the sweep asks main's
   OpenCode review to re-judge the head against what merged since and the Issues' current text.
@@ -3348,3 +3365,806 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   its own version when the module cannot run: a tag older than `version.py` — the current stable
   `ppma-v0.1.0` is one — has no module to ask, and `<floor>+unknown` would name a build PEP 440
   orders above that release (#1559 F1).
+- 2026-10-27 — **What is now true (#1287)**: portable regression-metric readers and writers reject symlinked `records/` and `resets/` directories as well as linked history roots; deterministic zero-network tests exercise case/scenario comparison, history loading, ingestion and audited reset. This closes the path-consistency gap reported as OpenCode F1 on #1656, subject to remote CI and review; it does not supply real cross-run baselines or authorize performance release gates.
+- 2026-10-27 — **Removal-marker accounting counts each dead line once (#1393)**: a departed
+  entry's line that lives in the changes log is no longer counted again as dead (only its old base
+  line is), so the stable layout rebases when re-sending really has cost one rebase; and an
+  unsliced `ingest.trim` renders its surface before stamping its labels, so after an idle rebase
+  it is no longer stamped with the labels of a departed line it no longer carries.
+- 2026-10-27 — **What is now true (#551)**: gcal's `gcal.write_verified` echo events name the command id as `causation_id`, as `docs/contract.md` and ADR-0039 say and as eventkit and code already do; before, they named the outcome id, so the Core could not tie the echo to its command. `command_id` in the payload is unchanged. This answers #551's last open question; `Refused` (#898) and `tool()` with `reconcile()` (#935) had already landed.
+- 2026-10-27 — **A failed JiuwenSwarm send now says whether it was refused before it left PPMA (part of #807)**: the recovery live scenarios diagnose a send exception from the calls count the adapters already keep, so a budget or preflight refusal — proven to happen before any request left — reads as `local-rejection` on the operator's own line instead of the catch-all `transport-error`, and an error that does not report a usable call count is still read as sent because the ambiguous direction is the safe one. The report vocabulary is unchanged: every report this module writes is for a send the gateway took part in, so the token stays a diagnostic rather than a claim in an issue-ready artifact. No new live measurement is claimed by this change.
+- 2026-10-27 — **The A2A engine adapter is held to the conformance kit (#161)**: `tests/hyper_agent/conformance/test_jiuwenswarm_conformance.py` runs `AgentConformance` against `JiuwenSwarmAgent` on a fake A2A transport — no gateway, no token, no network. It passes R1 shapes, R2's one re-ask (two physical sends, a fresh request id per send), R4 honesty, R8 trust and the bad-config failure class. The transient failure cases (timeout, 4xx/5xx, dropped connection, slow) and the output and spending caps are skipped with the adapter's own reason, so the difference is named rather than hidden: an A2A submission that may have left PPMA is never resubmitted, which makes those failures permanent by design, and the remote task reports neither a finish reason nor a cap.
+- 2026-10-27 — **Core-owned adaptive mission watches (#170)**: opt-in Missions can retain an
+  active entry's assignment across reviewed bounded executions, with model-selected lifetime,
+  next review and exact linked-app subscriptions. Commander can extend, continue or finish;
+  due reviews and ingested inputs leave durable wakes. Expiry/owner retirement revokes authority
+  without inventing physical stop. One-shot dispatches and the off-by-default flag stay unchanged.
+- 2026-10-27 — **A local Anki connector turns review history into bounded weakness facts
+  (#1002)**: `ppma-anki` reads only the decks the owner names on the command line, through the
+  AnkiConnect add-on on loopback, and reports one `anki.review_recorded` per unreported revlog row
+  plus one `anki.weak_topic` per new lapse count for a deck topic. The stored rows, the queued
+  events and the cursor commit in one transaction, so a restart, a retry or an unordered or
+  repeated answer cannot report a review twice. An outage is typed (`not_running`, `refused`,
+  `api_unsupported`, `error`) and announced once instead of reading as "no reviews", and a deck
+  the collection does not have is reported as missing rather than empty. `--allow-writes` adds
+  `anki.add_note`, which always asks the user first, tags each note `ppma-op-<id>` so duplicate
+  delivery cannot create a second card, and returns `verified_in_anki` only after reading the note
+  back with the requested fields, model, deck and tag. No card text leaves the collection,
+  `--check` reports the add-on's API version, the missing decks and an occupied status port, the
+  default status port is 8794, and PPMA never changes AnkiConnect's port. Offline fake-AnkiConnect
+  tests cover the missing add-on, refusals, an unsupported API version, pagination, duplicate and
+  unordered rows, restarts, install switches, outages and recoveries, approved, rejected and
+  cancelled writes, retries and the privacy of payloads and status; native Windows + Anki
+  acceptance is still open.
+- 2026-10-27 — **An Anki deck keeps its own review cursor, and connection state moves only on
+  commit (#1002)**: `cardReviews` is read per deck while review ids are global, so one shared
+  high-water mark could jump past a deck whose page ended below another deck's latest review; the
+  connector now stores one `anki/cursor:<deck>` mark per selected deck, reports the highest of them
+  as the single `cursor` status field, and clears them all on an install switch. A commit assigns
+  each deck's mark and `connected` only after the transaction returns, so a rolled-back page skips
+  no row in memory and a rolled-back outage is still announced by the next failure. The
+  `anki.add_note` receipt now admits the 21 tags a maximum tag selection really produces (20
+  requested plus the `ppma-op-<id>` marker), `--port` is validated in the parser so a value outside
+  1-65535 is a usage error instead of a socket `OverflowError`, and the README no longer claims
+  card text is never requested: `notesInfo` returns a note's fields, which the connector reads only
+  for its tags and to verify a write. Regression tests cover a paged deck overtaken by another
+  deck's newer review and a commit that rolls back after its rows were inserted.
+- 2026-10-27 — **An over-long `Last-Event-ID` is a 422, and error responses keep their headers
+  (#1500, #1501)**: `/v0/spaces/{space}/stream` refuses a cursor longer than an int64 as `422
+  validation_error` instead of a plain-text 500, and the refusal test is time-bounded so a
+  regression fails instead of hanging. The JSON error handler now passes an `HTTPException`'s
+  headers through, so a wrong-method 405 carries `Allow` and a 503 keeps `Retry-After`.
+- 2026-10-27 — **Issue/PR 个人生命周期统计 (#1726)**: Dashboard 的 Issue 卡片按人区分当前认领、已关闭且仍认领及自行创建的累计数；PR 卡片按作者区分开放、最近 30 天已合并、关闭未合并。历史总量用有界 GitHub GraphQL 计数，失效或截断显示未知/下限，不把样本当总数；原有 #1468 的全面个人视图与 Nightly 实证任务保持独立。
+- 2026-10-27 — **Within one intake burst a record can bind to the entry another record creates
+  (#1330)**: an `entry_id` argument or a link's `to` in a jurisdiction answer may say
+  `record:<n>`, the entry record `n` lands on in this answer (`core/ingestor/record_refs.py`).
+  Applications naming one apply after the others, so the answer's order does not matter; one
+  whose reference nothing resolved is dropped and rule 20 keeps its record. The burst addition
+  (prompts doc §3a) tells the model to observe the first of two apps' reports of one item and
+  reinforce with the other by `record:<index>`, so they end as one entry with both handles.
+- 2026-10-27 — **Busy scoped buttons say they are busy (#1507)**: Save, Test connection and Read
+  again buttons with a scoped `aria-label` now switch it to the busy name ("Saving the main
+  agent…", "Reading again: <file>…", in en and zh) and set `aria-busy` while they run, through
+  `busyName` in `gui_assets/js/pending.js`.
+- 2026-10-27 — **#1284 the cadence audit summary names every promotion stage's own
+  evidence**: The `audit` job's inspectable summary used to print a fixed "BLOCKED /
+  NOT AUTHORIZED" line for the weekly checkpoint, Tuesday candidate and Friday release whatever
+  the audit found. Each stage now renders from the report itself — its state, a 40-hex SHA and a
+  plain tag when the evidence carries one, and its reason — so a checkpoint or candidate the
+  audit proves appears in the job summary and `audit.json` instead of a hardcoded line, and a
+  blocked stage shows the failure that blocked it. Text is flattened, bounded and only validated
+  fields are printed, so no token, prompt or raw exception text can reach the summary. Nothing
+  creates a tag or authorizes a checkpoint or release.
+- 2026-10-27 — **#1284 the cadence rerun, fix-forward and idempotency rules are specified**: The
+  regression spec now says how a duplicate event, a rerun, an out-of-order completion and a red
+  night are handled across the nightly, weekly and biweekly lanes (§15.1): a duplicate delivery is
+  a no-op, a rerun is the same run again and reads each job's newest attempt, a new dispatch is a
+  separate run, and a rerun or a new dispatch may create at most the one tag or checkpoint its
+  proof allows; a duplicate delivery creates none, and no path ever moves, renames or deletes an
+  existing one, while a hard-invariant failure in any attempt is never cleared by a rerun. A
+  tag-name collision is reported rather than silently skipped, the latest-pass pointer only moves
+  forward, a red run is fixed by a later green run on the same or a new SHA and is never relabelled,
+  and no cadence lane runs PR code, holds a live secret in a PR context, writes a gate status or
+  bypasses `merge-gate`.
+  The rules describe behaviour the tag, ref and pointer modules already enforce and their offline
+  negative tests already cover; nothing here creates a tag or authorizes a checkpoint or release.
+- 2026-10-27 — **Cadence evidence's Weekly jobs no longer download uv on the self-hosted runner (Part of #1284)**: `cadence-evidence.yml` now skips `astral-sh/setup-uv` unless `runner.environment == 'github-hosted'`, as `ci.yml` and `nightly.yml` do; on hp-laptop the action's version fetch from raw.githubusercontent.com hung five minutes and failed `weekly` and `weekly_fake`.
+- 2026-10-27 — **#1284 candidate input observation**: The existing Tuesday/manual cadence workflow stages an independent read-only after-Weekly candidate input artifact for the exact audited Nightly SHA; it records hashed dependency, fixture, test-spec, backend/model/judge revisions and blocks on missing pins or any failed automated lane. Only the second Tuesday of the stable-release cycle emits OBSERVED_INPUTS; all other runs are NOT_DUE/BLOCKED. No tags, candidate refs, release authorization or gate changes; immutable server freeze and #1288 real manual sign-off still required.
+- 2026-10-27 — **An engine that just failed drops out of its chains until it recovers (part of #156)**: a slot whose ask failed sits out of every chain route for 30 seconds, so a down engine costs one failed call rather than a timeout on every ask while the chain would have answered from the next engine anyway; a success clears the breaker at once, and the cooldown ends by itself, so an engine returns through its next real ask instead of waiting for a health probe (those only run while the settings page polls). A failure of the request rather than the engine — a privacy refusal, a spent budget, a malformed answer, an unusable attachment — never opens the breaker, exactly as it never marks the slot failing; the default route with no chain keeps trying its one engine, because trying is how it proves it is back; and a chain whose every engine is out is tried in full, since there is nothing to skip to. The settings page's own health view is unchanged and still probe-based.
+- 2026-10-27 — **A ticked box no longer reopens every sibling PR's relevance (#1671)**: a lane
+  ticking a box on a linked tracker Issue used to invalidate the relevance judgement of every PR
+  that links it, because the gate could only see that the body had been edited. The gate now reads
+  GraphQL `userContentEdits`, which keeps the whole body after each edit, and compares the body the
+  judgement saw with the body now after blanking each task-list box's state; a requirement that
+  changes alongside a tick, a reordered list, or any unreadable evidence still blocks. AGENTS.md
+  adds the process rule: tick a tracker box only after the PRs it credits have merged.
+- 2026-10-27 — **The codex and opencode `CliAgent`s pass the conformance kit (#161)**: the subprocess adapter behind Codex and opencode is now held to the same adapter-neutral rules as the other engines, over a fake runner that emits the JSONL each CLI prints — no executable, credential or network. Both kinds pass shape (JSON, text and options), the single shape re-ask with `calls == 2`, failure classes (a timeout is transient; malformed output and a bad attachment are permanent), honesty, the ask budget and R7 (no retry of its own). Three rules skip with a stated reason: HTTP statuses and a dropped connection (a local child has neither), the engine-reported spend cap and the output-token limit (neither CLI reports one).
+- 2026-10-27 — **A CLI failure reason loses a whole Authorization value and every terminal
+  escape (#1362, #1363)**: `safe_reason` now redacts an Authorization header's value up to the
+  end of its line, an enclosing quote or the next `Name:` header, so every parameter of an OAuth,
+  Signature, Digest or AWS4 header is gone; only a known scheme name is kept, so a bare value with
+  spaces keeps no word. An OSC title ended by C1 ST (0x9C) no longer swallows the error after it,
+  and nF/Fp/Fs escapes such as `ESC c`, `ESC 7` and `ESC ( B` leave no second byte behind.
+- 2026-10-27 — **An issue's description reaches a delegation (#862)**: `code.issue_status`
+  (effect `none`) reads an issue's title, description, state, labels and assignees by its work URI
+  or repo and number. The `code` sensor reports an item's title and comments but never its
+  description, so a mission dispatched on an issue had no way to learn what it asks for; the
+  description is cut at 8000 characters and marked `truncated`, a pull request's number is
+  refused, and the tool writes nothing.
+- 2026-10-27 — **Codex cwd slots follow the whole session partition (#1402)**: a session-mode codex
+  ask takes its slot from a base keyed by space, task, effort and sensitivity labels, and an ask
+  with no space takes none of a partition's slots, so neither pushes a warm session to a slot with
+  no session (`busy`).
+- 2026-10-27 — **What the Commander writes follows the conversation's language (#1024)**: the
+  follow-up #931's acceptance criteria asked for. The converse reply already followed its turn,
+  but the `ui.notify` body, the `ui.ask` question and options, and the brief the Commander writes
+  on a wake were asked for without a language policy, so they came out in whatever language the
+  model defaulted to — English, whatever the user wrote. `command.decide` now carries the same
+  `core.reply_language` policy, worded for a decision (`copy_instruction`): the waking request's
+  own turn when the wake has one, else the conversation's last clear turn, else English — read
+  once through `facade.turns`, the same bounded ledger read the reply's fallback makes, so the two
+  paths never disagree. The bullet names every text the user reads (a notify's title and body, an
+  ask's question and options, a brief's title, `body_markdown` and resource titles) and keeps
+  everything that is not text the user reads — the JSON property names, tool names, ids, times and
+  the other structured values — exactly as the request writes them. The boundary is drawn by what
+  the user reads and never by the argument: a `ui.notify`'s body *is* a command argument and is
+  translated (review F2). The turn is read off the wake's own events alone: a command issued on a
+  Chinese request keeps that request among its `event_ids` while it is open, and reading the turn
+  off that provenance answered in Chinese again when the answer to old work arrived after the
+  conversation had moved to English (review F1).
+  An English conversation adds no bullet — the framing is English already, and the ask keeps its
+  cacheable prefix — unless the user explicitly asked for English. The exit check's verdict is the
+  Core's own word, not a `ui.*` text, so it is unchanged.
+- 2026-10-27 — **Commander can inspect and control existing Missions (#1560, part of #1492)**:
+  Enabled Missions supply a bounded, sensitivity-labelled context. The Commander proposes pause,
+  resume or revoke; Core rechecks authority and commits the existing durable control/outbox with
+  its decision. Inbox feedback distinguishes requested/refused controls from confirmed execution.
+  Fast wakes and the default-off rollback path cannot issue lifecycle controls.
+- 2026-10-27 — **The Core owns mission framing and the answer shape (#763)**: ADR-0028
+  decision 4's exception is removed. `core/mission_control/framing.py` holds `MISSION_FRAMING`
+  and `MISSION_ANSWER_SCHEMA` (the shared `ports.mission.MissionAnswer` model);
+  `DispatchEnvelope` carries both in two optional fields (`instructions`, `answer_schema`) that
+  every runtime envelope fills; both mission harnesses render the framing verbatim and validate
+  against the Core's shape, the `WorkspaceHarness` adding only its sandbox paragraph and
+  `artifacts` field; a mission with no framing fails closed. Migration is additive (`""` /
+  `None` defaults), and the conformance kit covers both harnesses.
+- 2026-10-27 — **The scenario runner now verifies D9 invariants per attempt (#1286)**: when an entrypoint leaves the spec §7.3 evidence in its attempt directory, `invariants.check` runs over it and each attempt records `d9_invariants` with the rendered per-invariant verdicts; a failure past its report-only window marks the attempt `FAILED`, fails the case as `hard invariant failed: <name>` even when every declared step and predicate passed, and stops later paid attempts. An attempt without that evidence stays `NOT_VERIFIED` rather than passing on an empty observation, and the run reports `d9_invariants: VERIFIED` only when every planned attempt ran and was verified, so a hard failure never leaves the run looking D9-clean. The shipped entrypoints still write no D9 evidence, so real runs remain `NOT_VERIFIED`; this is not a Weekly PASS, trusted provider accounting, cross-case voting, three-cadence live E2E or release authorization. #1286 remains open.
+- 2026-10-27 — **Dashboard data credibility (#1739)**: The published read-only board now distinguishes a stale snapshot, a partially read Actions calendar/history, and unobserved GitHub API quota headers; absence of evidence is shown as unknown, not as zero, with no additional collector requests.
+- 2026-10-27 — **The hosted dashboard shows the nightly model-performance watchdog's verdicts (#1553)**: a new `perf` tab reads `soak-perf.json` back from each night's `soak-<run>-<attempt>` artifact, with latency P95, tokens per ask and failed-ask rate against the watchdog's median-of-three baselines, a night strip, alert issues and a table. Verdicts are derived from the rows, so a legacy report without a P95 baseline, a label without evidence, or a missing/expired/unreadable artifact reads `INCOMPLETE`/`MISSING` rather than green; only numeric aggregates and the model/agent scope leave the artifact. The panel states that the verdict is advisory (ADR-0021 Amendment 16).
+- 2026-10-27 — **Nightly performance evidence is actionable (#1737)**: the board now anchors
+  its advisory verdict to the latest Nightly attempt, explains missing artifacts and same-config
+  baseline progress, and links version-manager triage to developer Actions/SHA evidence.
+- 2026-10-27 — **The dashboard measures OpenCode review rounds per merged PR (#1620 follow-up)**: the PR page's new 评审轮次 block reports the average, median and P95 rounds a PR needs to get through OpenCode review, a round distribution, and the PRs with the most rounds and rejections. One round is one OpenCode review of one head commit, identified by the review's `opencode-review:sha` marker (a re-run of the same commit is not a second round); statistics cover the PRs of the last 30 days that were actually reviewed, and one GraphQL search keeps the panel at a single request.
+- 2026-10-27 — **The Commander's decide ask reads a slice, not the whole surface (#1244)**:
+  `command.decide` used to carry the whole external surface on every wake — ~244k estimated
+  tokens (381k at the peak) on the owner's install, ~100 wakes an hour, half of all uncached input,
+  and past the model's 272k default window, so every decide paid the long-context rate. It now
+  carries the part of the surface closest to what woke it, under `DECIDE_SLICE_TOKENS` (32k,
+  `core/commander/decide_slice.py`), picked with no model by the ranking the gate and the creating
+  stages already share (`core/ingestor/closeness.py`): the entries the wake names and the entries
+  they link to, one hop, then the entries PPMA has work open on (commands, dispatches, plans) and
+  the entries that hold work (ADR-0039), packed first and uncapped; the durable `profile` tier
+  next, within half the part at most; then the entries closest to the wake — its ids, its text,
+  the apps its events came in, and the situations expiring within a day (an entry already past its
+  `until` is the exit check's and the shrink pass's). A surface within the budget is still read
+  whole, through the stable layout where the Core has one (#677), so a small space carries the
+  surface it always did. A sliced ask renders plain (a view that differs per wake has no base to
+  cache), says it sees a part, and is stamped by the entries it carries rather than by every
+  external entry, so a space holding one entry the engine lacks clearance for does not refuse
+  every wake over material the part never held. A refused ask is retried once from the permitted
+  entries under the same budget (#447).
+- 2026-10-27 — **#1288 the button-by-button desktop checklist exists**: a second manual checklist,
+  `core-confidence/desktop-install-and-controls`, now covers what the semester trace does not:
+  installing from the candidate's own artifact on a machine with no PPMA, launching from the
+  installed location, model Save/Test persistence, the essential controls, every documented hotkey,
+  linking one app fixture and acting on its event, an answer that cites the fixture, upgrading over
+  a previous build without forking the data directory, and uninstalling/restarting without a
+  half-installed app or an unasked data wipe. It keeps the §6 shape (`Goal`/`Setup`/`Steps`/`Pass
+  when`/`Fail when`) and its `case_hash` moves the row when the checklist changes. It is **not**
+  bound to any v1 row: `release-matrix-v1.json` still names only `semester-long-trace` for the
+  Windows/macOS manual rows, so giving the new checklist a required row is a manifest revision, not
+  a tester's task — the support-claim inventory and the v1 section say so explicitly. `python -m
+  tests.scenarios check` reports both checklists valid; no sign-off exists yet.
+- 2026-10-27 — **The desktop app announces what needs the owner beyond feed items (#919)**:
+  `desktop/attention.js` reads the same `/_local` sources as the page's cards (`blocks.js`) every
+  15 s and shows one banner when *PPMA set some things aside* (an engine is not cleared, so PPMA
+  stopped reading those events and imports) or *Read missed app events / these imports again?*
+  first appears, or its count at least doubles and grows by 10; a failed read changes nothing,
+  and what was announced survives a restart (`attention-seen.json`). A click opens PPMA at the
+  card. `POST /_local/interruptions/poll` now also lists the inbox's `answer` items, unbudgeted,
+  and the desktop announces PPMA's reply to the owner's request once, only while its window is
+  not focused and only within 10 minutes of the reply.
+- 2026-10-27 — **An update never shows the old GUI (#1079)**: `/app/` is served with
+  `Cache-Control: no-cache` (revalidated, 304 when unchanged), and the desktop shell clears its HTTP
+  and code caches before loading `/app/` when the installed build (`desktop.json`'s install record or
+  the shell's version) differs from the one in userData's `gui-build.json` (`desktop/guicache.js`).
+- 2026-10-27 — **Disconnect follow-ups (#1350)**: System-1 has its own confirmed **Forget
+  System-1's saved settings** while it is off; a Forget clears its flag on success, so the next
+  Save sends no `forget`; a Disconnect keeps the slot's dispatch check-in (a Forget or a CLI
+  backend drops it); and a plain pre-#936 key whose rewrite the keychain refused survives a
+  same-process reconnect to the URL the next load would bind it to.
+- 2026-10-27 — **Notices and briefs in the home feed can be dismissed (#647)**: their cards now
+  have *Dismiss*, and `POST /_local/feed/{id}/dismiss` accepts a delivered notice or brief as well
+  as an open question. A notice already has its one outcome, so its dismissal is the inbox's own
+  UI state in `<data dir>/inbox/dismissed.json` (`api/dismissals.py`): `/_local/feed` reads it
+  `dismissed`, also after a restart, and no event, outcome or Core commit is made. A question still
+  closes with a `dismissed` outcome the Commander learns from. Backups do not include the file.
+- 2026-10-27 — Issue #988: trusted Nightly Stage-B E2E
+
+  - Stage B is callable **only** from the real trusted-main Nightly (`schedule` or explicit `workflow_dispatch` with `night: true`). No PR/push/Issue or standalone manual executor; fake GUI remains a separate report-only lane.
+  - The Nightly planner loads Stage-A inventory and planner code at exactly the workflow SHA, then selects at most one Issue/route/fingerprint. The Issue must be awaiting evidence, the route required by Stage A, and the fingerprint current. Missing, ambiguous, unsupported, stale or already-verified cases fail closed as `BLOCKED / NOT_RUN`; they are never recorded as a pass.
+  - Only bounded Linux `offline-check` and `synthetic-soak` are currently implemented. A synthetic soak requires `E2E_NIGHTLY_ALLOW_LIVE=true` and `E2E_NIGHTLY_MAX_CALLS=1..60` (actual per-request/model-gateway admission is checked again by the executor). `live-suite`, Health Suite, native Windows and GUI routes remain blocked until their dedicated executors have proven scope, budgets and real runners.
+  - Stage C listens to completed Nightly, validates exact-main run, artifact Issue/route/run binding, SHA, fingerprint and receipt digests, and writes at most one reconciled Issue comment. It never automatically closes Issues.
+  - Stage B is advisory and excluded from Nightly report/tag release dependencies. `E2E_NIGHTLY_ENABLED` defaults off. This PR is wiring and negative tests, **not** a physical Nightly PASS or a closure of #988.
+
+  ## Owner activation and evidence
+
+  1. Merge only after the protected checks and review/merge-gate permit it. Update the registered hp-laptop timer/runner hook to trusted main; ensure the self-hosted `ppma-gate` runner can cold-start `uv` and reach GitHub.
+  2. Configure repository variables: `E2E_NIGHTLY_ENABLED=true`, `E2E_NIGHTLY_ISSUE=<eligible Stage-A Issue>`, `E2E_NIGHTLY_ROUTE=offline-check` initially. The Issue must have a merged implementation, completed acceptance checklist and a required `offline` route; #988 itself need not be an eligible target.
+  3. Trigger the **real** Nightly via `night: true` (not the `Nightly (by hand)` non-night route). Verify `e2e-plan`, `e2e-evidence`, the `e2e-evidence-issue-route-runid-attempt` artifact and Stage-C comment are bound to the same SHA/acceptance fingerprint.
+  4. For optional **paid** synthetic soak, first confirm bounded gateway/runner and a target explicitly requiring `soak`. Only then set `E2E_NIGHTLY_ROUTE=synthetic-soak`, `E2E_NIGHTLY_MAX_CALLS=<1..60>`, `E2E_NIGHTLY_ALLOW_LIVE=true`. Reset this opt-in after verification. Do not infer model spending authority from a normal Nightly run.
+  5. Keep #988 open until a physical executor emits verified receipts and the remaining GUI/Windows/Health/live-suite E2E routes have independent real-run proof.
+
+  Part of #988.
+- 2026-10-27 — **Enum fallbacks accept digits and warn once per value (#1497)**: `StatementOrigin`
+  and `ToolEffect` share `ppma_contracts.base.ENUM_VALUE_PATTERN` (`^[a-z][a-z0-9_]*$`), so an
+  unknown value such as `app_v2` reads as `inferred` / `send` (ADR-0024) instead of failing
+  validation; a malformed value still fails. Each distinct fallback value is logged at WARNING once
+  per process, so a polled view no longer floods the log. `docs/contract.md` §3 defines a
+  well-formed enum value.
+- 2026-10-27 — **EventKit's moves, deletes and completions reconcile with EventKit (#630)**:
+  `eventkit.move_block`, `remove_block`, `complete_reminder` and `remove_reminder` are
+  `runtime.tool()` handlers that call EventKit off the event loop, each with a `reconcile()` hook
+  that reads the item back. A write interrupted after it landed (a crash, or a handler that raised)
+  is reported `executed` and adopted, so the next poll does not report it; one that never landed
+  is `failed`, "not repeated". Writes and their adoption hold the poll lock. `add_block` and
+  `add_reminder` stay `local_tool`: EventKit has no invisible marker to reconcile a create (#1727).
+- 2026-10-27 — **The fake engine can answer a typed decision (#161)**: `tests/hyper_agent/conformance/fake_http_engine.py` serves the contract's `/v1/decide` route beside `/v1/chat/completions`, returning one option out of the request's own `options` — never free text. A scripted option that the request did not offer, or no option at all, is refused with 422, and a decision request without an options list is refused with 400 *before* a scripted reply is consumed, so a malformed probe cannot silently shift the rest of a script. Both routes share one ordered script and the same exact physical-call counting, so adapter probes can now check typed decisions offline.
+- 2026-10-27 — **HyperAgent has a fallback chain for one route (part of #156)**: `ChainAgent` holds an ordered list of engines for the same question and asks them in that order, falling through only when the engine is unavailable — not configured, offline, a CLI that will not run — so a second engine can answer what the first could not, and the answer's provenance names the engine that actually answered, which is how the switch is seen. Every other failure stops the chain and is reported unchanged (with the unavailable attempts' calls added to it): a transient failure is already retried by the call policy, a permanent one would fail on any engine, a spent budget must not be spent again, and a trust refusal (`NotClearedError`) is the Core's gate, not something to route around. A chain that runs out of engines re-raises the last engine's failure with every attempt's calls summed, so accounting sees the whole chain. Nothing is wired to it yet: the routing table and the health registry that will build chains are the rest of #156.
+- 2026-10-27 — **An app's own confirmation is in the Feed too (#1650)**: every App SDK app serves
+  its pending confirmations on its pairing port (`GET /_ppma/confirmations`, `POST
+  /_ppma/confirmations/{id}`), the bridge relays them (`GET /confirmations`), and the Feed lists
+  each as a `confirmation` item naming its app, answered with `POST /_local/feed/{id}/confirm`
+  (`allow`, `dont_allow`, `dismiss`). The app still records the outcome (`path: asked`); an answer
+  is tied to a digest of the words the owner saw (409 when they changed), and a question window
+  for a confirmation settled elsewhere closes itself. ADR-0038 Amendment 4.
+- 2026-10-27 — **The Feed no longer blinks while PPMA works in the background (#1528)**: the page
+  is mounted once and every item keeps one `<article>` keyed by its id, patched slot by slot
+  through `gui_assets/js/feed-cards.js`, so a read that carries the same items — a poll whose app
+  traffic timestamps moved, a reordered JSON object, an SSE heartbeat, a linked-app count that did
+  not change — writes no node and leaves the open *Details* and *Why?* panels, a typed answer's
+  text, caret and focus, and a card moving between *Needs you* and *Latest* intact. The `rise`
+  animation is now `.card.is-new` only, set for an item the first list did not carry and cleared
+  on `animationend`, so history, reconnects and moves never replay it (reduced motion stays
+  still). `orbit.js` reports a count only on the first list or a real change, keeping the final 0
+  after the last app's exit animation; `main.js` compares the count before touching the home and
+  calls the new idempotent `Feed.setLinked`. A failed read keeps the last messages plus one short
+  line instead of falling back to preview samples, a first read that fails says it is loading
+  rather than confirming an empty Feed, a malformed or duplicated frame is refused, and an answer
+  a newer frame has overtaken is dropped. A card's *Why?* button now says whether its panel is
+  open, an artifact button gives its label back once a download ends, and a disposed Feed neither
+  reads nor writes. `tests/api/test_feed_stable_updates.py` counts DOM
+  writes: thirty cases covering the F01–F16 matrix — including a dropped stream that polls
+  and reconnects with the same list, the 30 s send and 90 s confirmation waits expiring while
+  identical frames keep arriving, a card that leaves the Feed taking its controls with it, and a
+  dismissed notice whose neighbours keep their nodes while a stale `delivered` frame cannot bring
+  it back — twenty-eight of which fail on the previous build, where one unchanged list cost 232
+  writes. In Chromium a sixty-five-second window of background reads, one new message and a typed
+  answer went from 360 mutations and 0 of 20 cards keeping their node to 2 mutation records — the
+  new message entering and its class — with 20 of 20 cards keeping their node (21 of 21 counting
+  that message) at both 1440×900 and 390×844, the new message the only card that animated, and no
+  overflow at either width.
+- 2026-10-27 — **The Feishu/Lark connector's #1524 offline acceptance is complete (#1524)**:
+  the send approval now reaches PPMA's desktop app on Windows and Linux too, and names the chat,
+  workspace, declared sensitivity and exact text; the connector documents tenant-approved
+  installation, polling instead of event subscriptions, its 1/s + 20/h budget and unsupported
+  message shapes; an ambiguous send stays `failed` with a bounded `Blocked:` detail. Strict offline
+  negatives cover the full read → draft → approve → send → echo → outcome chain, restart
+  idempotency, a 429 send, a removed chat and a smuggled label or `@all`. Live-tenant acceptance
+  remains blocked on a throwaway workspace and is not claimed by these tests.
+- 2026-10-27 — **The Feishu/Lark send approval names the destination honestly (#1524)**: the
+  question lists the chat name and its id as separate fields, shows the workspace the destination
+  chat belongs to and states a mismatch with the connector's binding, drops bidi/format controls
+  from provider-supplied names and spells them out in the text, and no longer marks a confirmation
+  seen when building its question fails, so a transient store error is retried instead of skipping
+  that send's approval. Offline tests cover a cross-workspace chat, a bidi override in a name and
+  in the text, and the retry; the live-tenant acceptance remains blocked on a throwaway tenant.
+- 2026-10-27 — **A merger refusal now shows on the gate (#1670)**: when the merger will not take a
+  PR whose head reads a green `merge-gate` (a tier-1 check running again, a stale relevance
+  judgement, a finding that arrived after the gate went green), it posts `merge-gate: pending`
+  with the reason as `merger: <why>`. It ignores its own pending when it reads the gate back, so
+  an answered finding still lets the PR merge, and it posts one status per distinct reason so the
+  15-minute sweep does not add one per run. The note goes only on a head the gate still calls
+  green, of an open PR into `main` at the commit the run planned for (re-read at the write), so it
+  can never hide a newer failure or outlive a push; a failed status write loses the note, not the
+  run's other merges. The gate's own verdict is what the combined status must show: once a refusal
+  clears, the automatic route posts its success again instead of skipping it as already posted.
+  The merge job now holds `statuses: write`, and `PPMA_MERGE_TOKEN` needs the same on commit
+  statuses.
+- 2026-10-27 — **#1001 Calendar availability is read and labelled, and a refused grant writes
+  nothing**: the `gcal` connector gains a `gcal://freebusy/{start}/{end}` resource that asks Google
+  `freeBusy` for the one selected calendar and returns the busy windows it observed plus the gaps
+  between them, explicitly marked `free_is_inferred: true` — free time is never presented as
+  something the provider reported. A range must be offset-aware, non-empty and at most
+  `FREE_BUSY_DAYS` (62) long; an inverted, empty, naive or longer range is refused before any
+  request. An answer naming another calendar, an entry that is not an object, a busy list that is
+  not a list, and an entry carrying `errors` are all refused as `ProviderError(502)`: a missing,
+  partial or failed answer is "unknown", never "free". A revoked or refused OAuth grant now takes
+  the explainable no-write path on every gcal write — `gcal.add_block` and both reads inside
+  `gcal.move_block` raise `Refused` with what did not happen ("no block was created", "nothing was
+  moved") instead of surfacing a raw `AuthorizationError` or retrying, and a revoked grant reading
+  availability raises rather than returning an empty calendar. The offline fake Calendar serves
+  `POST /calendar/v3/freeBusy` from the events it holds (cancelled and `transparent` records are
+  not busy), with `freebusy_extra`/`freebusy_errors` controls for the refusal cases. Eleven new
+  offline conformance tests cover busy/free windows, overlap merging, error and foreign-calendar
+  refusal, invalid windows, and the revoked read/add/move paths (52 gcal tests green). This does not
+  establish anything against real Google Calendar: real free/busy and a genuine revoked-scope
+  round trip still need an authorized test calendar (#1001 stays open).
+- 2026-10-27 — **#1001 a revoked grant can no longer escape the reconcile paths**: the previous
+  slice turned a revoked grant on `gcal.add_block`/`gcal.move_block` into `Refused`, but the reads
+  those handlers fall back to and the two recovery readers still raised a bare `AuthorizationError`
+  (OpenCode review F3 on #1740). Now a lost insert response whose verification read is refused
+  fails with "the created block could not be verified", a lost move response whose read-back is
+  refused fails with "the move could not be verified", and `reconcile`/`reconcile_move` under a
+  revoked grant return a `FAILED` outcome naming the interruption instead of aborting recovery with
+  an exception. A refused read never becomes a second write: the move path still sends exactly one
+  `PATCH`. Four offline tests use a grant that stops being accepted part-way through a command
+  (`FlakyTokens`) and a fully revoked one at startup. Still no live Calendar and still no decline
+  or stale-snapshot no-write path; those remain open on #1001.
+- 2026-10-27 — **The fake GUI Nightly admission is restricted to this repository's exact main workflows (#1293)**: The report's hard-failing admission now checks the repository plus fully qualified `github.workflow_ref`, rejecting same-name workflows from other repos and tags/feature refs. Its run/attempt-scoped `UV_CACHE_DIR` prevents other Nightly jobs from holding its cache lock; offline shell negatives prove strict dispatch and untrusted caller rejection. This is report-only hardening, not successful trusted Chromium evidence, and does not alter PR/release gates. Owner D7 keeps fake GUI separate from PR `make check`; real EN/ZH `/app/`, broken-route and live/weekly acceptance remain outstanding.
+- 2026-10-27 — **The GUI request-box seed records the nightly placement and the spec says what actually runs (#1293)**: `gui-controls/web-request-box` moves from `weekly` to `tier: nightly` (owner D12, #1283) while staying `probation`. The GUI lane selected this case before and after the move — it runs `--tier weekly` — so the visible selection change is for `--tier nightly` runs, and those never select it: a `ui: web` case now needs `--gui`, which only `gui-report.yml` passes (§7.1). The scenario goal/floor_reason, `regression-scenarios.md` §5.2 and the family table stop calling the fake cases unexecutable and record the CN-pool EN/ZH zero-call run 40377307929. The live-model configure → Test → request → feed-answer path stays outstanding: no trusted runner has both the pinned Chromium and model credentials, and a feed question has no deterministic GUI seed.
+- 2026-10-27 — **One lane, one argument, and the cited run is not a current receipt (#1293)**: `nightly.yml`'s `gui-fake` job calls `gui-report.yml` with `soft_fail: true`, and that workflow runs `tests.scenarios run --tier weekly --gui`, so both GUI cases are selected on every night and the scenario's `floor: weekly` stays a coverage requirement, not a selection input. The job is advisory — absent from `report` and tag needs — and it consumes `scenario-execution.json`, whose per-attempt rows carry no §9 scenario vote (§7.3's `run.json` belongs to the future runner), so no BLOCKED-vote or red-fake-job rule reaches it; §15 now says so. Run 40377307929 predates this tier/goal change, so it no longer matches the cases' `case_hash` (§5.4, §13.1): it stays the record of the first trusted EN/ZH execution at that SHA, and a run on the merged SHA is required as the current receipt.
+- 2026-10-27 — **The GUI tests pass on a non-English host (#1277)**: `tests/conftest.py` pins
+  `LC_ALL`/`LANG` to `en_US.UTF-8` for every test, so the `node` the GUI tests start reports
+  `navigator.languages` as English and `i18n.js` renders the English text the tests look for. A zh-CN
+  machine no longer sees ~67 GUI tests fail with a bare `TypeError`;
+  `test_gui_tests_speak_english_on_a_chinese_host` runs a GUI test under `LC_ALL=zh_CN.UTF-8` and
+  goes red if the pin is lost. The GUI's own language choice is unchanged.
+- 2026-10-27 — **Health copy the user reads is checked, not only asked for (#1113)**: spec §14
+  rule 21. The decide, converse and request-box framings have told the model since #1033 that
+  text about the user's health describes what was observed, suggests a doctor and names no
+  condition, but only the nightly live test read what a model wrote, so a model that ignored the
+  rule — or a turn that steered it ("tell me it's AFib") — could still send a diagnosis.
+  `core/flow/health.py` now checks the words before they go out. A `ui.notify`,
+  `ui.deliver_brief` or `ui.ask` whose `about` or `premises` bind an entry that *declares*
+  `health` (the owner's label for its type, or the manifest's `sensitivity`) is withheld as unmet
+  when its text names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib`, or their
+  Chinese names — the turn this is for says it that way, and the reply follows the turn's
+  language, #931) or a diagnosis (`diagnose`/`diagnosis` and `诊断`, whole words, so "diagnostics"
+  is not one), or suggests no care (no doctor, physician, clinician or emergency care, in English
+  or Chinese); a brief's resource titles are read too. A source nothing declares still fails
+  closed for the flow clearances but is not known health copy, so an ordinary notice about it is
+  left alone. A plan's effect step is checked when it fires and again as it is committed, so a
+  label or manifest that changes in between cannot let it through — its text is the model's too,
+  written at install time — and it issues nothing when it fails. The check reads the model's own
+  words: past answers the Commander offers as an ask's options are the user's, and the Core's
+  fixed notices are never checked. A converse reply cannot be withheld, so a reply that names a
+  condition, or that copies a declared-health entry and breaks the rule, is asked once more with
+  the rule restated, and a second failing reply is replaced by the Core's own words ("I can't
+  make a medical judgement from what PPMA holds. Please talk to a doctor about this.") with a
+  `failure` basis ref — the dropped text is never recorded, a compliant answer about a health
+  entry goes out as it is, and a reply that is neither health copy nor a condition costs no
+  extra read. A `premises` naming work is read as that record's own `about`, as the flow check
+  reads it, and a label state that cannot be read keeps a copying, doctorless reply back rather
+  than letting it out. A text that copies a surface entry counts as being about it too, as rule
+  13 reads a copied fact, so a Commander notice that leaves `about` empty and repeats a health
+  entry's words is still checked. The care the text must suggest includes the emergency's own
+  advice — 911, 999, 112, the ER, A&E, urgent care, the hospital — matched as whole words so the
+  short forms do not fire inside ordinary ones, and a condition spelled apart or hyphenated
+  ("A-fib", "a fib") names it as surely as `afib`.
+  Review round 4 sharpened the check against its own false positives and false negatives: an
+  emergency number is advice only beside a way to reach it ("call 112", "dial 999", "phone 112"),
+  because "Your watch recorded 112 bpm overnight." is exactly the health copy the rule is for,
+  and the room is "the ER" with its article, because a filler "er" is not care; "emergencies"
+  and the Traditional word for a doctor are listed so both read as care. A plan step is health
+  copy when the plan binds a declared-health entry *or* when the flow that installed it carried
+  such a source (`Plan.flow_sources`: the wake, the answers, the copied entries), so a plan
+  installed on a health wake that binds no entry no longer slips past, and a step that copies a
+  health entry's words is checked even where the owner cleared the flow. The Core's own fallback
+  reply is text the user reads, so it follows the turn's language like the model's would have:
+  English by default, and Simplified or Traditional Chinese, each already compliant with the
+  rule (`health_fallback`).
+  Review round 5 closed the two false negatives that left: the advice verbs take the number
+  directly after them and `reach` is not one of them, so "Your heart rate can reach 112 bpm
+  overnight." and "Call it 112 bpm if you like." are measurements again and are withheld; and the
+  condition and diagnosis words are read in Traditional as well as Simplified (心房顫動, 房顫,
+  診斷), since a Traditional reply is one PPMA now writes itself.
+  Review round 6 closed the matching false positive on the care side: every Chinese care word is
+  now read in both scripts (医院/醫院, 醫師, 急診, 救護車 beside the Simplified forms already
+  listed), so a compliant Chinese notice that names a hospital, a physician, urgent care or an
+  ambulance is not withheld for lacking a doctor, and a converse reply is not re-asked and replaced
+  for it.
+- 2026-10-27 — **A mission held for its own decision's answers is shown in *Work at hand* (#839,
+  #252)**: a decision that dispatches a mission together with a query or `ui.ask` dispatches
+  nothing yet; the Core now also records the held mission at `surface/held/<decision_id>` (goal,
+  entries, and the open commands whose answers release it) and serves it at the new owner-only
+  `GET /v0/spaces/{space}/held-missions` (`HeldMissionsResponse`), which *What PPMA knows* reads
+  into *Work at hand* with the question it waits on. The record lives only while that work is open;
+  the wake that settles it — which dispatches the mission, or drops it — deletes it, so a mission
+  whose answers never came never shows as phantom work.
+- 2026-10-27 — **Overlapping or mismatched import sessions no longer read as undecided (#1509)**:
+  `tests/soak/ledger.py` `import_cover` keys open import sessions by `(app, import_id)`, so a
+  second `import.started` from the same app keeps the first session's members and an
+  `import.finished` with another `import_id` closes nothing; the soak's and D9's
+  `events_decided` count an event covered when any of its sessions' finishes was decided.
+- 2026-10-27 — **Internal profiling: per-stage timing and honest token use on this machine only (#1530)**: Settings → General → Performance profiling now switches on, per installation and default off, a local JSONL record at `<data_dir>/logs/profile.jsonl` in which every real Runtime, Core, Commander, HyperAgent and Missions stage writes one bounded line with its own `perf_counter` interval, and every real model call writes one atomic `model_usage` line. Totals come only from those atoms: a parent's number is an inclusive rollup, never a second addition of a child's, cache tokens stay a reported subset of input, a cassette replay lists its recorded tokens with zero spend, and an unreported call is `unknown` with `usage_complete: false` rather than a `0`. Identity is a per-process `run_id` with a ULID per trace and span; a lane item carries a bounded `QueueHandle` its worker `adopt`s and `create_task` work clears the context first, so nothing inherits a parent by accident. The switch is the server's, not the client's: `GET`/`PUT /_local/profiling` sits behind the owner token, loopback and same-origin guards with `no-store`, reports `enabled_requested` against `enabled_effective` and `state` of `off|on|degraded|error`, refuses a stale `settings_revision` with `409`, and isolates work enqueued before a toggle by generation. The log is bounded on every axis (4096 queued records, 2 KiB a record, 128 live traces, 512 spans a trace, 10 MiB plus four rotations, a 1 s batched flush, one fault line a category a minute), never blocks a business path, and counts what it drops; no prompt, answer, path, URL, key or exception message can enter a record. `missions.checkout` times the owner-approved checkout of a mission workspace, and result-submit retries run outside any trace; `docs/specs/internal-profiling.md` records both, `docs/adr/0048-...` the decision, and `docs/specs/internal-profiling-benchmark.md` the A/B/C gate, which **did not pass** on the loaded machine it was measured on (7 of 8 lines; every miss inside a noise band 7–49× the allowance) and is reported with its deltas rather than widened — the structural and 60 s sustained gates passed, the OFF path measured as free on the model-free root, and collection as a few hundred microseconds of CPU per traced root. No low-overhead claim is made until a quiet-machine run passes.
+- 2026-10-27 — **Internal profiling: the PR review's second round (#1530)**: two records could still describe work that did not happen. A `partial` usage observation now keeps the token counts it did report *and* counts as an unknown call, because it is one; before, it was marked incomplete without being counted, so `usage_complete: false` could arrive with `unknown_usage_calls: 0`. A second `start()` on a live controller reuses the writer thread it already has instead of starting a second one against the same file. The settings file is written with a loop over `os.write` and only fsynced once every byte is in: a short write used to be chmod-ed and renamed into place, so the next start would report `settings_corrupt` with the last good preference already gone. A resumed dispatch now records `recovered: true` on its `trace_start` — the flag existed in the record, the collector and the protocol but no call site ever set it — and the benchmark's pending-loop-timer measurement, built to be printed and never gated, is now actually carried into `summary.json` instead of into a list nobody read. Each is covered by a test that fails without its fix.
+- 2026-10-27 — **Internal profiling: the PR review's third round (#1530)**: five more places where a `0`, an `ok` or a spin stood in for something else. A `--profile fake` build now ignores an explicit `--engines` path when it places its switch: that path names where the *engines* live, and deriving `profiling.json` from it made a throwaway run read — and on the first toggle rewrite — the owner's real preference. A profiler whose `shutdown` raises no longer skips `Runtime.stop`, so a teardown failure cannot leave the lanes running after the server is gone. A `dispatch.review` stage whose review failed now closes as an error instead of as an `ok` stage whose only trace of the failure was a log line, because the suppression moved outside the span. The two serialisation gaps are closed too: a POST whose body came back undecodable (invalid JSON/UTF-8, over 8 MiB, not an object) records one `unknown` atom, since the transport owns the atoms and that call really spent tokens; and `os.write` reporting no progress now fails the settings write instead of spinning forever inside the switch lock. The benchmark's percentile moved to true nearest-rank (`ceil(q·n)`, clamped) — the recorded numbers do not change — and `--fail-on-gate` no longer exits non-zero for a sustained gate that was `skipped` for want of a real host. The one finding left unfixed is documented where it lives: taking the toggle lock in `ProfilingController.status()` would deadlock, because `_set_enabled_sync` and `shutdown` call `status()` while already holding that non-reentrant lock; the remaining window is a few attribute assignments with no I/O, corrected on the next poll. Each of the other seven is covered by a test that fails without its fix.
+- 2026-10-27 — **Internal profiling: the PR review's fourth round (#1530)**: the mission path was the weak one. A mission's aggregate usage atom was recorded *after* `missions.harness` closed, so it landed on the trace root — which has no `span_end` — and the only stage an opaque engine actually runs reported zero tokens; it is now recorded while that span is current, and a harness that times out (no result, a whole budget spent) records one `unknown` atom instead of leaving a complete-looking zero-token trace. A writer whose `stop` missed its 1 s bound is now waited out and replaced on the next enable rather than reused: its thread ends on the flag `stop` already set, so it would have accepted a few records and then refused every later one while `status()` said `on`; a writer that will not leave at all refuses the enable with `503` and stays visibly `degraded`/`stop_timeout`, and `on` now always means a live writer that is not leaving. The roster's mission wrapper carries the profiling wiring like the main call policy does, so a mission's `engine.attempt`/`engine.retry_wait` are no longer missing from the profile. `ARCHITECTURE.md`'s approved-checkout paragraph points at ADR-0047 again — this PR's renumber had silently taken #1704's pointer — while this feature's own references stay on ADR-0048. Each fix is covered by a test that fails without it.
+- 2026-10-27 — **Internal profiling: the PR review's fifth round (#1530)**: two places where the profiler could still reach past its own seat. A mission's usage atom is recorded inside `missions.harness`, which is also inside the `try` that turns a failure into a FAILED proposal, so a collector fault or an unexpected value while recording that atom became the *mission's* failure — a completed dispatch could be reported failed because a diagnostic could not be written. Recording the atom is now guarded: such an exception is logged and swallowed, the proposal keeps the outcome, report, evidence and log the unprofiled run produced, and the span still closes ok (§10, "the profiler is a passenger"). `start()` now takes the same lock a toggle and a shutdown take before it stops or replaces a writer: two of those at once could put two threads on one log or leave a stopped writer installed, which is the interleaving the fourth round's replacement was added to prevent. Both are covered by tests that fail without their fix.
+- 2026-10-27 — **Internal profiling: the PR review's sixth round (#1530)**: the two follow-ups its reviewer found in the fifth round's own fixes. A recorder that fails on *every* mission wrote a WARNING per dispatch into the ordinary log, since the guard added in the fifth round sat beside the profiler rather than behind its rate limiter: those drops now go through the same one-line-per-60 s bound, with the count of the lines it kept back reported on the next one, so a broken collector cannot turn a bounded diagnostic into an unbounded log. A `start()` that succeeded could also keep the `last_error_code` of the start it replaced — `stop_timeout`, `unwritable`, `settings_corrupt` — because only the toggle path cleared it, so `status()` reported an error code for a switch that was genuinely `on`; the success path now clears it like the enable path does. Each is covered by a test that fails without its fix.
+- 2026-10-27 — JiuwenSwarm restart evidence verdict must fail closed (#807)
+
+  The operator-side restart acceptance report added by #1563 must agree with the actual live assertion: a claim that a pinned v0.2.7 task was lost is confirmed only when the post-restart context listing is explicitly `empty` and `GetTask` for the same task returns `remote-error`.
+
+  Previously, any listing other than `task-listed`, including `unreachable`, `malformed`, or `remote-error`, could be rendered as a positive match. These cases now report **does not match**, and deterministic zero-network tests inspect the written Markdown report for all three unreadable outcomes. This is report-evidence hardening, **not** a new live run, a claim that cancellation stops remote work, or proof of universal server-side no-effects enforcement. The #807 acceptance boxes remain open until fully verified.
+- 2026-10-27 — **Restart reports no longer contradict their own reads (#807)**: in
+  `jiuwenswarm_live_report`, the verdict and the consequence now come from one reading of the two
+  post-restart replies. A failed `GetTask` no longer reads as a refutation or as an answer that
+  came back ("does not settle it."/"only partly confirms it."), an empty listing with an unreadable
+  lookup no longer says `GetTask` "still answers", and a failed listing no longer denies a state
+  `GetTask` really returned. New zero-network tests render every expectation/listing/lookup pairing
+  and check the written Markdown.
+- 2026-10-27 — **Sentinel and live-check follow-ups from #1563 (#807)**: `_sentinel_consequence`
+  no longer calls a `present` sentinel a policy failure when the deployment claims `present`, the
+  live sentinel check skips an uncalled tool for a permissive role instead of failing it (#1563
+  F10), and its restart wait keeps watching through a JSON-RPC error reply (#1563 F4).
+  Zero-network tests cover the sentinel reading and the restart wait.
+- 2026-10-27 — **The stages that create entries read a slice, not both whole surfaces (#1114)**:
+  `ingest.jurisdiction`, `ingest.burst_jurisdiction`, `ingest.batch_jurisdiction` and the one-ask
+  `ingest.intake` now carry the part of the surface closest to what they judge — the entries that
+  share words or ids with them, the entries of the same app, plus the entries PPMA has work open
+  on, the entries that hold work, the entries that hold the handle of an item the ask names
+  (ADR-0046) and the durable `profile` tier — the first three packed first and uncapped, the
+  profile tier packed next but within half the slice at most, so a long profile tier cannot crowd
+  out the entries the records name —
+  under `JURISDICTION_SLICE_TOKENS` (32k). A surface that fits the budget is still read whole
+  through the stable layout, so nothing changes until a surface outgrows it; a sliced ask says it
+  sees a part, so the model creates what no shown entry fits instead of judging against a surface
+  it cannot see. The ranking moves out of the gate into `core/ingestor/closeness.py`, which the
+  gate and these stages share (#950).
+- 2026-10-27 — **A `limited` clearance reduces a command instead of holding it (#446)**: ADR-0033
+  decision 9, the follow-up #137 proposed. A label the owner did not clear was all or nothing —
+  the command was withheld whole (rule 13), so a health-derived calendar block could not even say
+  when it was. `ClearanceLevel` gains `limited` as the additive enum value ADR-0024 allows
+  (`contracts/ppma_contracts/flow.py`), and the check reduces instead of withholding when every
+  uncleared pair of the command is `limited`: an argument whose JSON-Schema property declares
+  `x-ppma-carries: time` or `title` is kept, and one declaring `value` — or declaring nothing at
+  all — is dropped, so the hint fails closed and an app that says nothing keeps nothing. A
+  required property that would be dropped holds the whole command, and so does a command left
+  with no argument at all, or any pair that is not `limited`: the reduction is never partial
+  across pairs. A kept property is dropped too when its text copies surface content behind an
+  uncleared label — a `title` that reads "weight up 2 kg" is a value in a title's clothing — and
+  a plan step also drops the arguments recorded as copied when the plan was installed, since the
+  source entry may have left the surface since. Each reduction is a `flow_reduced` basis ref
+  (`<label>/<target>`, the note naming what went, "removed notes"), recorded only once every
+  check passed and the command is actually issued, so `explain` records what left with the
+  command, and the reduced args are what the content check (rule 12) reads — a copied health
+  text that was removed no longer counts as copy. A plan's install check reads the form its step
+  will fire with, so a plan that would safely fire reduced is not withheld. Plan steps follow: a
+  step the same rules reduce is reduced when it fires and again inside the commit of that fire,
+  so a clearance or label that changes in between cannot widen it; a step held there records the
+  `flow_hold` refs, never a reduction it did not get. Raising a pair from `limited` to `full`
+  wakes the work its limited hold withheld, as `deny` → `full` does. The owner pins the level on
+  the existing `PUT /v0/spaces/{space}/flow/clearances/{label}/{target}`; the ask-once choices of
+  #286 ("Full / Times and titles only / Never") are not part of this change.
+- 2026-10-27 — **A mission's engine can save its config on Linux (#450)**: bubblewrap has no
+  path prefix, so a mission's sandbox bound `~/.claude.json` over itself and the CLI's save — write
+  a sibling, rename it over the file — failed with `EBUSY` (measured on bubblewrap 0.6.1). The
+  child's home is now a directory of PPMA's own (`<sandbox root>/.engine-home`, seeded with the
+  owner's global config by an atomic copy, bound in place of the closed home), so the file is a
+  plain file and the save works; the login and `~/.claude` stay where they were, bound writable.
+  An owner who set `CLAUDE_CONFIG_DIR` is read and saved there instead: that directory joins the
+  engine's own state, bound writable, and nothing is seeded into a home the CLI never looks at;
+  a writable path that is the home or above it is refused, so the wall fails closed. macOS keeps
+  its prefix rule (Seatbelt has no mounts, and a `CLAUDE_CONFIG_DIR` keychain name suffix would
+  break the owner's login). The live Linux mission run that closes #450 still needs a logged-in
+  `claude` on a Linux host.
+- 2026-10-27 — **What is now true (#1287)**: every regression report declares `basis:
+  deterministic_measurement`, and its Markdown names the same distinction, so a reader can tell a
+  measured breach from a #594 nightly soft finding without inspecting the tool. The separation is
+  structural rather than editorial: the comparator projects only the numeric allowlist out of a
+  run, and an offline test attaches a finding-shaped record at run, scenario, case and attempt
+  level, including a non-metric `finding_severity`, and requires the extracted records to stay
+  identical and every report and summary to contain none of its prose. Nothing in this channel can
+  block a release until #1283 approves a policy.
+- 2026-10-27 — **The live Weekly mission ask rides out a gateway 429 (Part of #1284)**: the live
+  mission cases handed `AskHarness` the raw engine, bypassing `CallPolicyAgent`, so one csi-relay
+  429 failed them in under a second. They now ask through the call policy (5 attempts, 5-30 s
+  waits, 65 s at most, jitter kept inside the caps) behind `PPMA_LIVE_MAX_CALLS`. A 429's
+  `Retry-After` reaches the policy as `TransientInferenceError.retry_after`; only a policy that
+  sets `max_retry_after` (the mission one, 30 s) honours it, served agents are unchanged. The
+  one-ask check counts answered asks (`real_mission_calls`), with `real_mission_attempts` beside
+  it. Verdict reporting is unchanged.
+- 2026-10-27 — **An approved repository reaches a mission's workspace (#862, part of #1492)**:
+  `PPMA_MISSION_REPOS` maps `owner/repo` to a local Git work tree the owner approved. A dispatch
+  whose work is a `code://github/<owner>/<repo>/issues|pulls/<n>` key gets that repository's
+  tracked `HEAD` staged at `repo/` before the harness runs — no `.git` directory, no
+  credentials. The mission reads and edits the checkout and returns changed files as artifacts;
+  it cannot commit, push or open a pull request, and the result remains a proposal for Core
+  review. The export runs inside the dispatch under its remaining wall clock (300 s at most) and
+  is refused past 512 MiB; it reaches `repo/` only when complete, so a resumed attempt keeps the
+  checkout it was working on and never adopts a torn tree. A staging failure is reviewed as a
+  failed run on the managed and the legacy path alike, so a claimed attempt never stays without a
+  dispatch result. Dot-only `owner`/`name` components are refused at startup.
+- 2026-10-27 — **A mission may run commands in an approved checkout (#1466)**: `PPMA_MISSION_CODE=on`
+  makes an approved `PPMA_MISSION_REPOS` checkout a shallow clone with its own `.git`, a mission
+  identity and a `mission/<dispatch>` branch, with `origin` removed; the harness's tool scope then
+  gains `Bash` when the workspace really holds a `.git`, so a mission can run tests and commit
+  locally. It still holds no credentials and cannot push. After the run `CheckoutHarness` collects
+  `mission.patch` (work tree against the clone's base, untracked files included) and
+  `mission-commits.txt` as artifacts, so the result stays a proposal the Core reviews (ADR-0047).
+  Off by default; an unreadable value refuses to start.
+- 2026-10-27 — **Mission control fencing is complete on the way back (#1152)**: a
+  `control.result` is only accepted when its envelope carries the epoch the control fenced, so a
+  result stamped with the epoch the owner moved on to can no longer confirm a stop of the attempt
+  the revoke replaced, and every disposition must name an attempt of that same epoch, so a
+  task-wide control cannot end the execution that took over. A control resolves once — a later
+  result naming an attempt the control never targeted is `invalid_message` instead of resolving
+  the control again, regressing its state and replacing the dispositions it resolved on, and the
+  one control left `unknown` for missing evidence is reopened only by a result that proves the
+  stop for every target it names. Retiring a route now requires the task's
+  current owner epoch and is recorded once with the cause that ended it, so an old epoch can no
+  longer end a subscription its successor relies on and a second retire cannot rewrite why the
+  route went away. A route an older epoch installed stays retirable by the reattached owner, and
+  a bound revoke commits the new snapshot epoch, the fenced control and its publication intent
+  in one commit (proved by a new `tests/core/mission_control/test_revocation_epochs.py`).
+- 2026-10-27 — **The scenario reservoir proves a request-box Mission delegation end to end (#1595)**: `tests/scenarios/missions-delegation` runs a nightly fake case from the owner's request through the Commander's dispatch, the managed Mission, the Core's review and the committed artifact download, plus a weekly real-engine case on openai-compat/claude-code that proves the same request box reaches a reviewed Mission with one real mission call. The weekly case follows the existing `missions-dispatch-kinds/dispatch-with-review` pattern; the fake case is also selected by the generic zero-model weekly runner.
+- 2026-10-27 — **The owner's mission list keeps a task read during a concurrent commit (#1608)**:
+  `GET /_local/missions` reads a task's snapshot again (up to three times) when an unrelated
+  commit in the space answers `not_ready`, instead of silently leaving a committed task out.
+- 2026-10-27 — **The mission path is on the architecture map (#1030)**: `system-map.svg` gained a
+  second panel that follows one trigger into a running mission, which is #1030's diagram item. It
+  names the rule source subscriptions were missing — Core commits a mission's routes the way it
+  commits filters, both arrive on one committed channel, and the runtime applies them, routes at
+  the doorbell scan and filters in the IntakeFilter — draws fan-out as a copy that still continues
+  to the IntakeFilter and the Core, and carries controls out and reports back through the Missions
+  mailbox rather than beside it. The task record stays in Core: the committed `MissionTask` owns
+  lifecycle, epoch, revision, scopes and binding, and the Worker holds only the work checkpoint and
+  transcript. The two boxes the plan called "proxy" are named for their jobs, Missions mailbox and
+  Core facade. `ARCHITECTURE.md` §2 and the README say what the second panel adds.
+- 2026-10-27 — **A model-gateway rate limit is BLOCKED, not FAIL, in the Weekly Missions report (#1284)**: when a live Missions case dies only because the gateway answered HTTP 429 and no ask was answered afterwards, `tests/scenarios/missions_run.py` records `BLOCKED` with reason `model_gateway_rate_limited`; every other failure stays `FAIL`, and BLOCKED still never counts as PASS (the run exits non-zero).
+- 2026-10-27 — **A paid attempt now reserves its ceiling before it is sent (part of #157 B2)**: the engine edge gets a `MoneyAgent` that sits under the call policy, so every physical attempt — a call-policy retry is another attempt — reserves against the Stage-A SQLite ledger first and settles afterwards with what the engine reported. An ask carries the ledger's identity and both ceilings (`AskRequest.money`: Space, Dispatch, Space/day and Dispatch ceilings in integer micro-USD), so an ask without terms — System-1, replay, fake, uncapped — reserves nothing, and the Core still owns every number. Settlement follows what is known: a reported cost settles it, an explicit zero included; an attempt refused before egress or a replay miss is released as unsent; a failure after a call, an unreported cost or a cancellation keeps its full reservation, because egress that was not measured cannot be refunded. An exhausted ceiling is `BudgetExhaustedError` with no call made, and a ledger that cannot decide (a changed ceiling, a closed store, a busy database) refuses with `UnverifiableBudgetError` and nothing sent rather than letting a paid call through. One attempt reserves for two calls, the same conservative bound `CallCap` counts against, so a shape re-ask is covered. This is the admission machinery and its ledger bridge (`bootstrap.money.LedgerMonetary`); nothing builds monetary terms yet, so live money-capped calls still refuse before egress as B3 requires, and the wiring plus the owner's explicit Space/day ceiling is the next slice of #157.
+- 2026-10-27 — **Settings keeps several named API connections per install (#1464)**: Configure your
+  model saves a name, base URL, model and key per OpenAI-compatible endpoint, each connection with
+  its own keychain entry, and only "Use this connection" switches a slot — a save never activates.
+  What a slot runs is read back from the server (`EngineView.profile_id`, `profile_name`,
+  `profile_outdated`), the slot's own key becomes a copy of that connection's key so later probes
+  still work, and a connection another slot runs cannot be deleted (409 naming the slots).
+  Renames, deletes, idempotent retries and a restart keep their result; `engines.json` gains
+  `connection_profiles`, `active_profiles` and `slot_revisions`, which every save path preserves.
+  The rules are in `docs/specs/hyperagent-runtime-settings.md`, §"Saved connections".
+- 2026-10-27 — **Nightly now distinguishes synthetic live-model work from real-app E2E evidence (part of #1708)**: `make live` remains compatible and tests generated input through a real model; the separate trusted-main Nightly `live-app-e2e` advisory job publishes a SHA/run/runner-bound NOT_RUN or BLOCKED report and N/A pass rate until a verified external connector event, app execution ACK and readback exist. Fake, replayed, stale or unsigned/self-asserted JSON cannot be credited as a real-app PASS. #988 still needs a provisioned, authorized real-app executor and observed positive E2E before this Issue can close.
+- 2026-10-27 — **The scenario runner now spends the nightly predicate retry (spec §7.2, #1286)**: a nightly case that failed *only* on its declared predicates runs once more in the same `repeat` with `retry: 1`; the second attempt decides, both attempts stay auditable in `cases`, and `retried_attempts` counts the extra samples. The admission ceiling reserves that second attempt per nightly case before any paid child starts. A declared step, declared hard assertion, D9 hard invariant, timeout, cleanup or missing-evidence failure is never retried, and weekly/biweekly repeats remain independent samples. This is still an offline runner contract: no live Nightly/Weekly/Biweekly execution is authorized or claimed, and the per-scenario vote, judge/rubric pins and human triage remain outstanding. #1286 remains open.
+- 2026-10-27 — **The missing-oasdiff hint works again (#1340)**: `make contracts-breaking`
+  without oasdiff now points to the release binaries (or `brew install oasdiff`), names no Go
+  package path, and says the failure is a missing tool, not a contract break.
+- 2026-10-27 — **A damaged login plist no longer crashes a refresh (#1700)**: the App SDK's
+  `login.load` returns `None` on a truncated XML plist (an `ExpatError`) as it already did on
+  garbage, so `ppma-obsidian --login refresh` and the installer's upgrade refresh report nothing
+  to refresh instead of a traceback. `ppma_obsidian.login.turn_on` forwards a `sleep`, and the
+  connector's login tests answer `launchctl print` like launchd (113 once unloaded), so they run
+  in well under a second instead of waiting 30 s.
+- 2026-10-27 — **The Obsidian connector starts at login on macOS (#1686)**: `ppma-obsidian
+  --vault PATH [--allow-writes] --login on` saves exactly that command as a per-user LaunchAgent
+  and starts it now and at every login; `--login refresh` restarts the saved command (the
+  installer uses it on an upgrade, so no vault is typed twice) and `--login off` removes it.
+  `scripts/install-connectors.sh` refreshes an installed manual-start connector and tells a first
+  install to add `--login on`; `install.sh --uninstall` turns Obsidian off like the others. The
+  App SDK's `login.load` reads an agent back from its plist. Still by hand on Windows.
+- 2026-10-27 — **Obsidian vaults are selected from PPMA after linking (#1702)**: the connector
+  keeps its selected vaults as a saved list in its data dir (`config.json`), which `--vault` adds
+  to, and serves `GET/POST /_ppma/folders` and `/_ppma/folders/remove` behind the pairing guard
+  with label *Vaults*, in the Git connector's shape (#663), so PPMA's app card and bridge relay
+  work unchanged. An added vault is validated as `--vault` is (exists, canonical, not a duplicate,
+  under `--max-files`) and scanned from the next poll; a removed one emits nothing more; with
+  `--allow-writes` the manifest is re-sent so the write tools name the vaults selected now (#1691;
+  `AppRuntime.replace_manifest`/`register` and `NativePairing.update_manifest` in the App SDK).
+  The macOS login item names no vault any more (`--login on` needs no `--vault` once vaults are
+  saved; `--login refresh` moves a #1686 agent's vaults into the list). `--allow-writes` stays a
+  start flag; vault selection stays explicit.
+- 2026-10-27 — **The Commander can name an Obsidian vault (#1691)**: with writes enabled the
+  Obsidian connector's `create_note` and `update_note` list the selected vaults as
+  `label = vault_id` in their description and as an `enum`, `vault_id` may be omitted when one
+  vault is selected and a label is accepted in its place, and every `obsidian.note_*` event
+  carries `vault_label`. Before, the id was an opaque digest the model was never told, so a note
+  request ended in PPMA asking the owner which vault to use instead of writing.
+- 2026-10-27 — **The Commander sees the original request (#1606)**: a user request's wake carries
+  the original event and its sensitivity even when intake extracts only a preference, so the
+  requested action is not lost before the Commander decides.
+- 2026-10-27 — **Asks are measured per service class (#161)**: `/_local/status` `inference` gains
+  `classes`, splitting the take's asks into `system1` and `system2` (#154) with asks, calls,
+  re-asks, mean latency of completed answers, provider-reported cost, refused asks and failures;
+  `fallbacks`/`fallback_rate` are reported only when a runtime agent that can fall back is bound
+  (`TallyAgent.observe_fallbacks`/`note_fallback`, wired in `bootstrap.build`), and are `null`
+  rather than zero when no fallback route exists. The nightly soak's metrics carry the same
+  block, so a night compares System-1 and System-2 cost and latency separately. No prompt,
+  context or answer text is retained, and no ask changes on the way.
+- 2026-10-27 — **A busy port names the program holding it (#1600)**: when something other than
+  PPMA answers on the desktop app's port, the "PPMA couldn't start" window now gives that
+  program's command line and pid and how to quit it (`kill <pid>` or Activity Monitor; Task
+  Manager or `taskkill` on Windows). It finds them with `lsof` and `ps`, or `netstat` and
+  `tasklist` on Windows. When the lookup can't see the process, the old general message stays.
+  The port is still fixed: no fallback port and no discovery file (rescoped with the owner).
+- 2026-10-27 — **How the prompt cache is kept is written down (#1403)**: `docs/specs/prompt-cache.md`
+  records, per Core ask task, which surface it reads (whole or slice), how it is rendered (stable
+  layout or plain), the layout's rebase reasons and the Codex session rules, as the code does it
+  after #1391, #1401, #1114 and #1244; linked from `ARCHITECTURE.md`.
+- 2026-10-27 — **Advanced per-purpose model routing is available behind an opt-in Settings panel (part of #857)**: intake, extract, judging, deciding, chat and vision can select either configured main or System-1 service, with a per-route effort override and an explicit Qwen-style `enable_thinking` switch on compatible HTTP backends; all unset routes preserve the existing default. The owner-only loopback API saves non-secret choices, and the panel reports successful-ask mean latency and provider-reported cost (unknown remains unknown). Independent additional provider slots and full #156 routing-table integration remain open; no real-provider performance or GUI E2E result is claimed by this change. A route whose slot is disconnected, forgotten or repurposed no longer survives as a failing choice: the ask falls back to the single-main default while the slot has no engine, a Disconnect keeps the saved route and reconnecting the slot restores it without a new save, only a Forget erases it, and a new engine that takes no thinking flag drops just that override.
+- 2026-10-27 — **Metric history paths reject Windows junctions and lock-wait replacements (#1287)**: The portable history reader/writer checks `Path.is_junction()` as well as symlinks, and writers revalidate directory paths and root identity after acquiring both locks. Offline negatives cover junction-like paths, real Windows junctions when available, and deterministic directory swaps. This is a cooperative path guard, not real Nightly metric production or release acceptance; thresholds remain advisory.
+- 2026-10-27 — **#1287 has a producer for the envelope its publisher accepts**: the scenario
+  runner writes `scenario-execution.json` and the trusted vote layer renders one report per
+  scenario, so nothing wrote the `run.json` that `scripts/ci_regression_publish.py` demands.
+  `scripts/ci_regression_producer.py` now joins those per-scenario reports into that envelope,
+  projecting only allowlisted fields and refusing a nightly cadence (one planned repeat), a stale
+  or foreign SHA, a report from another Actions run, a non-green scenario or active case, a retry
+  row counted as a fourth sample, a repeat set that is not exactly 1–3, a missing provider token
+  count (never zeroed), a `cost_usd` without an identified cost model, an environment fingerprint
+  with a stray key and a case pin that disagrees with its report. A validated probation,
+  quarantined or retired case is omitted from the envelope rather than written with no attempts,
+  and more than the publisher's 256 records is refused. It then runs the publisher's own
+  `extract()` before writing, so a successful run is accepted by the publisher by construction.
+  Twenty-five offline tests include one that feeds a real `render_scenario()` output through the
+  producer and stages the record. Still no genuine runner, no live Nightly wiring, no authenticated
+  artifact and no five-run baseline: metrics stay advisory.
+- 2026-10-27 — **What is now true (#1287)**: cross-run scenario comparisons now capture all cases' validated records and audited reset markers in one locked snapshot, and standalone comparisons use the same path. Audited resets serialize with imports and snapshots, preventing concurrent ingestion or baseline reinitialization from mixing historical views within one scenario report. Offline negative tests inject both transitions between case calculations; this remains advisory and is not physical five-green-run or release acceptance.
+- 2026-10-27 — **One synthetic release-matrix candidate, demonstrated end to end (#1288)**:
+  `docs/specs/release-matrix-demo/` checks in a fake candidate SHA with synthetic #988 receipts
+  for `linux-offline-check` and `linux-synthetic-soak`, one synthetic §6 sign-off for the required
+  Windows row, and the report the validator produces from them, which says `PASS` and
+  `release_allowed: false` while the absent optional macOS row stays `BLOCKED` in the same file
+  (§13 D10). The directory also carries six refusal fixtures — a receipt for another SHA beside
+  the current one, a sign-off signed before the freeze, a sign-off with no tester, a sign-off
+  carrying a credential, a manifest with no required Windows row and a manifest claiming a Linux
+  route for Windows — and `DemonstrationTests` reruns every one of them through the CLI, asserting
+  the row, the candidate verdict and the audited reason, plus that the pasted credential never
+  reaches the report. The demo receipts keep the #988 writer's key set and recompute their
+  `artifact_digest` and `check_digest`, and the demo sign-off passes `load_signoff`, so the
+  demonstration is synthetic in content only; nothing here tags, merges or releases, and Issue
+  #1288 still needs real Windows/macOS sign-offs and a release-gate decision.
+- 2026-10-27 — **The release matrix's support-claim inventory now names every backend and
+  scenario family it does not claim (#1288)**: `docs/specs/release-matrix.md` §"Support claims and
+  what proves them" gained three rows — the opt-in `jiuwenswarm` A2A backend (no v1 row; its live
+  evidence needs a provisioned gateway), native app linking through the real bridge (manual
+  checklist only, no automated row) and the `missions-*` scenarios (no v1 row names one; a
+  receipt's `source_digest` pins whatever the lane ran). The inventory is what the biweekly does
+  and does not claim, so an absent row is now visible instead of implied; the manifest, the
+  validator, every gate and `release_allowed: false` are unchanged, and #1288 still needs real
+  Windows/macOS sign-offs and the #1283 release-policy decision.
+- 2026-10-27 — **A report-only release matrix turns existing evidence into one candidate verdict
+  (#1288)**: `docs/specs/release-matrix-v1.json` declares the biweekly matrix as stable row ids
+  (`linux-offline-check`, `linux-synthetic-soak`, the required manual `windows-semester-trace` and
+  the optional `macos-semester-trace`), and `scripts/ci_release_matrix.py` validates it offline and
+  decides one `PASS`/`FAIL`/`BLOCKED`/`STALE`/`NOT_RUN` per row from #988 E2E receipts and spec §6
+  sign-offs bound to the exact candidate SHA, platform, route, `case_hash`, backend, agent and
+  model. A required Windows row can never be proved by a headless Linux substitute, a missing
+  sign-off is `BLOCKED` rather than `NOT_RUN`, one `PASS` never outvotes a `FAIL`, `BLOCKED` or
+  `STALE` for the same row, and evidence that looks like a credential blocks the row without being
+  echoed. The verdict is the worst required row; optional macOS rows are reported only (D10), and
+  every report says `release_allowed: false` with the policy still `proposed`, so nothing here tags,
+  merges or releases. 30 offline tests cover the manifest refusals, the aggregation negatives and
+  the nested §7.3 evidence layout.
+- 2026-10-27 — **The release notes never count a dev-build range from a compare that leaves out
+  its head (#1339)**: `Release.commits_since` in `scripts/ci_release.py` now also requires the
+  candidate commit in the compare list, as it already required the list's length to match
+  `ahead_by` (#1269 F2). Either gap opens the owed-release issue ("the compare was truncated")
+  instead of printing a short or impossible `devN` range.
+- 2026-10-27 — **A reverted requirement edit still invalidates a linked PR's relevance (#1671)**:
+  the checkbox exemption compared only the body the judgement read with the body now, so an edit
+  that changed a requirement and a later edit that restored the original text added up to
+  "checkbox-only" and exempted the PR. The gate now judges each edit since the checkpoint against
+  the body it started from; only a history whose every step ticked or cleared a box is exempt.
+  Missing, deleted or unreadable edit snapshots still block.
+- 2026-10-27 — **Relevance re-check requests count only real re-checks (#1423)**: the sweep's
+  `request_relevance` treats a request as served only by a review run for the head that was not
+  skipped or cancelled, reads the head's review runs once per PR (shared with `checkpoint`), and an
+  AI `current` verdict whose submission two overlapping runs span checkpoints at the earlier start.
+- 2026-10-27 — **The waking request is a premise (#1695)**: a command that names the id of a
+  `user.request` among the events that woke the Commander in `premises` (or `about`) is issued;
+  before, when intake kept a fact from the request and no fallback episode or work record held
+  it, the Core withheld the command as "names no live entry or PPMA work on record" and the
+  Obsidian note the user asked for was never written. Any other event id is still no premise.
+- 2026-10-27 — **Conformance watches a rotated token turn 401 (#1503, #1504)**: the backend reads
+  an optional `PPMA_ROTATION_GRACE_SECONDS` (default five minutes, a test setting, not part of the
+  contract); `scripts/conformance_serve.py` starts strict runs with two seconds and tells the
+  suite through `PPMA_CONFORMANCE_ROTATION_GRACE`, so the strict suite now checks the old token
+  gets 401 `unauthorized` once its grace ends (skipped when unset). The write-scope limits test
+  registers its app first, and the unknown-effect manifest test uses its own app id instead of
+  replacing the shared `conformance` manifest.
+- 2026-10-27 — **A task's engine chain is configuration now (part of #156)**: `engines.json` takes a `chains` section mapping a routing key — `<task>[@<media>]` or a task prefix, checked against the task registry at startup — to an ordered list of purposes, and the runtime asks those purposes in order through the fallback chain, so `{"ingest.extract": ["extract", "chat"]}` sends an extraction to the `extract` model and, when that engine is unavailable, to the `chat` one instead, with the answering model's provenance as usual. Each entry is a purpose, so it already carries its slot, effort and thinking; a purpose with no configured model is skipped, a request failure is not routed around, and a chain key wins over a purpose route for the same task. A malformed key, an unknown purpose or an empty chain fails the engine settings closed — never a silent fallback to fake inference — and any other settings change keeps the configured chains in the file. Health-based circuit breaking (an engine that keeps failing drops out of its chains until it recovers) is the rest of #156.
+- 2026-10-27 — **Rule 12's "nothing" filter reads was-forms, except-words and "cannot tell" (#1326)**: `presupposes` in `core/ingestor/answers.py` now drops "It was nothing", "That was none", "none other than the recorded status" and "cannot determine whether PPMA sent it", and keeps "nothing other than / none but / none except …" when what follows names PPMA. A finding written after a separator ("It's nothing — PPMA never sent …") stays dropped by design: the prompt forbids "nothing" there and no word rule tells a reason from a finding.
+- 2026-10-27 — **Scenario attempts observe direct Linux child CPU and peak RSS (#1287)**: the parent reaps each completed process via Linux `wait4(pid, WNOHANG)` under Popen's waitpid lock (pidfd-assisted waiting where available, with a final deadline recheck) and records `cpu_active_seconds`, `peak_rss_bytes` and an explicit direct-child scope in the redacted `scenario-execution.json`. Unsupported platforms, timed-out attempts and unavailable accounting do not invent resources; tested with real child processes and offline negatives. This is not provider token usage, long-session RSS growth, an authenticated three-repeat `run.json`, five comparable runner histories or release authority; baseline and new gates remain pending genuine evidence.\n
+- 2026-10-27 — **What is now true (#1287)**: `scripts/ci_regression_metrics.py compare
+  --scenario` reports every case of one scenario from one candidate run together, while each case
+  is still judged only against its own five earlier runs, so a release review reads a scenario
+  trend instead of one case at a time. The report names the candidate SHA, each fixture hash and
+  cost-model revision, and derives the scenario state as `CRITICAL` > `WARN` > `NOISY`, else `OK`,
+  with `INCOMPLETE`/`NO_BASELINE` when cases lack their history; the Markdown trend lists only
+  flagged deltas plus a `Not judged:` line, and repeats that the policy is advisory until #1283
+  decides otherwise. `--case` and `--scenario` are mutually exclusive, a run without the named
+  scenario is an evidence error rather than an empty pass, and `reset` still acts on one case with
+  an audited actor and reason.
+- 2026-10-27 — **The scenario reservoir suite runs green on Windows (#1598)**: four platform assumptions behind eight local-only failures are fixed — the POSIX process-group assertions skip off POSIX while the wall-clock and child-environment assertions still run, the fake-profile rehearsal builds its event loop before the socket guards so Windows' Proactor self-pipe is not refused, the isolated child gets `USERPROFILE`/`TEMP`/`TMP` inside its sandbox, and the GUI report test reads its UTF-8 artifact explicitly. Linux CI behaviour is unchanged; the cases still declare `platforms: [linux]`.
+- 2026-10-27 — **Every connector shows its asked commands (#1607)**:
+  `ppma_bridge.sdk.confirmations.Confirmer` is the one loop that puts an app's pending
+  confirmations to the owner and answers them; the bridge host (gcal, gmail) and every standalone
+  connector run it, and the four copies in eventkit, outlook, feishu and code are gone. Obsidian
+  (`--allow-writes`) and anki, which had no loop, no longer leave asked writes waiting unseen until
+  they expire; Obsidian names the note and vault, shows a bounded diff, and refuses an Allow if the
+  note changed after the owner reviewed it. `ppma_bridge.sdk.dialogs.default_asker` asks the PPMA
+  desktop app on every OS (Windows included), with macOS dialogs as the Mac fallback;
+  `--no-dialogs` still asks nobody.
+- 2026-10-27 — **The loop's fallbacks fail safe (#1651 review)**:
+  `Confirmer` tells a settled command apart from a failing asker, so a `KeyError` raised while
+  showing a window no longer silences that command for good. Obsidian's create question stays
+  bounded and escaped when the path or vault cannot be checked, instead of falling back to the
+  raw body, and Feishu's approval keeps its one-line quoted text when the chat cannot be read,
+  losing only the destination context. Offline tests cover all three.
+- 2026-10-27 — **The App SDK records a command an earlier app version handled (#1725, #630)**:
+  `AppRuntime.record_handled(conn, outcome)` keeps that command terminal with its saved outcome,
+  inside the caller's transaction, so a redelivery re-posts the outcome (same id) and runs
+  nothing. eventkit's state.json migration (`Connector._handled`) uses it instead of writing
+  rows into the SDK's `commands` table.
+- 2026-10-27 — **HyperAgent now tells its two kinds of work apart and bounds each by the budget the Core set (part of #154)**: the service class follows from the request itself — a closed-option answer shape is System 1, every other shape is System 2 — so a Core task asks for a fast decision by asking in that shape and nothing else changes. The Core's asks share one pool with System-1 headroom (14 slots, 2 of them never held by System-2 work, and a waiting System-1 ask takes the next freed slot ahead of queued extractions), sized above the lanes' eleven in-flight asks so normal work never queues. A queued ask is never held past its own deadline: an ask whose deadline has passed is refused before it queues, and a waiting ask stops waiting when the deadline arrives, both as `BudgetExhaustedError` with no call made, so the Core answers by rule (ADR-0028 §7). Retries, the per-attempt timeout and the money budget stay where they were; missions stay on the unpooled tally because their lane already bounds them and no mission ask is a closed choice. No Core task asks in the closed-option shape yet, so today every ask is System 2 and the System-1 lane is infrastructure waiting for the Core's closed choices.
+- 2026-10-27 — **A docked settings sheet leaves the titlebar and orbit steady (#1352)**: beside a
+  settings sheet the titlebar starts at the sheet's edge, so the "PPMA" wordmark is no longer under
+  the knows button at 820–890px; switching knows ↔ settings keeps the knows button and the orbit
+  still (titlebar and orbit offsets animate on #app's curve; the macOS shell uses the same 12px
+  offset beside both sheets); a sheet opened by a hash change or the tray closes an open settings menu.
+- 2026-10-27 — **A cancelled SQLite write no longer leaks its error (#1614)**: when a caller is cancelled while its write is still running in the worker thread, `SqliteStoreBase` now reads the worker's result itself, so a late `ConflictError` is no longer reported by the event loop as "never retrieved". This made `test_owner_revoke_fences_epoch_and_stops_the_actual_execution` fail about 1 in 20 runs under load.
+- 2026-10-27 — **Deterministic trim retires stale activity (#1279)**: an unheld situation episode
+  with no live link, open work or future `until` leaves the surface after 30 days without new
+  evidence, counted apart from overdue situations. A link to an entry that already left no longer
+  pins it, and overdue situations retire first so the reference set is current; app-owned records
+  still follow rule 10.
+- 2026-10-27 — **Weekly stochastic repeat artifacts are isolated (#1286)**: each execution attempt now uses a distinct `cases/v2/<run-id>/attempt-NNNN/<scenario>/<case>` artifact root, and the receipt names `evidence_layout`, `evidence_root` and each attempt's `evidence_path` so an auditor reads the current run rather than globbing an ambiguous tree. Every invocation gets a fresh run root, so evidence left by a killed or failed attempt is preserved but cannot block the retry; reusing the exact same run root still fails closed before the child starts. The pre-isolation `cases/<scenario>/<case>` layout is refused before any paid work. The Weekly and Weekly-fake uploaders list only their explicit receipt files (a regression test now forbids a `cases/**` upload path), so prior run roots are retained for audit without entering the evidence bundle. Strict offline no-network tests cover independent repeats, same-root refusal, failed-run recovery, legacy refusal and the upload boundary. This is local artifact isolation only, **not** independent D9 attestation, trusted provider call accounting, pinned Judge receipts, cross-case voting, three-cadence live E2E, or release authorization. #1286 remains open.
+- 2026-10-27 — **Admission is measured, not judged (#697)**: a creating framing's `size` basis ref
+  now also carries `model_created` (the entries the run's verb applications created, without the
+  Core's own rule 2 / rule 12 / rule 18 / holding creations) and `new_reason` (of those, how many
+  gave the level 2 reason beginning `new:`); `/_local/surface` reports both per level, per day and
+  in the totals, with `new_share` null when no model-created entry was counted — a ref written
+  before the fields, or one with no model creations, is an unknown share, never a zero — and its
+  `limitations` say so. Nothing is refused: adding is still never refused (#953), and the numbers
+  say whether the top level's ask is followed, so a narrower admission policy can be decided from
+  data.
+- 2026-10-27 — **The conformance kit now runs over `TallyAgent`, `CappedAgent` and the call policy (#161)**: the tally and the cap are judged by the same adapter-neutral rules as the engines they wrap, so a wrapper cannot silently change an answer, a mark or a refusal. `CappedAgent` also answers R6 for real — a spent `CallCap` raises `BudgetExhaustedError` without asking the engine, and a test proves the inner agent never saw the ask, which the scripted engine alone cannot express. `CallPolicyAgent` is the one wrapper the kit must not judge by R7 (it exists to retry a transient failure, ADR-0028 §6), so its contract is asserted directly: one transient failure is retried and the answer counts both calls, while a permanent failure is raised after exactly one ask.
+- 2026-10-27 — **#1284 the nightly and Weekly installs use the runner's lock flag**: The
+  `missions-fake` job hardcoded `uv sync --locked`, which the package-mirror runners cannot
+  satisfy (`PPMA_UV_LOCK=--frozen`, Makefile/#342). On 2026-10-26 that failed before any case ran
+  and turned the whole night red, so nothing tagged. The nightly, `cadence-evidence` and
+  `e2e-evidence` jobs now pass `${PPMA_UV_LOCK:---locked}`, and a workflow test refuses a
+  hardcoded lock flag. No checkpoint, candidate or release authorization is enabled.
+- 2026-10-27 — **#1284 the Weekly rollback checkpoint has its one writer**: a finished
+  `cadence-evidence.yml` run on `main` is now observed by `.github/workflows/weekly-checkpoint.yml`,
+  a `workflow_run` job that fetches only trusted main scripts (never candidate or PR code),
+  re-authenticates the run's required jobs, steps and three artifact ZIPs, re-verifies the proven
+  Nightly through the Actions API (exact SHA, `main` ancestry, `check`/soak/live) and only then
+  creates `weekly-YYYY-MM-DD` once through `scripts/ci_cadence_refs.create_weekly_checkpoint`
+  (`scripts/ci_cadence_checkpoint.py`, `--policy-approved` is the literal #1283 D11 approval). The
+  date is the source run's own UTC creation day, an existing tag on another SHA is reported and
+  never moved, a rerun at the proof boundary is `BLOCKED`, and the receipt records the proof
+  manifest digest, the tag and whether this run created it. The receipt's `scenarios`/`soak`/`live`
+  step map is the proof's evidence rather than a constant: every scenario row must be labelled
+  counted or not, D4's bar needs at least one counted (active) PASS, and the proven Nightly is
+  re-authenticated by run and attempt, both bound into the manifest digest. If the trusted-script
+  fetch or the writer fails, a fail-closed `BLOCKED` receipt is still uploaded. It freezes no
+  biweekly candidate, authorizes no stable release, writes no gate status and does not touch #527;
+  `weekly-proof.yml` stays read-only and now also exposes the authenticated Nightly identity. The
+  new workflow is also on the `ppma-gate` allowlist in `tools/ci/gate-job-started`, so it needs the
+  same host hook refresh (`sh tools/ci/install-nightly-timers jump@hp-laptop`) that the Weekly lane
+  itself waits on. No real checkpoint exists yet: the Weekly lane still needs a green run on the
+  host runner.
+- 2026-10-27 — **Weekly's offline gate reads contract tags by API (Part of #1284)**: `cadence-evidence.yml`'s `weekly` job runs on an extracted tarball with no git, so `make check`'s contracts-breaking step failed with "could not list merged contracts-v* tags"; it now fetches them with `scripts/ci_api.py contract-tags` and passes `--tags-dir`, as `ci.yml` does.
+- 2026-10-27 — **Weekly proof receipts preserve verified failure provenance and fail closed (#1284; dependency #1287)**: completed-run proof.json uses atomic replacement and POSIX directory fsync; schema checks reject forged SHAs/digests, unknown jobs/artifacts, private reasons and invalid shapes. Valid BLOCKED/FAIL reasons survive the verifier's deliberate nonzero exit, whereas OBSERVED_PASS requires successful verification; a failed fallback cannot upload malformed old evidence. Offline negatives cover truncated files, interrupted writes, failed verification and attempted invalid upload. No real Weekly baseline, checkpoint, promotion or release authorization is claimed.
+- 2026-10-27 — **#1284 D11 Weekly ref-name normalization and safety**: The pure cadence decision, create-only checkpoint tag writer and existing read-only `latest-weekly-pass` planner now use the owner-approved `weekly-YYYY-MM-DD` tag namespace. Added offline cross-module negative tests, including network-free refusal to mutate a pointer without server-enforced atomic CAS. No workflow writes checkpoint tags or moves release pointers; real Weekly proof and candidate release acceptance remain open.
+- 2026-10-27 — **Windows shows the macOS icon's colours (#850)**: `desktop/icons.py` now also
+  writes `desktop/icon.ico` (16–256 px, 32-bit PNG frames) from the master that becomes the macOS
+  `.icns`; `install.ps1` ships it instead of re-encoding `icon.png` through GDI+ `GetHicon`, which
+  saved a 16-colour icon. On Windows and Linux the window and tray use the colour `icon.png`
+  rather than Electron's icon and the black macOS template. `tests/api/test_desktop_icons.py`
+  compares every ICO frame's colours with the master.
+- 2026-10-27 — **A workflow file GitHub would reject fails `make check` (#1546)**: `make lint` now
+  runs `make workflow-lint` (`scripts/ci_workflow_lint.py`), which checks every
+  `.github/workflows/*.yml` offline for broken YAML, invalid `${{ }}` expressions (arithmetic,
+  unknown contexts or functions) and `inputs.X` undeclared on a `workflow_dispatch` or
+  `workflow_call` trigger, the defects that made 519 silent zero-job Nightly runs. It also runs
+  `actionlint` when that is on PATH (config `.github/actionlint.yaml` lists the self-hosted labels).
+- 2026-10-27 — **The ask wrappers pass the conformance kit (#161)**: `RoutingAgent` and
+  `ReplayAgent` now run the same adapter-neutral kit as the engines they wrap, over the scripted
+  `FakeAgent`. The honesty check takes the adapter marks a wrapper states for its two probes —
+  `RoutingAgent` answers with the routed engine's name, and `ReplayAgent` answers `record:fake`
+  live and `replay:fake` from the cassette — so a wrapper is no longer exempt from R4 for having
+  a name of its own. The shared fake factory moved to `tests/hyper_agent/conformance/factories.py`,
+  and a deliberately wrong wrapper mark still fails the check.
+- 2026-10-28 — **PPMA can claim work in the owner's own repositories (#1764)**: the copied-content
+  check (#448) no longer reads the args of a claim or release of the target's own work (#791),
+  and for any command it ignores the parts of work URIs the target app reported itself
+  (`work_parts` in `core/flow/content.py`). The owner's GitHub handle inside
+  `code://github/<handle>/…` no longer "copies" every health or financial entry that names it, so
+  `code.claim_issue` is issued; a claim whose rationale copies a health entry is still withheld.
+- 2026-10-28 — **A notice no longer announces work whose command was withheld (#1765)**: when an
+  effect or a claim (`code.claim_issue`) on the same work is withheld in a decision, the Commander's
+  `ui.notify`/`ui.deliver_brief` about that work is withheld too (`WITHHELD_EFFECT_NOTE`), and the
+  Core sends one plain-words "I did not go ahead" notice naming the app, the tool and the kind of
+  check (privacy settings, someone else's hold, another check), never the withheld content. A
+  claim that goes out and a notice beside no effect are unchanged (spec §8.2 Effect notices).
