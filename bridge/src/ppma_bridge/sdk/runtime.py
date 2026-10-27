@@ -1014,8 +1014,8 @@ class AppRuntime:
         redelivery re-posts that outcome, same id, and runs nothing. The command itself is gone,
         so its row holds a stand-in naming it. Nothing is queued: an unsent outcome is the
         caller's to queue again. Returns ``False``, writing nothing, when the command is already
-        known; raises ``ValueError`` unless ``outcome`` is this app's ``command.outcome`` naming
-        its command.
+        known; raises ``ValueError`` unless ``outcome`` is this app's ``command.outcome`` in this
+        runtime's space, naming its command.
         """
         if outcome.type != COMMAND_OUTCOME or outcome.causation_id is None:
             raise ValueError("record_handled takes a command.outcome with its causation_id")
@@ -1023,12 +1023,14 @@ class AppRuntime:
             raise ValueError(
                 f"outcome is from {outcome.source.app!r}, not the {self._manifest.app} app"
             )
+        if outcome.space != self._space:
+            raise ValueError(f"outcome is in space {outcome.space!r}, not {self._space!r}")
         command_id = outcome.causation_id
         stand_in = Message(
             id=command_id,
             kind=Kind.COMMAND,
             type=f"{self._manifest.app}.migrated_command",
-            space=outcome.space,
+            space=self._space,
             source=Source(app="ppma", app_version="0"),
             target=self._manifest.app,
             occurred_at=outcome.occurred_at,
@@ -1041,7 +1043,7 @@ class AppRuntime:
         assert stand_in.expires_at is not None
         return self._store.insert_terminal_if_absent(
             conn,
-            outcome.space,
+            self._space,
             command_id,
             stand_in.type,
             stand_in.model_dump_json(),

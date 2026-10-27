@@ -714,6 +714,25 @@ async def test_a_command_the_previous_install_ran_is_not_run_again(
         link.close()
 
 
+def test_a_store_error_while_recording_handled_commands_keeps_state_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review F1 on #1732: a failed write aborts the migration, so the next start redoes it."""
+    import sqlite3
+
+    from ppma_bridge.sdk import AppRuntime
+
+    def broken(self: AppRuntime, conn: sqlite3.Connection, outcome: Message) -> bool:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(AppRuntime, "record_handled", broken)
+    (tmp_path / "state.json").write_text(json.dumps(_legacy_state()), encoding="utf-8")
+    with pytest.raises(sqlite3.OperationalError):
+        Connector(FakeStore(), tmp_path, "http://127.0.0.1:8790", clock=lambda: NOW)
+    assert (tmp_path / "state.json").exists()
+    assert not (tmp_path / "state.json.migrated").exists()
+
+
 def test_state_json_is_renamed_only_after_its_rows_are_saved(tmp_path: Path) -> None:
     import sqlite3
 

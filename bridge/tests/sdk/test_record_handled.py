@@ -104,11 +104,13 @@ async def test_only_this_apps_outcomes_naming_their_command_are_recorded(
     unnamed = _saved_outcome(clock, command_id).model_copy(update={"causation_id": None})
     foreign = _saved_outcome(clock, command_id, app="other")
     not_outcome = _saved_outcome(clock, command_id).model_copy(update={"type": "demo.thing"})
+    elsewhere = _saved_outcome(clock, command_id).model_copy(update={"space": "other-space"})
     with runtime.transaction() as conn:
         for bad, why in (
             (unnamed, "causation_id"),
             (foreign, "not the demo app"),
             (not_outcome, "command.outcome"),
+            (elsewhere, "not 'space'"),
         ):
             with pytest.raises(ValueError, match=why):
                 runtime.record_handled(conn, bad)

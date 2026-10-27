@@ -209,7 +209,9 @@ class Connector:
                 if outcome.causation_id is None:
                     continue
                 self.runtime.record_handled(conn, outcome)
-            except Exception as exc:  # an unreadable saved outcome: nothing to carry over
+            except ValueError as exc:  # unreadable, or not this app's: nothing to carry over
+                # A store error is no ValueError: it aborts the migration, which runs again
+                # on the next start, so no handled command is lost (review F1).
                 logger.warning("Dropped an unreadable saved outcome from state.json (%s).", exc)
 
     def close(self) -> None:
