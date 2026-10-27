@@ -33,7 +33,7 @@
 
 耗时列使用该阶段全部逻辑请求；输入分位数使用单调用子集，不能混作相同样本集。API 输出可能包含推理 Token，与本地关闭思考后的可见 JSON 长度不能直接比较。
 
-这是旧安装的一段工作负载，不是 main 的性能基准。同步 main 后，已有 `closeness` 与 `jurisdiction_slice` 等上下文选择改进，后续分布应重新测量。
+这是旧安装的一段工作负载，不是 main 的性能基准。同步 main 后，已有 `closeness`、`jurisdiction_slice` 与新的 `decide_slice` 等上下文选择改进，后续分布应重新测量。
 
 ## 3. 各阶段需要什么能力
 
