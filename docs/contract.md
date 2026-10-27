@@ -752,3 +752,13 @@ Host. The owner-only mission listing omits unreadable task records instead of fa
 list; those records remain retained and blocked by recovery, not repaired or deleted.
 The manual Missions acceptance observer requires Zhou's pending data check in the same subject
 clause and rejects presentation completion percentages/first drafts as full completion (F25/F26).
+
+### Internal continuing Missions (#170)
+
+The published north HTTP/message schemas are unchanged. With `PPMA_MISSIONS=on`, a Core-approved
+internal dispatch can carry an optional watch (owning active entry, lifetime, next review, exact
+linked-app event matcher). Core alone commits and revises it. App facts continue through
+`POST /v0/spaces/{space}/messages`; a subscription copies events and never bypasses ingestion.
+A single reviewed cycle does not complete the continuing task. Commander may extend its time,
+continue analysis after a confirmed stop, or end authorization through revoke. No new app-facing
+command or route is introduced. See ADR-0044 and the prompts spec's Adaptive watches section.

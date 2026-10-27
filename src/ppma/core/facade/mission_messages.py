@@ -1606,6 +1606,10 @@ class MissionMessages:
                 and item.stop_confirmed_at is not None
                 and (
                     (task.binding is not None and item.attempt_id == task.binding.attempt_id)
+                    or (
+                        task.watch is not None
+                        and task.checkpoint_ref == "staged_mission_results/" + item.attempt_id
+                    )
                     or any(
                         isinstance(control, MissionControl)
                         and control.task_id == task.task_id

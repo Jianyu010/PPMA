@@ -392,3 +392,28 @@ Until one real routed user capability lands, freeze expansion of the current 13 
 The next capability increment is Commander Mission tools plus “watch CI on my PR” end to end,
 not another protocol layer (#1492 L/A2). The ownership and single-state-machine follow-ups are
 filed and assigned to Evelynn-V in #1518 and #1519. No new public API is authorized here.
+
+## Implementation refinement: continuing watches (#170, 2026-10-27)
+
+A Commander that already knows an exact subscription may include it with the initial dispatch,
+alongside the grant, instead of requiring a redundant mission round trip for the identical
+matcher. Core validates exact app/event pairs against linked manifests, stamps their sensitivity,
+and commits the task, grant, installed route and outbox at the same ledger boundary. This uses
+the existing route-result and Host installation acknowledgement; no new protocol type is added.
+Missions may still request narrower routes through the existing deterministic scope check.
+
+The current surface entry is the owner of a watch (ADR-0025 superseded the older hub shape).
+`watch.until` bounds authorization; `watch.review_at` requests a Core decision. A bounded
+execution's deadline remains separate. Core's accepted result review confirms the attempt stopped
+and leaves the task `waiting/stopped`, keeping its routes and workspace. Extend alters only
+expiry/review dates with a recorded reason; continue runs a newly bound attempt after reviewed
+stop evidence; finish uses revoke and does not assert successful fulfillment. A new attempt's
+snapshot includes the previous reviewed checkpoint's stop evidence, so the Missions cache can
+retire the old execution fence without guessing. Unknown executions still block a second start.
+
+The existing Host drain checks committed watch times and ingested input sequences. A due review
+or new ingested subscribed input commits a durable, deduplicated Commander wake. This is neither
+a parallel reasoning path nor a new scheduler. Expiry or owner retirement revokes authorization;
+no domain duration, silence-to-success rule or automatic model-owned extension exists. Legacy
+one-shot requests remain unchanged and Missions stays opt-in. Monetary/token capped envelopes
+still cannot resume with unknown aggregate spend; #171 remains responsible for that recovery.

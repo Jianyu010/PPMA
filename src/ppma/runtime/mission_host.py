@@ -543,6 +543,10 @@ class MissionHost:
         for pending_space, dispatch_id in sorted(self._waiting)[:64]:
             if pending_space == space:
                 await self.start_dispatch(space, dispatch_id)
+        if any(
+            row.value.get("watch") for row in await self.state.list(space, prefix=keys.TASKS_PREFIX)
+        ):
+            await self.operation(space, "watch_poll", "all")
         await self.operation(space, "scan", "all")
         await self.operation(space, "decisions", "all")
         await self.operation(space, "transport", "all")

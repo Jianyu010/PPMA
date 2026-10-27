@@ -1,0 +1,160 @@
+"""Durable, bounded watch subscriptions and review wakes, committed only by Core (#170)."""
+
+from collections.abc import Callable
+from datetime import datetime
+
+from ppma.common import mission_protocol as wire
+from ppma.core.ingestor.progress import parse, progress_key
+from ppma.core.ingestor.proposal import WakeNote
+from ppma.core.mission_control import keys
+from ppma.core.mission_control.models import (
+    MissionInput,
+    MissionOutbox,
+    MissionRoute,
+    MissionScope,
+    MissionTask,
+    OutboxKind,
+)
+from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+from ppma.core.mission_control.watch import WatchSpec
+from ppma.storage.ports.read import StateReader
+
+
+def subscribe(
+    task: MissionTask, *, decision_id: str, now: datetime, ids: Callable[[], str]
+) -> MissionCommit:
+    """The Commander may supply an exact subscription as well as a grant (ADR-0044)."""
+    assert task.watch is not None
+    watch = task.watch
+    scope_id, route_id, message_id = ids(), ids(), ids()
+    grant = MissionScope(
+        scope_id=scope_id,
+        task_id=task.task_id,
+        owner_epoch=task.owner_epoch,
+        matcher=watch.matcher,
+        expires_at=watch.until,
+        granted_decision_id=decision_id,
+        authorization_refs=(watch.owner_entry,),
+        created_at=now,
+    )
+    task = task.model_copy(update={"scope_ids": (scope_id,)})
+    route = MissionRoute(
+        route_id=route_id,
+        task_id=task.task_id,
+        scope_id=scope_id,
+        owner_epoch=task.owner_epoch,
+        route_revision=0,
+        matcher=watch.matcher,
+        reason="Core-approved continuing watch",
+        about=(watch.owner_entry,),
+        state=wire.RouteState.INSTALLED,
+        start_sequence=0,
+        expires_at=watch.until,
+        installed_at=now,
+        created_at=now,
+    )
+    message = wire.CoreToMission(
+        message_id=message_id,
+        space=task.space,
+        task_id=task.task_id,
+        owner_epoch=task.owner_epoch,
+        task_revision=task.task_revision,
+        occurred_at=now,
+        type="route.result",
+        payload=wire.RouteResultPayload(
+            request_message_id=message_id,
+            scope_id=scope_id,
+            state=wire.RouteState.INSTALLED,
+            route_id=route_id,
+            route_revision=0,
+            start_sequence=0,
+        ),
+    )
+    intent = MissionOutbox(
+        message_id=message_id,
+        task_id=task.task_id,
+        kind=OutboxKind.ROUTE_RESULT,
+        body=message.model_dump(mode="json"),
+        body_hash=wire.body_digest(message),
+        owner_epoch=task.owner_epoch,
+        created_at=now,
+        updated_at=now,
+    )
+    return MissionCommit(
+        records=(task, grant, route), intents=(intent,), boundary_routes=(route_id,)
+    )
+
+
+async def reschedule(
+    state: StateReader, space: str, task: MissionTask, watch: WatchSpec, *, now: datetime
+) -> MissionCommit:
+    """Only the Core extends time authorization; matcher and owner cannot be widened here."""
+    assert task.watch is not None
+    if watch.until <= now or not now < watch.review_at <= watch.until:
+        raise ValueError("watch needs a future review within its lifetime")
+    if task.lifecycle in {
+        wire.TaskLifecycle.REVOKED,
+        wire.TaskLifecycle.COMPLETED,
+        wire.TaskLifecycle.FAILED,
+    }:
+        raise ValueError("terminal watch cannot be extended")
+    changed = [
+        task.model_copy(
+            update={
+                "watch": watch,
+                "task_revision": task.task_revision + 1,
+                "watch_notified_revision": None,
+                "updated_at": now,
+            }
+        )
+    ]
+    grants = []
+    routes = []
+    for row in await state.list(space, prefix=keys.SCOPES_PREFIX):
+        grant = MissionScope.model_validate(row.value)
+        if grant.task_id == task.task_id and grant.live:
+            grants.append(grant.model_copy(update={"expires_at": watch.until}))
+    for row in await state.list(space, prefix=keys.ROUTES_PREFIX):
+        route = MissionRoute.model_validate(row.value)
+        if route.task_id == task.task_id and route.delivering:
+            routes.append(route.model_copy(update={"expires_at": watch.until}))
+    return MissionCommit(records=(*changed, *grants, *routes))
+
+
+def review_wake(
+    task: MissionTask, *, now: datetime, wake_id: str, sequence: int = 0
+) -> MissionCommit:
+    """A due date means ask the Commander, never invent an all-clear from silence."""
+    assert task.watch is not None
+    note = WakeNote(
+        kinds=("mission_watch",), refs=(task.task_id, task.watch.owner_entry), at=now
+    ).model_dump(mode="json")
+    note["text"] = (
+        "Review the continuing watch using current evidence. Decide whether to extend, "
+        "continue analysis, or finish early. Silence alone is not evidence of success."
+    )
+    return MissionCommit(
+        records=(
+            task.model_copy(
+                update={
+                    "watch_notified_revision": task.task_revision,
+                    "watch_notified_sequence": sequence,
+                }
+            ),
+        ),
+        extra=(MissionWrite("surface/wake/" + wake_id, note),),
+    )
+
+
+async def ingested_sequence(state: StateReader, space: str, task: MissionTask) -> int:
+    """Fast routing cannot wake reasoning about new facts before ingestion commits."""
+    sequence = task.watch_notified_sequence
+    for row in await state.list(space, prefix=keys.inputs_prefix(task.task_id)):
+        item = MissionInput.model_validate(row.value)
+        if not item.open or item.ledger_seq <= sequence:
+            continue
+        record = await state.get(space, progress_key(item.event_id))
+        progress = parse(dict(record.value)) if record else None
+        if progress and progress.ingestion and progress.ingestion.status == "committed":
+            sequence = max(sequence, item.ledger_seq)
+    return sequence

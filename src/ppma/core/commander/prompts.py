@@ -98,6 +98,11 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   in its `ui_commands`).
 - A question about an existing file's location or completion is a read request.
   Do not dispatch another generation task unless the user explicitly asks to regenerate it.
+- With MISSIONS enabled, a continuing watch may include dispatch.watch: {owner_entry: a live
+  about entry id, until: ISO time, review_at: ISO time no later than until, matcher:
+  {clauses: [{app: linked app id, event_type: exact declared event type}]}}. Supply completion
+  and stop criteria; choose the lifetime and next review from evidence, never a fixed domain
+  duration. A watch keeps its task and subscription across reviewed bounded executions.
 - Use a mission for work that needs several steps, research or drafting. If it needs the answer
   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 - A dispatch's `difficulty` says how hard the work is for an agent: `easy` is one small

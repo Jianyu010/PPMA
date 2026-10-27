@@ -98,6 +98,8 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from pydantic import ValidationError
+
 from ppma.core import filters as intake
 from ppma.core.asking import Cost, Withheld
 from ppma.core.commander import allowlist, asked, failures, mission_ops
@@ -138,6 +140,7 @@ from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
+from ppma.core.mission_control.watch import WatchSpec
 from ppma.core.records import INBOX_APP
 from ppma.core.surface.entry import Entry, EventSource, Handle, Unplaced
 from ppma.core.surface.handles import can_change, handle_for, handles_of
@@ -193,6 +196,9 @@ WAITING_FOR_EFFECT = (
 NOTICE_TYPES = frozenset({UI_NOTIFY, UI_DELIVER_BRIEF})
 """Commands that tell the user something, never change an app's data."""
 CONTROL_CLAIMS = {
+    "extend": re.compile(r"\bextend(?:s|ed|ing)?\b", re.IGNORECASE),
+    "continue": re.compile(r"\bcontinu(?:e|es|ed|ing)\b", re.IGNORECASE),
+    "finish": re.compile(r"\b(?:finish(?:es|ed|ing)?|end(?:s|ed|ing)?)\b", re.IGNORECASE),
     "pause": re.compile(r"\bpaus(?:e|es|ed|ing)\b", re.IGNORECASE),
     "resume": re.compile(r"\bresum(?:e|es|ed|ing)\b", re.IGNORECASE),
     "revoke": re.compile(
@@ -1096,6 +1102,8 @@ class _Assembly:
             "completion_criteria": " ".join(completion),
             "stop_conditions": " ".join(stops),
         }
+        if answered.watch is not None:
+            mission_text["watch"] = str(answered.watch)
         copied = self.content.copied_from(mission_text)
         self.content_dependencies.update(copied)
         holds = self.rule15.bound(answered.about, tuple(mission_text.values()))
@@ -1134,7 +1142,46 @@ class _Assembly:
             *entry_sources(self._view.entries, (*bound, *self.woke_entries, *copied)),
             *self.answers,
         }
+        watch = None
+        if answered.watch is not None:
+            try:
+                watch = WatchSpec.model_validate(answered.watch)
+                owner = self._view.entries.get(watch.owner_entry)
+                if (
+                    not self._view.missions.enabled
+                    or owner is None
+                    or not owner.active
+                    or watch.owner_entry not in about
+                    or not now < watch.review_at <= watch.until
+                ):
+                    raise ValueError("watch needs a live bound owner and future review/lifetime")
+                if not completion or not stops:
+                    raise ValueError("watch needs explicit completion and stop criteria")
+                if any(
+                    item.task.watch is not None
+                    and item.task.watch.owner_entry == watch.owner_entry
+                    and item.task.lifecycle.value not in {"revoked", "completed", "failed"}
+                    for item in self._view.missions.tasks
+                ):
+                    raise ValueError("this entry already owns a live watch; control that task")
+                for clause in watch.matcher.clauses:
+                    manifest = self._view.manifests.get(clause.app or "")
+                    if manifest is None or clause.event_type not in {
+                        e.type for e in manifest.emits
+                    }:
+                        raise ValueError("watch pattern must name an event of a linked app")
+                    sources.add(EventSource(app=clause.app, type=clause.event_type))
+            except (ValueError, ValidationError) as exc:
+                self.miss("dispatch watch", str(exc))
+                return None
+        if watch is not None:
+            deadline = min(deadline, watch.until)
+            seconds = int((deadline - now).total_seconds())
+            if seconds <= 0:
+                self.miss("dispatch watch", "watch lifetime is too short to start")
+                return None
         return DispatchRequest(
+            watch=watch,
             title=answered.goal[:60],
             goal=answered.goal,
             completion_criteria=completion,
