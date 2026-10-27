@@ -95,9 +95,7 @@ def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> No
     assert caller["uses"] == "./.github/workflows/e2e-evidence.yml"
     assert "live" in caller["needs"]
     assert "needs.e2e-plan.outputs.ready == 'true'" in caller["if"]
-    assert caller["with"]["acceptance_fingerprint"] == (
-        "${{ needs.e2e-plan.outputs.fingerprint }}"
-    )
+    assert caller["with"]["acceptance_fingerprint"] == ("${{ needs.e2e-plan.outputs.fingerprint }}")
     assert "e2e-evidence" not in jobs["report"]["needs"]
     assert "e2e-evidence" not in jobs["tag"]["needs"]
     assert "workflows: [Nightly]" in coordinator
