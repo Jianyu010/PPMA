@@ -250,7 +250,9 @@ class ReadCoverage:
     def without(self, entry_ids: Sequence[str]) -> "ReadCoverage":
         """This coverage minus the entries a reduction removed (handoff §6.1).
 
-        A menu line stays: the entry was still named, it just was not read in full.
+        The menu line goes with the full text: a clearance reduction re-renders both blocks from
+        the permitted entries, so an entry it drops is neither named nor read, and the retry's read
+        set never claims otherwise (A17).
         """
         dropped = set(entry_ids)
         return ReadCoverage(

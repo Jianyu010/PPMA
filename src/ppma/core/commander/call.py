@@ -47,6 +47,7 @@ from ppma.core.proactivity import DEFAULT as BALANCED
 from ppma.core.proactivity import Level
 from ppma.core.proactivity import load as load_proactivity
 from ppma.core.records import STREAMS_PREFIX, SYSTEM_SPACE
+from ppma.core.retrieval.types import ReadCoverage
 from ppma.core.surface.entry import Entry, EventSource
 from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, estimate_tokens, split
@@ -225,6 +226,14 @@ class SurfacePart:
     shown: frozenset[str] = frozenset()
     """The entries the blocks carry, by id: the ask's stamp covers those, not every external entry
     the surface holds but the blocks do not (#1244, review F1)."""
+    coverage: ReadCoverage | None = None
+    """What this part put in front of the model, when it can say so (#1767, handoff §6.1).
+
+    A whole or sliced surface renders the entries it carries in full and does not build a
+    coverage; a menu reading does, because a menu line is a pointer and must never be read as
+    having read the entry. ``None`` therefore means "nothing to declare", and a caller that
+    validates a proposal against the read set treats it as no evidence rather than as full
+    coverage."""
 
     def less(
         self, allowed: frozenset[str]
@@ -262,6 +271,11 @@ class SurfaceRead(Protocol):
     @property
     def shown(self) -> frozenset[str]:
         """The entries ``blocks`` carry, by id: what the ask's stamp covers."""
+        ...
+
+    @property
+    def coverage(self) -> ReadCoverage | None:
+        """What this read put in front of the model, or ``None`` when it cannot say (#1767)."""
         ...
 
     def less(
