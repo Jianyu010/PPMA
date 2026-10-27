@@ -34,10 +34,17 @@ SEND_OUTCOMES = frozenset(
         "no-reply",
     }
 )
-"""What the send on the wire became; ``refused`` is the gateway's own measured failure shape.
+"""What the send became; ``refused`` is the gateway's own measured failure shape.
 
 ``local-rejection`` is the one failure that is not about the wire: PPMA refused the send itself, so
 nothing was sent and the deployment's task cannot have changed (#1563 review F5).
+"""
+
+RESTART_SEND_OUTCOMES = SEND_OUTCOMES - {"local-rejection"}
+"""A restart report records a task that was listed before the restart, and some request must have
+reached the gateway to create it, so a refused send cannot appear there: the table would say nothing
+was sent while the prose calls this send ambiguous (#1729 review F1). Only a sentinel measurement,
+whose effect is read from the deployment itself, can report one.
 """
 
 LISTING_OUTCOMES = frozenset({"empty", "task-listed", "remote-error", "malformed", "unreachable"})
@@ -68,10 +75,15 @@ UNSENT_CALLS = 0
 def send_error(exc: BaseException) -> tuple[str, int]:
     """One failed send as ``(class name, calls)``, the observation a report is built from.
 
-    The class name is kept instead of the message, and an error that does not report its calls
-    counts as sent.
+    The class name is kept instead of the message, and an error that does not report a usable call
+    count — missing, or not a number — counts as sent. This runs inside an ``except`` handler, so it
+    must never raise a second error and lose the failure it was called to describe.
     """
-    return type(exc).__name__, int(getattr(exc, "calls", 1))
+    try:
+        calls = int(getattr(exc, "calls", 1))
+    except (TypeError, ValueError):
+        calls = 1
+    return type(exc).__name__, calls
 
 
 def send_failure(errors: list[tuple[str, int]]) -> str:
@@ -105,7 +117,7 @@ _FIELDS = {RESTART: _RESTART_FIELDS, SENTINEL: _SENTINEL_FIELDS}
 _TOKEN_FIELDS = {
     RESTART: {
         "restart_signal": RESTART_SIGNALS,
-        "send": SEND_OUTCOMES,
+        "send": RESTART_SEND_OUTCOMES,
         "after_listing": LISTING_OUTCOMES,
         "after_get_task": LOOKUP_OUTCOMES,
         "expected": RESTART_EXPECTATIONS,

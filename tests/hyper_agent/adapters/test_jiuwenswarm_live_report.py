@@ -13,6 +13,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_report import (
     LOOKUP_OUTCOMES,
     RESTART,
     RESTART_EXPECTATIONS,
+    RESTART_SEND_OUTCOMES,
     RESTART_SIGNALS,
     SEND_OUTCOMES,
     SENTINEL,
@@ -112,7 +113,7 @@ def test_summaries_wrap_at_the_repository_width() -> None:
     ("field", "allowed"),
     [
         ("restart_signal", RESTART_SIGNALS),
-        ("send", SEND_OUTCOMES),
+        ("send", RESTART_SEND_OUTCOMES),
         ("after_listing", LISTING_OUTCOMES),
         ("after_get_task", LOOKUP_OUTCOMES),
         ("expected", RESTART_EXPECTATIONS),
@@ -408,7 +409,22 @@ def test_a_send_observation_keeps_the_class_and_the_call_count() -> None:
     assert send_error(RuntimeError("boom")) == ("RuntimeError", 1)
 
 
-def test_a_locally_rejected_send_is_a_reportable_restart_token() -> None:
-    report = _restart(send="local-rejection")
+def test_a_restart_report_refuses_a_send_that_could_not_have_created_the_task() -> None:
+    """#1729 review F1: the table would say nothing was sent, the prose that a send is ambiguous."""
+    assert "local-rejection" not in RESTART_SEND_OUTCOMES
+    with pytest.raises(ValueError, match="unknown send"):
+        _restart(send="local-rejection")
+
+
+def test_a_locally_rejected_send_is_a_reportable_sentinel_token() -> None:
+    report = _sentinel(send="local-rejection")
     check_report(report)
     assert "`local-rejection`" in render_summary(report)
+
+
+def test_an_unusable_call_count_is_read_as_sent() -> None:
+    """#1729 review F2: classifying must not raise a second error inside the handler."""
+    for calls in (None, "three", object(), [0]):
+        exc = PermanentInferenceError("boom")
+        exc.calls = calls  # type: ignore[assignment]
+        assert send_error(exc) == ("PermanentInferenceError", 1)
