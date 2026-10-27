@@ -549,6 +549,37 @@ def test_uninstall_keeps_desktop_json(tmp_path: Path) -> None:
     assert settings.read_text(encoding="utf-8") == '{"port": 8765, "auth": "strict"}\n'
 
 
-def test_the_installer_says_how_to_reach_ppma_from_a_new_terminal() -> None:
-    """uv is installed without editing shell startup files, so a fresh shell may not find ppma."""
-    assert "uv tool update-shell" in INSTALL.read_text(encoding="utf-8")
+def test_the_installer_says_how_to_reach_ppma_from_a_new_terminal(tmp_path: Path) -> None:
+    """uv is installed without editing shell startup files, so a fresh shell may not find ppma.
+
+    #344 F2: the hint reads the PATH the shell started with. Step 2 adds uv's bin directory — where
+    ppma usually lands — to `$PATH`, so a hint that asked `$PATH` would never fire.
+    """
+    text = INSTALL.read_text(encoding="utf-8")
+    assert text.index('PATH_AT_START="$PATH"') < text.index("if ! command -v uv")
+    block = re.search(r'case ":\$PATH_AT_START:" in\n.*?\nesac\n', text, re.S)
+    assert block is not None
+    script = 'warn() { printf "warn: %s\\n" "$1" >&2; }\n' + block.group(0)
+
+    def hint(path_at_start: str, bindir: Path) -> str:
+        done = subprocess.run(
+            ["sh", "-s"],
+            input=script,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "PATH_AT_START": path_at_start,
+                "PPMA_BIN": str(bindir / "ppma"),
+            },
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stderr
+
+    bindir = tmp_path / ".local" / "bin"
+    fresh = hint("/usr/bin:/bin", bindir)  # what uv's installer leaves a new terminal with
+    assert "To run 'ppma' from a new terminal" in fresh
+    assert "uv tool update-shell" in fresh
+    assert hint(f"{bindir}:/usr/bin:/bin", bindir) == ""  # already on PATH: nothing to say
