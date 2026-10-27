@@ -68,6 +68,9 @@ labels and its engine's trust. A local/API peer pair must not be the same endpoi
 API-only is a hard local-send prohibition, not merely a preferred ordering. It also cancels pending
 shadow work. A change to API-only must prevent a not-yet-started local fallback/shadow from an
 older request snapshot; already published output is never replayed to another engine.
+The prohibition applies before a physical send. An already-dispatched foreground call may finish
+under its original deadline; changing a preference does not replay it or kill its runtime. Pending
+and running shadow work is cancelled. Retaining loaded weights/observing CPU is not inference.
 
 Policy semantics receive a new version. An old config is not silently interpreted under a new
 meaning: preserve its settings for display, require the existing preference-save migration, and
@@ -204,6 +207,16 @@ request window, reserve the task's output cap (4K when unspecified) plus 512 fra
 it before comparing the estimated complete input. Legacy measured input room remains a separate
 limit. Background tasks require at least an 8K known window; with no eligible API they refuse
 before sending rather than answering a known oversized/unsupported request.
+
+Installation stays optional and distinct from routing. The chooser inspects architecture, CPU,
+RAM, acceleration and free disk, filters the reviewed/pinned catalog, and offers lightweight,
+balanced and stronger candidates only where feasible. Selecting a dropdown item is a draft;
+installing is the owner's explicit action. Recheck machine/disk compatibility, resolve the pinned
+model digest, and use the existing idempotent download/verify/benchmark/attach job. A completed
+transport probe produces ready-but-unprofiled installation evidence, not task-quality admission.
+Reuse an already-running compatible loopback service as external; restart/delete only resources
+whose ownership the install record proves. Switching a verified installed model reuses attach,
+preserves API credentials and the dial, and invalidates old binding measurements/profile identity.
 
 Keep the complete request, labels, history and attachments when switching. Do not shorten or drop
 context in HyperAgent to make a task fit; Core's existing relevance slices/reduction own context
