@@ -258,6 +258,35 @@ def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path
     assert isinstance(build("fake", agent="fake").state.runtime._harness, AskHarness)
 
 
+def test_the_claude_code_fallback_reserves_each_attempt_under_the_call_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1793 F1: one hold per physical attempt, never one hold for every retry of a dispatch.
+
+    ``MoneyAgent`` outside ``CallPolicyAgent`` would reserve once and let the policy's retries —
+    and each retry's shape re-ask — ride on that single hold, so five attempts could be billed
+    against two attempt ceilings. The reservation belongs under the call policy.
+    """
+    from ppma.bootstrap.money import ATTEMPT_ENV, DAILY_ENV
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.adapters.agents.money import MoneyAgent
+    from ppma.hyper_agent.adapters.harnesses import WorkspaceHarness
+
+    monkeypatch.setenv(DAILY_ENV, "1")
+    monkeypatch.setenv(ATTEMPT_ENV, "0.02")
+    data = tmp_path / "data"
+    app = build("default", data_dir=data, agent="claude-code")
+    fallback = app.state.runtime._harness._fallback
+    assert isinstance(fallback, WorkspaceHarness)
+    counted: Any = fallback._make(data / "sandbox" / "d-1")
+    assert counted._tally is app.state.local.inference.__self__, "counted in the shared tally"
+    mission: Any = counted._inner
+    assert isinstance(mission, CallPolicyAgent), "the call policy is outside the reservation"
+    gate: Any = mission._inner
+    assert isinstance(gate, MoneyAgent), "every attempt the policy makes is admitted again"
+    assert isinstance(gate._inner, ClearedAgent), "still behind the trust check"
+
+
 def test_a_roster_mission_engine_sits_behind_the_same_call_policy_and_profiling(
     tmp_path: Path,
 ) -> None:

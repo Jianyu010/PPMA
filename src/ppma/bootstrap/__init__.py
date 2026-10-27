@@ -977,7 +977,10 @@ def build(
                     workspace_root=sandbox_root,
                     model=agent_model,
                     files=files.resolve,
-                    wrap=lambda agent: built_agent.over(reserved(agent)),
+                    # The tally over the call policy, the reservation under it: every retry is
+                    # another physical attempt and reserves again (#157, #1793 F1).
+                    wrap=built_agent.over,
+                    admit=reserved,
                     trust=claude_trust,
                     money=admission,
                 ),
