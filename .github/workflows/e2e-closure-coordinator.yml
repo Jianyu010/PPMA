@@ -8,7 +8,7 @@ on:
   pull_request_target:
     types: [closed]
   workflow_run:
-    workflows: [E2E evidence]
+    workflows: [Nightly]
     types: [completed]
   schedule:
     - cron: "37 3 * * *"
