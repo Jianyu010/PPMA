@@ -249,7 +249,9 @@ The persistent, doorbell-triggered daemon.
   background work, never interrupting the holder (`core/facade/locks.py`, #688). A plain app
   event's gate and extract run before that lock, and the ready events of a space are judged by
   one `ingest.burst_jurisdiction` per burst of at most 8, in ledger order (#859,
-  `core/facade/bursts.py`); a user event never joins a burst. An import's close, which holds
+  `core/facade/bursts.py`); a user event never joins a burst. Its answer names an entry another
+  of its records creates as `record:<n>`, resolved as the verbs apply (#1330,
+  `core/ingestor/record_refs.py`). An import's close, which holds
   the lock over every chunk, lets urgent work in between two chunk commits, so a request waits
   one chunk, not the whole import. Which lane is urgent stays the profile's choice.
 - **Early wake and owed continuations (#405, off by default)** — an event whose gate verdict says
