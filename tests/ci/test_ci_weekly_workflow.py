@@ -48,6 +48,12 @@ def test_weekly_executes_full_gate_and_fails_closed_without_scenario_runner() ->
         steps["check"]["run"] == 'make check BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"'
     )
     assert "contract-tags" in steps["tags"]["run"]
+    assert "set -euo pipefail" in steps["tags"]["run"]
+    order = [step.get("id") for step in weekly["steps"]]
+    assert order.index("tags") < order.index("check")
+    tags_dir = "$RUNNER_TEMP/contract-tags"
+    assert tags_dir in steps["tags"]["run"]
+    assert tags_dir in steps["check"]["run"]
     assert "python -m tests.scenarios run --tier weekly" in steps["scenarios"]["run"]
     assert "make soak" in steps["soak"]["run"]
     assert "make live" in steps["live"]["run"]

@@ -156,9 +156,12 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          python3 scripts/ci_api.py contract-tags
-          --head "$CANDIDATE_SHA" --out "$RUNNER_TEMP/contract-tags"
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          python3 scripts/ci_api.py contract-tags \
+            --head "$CANDIDATE_SHA" --out "$RUNNER_TEMP/contract-tags"
 
       - name: Full offline gate (make check)
         id: check
