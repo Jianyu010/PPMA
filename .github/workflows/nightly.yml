@@ -257,6 +257,9 @@ jobs:
     steps:
       - name: Fetch trusted Stage-A and Nightly target planner
         timeout-minutes: 4
+        # E2E is advisory: a stalled contents fetch reports BLOCKED via the next step,
+        # never a red Nightly that would also block the release job.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -277,10 +280,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          cd "$E2E_PLAN_SOURCE"
-          python3 -m scripts.ci_e2e_closure \
-            --repo "$GITHUB_REPOSITORY" --max-pages 15 \
-            --json-out "$RUNNER_TEMP/e2e-stage-a.json"
+          if [ -n "${E2E_PLAN_SOURCE:-}" ] && [ -f "$E2E_PLAN_SOURCE/scripts/ci_e2e_closure.py" ]; then
+            cd "$E2E_PLAN_SOURCE"
+            python3 -m scripts.ci_e2e_closure \
+              --repo "$GITHUB_REPOSITORY" --max-pages 20 \
+              --json-out "$RUNNER_TEMP/e2e-stage-a.json"
+          else
+            echo "::warning::E2E Stage A BLOCKED: trusted inventory source unavailable"
+          fi
       - name: Select one SHA-bound bounded target
         id: target
         if: always()

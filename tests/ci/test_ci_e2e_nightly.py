@@ -1,6 +1,12 @@
 """Nightly Stage-B selection is conservative and never authorizes spend implicitly (#988)."""
 
+from pathlib import Path
+
+import yaml  # type: ignore[import-untyped]
+
 from scripts.ci_e2e_nightly import select_target
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/nightly.yml"
 
 FP = "a" * 64
 ROWS = [{"number": 7, "routes": ["offline", "soak"], "fingerprint": FP, "state": "E2E_NOT_RUN"}]
@@ -57,3 +63,30 @@ def test_stale_missing_or_unrequired_acceptance_cannot_execute() -> None:
         assert _ready(rows) == "false"
     rows = [{**ROWS[0], "routes": ["offline"]}]
     assert _ready(rows, route="synthetic-soak", allow_live="true") == "false"
+
+
+def _e2e_plan_steps() -> list[dict[str, object]]:
+    parsed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps: list[dict[str, object]] = parsed["jobs"]["e2e-plan"]["steps"]
+    return steps
+
+
+def test_nightly_inventory_reads_the_same_page_window_as_stage_c() -> None:
+    # Stage A (here) and Stage C both scan the same comment pages; a narrower window
+    # makes fresh receipts invisible and they reconcile as STALE.
+    inventory = next(
+        step
+        for step in _e2e_plan_steps()
+        if step.get("name") == "Inventory eligible acceptance from trusted main"
+    )
+    run = inventory["run"]
+    assert isinstance(run, str)
+    assert "--max-pages 20" in run
+    assert "--max-pages 15" not in run
+
+
+def test_nightly_planner_fetch_is_advisory() -> None:
+    # A stalled contents-API fetch must report BLOCKED, never red the Nightly.
+    fetch = _e2e_plan_steps()[0]
+    assert fetch["name"] == "Fetch trusted Stage-A and Nightly target planner"
+    assert fetch["continue-on-error"] is True
