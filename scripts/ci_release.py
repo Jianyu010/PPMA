@@ -12,8 +12,9 @@ fetched scripts' root, through the REST API only (git to github.com stalls on hp
   ``pyproject.toml`` names an ``X.Y.0`` version that has no tag, is newer than every ``ppma-v*``
   tag and has a dated ``CHANGELOG.md`` section, it creates the tag and the GitHub Release. The
   tag goes on the head of the merged release PR (the proved candidate plus the version bump, not
-  whatever else reached ``main`` meanwhile), or on ``main``'s head when no release PR made the
-  version. An already released version does nothing.
+  whatever else reached ``main`` meanwhile). A version with no merged release PR fails closed
+  instead of tagging ``main``: only a merged release PR authorizes a stable tag (#527). An
+  already released version does nothing.
 - ``python3 -m scripts.ci_release prepare [--force]`` opens the release PR. A release is owed from
   each release Friday (``ANCHOR`` and every ``PERIOD`` days after, in Asia/Shanghai) until
   ``main``'s CHANGELOG has a section dated on or after it; ``--force`` (a dispatch) owes one today.
@@ -570,6 +571,19 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
     return f"prepare: #{number} releases {TAG_PREFIX}{version} on {found.sha[:7]}"
 
 
+def release_head(rel: Release, tag: str) -> str | None:
+    """The head of the merged release PR for ``tag``, or ``None`` when none was merged."""
+    branch = f"{BRANCH_PREFIX}{tag}"
+    owner = rel.gh.repo.split("/", 1)[0]
+    for pull in rel.gh.pages(f"/pulls?state=closed&base={BASE}&head={owner}:{branch}"):
+        if pull.get("merged_at"):
+            head = str((pull.get("head") or {}).get("sha") or "")
+            if not head:
+                raise ValueError(f"merged release PR for {tag} has no head SHA")
+            return head
+    return None
+
+
 def publish(rel: Release, *, dry_run: bool) -> str:
     """Tag and release ``main``'s version when it is untagged; returns what it did."""
     pyproject = rel.file("pyproject.toml", BASE) or ""
@@ -584,15 +598,9 @@ def publish(rel: Release, *, dry_run: bool) -> str:
     if versions and parse_version(version) <= versions[-1]:
         raise ValueError(f"{version} is not newer than {TAG_PREFIX}{_text(versions[-1])}")
     body = notes(rel.file("CHANGELOG.md", BASE) or "", version)
-    target = None
-    branch = f"{BRANCH_PREFIX}{tag}"
-    owner = rel.gh.repo.split("/", 1)[0]
-    for pull in rel.gh.pages(f"/pulls?state=closed&base={BASE}&head={owner}:{branch}"):
-        if pull.get("merged_at"):
-            target = str(pull["head"]["sha"])
-            break
+    target = release_head(rel, tag)
     if target is None:
-        target = str(rel.gh.call("GET", f"/commits/{BASE}")["sha"])
+        raise ValueError(f"{tag} has no merged release PR; refusing to publish")
     if dry_run:
         return f"publish: would tag {tag} at {target[:7]}"
     rel.gh.call(
