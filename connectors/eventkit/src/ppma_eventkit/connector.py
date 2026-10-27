@@ -120,8 +120,8 @@ class Connector:
             self.runtime, MANIFEST, data_dir / "app.db", address, kind="connector"
         )
         self.runtime.on_new_install(self._reset_sensing)
-        tools.register(self.runtime, store, self.state, self.asker)
         self.lock = asyncio.Lock()
+        tools.register(self.runtime, store, self.state, self.asker, self.lock)
         self.confirmer = Confirmer(self.runtime, self.asker, now=self.clock)
         self.pairing.confirmer = self.confirmer  # the Feed lists what the window asks (#1650)
         self._generation = 0
