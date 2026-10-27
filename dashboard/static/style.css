@@ -697,3 +697,32 @@ td.nowrap { white-space: nowrap; }
 .morning-detail { margin: 0 0 4px; }
 .morning-detail > summary { cursor: pointer; color: var(--ink-2); font-size: 12px; margin: 4px 0 8px; }
 .morning-detail > .card { margin-top: 6px; }
+
+/* Nightly real-model performance: one card per indicator with its own sparkline. */
+.perf-metrics { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.perf-headline { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.perf-value { font-size: 26px; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.perf-value.good { color: var(--good-text); }
+.perf-value.bad { color: var(--critical); }
+.perf-spark { display: block; width: 100%; height: auto; margin-top: 8px; overflow: visible; }
+.perf-line { fill: none; stroke: var(--s1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.perf-limit { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
+.perf-dot { fill: var(--s1); stroke: var(--surface); stroke-width: 1.5; }
+.perf-dot.over { fill: var(--critical); }
+.perf-hit { fill: transparent; cursor: default; }
+.perf-tick { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.perf-spark-empty { margin-top: 10px; font-size: 12px; color: var(--muted); }
+.perf-nights { display: flex; flex-wrap: wrap; gap: 6px; }
+.perf-night {
+  display: inline-flex; flex-direction: column; align-items: center; gap: 1px; min-width: 44px;
+  padding: 4px 6px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2);
+  font-size: 11px; color: var(--ink-2); text-decoration: none;
+}
+.perf-night b { font-size: 13px; line-height: 1; }
+.perf-night span { font-variant-numeric: tabular-nums; }
+.perf-night.good { border-color: color-mix(in srgb, var(--good) 45%, var(--border)); color: var(--good-text); }
+.perf-night.bad { border-color: color-mix(in srgb, var(--critical) 45%, var(--border)); color: var(--critical); }
+.perf-night.warn { border-color: color-mix(in srgb, var(--warning) 55%, var(--border)); color: #9a6700; }
+@media (prefers-color-scheme: dark) { .perf-night.warn { color: var(--warning); } }
+a.perf-night:hover { border-color: var(--ink-2); }
+.perf-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }

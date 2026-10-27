@@ -8,6 +8,7 @@ PPMA's own read-only board, vendored from the
 - Actions runs split into the PR, main, merge-queue, daily, weekly, bi-weekly and release lanes,
   the scheduled ones carrying an expected-runs-per-window hint;
 - test reports, coverage and E2E records the source workflows upload as artifacts;
+- the Nightly's real-model performance trends (latency P95, tokens per ask, failed-ask rate);
 - the repository's recent releases and the health of the default branch.
 
 The collector is Python 3.10+ with no third-party dependencies. The site is static HTML/JS.
@@ -102,6 +103,36 @@ python3 dashboard/server.py --port 8790
 On native Windows, run the commands from WSL. The vendored `Path.read_text` calls that read
 repository-authored JSON are pinned to UTF-8, but the rest of the toolchain (and the repo's
 `make check`) is validated on Linux.
+
+## Nightly performance
+
+The **性能** page and the overview tile read back what the Nightly's real-model performance
+watchdog (`scripts/ci_nightly_perf.py`, spec
+[`docs/specs/nightly-model-performance.md`](../docs/specs/nightly-model-performance.md)) wrote into
+the night's soak artifact. `gsb/perf.py` is the only collector that opens that artifact:
+
+- **Source** — the `soak-perf.json` at the root of artifact `soak-<run_id>-<attempt>`; the raw
+  `soak-<timestamp>.json` beside it contributes the current measurements. The artifact is only
+  uploaded when the cassette is marked synthetic, so a mocked night is not shown as a real one.
+- **Metrics** — `model_latency_p95_s`, `tokens_per_ask`, `failed_ask_rate`, each with its
+  current value, the median of the last three comparable passing nights and the alert limit
+  (baseline × threshold). The rows carry a `breached` flag and a sample count.
+- **Verdicts** — a breach is `REGRESSION`; a night where every metric has a comparable baseline
+  and no breach is `STABLE`; anything else, including a legacy report with no P95 baseline, is
+  `INCOMPLETE`. A night with no readable artifact is `MISSING` (shown as 无评估). Missing evidence
+  is never drawn as a pass, and the label the script wrote cannot turn it green.
+- **Advisory** — per ADR-0021 Amendment 16 a regression opens or updates the alert issue
+  (`Nightly model performance regression (<model>, <digest>)`) and blocks neither the Nightly nor a
+  release. The page says so, and the overview lists a regression as a warning, not a freeze.
+- **Cost** — one artifacts listing per selected night (at most 14 default-branch runs, latest
+  attempt each) plus one bounded download (≤ 16 MB) per night. No cache is written; on the hosted
+  board the code tree is read-only anyway.
+- **Privacy** — only numeric aggregates and the model/agent scope leave the artifact. Prompts,
+  answers, logs, cassette paths and the raw report's case data are dropped in `parse_artifact`, so
+  they never reach `snapshot.json`.
+
+The section is enveloped like the others: a failure here is `sections.perf.status = "error"` and
+the rest of the board still renders.
 
 ## From an Actions run
 

@@ -565,3 +565,13 @@ def test_a_label_added_while_the_stale_re_check_ran_does_not_override_it() -> No
     ]
     gh.committed = "2026-10-18T00:00:00Z"
     assert is_stale_verdict(relevance_problems(gh, pr(attested=True))[0])
+
+
+def test_overlapping_review_runs_checkpoint_at_the_earlier_start() -> None:
+    # #1423 F4: two successful runs on one head both span the submission; the later-starting
+    # one may not have posted it, so the checkpoint must not pass what the earlier one read.
+    gh = _stale_pr()
+    gh.reviews[23] = [ai_review()]
+    early = ai_run(run_started_at="2026-10-18T22:00:00Z")
+    gh.review_runs["a" * 40] = [ai_run(), early]
+    assert checkpoint(gh, pr()) == early["run_started_at"]
