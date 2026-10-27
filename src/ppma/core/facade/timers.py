@@ -33,7 +33,7 @@ from ppma.core.facade.wake import Wake, WakeInput
 from ppma.core.flow import check as flow_check
 from ppma.core.flow import health as health_copy
 from ppma.core.flow import state as flow_state
-from ppma.core.flow.content import ContentIndex
+from ppma.core.flow.content import ContentIndex, work_parts
 from ppma.core.flow.labels import Labeller, entry_sources, flow_of
 from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.ingestor import Ingestor
@@ -525,11 +525,12 @@ class Timers:
         the plan recorded as copied when it was installed, plus the ones that copy a visible
         entry's content now, judged by the owner's current clearances (#446)."""
         index = ContentIndex.build(external)
+        known = work_parts(entries.values(), command.target)
         drop = list(recorded)
-        for name in index.copied_args(command.args):
+        for name in index.copied_args(command.args, known=known):
             if name in drop:
                 continue
-            copied = index.copied_from({name: command.args[name]})
+            copied = index.copied_from({name: command.args[name]}, known=known)
             pairs = labeller.pairs(entry_sources(entries, copied))
             if flow_check.holds(command.target, pairs, policy):
                 drop.append(name)

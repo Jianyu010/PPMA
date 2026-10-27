@@ -840,8 +840,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     reduction it did not get.
     A claim or release (a tool tagged `holding`, rule 15) whose args are only the URI of work
     its target app reported is not checked: it carries the app's own information back to it, as
-    the Core's own claims do (#791); one with any other arg is checked as usual, and the
-    copied-content check applies to both. Each held label is also a `flow_hold` basis ref (`<label>/<target>`, the owner's answer
+    the Core's own claims do (#791); one with any other arg is checked as usual. The
+    copied-content check reads only the rationale of such a claim or release, and every arg of
+    any other; for any command it ignores the URIs of work its target app reported and their
+    parts (an account handle, a repository), which that app already has (#1764). Each held label is also a `flow_hold` basis ref (`<label>/<target>`, the owner's answer
     `ask` or `deny`), so how often the policy blocks is counted (`/_local/status.flow`, the
     soak), a `limited` hold among them. When the owner pins a pair to `full` that PPMA held
     commands for (pending, `deny` before, or `limited` before — work that had to be withheld

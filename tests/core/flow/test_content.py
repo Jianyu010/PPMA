@@ -1,5 +1,6 @@
 """Copied facts supplement model bindings, with existing clearance and UI exceptions (#448)."""
 
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -12,10 +13,10 @@ from ppma.core.commander.call import SpaceView
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.flow.check import holds
-from ppma.core.flow.content import ContentIndex
+from ppma.core.flow.content import ContentIndex, normalize, work_parts
 from ppma.core.flow.labels import Labeller
 from ppma.core.flow.state import FlowState
-from ppma.core.surface.entry import Claim, EventSource, Unplaced
+from ppma.core.surface.entry import Claim, EventSource, Hold, Unplaced
 from ppma_contracts.manifest import AppManifest, ToolDecl
 from tests.core.commander.helpers import NOW, entry, ids
 
@@ -295,3 +296,133 @@ def test_short_generic_values_do_not_match_outgoing_keys_or_values(value: str) -
     )
     index = ContentIndex.build((private,))
     assert not index.copied_from({value: value})
+
+
+# ---------------------------------------------------------------- own work URIs (#1764)
+
+HANDLE = "Jianyu010"
+OWN_WORK = f"code://github/{HANDLE}/GameSwarm/issues/627"
+
+
+def _code_tool(name: str, holding: str | None = None) -> ToolDecl:
+    return ToolDecl(
+        name=name,
+        description=name,
+        input_schema={"type": "object"},
+        effect="update",
+        reversible=True,
+        holding=holding,
+    )
+
+
+def code_view() -> SpaceView:
+    """A health entry whose data holds the owner's handle, and work the ``code`` app reported
+    in one of the owner's repositories; health is denied to ``code``."""
+    space = view()
+    private = space.entries["private"].model_copy(
+        update={
+            "claim": Claim(
+                text="Blood pressure is 120/80 mmHg",
+                data={"patient": "Alice Brown", "account": HANDLE},
+            )
+        }
+    )
+    work = entry("work", "GameSwarm crashes on start").model_copy(
+        update={
+            "source_app": "code",
+            "claim": Claim(text="GameSwarm crashes on start", data={"owner": HANDLE}),
+            "shaped_by": (EventSource(app="code", type="app.holder", owner_label="general"),),
+            # held by PPMA already, so rule 15 adds no claim of its own to the answer
+            "hold": Hold(
+                work=OWN_WORK,
+                holder="ppma",
+                event_id="e1",
+                held_since=NOW,
+                claim="c1",
+                claim_state="won",
+            ),
+        }
+    )
+    manifest = AppManifest(
+        app="code",
+        version="1",
+        display_name="Code",
+        tools=(
+            _code_tool("code.fix_issue"),
+            _code_tool("code.claim_issue", holding="claim"),
+        ),
+    )
+    return replace(
+        space,
+        entries={**space.entries, "private": private, "work": work},
+        external=(private, space.entries["public"], work),
+        manifests={**space.manifests, "code": manifest},
+        flow=FlowState(
+            clearances={
+                ("health", "code"): {"level": "deny"},
+                ("health", "calendar"): {"level": "deny"},
+            }
+        ),
+    )
+
+
+def code_command(type_: str, args: dict[str, Any], reason: str, target: str = "code") -> Any:
+    return assemble(
+        code_view(),
+        WokeBy(kinds=("surface",), refs=("work",)),
+        CommanderAnswer(
+            commands=[
+                CommandAnswer(target=target, type=type_, args=args, about=["work"], reason=reason)
+            ]
+        ),
+        cost=Cost(),
+        settings=Settings(
+            now=NOW, ids=ids(), default_deadline=timedelta(hours=1), mission_seconds=60
+        ),
+    )
+
+
+def test_a_claim_of_own_work_in_the_owners_repo_is_issued() -> None:
+    """#1764: the handle inside the work URI is on a health entry too; the claim goes back to
+    the app that reported the URI, so it copies nothing and is issued."""
+    result = code_command(
+        "code.claim_issue",
+        {"work": OWN_WORK},
+        f"Taking on {HANDLE}/GameSwarm#627 before fixing it",
+    )
+    assert [c.type for c in result.commands] == ["code.claim_issue"]
+    assert not any(ref.kind == "flow_content" for ref in result.basis)
+
+
+def test_any_command_to_the_reporting_app_may_name_its_own_work() -> None:
+    result = code_command("code.fix_issue", {"issue": OWN_WORK}, f"fix {HANDLE}'s crash")
+    assert [c.type for c in result.commands] == ["code.fix_issue"]
+
+
+def test_a_claim_whose_rationale_copies_health_content_is_still_withheld() -> None:
+    """#448 holds for real content: the own-work exemption covers the args, not the reason."""
+    result = code_command(
+        "code.claim_issue", {"work": OWN_WORK}, "Blood pressure is 120/80 mmHg, take it slow"
+    )
+    assert not result.commands
+    assert any(ref.kind == "flow_content" and ref.ref == "private" for ref in result.basis)
+
+
+def test_a_claim_arg_beyond_the_work_still_copies() -> None:
+    result = code_command(
+        "code.claim_issue", {"work": OWN_WORK, "note": "patient Alice Brown"}, "claim"
+    )
+    assert not result.commands
+
+
+def test_the_handle_still_copies_to_an_app_that_did_not_report_the_work() -> None:
+    """The handle is ``code``'s own information, not every app's."""
+    result = code_command("calendar.add", {"title": f"Review {HANDLE}"}, "", target="calendar")
+    assert not result.commands
+    assert any(ref.kind == "flow_content" and ref.ref == "private" for ref in result.basis)
+
+
+def test_work_parts_are_the_reporting_apps_uris_and_their_parts() -> None:
+    parts = work_parts(code_view().entries.values(), "code")
+    assert {"jianyu010", "gameswarm", normalize(OWN_WORK)} <= parts
+    assert work_parts(code_view().entries.values(), "calendar") == frozenset()
