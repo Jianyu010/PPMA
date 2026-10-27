@@ -588,8 +588,9 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   is final (completed, failed, cancelled) the Runtime removes it; a run left in flight keeps it
   for its next attempt, and a start clears leftovers of final or unknown dispatches (#455).
 - **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
-  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash,
-  no web) in its workspace, under `_sandbox.confined`: it cannot read PPMA's config or data dir and
+  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash
+  unless the workspace holds an approved code checkout, see below; no web) in its workspace, under
+  `_sandbox.confined`: it cannot read PPMA's config or data dir and
   writes only to the workspace and the engine's own state. The worker's deadline kills the
   process group, so nothing the agent started outlives the mission. A roster-checked-in codex or
   opencode mission runs the same way, in its CLI's workspace-write mode under the same wall
