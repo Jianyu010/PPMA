@@ -19,6 +19,11 @@ REPLY_SURFACE_TOKENS = 8_000
 """A reply's memory budget, independent of which engine answers. Required IDs may exceed it."""
 
 _GREETING = re.compile(r"(?:你好|您好|嗨|hello|hi|hey)[\W_]*\Z", re.IGNORECASE)
+_WIDE_QUERY = re.compile(
+    r"所有|全部|整体|汇总|总览|总结|最近|今天|明天|本周|这周|上周|"
+    r"\b(?:all|everything|overview|summary|summarize|recent|today|tomorrow|week)\b",
+    re.IGNORECASE,
+)
 
 SLICE_FRAMING = (
     "SURFACE_SCOPE describes the memory view supplied for this reply. It may be a selected "
@@ -54,10 +59,29 @@ def build(external: Sequence[Entry], turn: str) -> ReplyContext:
     elif estimate_tokens(render_surface(external, {})) > REPLY_SURFACE_TOKENS:
         entries = {entry.entry_id: entry for entry in external}
         named = {word for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]*", turn) if word in entries}
+        words = closeness.content_words((turn,))
+        matched = any(
+            len(
+                words
+                & closeness.content_words((entry.claim.text, *closeness.strings(entry.claim.data)))
+            )
+            >= 2
+            for entry in external
+        )
+        if _WIDE_QUERY.search(turn) or (not named and not matched):
+            # A lexical selector cannot establish temporal/comprehensive scope or relevance to
+            # an unmatched turn. Preserve the full view and let technical admission use the API.
+            rendered = render_surface(external, {})
+            return ReplyContext(
+                (text_block("SURFACE_EXTERNAL", rendered),),
+                len(external),
+                len(external),
+                False,
+                estimate_tokens(rendered),
+            )
         required = named | {
             link.to for key in named for link in entries[key].links if link.to in entries
         }
-        words = closeness.content_words((turn,))
         # Do not replace a relevant oversized document with unrelated short entries merely to
         # satisfy the reply budget. Keeping it whole lets the technical router choose the API.
         required |= {

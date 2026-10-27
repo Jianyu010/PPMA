@@ -380,11 +380,13 @@ an empty memory view. `好`, `好的`, `OK`, `do it`, or a greeting followed by 
 not take that path. The complete user turn, language, SENSITIVE stamp and arrival deadline remain.
 This is context selection, not a hard-coded reply or a second reasoning/ingestion path.
 
-Ordinary replies use the existing Core closeness selector with an 8,000 estimated-token surface
+Clearly targeted factual replies use the existing Core closeness selector with an 8,000 estimated-token surface
 budget. Small surfaces remain complete. Keep whole records, explicit entry IDs, necessary linked
 context, and relevant oversized source records. Such required records may exceed the soft budget
 and legitimately make HyperAgent choose the API; never replace their content with a truncated
-record to manufacture local admission. A `SURFACE_SCOPE` block and Core framing mark omissions:
+record to manufacture local admission. Broad/temporal requests and turns without an explicit ID or at least two matching content terms
+retain the complete external view: this lexical selector must not pretend to understand their scope.
+The technical router can use the API when that view is large. A `SURFACE_SCOPE` block and Core framing mark omissions:
 absence from the supplied part is not evidence of absence from memory, and partial replies must
 not claim a complete inventory. Selection changes no stored entry, permission, task activation,
 request-box ingestion, Commander behavior or Committer authority. Core owns this relevance rule;

@@ -90,3 +90,20 @@ def test_relevant_records_keep_linked_context_even_without_an_explicit_id() -> N
     selected = build([*_crowded(), target, linked], "What is the Orchid registration status?")
     assert "topic-record" in selected.blocks[0].content
     assert "linked-old-record" in selected.blocks[0].content
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        "今天有什么安排",
+        "Summarize all my projects",
+        "Summarize all records including record-0001",
+        "Where do I live?",
+    ],
+)
+def test_broad_temporal_or_unmatched_turns_keep_the_complete_view(turn: str) -> None:
+    items = _crowded()
+    selected = build(items, turn)
+    assert not selected.partial
+    assert selected.blocks[0].content == render_surface(items, {})
+    assert selected.shown == len(items)
