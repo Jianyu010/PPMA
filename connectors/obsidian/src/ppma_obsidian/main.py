@@ -105,6 +105,8 @@ def build(
     pairing = NativePairing(
         runtime, active_manifest, data_dir / "app.db", address, kind="connector"
     )
+    if confirmer is not None:
+        pairing.confirmer = confirmer  # the Feed lists what the window asks (#1650)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

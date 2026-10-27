@@ -148,16 +148,23 @@ mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 | GET | `/_local/feed/events` | — | SSE; each `data:` frame is the whole `FeedItem[]` |
 | POST | `/_local/feed/{id}/answer` | `{answer, option_index}` | `FeedItem` (202; 409 if not an open question) |
 | POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` (202; 409 if not an open question) |
+| POST | `/_local/feed/{id}/confirm` | `{action: allow \| dont_allow \| dismiss, digest}` | `FeedItem` with the app's outcome `status` (404 nothing waits; 409 the words changed; 502 the app is away), #1650 |
 | GET | `/_local/feed/{id}/why` | — | `Explanation` (north contract `explain`) |
 | POST | `/_local/requests` | `{text}` (`UserRequestPayload`) | `{id, text}` (202; 422 if `text` is empty or blank) |
 
 ```text
-FeedItem { id, app, kind: notification | question | brief | request | answer, title, body,
+FeedItem { id, app, kind: notification | question | confirmation | brief | request | answer, title, body,
            status: pending | answered | dismissed | expired | delivered | working | done | failed,
            severity: info | warning | critical, decision_id, created_at,
            options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null,
-           expires_at: ISO instant | null (questions; #1043) }
+           expires_at: ISO instant | null (questions; #1043),
+           tool, choices: [{label, effect}], digest (confirmations only, #1650) }
 ```
+
+- A `confirmation` is a linked app's own: its execution policy asked before running a command
+  PPMA sent (ADR-0038 Amendment 4, #1650). It is read through the bridge on every listing, is
+  always `pending` while listed, and leaves the feed once the app settles it (here, in its
+  question window, or at its deadline). Its answer goes to the app with the item's `digest`.
 
 - Human answers and dismissals from the built-in inbox go to the Runtime's `interactive` lane
   instead of waiting behind ordinary `command.outcome` traffic on `background` (#688). The

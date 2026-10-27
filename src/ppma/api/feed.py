@@ -9,21 +9,31 @@ app post the owner's text as a ``user.request``, and the feed lists that request
 ``request`` item (#695): accepted is all it says, so no model and no decision stand behind it.
 ``POST /_local/corrections`` (#1032) has the inbox post the owner's correction of one ``about_me``
 statement as a ``user.correction``.
+
+A linked app's own confirmation (its execution policy asked before running a command PPMA sent)
+is listed as a ``confirmation`` item, read through the bridge (#1650). ``POST
+/_local/feed/{id}/confirm`` hands the owner's Allow, Don't allow or dismissal back to that app,
+with the digest of the words the owner saw: the app records the outcome, never the Core.
 """
 
 import asyncio
 import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 
+from ppma.api.app_links import ConfirmationAnswer
+from ppma.api.apps import AppConfirmations
+from ppma.api.bridge_proxy import BridgeError
 from ppma.api.inbox import Inbox, NotOpen, UnfitAnswer
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.core import Core
+from ppma.core.feed import confirmation_item
 from ppma.core.interruptions import proposal
 from ppma.core.readable import readable
 from ppma.core.views import Views
@@ -103,8 +113,39 @@ def _stopping(request: Request) -> asyncio.Event:
     return cast(asyncio.Event, request.app.state.stopping)
 
 
+async def _app_confirmations(source: AppConfirmations | None) -> list[dict[str, Any]]:
+    """Linked apps' pending confirmations as feed items; none while the bridge cannot say."""
+    if source is None:
+        return []
+    try:
+        listed = await source.confirmations()
+    except BridgeError:
+        return []  # never shown stale: a settled one would look answerable
+    now = datetime.now(UTC)
+    return [
+        confirmation_item(
+            app=item.app,
+            command_id=item.command_id,
+            tool=item.tool,
+            heading=item.heading,
+            prompt=item.prompt,
+            choices=[choice.model_dump(mode="json") for choice in item.choices],
+            decision_id=item.decision_id,
+            occurred_at=item.occurred_at,
+            expires_at=item.expires_at,
+            digest=item.digest,
+            now=now,
+        )
+        for item in listed
+    ]
+
+
 def feed_router(
-    views: Views, dependencies: Sequence[Depends], inbox: Inbox | None = None
+    views: Views,
+    dependencies: Sequence[Depends],
+    inbox: Inbox | None = None,
+    *,
+    confirmations: AppConfirmations | None = None,
 ) -> APIRouter:
     """Use the same loopback and owner guards as the other local GUI routes."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
@@ -114,9 +155,12 @@ def feed_router(
 
     async def listing() -> list[dict[str, Any]]:
         listed = await views.feed_items(LOCAL_SPACE)
-        if inbox is None:
+        asked = await _app_confirmations(confirmations)
+        if inbox is None and not asked:
             return listed
-        merged = [*inbox.overlay(listed), *await inbox.requests()]
+        merged = [*(inbox.overlay(listed) if inbox is not None else listed), *asked]
+        if inbox is not None:
+            merged.extend(await inbox.requests())
         return sorted(merged, key=lambda item: (item["created_at"], item["id"]))
 
     @router.get("/_local/feed")
@@ -187,6 +231,27 @@ def feed_router(
         except UnfitAnswer as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return item | {"status": "answered", "answer": body.model_dump(mode="json")}
+
+    @router.post("/_local/feed/{item_id}/confirm")
+    async def confirm(item_id: str, body: ConfirmationAnswer) -> dict[str, Any]:
+        waiting = await _app_confirmations(confirmations)
+        item = next((i for i in waiting if i["id"] == item_id), None)
+        if confirmations is None or item is None:
+            raise HTTPException(status_code=404, detail="Nothing waits for that answer any more.")
+        try:
+            done = await confirmations.confirm(item["app"], item_id, body)
+        except BridgeError as exc:
+            if exc.status == 409:
+                raise HTTPException(
+                    status_code=409, detail="The request changed. Look at it again."
+                ) from exc
+            if exc.status == 404:
+                raise HTTPException(
+                    status_code=404, detail="Nothing waits for that answer any more."
+                ) from exc
+            raise HTTPException(status_code=502, detail="The app could not be reached.") from exc
+        snapshot.invalidate()
+        return item | {"status": done.status or "answered"}
 
     @router.post("/_local/feed/{item_id}/dismiss", status_code=202)
     async def dismiss(item_id: str) -> dict[str, Any]:

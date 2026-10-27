@@ -19,12 +19,15 @@ from ppma_bridge.local import (
 from ppma_bridge.models import (
     AppCandidate,
     AppLink,
+    ConfirmationAnswer,
+    ConfirmationResult,
     Descriptor,
     Discovery,
     FolderRequest,
     Folders,
     LinkRequest,
     NativeStatus,
+    PendingConfirmation,
     SavedLink,
 )
 
@@ -306,6 +309,54 @@ class BridgeService:
             return Folders.model_validate(answer)
         except ValueError as exc:
             raise BridgeError("The App returned an invalid folder list.", 502) from exc
+
+    # ---------------------------------------------------------------- confirmations (#1650)
+
+    async def confirmations(self) -> list[PendingConfirmation]:
+        """Every linked, running app's pending confirmations, for PPMA's Feed.
+
+        An app that is not running, cannot be reached or predates the route lists nothing; one
+        malformed item is left out alone. The link names the app, never the app's own claim.
+        """
+        running = {record.app_id: record for record in discover(self.discovery)}
+        records = [running[app_id] for app_id in list(self.store.links) if app_id in running]
+
+        async def read(record: Discovery) -> list[PendingConfirmation]:
+            try:
+                answer = await request(
+                    "GET",
+                    record.address + "/_ppma/confirmations",
+                    record.pairing_key,
+                    pairing=True,
+                )
+            except BridgeError:
+                return []
+            listed = answer.get("confirmations") if isinstance(answer, dict) else None
+            found: list[PendingConfirmation] = []
+            for raw in listed if isinstance(listed, list) else []:
+                with suppress(ValueError, TypeError):
+                    found.append(PendingConfirmation.model_validate({**raw, "app": record.app_id}))
+            return found
+
+        return [item for found in await asyncio.gather(*map(read, records)) for item in found]
+
+    async def confirm(
+        self, app_id: str, command_id: str, answer: ConfirmationAnswer
+    ) -> ConfirmationResult:
+        """Hand the owner's answer to the app; 404 settled or unknown, 409 changed words."""
+        record = self._linked_record(app_id)
+        result = await request(
+            "POST",
+            f"{record.address}/_ppma/confirmations/{command_id}",
+            record.pairing_key,
+            answer.model_dump(mode="json"),
+            pairing=True,
+            relay=True,
+        )
+        try:
+            return ConfirmationResult.model_validate(result)
+        except ValueError as exc:
+            raise BridgeError("The App returned an invalid answer.", 502) from exc
 
     async def folders(self, app_id: str) -> Folders:
         """The folders a linked app watches; 404 when it watches none it lets PPMA edit."""

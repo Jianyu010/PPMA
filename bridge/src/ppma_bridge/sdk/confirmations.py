@@ -12,16 +12,25 @@ and runs it once), *Don't allow* rejects it. A window closed without a choice, t
 showable here or failing in any other way leaves it asked, and it is shown again on a later pass
 until the runtime expires it; *Ask me later* waits ten minutes first. Expiry, at-most-once
 execution and restart recovery stay the runtime's: this loop only asks.
+
+The same confirmations are listed for PPMA's Feed (#1650): :meth:`Confirmer.listing` says what
+each one asks, with a digest of the words, and :meth:`Confirmer.decide` takes the owner's answer
+from there only while the words are still the ones they saw. A window open here closes by itself
+once its command is settled some other way (answered in the Feed, expired).
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import asdict
 from datetime import UTC, datetime
+from typing import Any, Literal
 
-from ppma_bridge.sdk.decisions import accept, reject
+from ppma_bridge.sdk.decisions import Decision, accept, dismiss, reject
 from ppma_bridge.sdk.dialogs import (
     ALLOW,
     DONT_ALLOW,
@@ -42,8 +51,26 @@ CONFIRM_INTERVAL = 2.0
 MAX_DIALOG = 3600.0
 """Longest one window waits for an answer: an hour, however far off the command's deadline."""
 
+SETTLED_POLL = 2.0
+"""Seconds between checks, while a window is open, that its command is still waiting."""
+
 Describe = Callable[[Confirmation], Confirm | None]
 """An app's own wording for one confirmation; ``None`` falls back to :func:`confirm_question`."""
+
+Action = Literal["allow", "dont_allow", "dismiss"]
+"""The owner's answer from the Feed: Allow, Don't allow, or put it away without deciding."""
+
+_DECISIONS: dict[str, Decision] = {"allow": accept, "dont_allow": reject, "dismiss": dismiss}
+
+
+class Stale(Exception):
+    """The question's words changed since the owner saw them: they must look again."""
+
+
+def digest(question: Confirm) -> str:
+    """A fingerprint of what the owner is shown, so an answer is tied to those words."""
+    shown = "\0".join([question.heading, question.prompt, *(c.label for c in question.choices)])
+    return hashlib.sha256(shown.encode("utf-8")).hexdigest()
 
 
 class Confirmer:
@@ -58,6 +85,7 @@ class Confirmer:
         connected: Callable[[], bool] | None = None,
         describe: Describe | None = None,
         snooze: Snooze | None = None,
+        settled_poll: float = SETTLED_POLL,
     ) -> None:
         """``connected``, when given, holds the windows back while it is false (e.g. unlinked).
 
@@ -71,6 +99,7 @@ class Confirmer:
         self.connected = connected
         self.describe = describe
         self.later = snooze or Snooze()
+        self.settled_poll = settled_poll
         self.shown: set[str] = set()
         """Ids on screen, or settled by this loop and not yet gone from the pending list."""
 
@@ -114,6 +143,47 @@ class Confirmer:
                 logger.exception("Showing a confirmation failed; trying again shortly.")
             await asyncio.sleep(interval)
 
+    def listing(self) -> list[dict[str, Any]]:
+        """Each pending confirmation as the Feed shows it, oldest first (#1650)."""
+        listed: list[dict[str, Any]] = []
+        for item in self.runtime.pending_confirmations():
+            question = self.question(item)
+            listed.append(
+                {
+                    "command_id": item.command_id,
+                    "tool": item.tool,
+                    "app": self.runtime.manifest.app,
+                    "heading": question.heading,
+                    "prompt": question.prompt,
+                    "choices": [asdict(choice) for choice in question.choices],
+                    "rationale": item.rationale,
+                    "decision_id": item.decision_id,
+                    "space": item.space,
+                    "occurred_at": _iso(item.occurred_at),
+                    "expires_at": _iso(item.expires_at),
+                    "digest": digest(question),
+                }
+            )
+        return listed
+
+    async def decide(self, command_id: str, action: Action, shown: str) -> str | None:
+        """Answer one confirmation from the Feed; return the outcome status it recorded.
+
+        Raises :class:`KeyError` when nothing with that id waits (answered, expired, unknown)
+        and :class:`Stale` when its words are no longer the ones behind ``shown``. The runtime
+        rechecks the deadline and claims the command once, as for a window's answer.
+        """
+        item = next(
+            (p for p in self.runtime.pending_confirmations() if p.command_id == command_id), None
+        )
+        if item is None:
+            raise KeyError(f"no pending confirmation {command_id!r}")
+        if digest(self.question(item)) != shown:
+            raise Stale(command_id)
+        await self.runtime.confirm(command_id, _DECISIONS[action])
+        outcome = self.runtime.recorded_outcome(command_id)
+        return None if outcome is None else str(outcome.payload.get("status"))
+
     def question(self, item: Confirmation) -> Confirm:
         """How ``item`` is put to the person: the app's own wording, else the generic one."""
         if self.describe is not None:
@@ -136,8 +206,8 @@ class Confirmer:
     async def _ask(self, item: Confirmation) -> str | None:
         """Show one confirmation; record a decision with the runtime; return the answer."""
         question = self.question(item)
-        try:
-            answer = await self.asker.choose(
+        window = asyncio.ensure_future(
+            self.asker.choose(
                 question.heading,
                 question.prompt,
                 question.choices,
@@ -146,17 +216,38 @@ class Confirmer:
                 why=question.why,
                 app=self.runtime.manifest.app,
             )
+        )
+        try:
+            while not window.done():
+                await asyncio.wait({window}, timeout=self.settled_poll)
+                if not window.done() and not self._waiting(item.command_id):
+                    # Settled elsewhere (the Feed, the deadline): giving up closes the window.
+                    window.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await window
+                    return None
+            answer = window.result()
         except NoAnswer:
             # Timed out (a window waits at most an hour) or no windows here: nobody answered.
             return None
+        finally:
+            window.cancel()
         if answer == ALLOW:
             await self.runtime.confirm(item.command_id, accept)
         elif answer == DONT_ALLOW:
             await self.runtime.confirm(item.command_id, reject)
         return answer
 
+    def _waiting(self, command_id: str) -> bool:
+        """Whether the command still waits for a decision."""
+        return any(p.command_id == command_id for p in self.runtime.pending_confirmations())
+
     def _seconds_left(self, expires_at: datetime | None) -> float:
         """Seconds until the command's deadline, capped at an hour, never below one."""
         if expires_at is None:
             return MAX_DIALOG
         return max(1.0, min((expires_at - self.now()).total_seconds(), MAX_DIALOG))
+
+
+def _iso(when: datetime | None) -> str | None:
+    return None if when is None else when.isoformat()

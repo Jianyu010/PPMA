@@ -56,7 +56,8 @@ class Describer:
         scanner, note = self.writer.observed(args.vault_id, args.note_id)
         target, path = self.writer.path(scanner, note.path, require_existing=True)
         current = read_bounded(target, scanner.max_note_bytes)
-        self.writer.reviewed(item.command_id, hashlib.sha256(current).hexdigest())
+        version = hashlib.sha256(current).hexdigest()
+        self.writer.reviewed(item.command_id, version)
         before = current.decode("utf-8", errors="replace").splitlines(keepends=True)
         after = args.content.splitlines(keepends=True)
         diff = "".join(
@@ -69,6 +70,9 @@ class Describer:
                 "This replaces the whole note, and the old text is not kept. If the note "
                 "changes before you allow it, nothing is written.\n\n"
                 + _bounded(diff or "(no change to the text)")
+                # Names the whole note, so an answer from PPMA's Feed is tied to this version
+                # even where the diff above was cut short (#1650).
+                + f"\n\nVersion on disk: {version[:12]}"
             ),
             choices=(Choice(ALLOW, f"PPMA replaces {path} now with the version shown."), _NO),
             why=_why(item),

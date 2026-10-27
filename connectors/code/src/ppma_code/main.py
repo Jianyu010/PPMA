@@ -134,6 +134,7 @@ def build(
     )
     address = f"http://127.0.0.1:{port}"
     pairing = NativePairing(runtime, declared, data_dir / "app.db", address)
+    pairing.confirmer = codeapp.confirmer  # the Feed lists what the window asks (#1650)
     repos_list = RepoList(data_dir, codeapp)
 
     @asynccontextmanager
