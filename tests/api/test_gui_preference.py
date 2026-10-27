@@ -1125,6 +1125,66 @@ def test_an_installed_model_is_still_offered_after_the_page_is_reopened() -> Non
     )
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_a_paused_download_stays_visible_while_another_model_is_current() -> None:
+    """§8.5: a download that stopped is unfinished work, not the state of one model's card.
+
+    ``watchedInstall`` keeps a paused job in the poll on purpose: that phase stopped without
+    ending, so it is the one thing on this page that still owes the owner a press. But the card
+    only ever drew the job it was watching, or one whose model happened to be the selected one,
+    so reopening PPMA with another model current left a paused download with no row and no
+    "Continue": the bytes stayed on disk and the page offered no way to go on with them. A
+    stopped download is not last week's failure — it has a next step, so it is drawn as one.
+    """
+    module = (ASSET / "local.js").as_uri()
+    paused = _job(phase="paused", completed_bytes=2_000_000_000)
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const viewOf = (model) => ({{
+        settings: {{ enabled: true, strictness: 100 }},
+        local: {{ deployment_mode: "external", model }},
+        api_ready: true,
+      }});
+      const paused = {json.dumps(paused)};
+      const shown = (model) => {{
+        // The page was reopened: ``watchedInstall`` seeds the job from the records, and it keeps a
+        // paused one — that phase stopped without ending, so the poll has something to go on with.
+        const card = localCard(viewOf(model), {{
+          candidates: {json.dumps(TWO_CANDIDATES)},
+          installs: [paused],
+          selectedModel: model,
+          job: paused,
+        }});
+        const nodes = walk(card);
+        const row = nodes.find((node) => "data-install-job" in node.attrs);
+        return {{
+          row: row ? text(row) : null,
+          resume: nodes.filter((node) => "data-install-resume" in node.attrs)
+            .map((node) => text(node)),
+          cancel: nodes.filter((node) => "data-install-cancel" in node.attrs).length,
+          attach: nodes.filter((node) => "data-install-attach" in node.attrs).length,
+        }};
+      }};
+      console.log(JSON.stringify({{
+        elsewhere: shown("custom:local"),
+        itself: shown("qwen3:8b"),
+      }}));
+    """
+    answer = _run_node(script)
+
+    # Another model is current, and the paused download is still on the page with its one action.
+    assert answer["elsewhere"]["row"] is not None, "a paused download must not vanish"
+    assert answer["elsewhere"]["row"].startswith("qwen3:8b · Paused")
+    assert answer["elsewhere"]["resume"] == ["Continue"]
+    # Nothing is running, so nothing offers to stop it, and half a model is never attached.
+    assert answer["elsewhere"]["cancel"] == 0
+    assert answer["elsewhere"]["attach"] == 0
+    # Drawn for its own model the record reads the same: the row is the record, not the view.
+    assert answer["itself"]["row"] == answer["elsewhere"]["row"]
+    assert answer["itself"]["resume"] == ["Continue"]
+
+
 def _check(kind: str, outcome: str = "answered", **changes: Any) -> dict[str, Any]:
     """One check of the install test as the job record carries it."""
     check: dict[str, Any] = {

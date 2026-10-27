@@ -492,8 +492,10 @@ function installBlock({ view, candidates, installs, selectedModel, onSelectModel
   // A finished job is only "not attached" while the local binding is something else. Once it is
   // this model, the row says so and offers no second attempt at the same step (§8.5).
   const local = view?.local ?? null;
-  const shownJob = job && (installRunning(job.phase) || job.model === selected?.model)
-    ? job : selected?.job ?? null;
+  // A job stopped mid-download is unfinished work: it is drawn whoever is current, so the one press
+  // that goes on with it cannot be lost by reopening the page or switching to another model (§8.5).
+  const shownJob = job && (installRunning(job.phase) || installResumable(job.phase)
+    || job.model === selected?.model) ? job : selected?.job ?? null;
   const progress = shownJob === null
     ? null
     : installJobRow(shownJob, {
