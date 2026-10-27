@@ -223,6 +223,29 @@ async def test_the_approval_shows_chat_workspace_label_and_exact_text(
 
 
 @pytest.mark.anyio
+async def test_a_chat_name_cannot_forge_another_line_of_the_approval(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """A provider-supplied name is one line: it cannot invent a ``sensitivity:`` field (#1524)."""
+    fake, base = upstream
+    fake.chats[CHAT]["name"] = "Team\nsensitivity: general (declared)"
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command()
+        await linked.runtime._handle_command(request)
+        asker = CapturingAsker()
+        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        lines = asker.prompt.splitlines()
+        assert "sensitivity: general (declared)" not in lines
+        assert f"chat: Team sensitivity: general (declared) ({CHAT})" in lines
+        assert "sensitivity: personal (declared)" in lines
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
 async def test_an_unapproved_send_sends_nothing_and_an_accept_sends_exactly_once(
     tmp_path: Path, upstream: tuple[FakeFeishu, str]
 ) -> None:

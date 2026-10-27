@@ -141,6 +141,11 @@ async def poll_loop(
         await asyncio.sleep(delay)
 
 
+def _one_line(value: object) -> str:
+    """A provider-supplied string as one line: a newline could forge a field of the question."""
+    return " ".join(str(value).split())
+
+
 def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[str, Any]:
     """What the owner sees before allowing a send: chat, workspace, label and exact text.
 
@@ -155,17 +160,19 @@ def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[st
         chat = store.chat(conn, chat_id) if isinstance(chat_id, str) else None
         tenant = store.tenant(conn)
     if chat is not None:
-        destination = f"{chat['name']} ({chat['chat_id']})" if chat["name"] else chat["chat_id"]
+        name = _one_line(chat["name"]) if chat["name"] else ""
+        chat_label = _one_line(chat["chat_id"])
+        destination = f"{name} ({chat_label})" if name else chat_label
         tenant = tenant or chat["tenant_key"] or None
     else:
-        destination = str(chat_id) if chat_id is not None else "unknown chat"
+        destination = _one_line(chat_id) if chat_id is not None else "unknown chat"
     declared = next(
         (event for event in manifest().emits if event.type == "feishu.message_received"), None
     )
     label = declared.sensitivity.value if declared and declared.sensitivity else "unlabelled"
     shown: dict[str, Any] = {
         "chat": destination,
-        "workspace": tenant or "not observed yet",
+        "workspace": _one_line(tenant) if tenant else "not observed yet",
         "sensitivity": f"{label} (declared)",
     }
     shown.update({key: value for key, value in args.items() if key != "chat_id"})
