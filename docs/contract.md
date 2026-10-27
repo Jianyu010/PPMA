@@ -535,8 +535,16 @@ The space defaults to `me`, the PPMA app's space.
   from committed state, so it survives a restart. The live `total`/`tasks` counters still reset
   with the process; the GUI reads `recent`. `inference.tasks` counts per task too, cache tokens
   included (`cache_read_tokens`, `cache_write_tokens`, `cache_read_unreported`,
-  `cache_write_unreported`; #918). `workers` is the space's mission Workers (ADR-0041 point 10,
-  #918), present with zeros when none exists: `enabled` (`PPMA_WORKERS`), `live`
+  `cache_write_unreported`; #918). `inference.classes` splits the same asks by service class
+  (#154, #161): `system1` and `system2` each carry `asks`, `calls`, `reasks` (calls beyond the
+  first per ask), `mean_latency_ms` and `cost_usd` (over completed answers only; the cost is the
+  provider-reported sum and is `null` while any answer's cost is unreported, never a smaller
+  total), `refusals` (asks an engine was not cleared for, ADR-0033), `failures`
+  (`{transient, permanent}`) and `fallbacks`/`fallback_rate` — `null` unless a runtime agent
+  that can fall back is behind the tally, because a take with no System-1 slot cannot observe
+  one, and an unmeasured rate never reads as zero. `workers` is the space's mission Workers
+  (ADR-0041 point 10, #918), present with zeros when none exists: `enabled` (`PPMA_WORKERS`),
+  `live`
   (`{idle, running, pending}`), `pending_inputs`, `retired_today` and `archived_today` (UTC),
   `compactions` (`{size, revival}`) and `resets` (`{model, trust, clearance, partition, drift}`)
   since the space began, `routing` (`{app_id, link, fresh, conflict}`), `track` (`{length,
