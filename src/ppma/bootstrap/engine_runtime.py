@@ -1254,8 +1254,12 @@ class EngineManager:
                 next_config = dict(self._config)
                 next_config[slot] = config
                 dispatch = dict(self._dispatch)
-                if config["kind"] not in KEYED_KINDS:
+                if config["kind"] is not None and config["kind"] not in KEYED_KINDS:
                     # A slot's check-in names its URL engine; a CLI kind has its own id.
+                    dispatch.pop(slot, None)
+                elif config["kind"] is None and change.forget:
+                    # A Disconnect keeps the check-in for the reconnect (the roster hides
+                    # an unconfigured slot); only a Forget drops it (#1350).
                     dispatch.pop(slot, None)
                 # Every backend keeps its last saved settings in the slot (#904). A Disconnect
                 # keeps them, with the pins and the key; only an explicit Forget erases them
@@ -1278,6 +1282,13 @@ class EngineManager:
                     for kind, settings in self._remembered[slot].items()
                     if kind in KEYED_KINDS
                 ]
+                # The one URL a load binds a plain pre-#936 entry to: the current keyed URL,
+                # else the first remembered one in KEYED_KINDS order, as the load does.
+                candidates = [old.get("base_url")] if old["kind"] in KEYED_KINDS else []
+                candidates += [
+                    self._remembered[slot].get(kind, {}).get("base_url") for kind in KEYED_KINDS
+                ]
+                plain_url = next((url for url in candidates if isinstance(url, str)), None)
             cli = config["kind"] is not None and config["kind"] not in KEYED_KINDS
             # A Disconnect that keeps a keyed backend keeps its key as it is, bound or plain:
             # the next load binds a plain one to that remembered URL (#936, #1344).
@@ -1309,7 +1320,12 @@ class EngineManager:
                     and change.api_key is None
                     and not change.clear_api_key
                     and any(item.get("base_url") == config.get("base_url") for item in keyed)
-                    and bound == config.get("base_url")
+                    and (
+                        bound == config.get("base_url")
+                        # A plain pre-#936 entry whose load-time rewrite was refused counts
+                        # as bound to the URL the next load would bind it to (#1350).
+                        or (bound is None and plain_url == config.get("base_url"))
+                    )
                 )
                 if config["kind"] in KEYED_KINDS and not change.clear_api_key:
                     if keep_key:

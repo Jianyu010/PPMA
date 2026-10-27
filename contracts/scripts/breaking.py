@@ -40,10 +40,13 @@ SEVERITY_LEVELS = CONTRACTS / "oasdiff-levels.txt"
 TAG_PREFIX = "contracts-v"
 
 OASDIFF_INSTALL = (
-    "oasdiff is required to check for contract breaking changes (ADR-0003). Install it with:\n"
-    "  go install github.com/oasdiff/oasdiff/cmd/oasdiff@latest\n"
-    "or download a release binary from https://github.com/oasdiff/oasdiff/releases ."
+    "oasdiff is required to check for contract breaking changes (ADR-0003). Download the\n"
+    "release binary for your platform from https://github.com/oasdiff/oasdiff/releases ,\n"
+    "unpack it and put `oasdiff` on PATH (on macOS, `brew install oasdiff` also works).\n"
+    "This is a missing tool, not a contract break."
 )
+# No Go package path on purpose: `go install .../cmd/oasdiff@latest` stopped resolving when
+# oasdiff moved its main package (#1340), and a module path can move again.
 
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 

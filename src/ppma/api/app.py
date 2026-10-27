@@ -14,8 +14,9 @@ posts, streams and updates its manifest only as itself, and the doorbell checks 
 
 import asyncio
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Any, cast
 
 from fastapi import Depends, FastAPI, Request
@@ -25,6 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ppma.api.apps import Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
+from ppma.api.dismissals import Dismissals
 from ppma.api.engine_settings import owner_proof_router, router_for
 from ppma.api.feed import feed_router
 from ppma.api.gui import mount_gui
@@ -98,10 +100,16 @@ class ApiError(Exception):
 
 
 def _error_response(
-    status_code: int, code: str, detail: str, ids: list[str] | None = None
+    status_code: int,
+    code: str,
+    detail: str,
+    ids: list[str] | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     body = ErrorResponse(error=code, detail=detail, ids=ids or [])
-    return JSONResponse(status_code=status_code, content=body.model_dump(mode="json"))
+    return JSONResponse(
+        status_code=status_code, content=body.model_dump(mode="json"), headers=headers
+    )
 
 
 def _summarize(errors: Sequence[Any]) -> str:
@@ -260,20 +268,27 @@ async def post_messages(
     return await runtime.doorbell.ingest(space, body, source_app=principal.source_app)
 
 
+_MAX_CURSOR = 2**63 - 1  # a ledger seq is a SQLite INTEGER
+
+
 def _parse_last_event_id(value: str | None) -> int:
     """The ledger cursor to resume after; absent or blank means from the start.
 
     Anything else that is not a non-negative integer is a cursor PPMA never issued: refuse it
-    rather than replay the whole stream to a client whose stored cursor is wrong (#1481).
+    rather than replay the whole stream to a client whose stored cursor is wrong (#1481). A
+    ledger seq fits an int64, so more than 19 digits is refused too, before ``int()`` meets a
+    string past CPython's digit limit (#1500).
     """
     if value is None or not value.strip():
         return 0
     cursor = value.strip()
-    if not cursor.isascii() or not cursor.isdigit():
+    well_formed = cursor.isascii() and cursor.isdigit() and len(cursor) <= 19
+    if not well_formed or int(cursor) > _MAX_CURSOR:
+        shown = cursor if len(cursor) <= 40 else f"{cursor[:40]}… ({len(cursor)} chars)"
         raise ApiError(
             422,
             VALIDATION,
-            f"Last-Event-ID must be a stream event id (a non-negative integer); got {cursor!r}",
+            f"Last-Event-ID must be a stream event id (a non-negative integer); got {shown!r}",
         )
     return int(cursor)
 
@@ -557,7 +572,8 @@ async def _validation_handler(request: Request, exc: Exception) -> JSONResponse:
 async def _http_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     http = cast(StarletteHTTPException, exc)
     code = _code_for(http.status_code)
-    return _error_response(http.status_code, code, str(http.detail))
+    # A 405's ``Allow`` (RFC 9110) and a 503's ``Retry-After`` travel on the exception (#1501).
+    return _error_response(http.status_code, code, str(http.detail), headers=http.headers)
 
 
 # ------------------------------------------------------------------ app factory
@@ -595,6 +611,7 @@ def create_app(
     engine_settings: EngineSettings | None = None,
     setup_token: str | None = None,
     apps: Apps | None = None,
+    dismissed: Path | None = None,
 ) -> FastAPI:
     """Build the contract API, mounting handlers onto ``ppma_contracts.http.ROUTES``.
 
@@ -602,6 +619,8 @@ def create_app(
     no OpenAPI of its own (``openapi_url=None``). Runtime start/stop lives in the caller-provided
     ``lifespan`` (see ``ppma.bootstrap``); tests wire their own lifecycle around the app. When
     ``local`` is given, the loopback ``/_local`` observation routes are mounted (owner only).
+    ``dismissed`` is the file the PPMA app's inbox keeps dismissed notices in (#647; memory only
+    when ``None``).
     """
     assert set(HANDLERS) == {route.operation_id for route in ROUTES}, (
         f"HANDLERS drift from the contract route table: "
@@ -609,7 +628,11 @@ def create_app(
     )
 
     # Only where it runs: with no lifespan nothing would start it, and its answers would 409.
-    inbox = Inbox(core, runtime, views) if local is not None and lifespan is not None else None
+    inbox = (
+        Inbox(core, runtime, views, dismissals=Dismissals(dismissed))
+        if local is not None and lifespan is not None
+        else None
+    )
     app = FastAPI(openapi_url=None, lifespan=_with_inbox(lifespan, inbox))
     app.state.runtime = runtime
     app.state.core = core

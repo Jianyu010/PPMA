@@ -10,6 +10,7 @@ import asyncio
 import os
 import subprocess
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -81,6 +82,17 @@ def test_the_answer_s_files_become_artifacts_of_an_agent_made_for_the_workspace(
     assert request.instructions.startswith(FRAMING)
     assert "current directory" in request.instructions
     assert "artifacts" in request.shape.schema["properties"]  # type: ignore[union-attr]
+
+
+def test_the_workspace_mission_also_carries_the_stop_conditions(tmp_path: Path) -> None:
+    """#763: both harnesses render a non-empty stop condition; neither drops it silently."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    envelope = replace(_envelope(tmp_path), stop_conditions=("the runs are unreadable",))
+    harness = WorkspaceHarness(lambda _: agent, clock=_clock)
+    asyncio.run(run_dispatch(harness, envelope, clock=_clock))
+
+    labels = [block.label for block in agent.requests[-1].context]
+    assert "STOP" in labels
 
 
 def test_workspace_harness_preserves_budget_refusal(tmp_path: Path) -> None:

@@ -868,6 +868,42 @@
       { key: 'merged_at', label: '合并', render: (p) => ago(p.merged_at) },
       { key: 'time_to_merge_h', label: '开到合并', num: true, render: (p) => hours(p.time_to_merge_h) },
     ], d.recent_merged, { limit: 15 })}</div>`;
+    html += renderReviewRounds(STATE.snap?.sections?.review_rounds);
+    return html;
+  }
+
+  // How many OpenCode review rounds a merged PR costs. One review of one commit is a
+  // round; a workflow re-run of the same commit is not, because the fix did not change.
+  function renderReviewRounds(sec) {
+    const d = sec?.data;
+    if (sec?.status === 'error') {
+      return sectionHead('OpenCode 评审轮次', '本次没有采集成功') +
+        `<div class="card">${empty(`评审轮次不可读：${sec.error?.message || '未知错误'}`)}</div>`;
+    }
+    if (!d) return '';
+    const w = d.window || {}, s = d.stats || {}, rows = d.rows || [];
+    const two = (v) => (v == null ? '—' : Number(v).toFixed(2));
+    let html = sectionHead('OpenCode 评审轮次',
+      `最近 ${w.days} 天已合并的 ${n(w.prs)} 个 PR，其中 ${n(w.reviewed)} 个有 OpenCode 评审；一次评审一个提交算一轮，同一提交重跑不重复计数`);
+    html += tiles([
+      { label: '平均轮次', value: two(s.mean), sub: `中位数 ${s.median == null ? '—' : s.median}` },
+      { label: 'P95 轮次', value: n(s.p95), sub: '约每 20 个 PR 有 1 个达到或超过' },
+      { label: '最多轮次', value: n(s.max), sub: '窗口内单个 PR 的上限' },
+      { label: '平均打回', value: two(s.rejections_mean), sub: '判定含 ⛔ 的轮次' },
+      { label: '有评审的 PR', value: n(w.reviewed), sub: `分母 ${n(w.prs)} 个合并 PR` },
+    ]);
+    const dist = (d.distribution || []).map((b) => ({ label: `${b.rounds} 轮`, value: b.count }));
+    html += `<div class="grid">${card('轮次分布', bars(dist, { emptyText: '窗口内没有 OpenCode 评审记录' }),
+      { sub: '按 PR 计数；未评审的 PR 不在此列' })}</div>`;
+    html += `<div class="card work-table">${table('pr-rounds', [
+      { key: 'number', label: '#', num: true, render: (r) => link(r.url, `#${r.number}`) },
+      { key: 'title', label: '标题', render: (r) => `${link(r.url, esc(r.title))}<div class="sub">${esc(r.author || '—')}</div>` },
+      { key: 'rounds', label: '轮次', num: true, render: (r) => (r.rounds ? badge(`${r.rounds} 轮`, r.rounds >= 3 ? 'bad' : r.rounds === 2 ? 'warn' : 'good') : badge('未评审', 'none')) },
+      { key: 'rejections', label: '打回', num: true, render: (r) => (r.rejections ? badge(`${r.rejections} 轮`, 'warn') : '<span class="muted">—</span>') },
+      { key: 'size', label: '规模', num: true, render: (r) => (r.files == null && r.additions == null ? '<span class="muted">—</span>' : `${n(r.files ?? 0)} 文件<div class="sub">+${n(r.additions ?? 0)} / −${n(r.deletions ?? 0)}</div>`), sort: (r) => (r.additions ?? 0) + (r.deletions ?? 0) },
+      { key: 'merged_at', label: '合并', render: (r) => ago(r.merged_at) },
+    ], rows, { defaultSort: { key: 'rounds', dir: 'desc' }, limit: 20, emptyText: '窗口内没有已合并的 PR' })}</div>`;
+    if ((d.notes || []).length) html += `<div class="card" style="margin-top:12px"><h3>采集说明</h3><ul class="notes">${d.notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul></div>`;
     return html;
   }
 

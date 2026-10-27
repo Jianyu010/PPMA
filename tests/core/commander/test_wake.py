@@ -271,6 +271,46 @@ def test_dispatch_budget_derives_from_the_deadline() -> None:
     assert [ref.ref for ref in proposal.basis if ref.kind == "memory"] == ["s1"]
 
 
+def test_dispatch_carries_completion_and_stop_criteria_from_the_decision() -> None:
+    """#763: a non-empty criterion survives the decision; blanks and repeats are dropped."""
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(
+                dispatch={
+                    "goal": "Investigate the elevated resting heart rate",
+                    "completion_criteria": [" ECG recorded ", "", "ECG recorded"],
+                    "stop_conditions": ["the sensor is unreachable"],
+                }
+            )
+        )
+    )
+    assert proposal.dispatch is not None
+    assert proposal.dispatch.completion_criteria == ("ECG recorded",)
+    assert proposal.dispatch.stop_conditions == ("the sensor is unreachable",)
+    empty, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look"})))
+    assert empty.dispatch is not None
+    assert empty.dispatch.completion_criteria == ()
+    assert empty.dispatch.stop_conditions == ()
+
+
+def test_a_dispatch_criterion_that_copies_an_entry_is_recorded_as_a_dependency() -> None:
+    """#763 F1: criteria and stop text are scanned like the goal, so their entry is bound and
+    labelled (flow, sensitivity, revocation) instead of travelling unrecorded."""
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(
+                dispatch={
+                    "goal": "Look into the sleep pattern",
+                    "completion_criteria": ["Sleeps badly is explained"],
+                    "stop_conditions": ["Sleeps badly turns out to be out of scope"],
+                }
+            )
+        )
+    )
+    assert proposal.dispatch is not None
+    assert any(key.endswith("s2") for key in proposal.relied_on)
+
+
 def test_dispatch_difficulty_defaults_to_medium_and_reads_unreadable_values_as_medium() -> None:
     """#855: the Core judges how hard the work is; a value it cannot read is ``medium``."""
     proposal, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look"})))

@@ -169,19 +169,53 @@ async def test_a_wrong_method_is_method_not_allowed(tmp_path: Path) -> None:
     )
     assert response.status == 405
     assert ErrorResponse.model_validate_json(response.body).error == METHOD_NOT_ALLOWED
+    allow = {value.strip() for value in (response.header("allow") or "").split(",")}
+    # RFC 9110 §15.5.6: a 405 names the allowed methods (#1501). FastAPI's APIRoute lists only
+    # GET; Starlette's Route would add HEAD, which is just as allowed.
+    assert "GET" in allow
+    assert allow <= {"GET", "HEAD"}
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("cursor", ["abc", "01JABCDEFGHJKMNPQRSTVWXYZ0", "-1", "1.5"])
+async def test_an_http_exception_keeps_its_headers(tmp_path: Path) -> None:
+    """``Retry-After`` on a 503 survives the error handler (#1501)."""
+    app = helpers.build_app(tmp_path).app
+
+    async def busy() -> None:
+        raise HTTPException(status_code=503, detail="busy", headers={"Retry-After": "7"})
+
+    app.add_api_route("/_test/busy", busy)
+    response = await helpers.request(app, "GET", "/_test/busy")
+    assert response.status == 503
+    assert response.header("retry-after") == "7"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "cursor",
+    [
+        "abc",
+        "01JABCDEFGHJKMNPQRSTVWXYZ0",
+        "-1",
+        "1.5",
+        pytest.param("1" * 20, id="20-digits"),
+        pytest.param("1" * 5000, id="5000-digits"),
+    ],
+)
 async def test_a_malformed_last_event_id_is_refused(tmp_path: Path, cursor: str) -> None:
-    """A cursor PPMA never issued is a 422 naming the header, not a replay from 0 (#1481)."""
+    """A cursor PPMA never issued is a 422 naming the header, not a replay from 0 (#1481).
+
+    Past int64's 19 digits no ledger seq can match, and past 4300 digits ``int()`` itself raises
+    (#1500). The time bound makes a regression to a 200 event stream fail instead of hang.
+    """
     async with helpers.running_backend(tmp_path) as built:
-        response = await helpers.request(
-            built.app,
-            "GET",
-            f"/v0/spaces/{_SPACE}/stream?app=notes",
-            headers=helpers.AUTH | {"Last-Event-ID": cursor},
-        )
+        with anyio.fail_after(5):
+            response = await helpers.request(
+                built.app,
+                "GET",
+                f"/v0/spaces/{_SPACE}/stream?app=notes",
+                headers=helpers.AUTH | {"Last-Event-ID": cursor},
+            )
         assert response.status == 422
         error = ErrorResponse.model_validate_json(response.body)
         assert error.error == VALIDATION

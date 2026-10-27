@@ -479,21 +479,33 @@ class CliAgent:
         _empty_dir(workdir)
         return workdir
 
-    def _core_path(self, task: str | None = None) -> Path:
+    def _core_path(self, partition: str | None = None) -> Path:
         """Where this kind and model's Core asks run (the root is chosen once per agent).
 
-        ``task`` gives the task its own base (#1399): a codex session belongs to its cwd slot,
-        and slots are taken lowest-free, so with one shared base any other task's ask on slot 0
-        pushed this task's next ask to a slot with no session, a fresh full-surface start."""
+        ``partition`` (``_partition``) gives a session partition its own base (#1399, #1402): a
+        codex session belongs to its cwd slot, and slots are taken lowest-free, so with a shared
+        base any other ask on slot 0 pushed this partition's next ask to a slot with no session,
+        a fresh full-surface start."""
         if self._workdir_root is None:
             self._workdir_root = _default_workdir_root()
         model_id = self._model or ""
         # The readable slug alone collides for names such as "model/a" and "model_a".
         digest = hashlib.sha256(model_id.encode()).hexdigest()[:10]
         name = f"{self.kind}-{_workdir_slug(model_id)[:48]}-{digest}-{_instance_tag(self._hidden)}"
-        if task is not None:
-            name = f"{name}-{_workdir_slug(task)[:40]}"
+        if partition is not None:
+            name = f"{name}-{partition}"
         return self._workdir_root / name
+
+    def _partition(self, space: str, request: AskRequest) -> str:
+        """The base-name suffix of the session partition ``request`` of ``space`` belongs to.
+
+        It is the whole ``SessionKey`` minus its workdir (the model is already in the base):
+        asks of one task in another space, at another effort or with other labels hold other
+        sessions, so on a shared base they pushed each other off their warm slots (#1402)."""
+        labels = None if request.sensitivity is None else sorted(request.sensitivity)
+        key = json.dumps([space, request.task, request.budget.effort, labels])
+        digest = hashlib.sha256(key.encode()).hexdigest()[:10]
+        return f"{_workdir_slug(request.task)[:40]}-{digest}"
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         # Codex/OpenCode can issue an unbounded number of internal paid calls.
@@ -520,14 +532,18 @@ class CliAgent:
         # directories when concurrent, instead of serializing provider calls (F8).
         # The slot claim is protected by a short threading lock, so even
         # different event loops never claim the same cwd. Slot zero stays stable.
+        space = ASK_SPACE.get()
+        partition = None
         if self._cwd is not None:
             workdir = self._cwd
             base = None
             index = None
         else:
-            # A session-mode codex ask keeps to its task's own slots (#1399).
-            per_task = self._sessions is not None and resumable(request)
-            base = await asyncio.to_thread(self._core_path, request.task if per_task else None)
+            # A session-mode codex ask keeps to its partition's own slots (#1399, #1402); an
+            # ask with no space opens no session, so it never takes a partition's slot.
+            if self._sessions is not None and space is not None and resumable(request):
+                partition = self._partition(space, request)
+            base = await asyncio.to_thread(self._core_path, partition)
             workdir, index = _acquire_core_slot(base)
         deferred_release = False
         try:
@@ -560,14 +576,9 @@ class CliAgent:
                         )
                     raise
             remaining()
-            space = ASK_SPACE.get()
-            if (
-                self._sessions is not None
-                and base is not None
-                and space is not None
-                and resumable(request)
-            ):
+            if partition is not None:
                 assert index is not None
+                assert space is not None
                 return await self._in_session(request, space, workdir, remaining, index)
             argv = self._wrapped(self._argv(request))
             prompt = render_prompt(request)

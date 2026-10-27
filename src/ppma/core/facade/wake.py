@@ -372,17 +372,18 @@ class Wake:
             if kept != woke_by.kinds:
                 woke_by = woke_by.model_copy(update={"kinds": kept})
             phase = FAST if FAST_WAKE in woke_by.kinds else NORMAL
+            waking_events = _events_of(missions.shown)
+            events = waking_events
+            woke_by = await self._with_feed_answers(space, woke_by, events, wakes)
             # What woke *this* wake. The work records it is about carry the events that first
             # raised them (``event_ids``), which for a long-running command is a request the
             # conversation has long moved past; the language is read off these alone (#1024
             # review F1).
-            own = _events_of(missions.shown)
-            woke_by = await self._with_feed_answers(space, woke_by, own, wakes)
             work = await self._commit.work(space)
             events = tuple(
                 dict.fromkeys(
                     (
-                        *own,
+                        *waking_events,
                         *(
                             event_id
                             for ref in woke_by.plain_refs
@@ -419,13 +420,18 @@ class Wake:
             already = await self._receipts(space, events) if events else {}
             flows = await flow_state.versions(self._commit.state, space)
             original_events = []
-            if phase == FAST and self._ledger is not None:
+            # Intake can extract a preference while missing the action in the same request.
+            # Show the original request on this wake, with the usual event sensitivity stamp.
+            if self._ledger is not None:
                 for event_id in events:
                     entry = await self._ledger.get(space, event_id)
-                    if entry is not None:
+                    if entry is not None and (
+                        phase == FAST
+                        or (event_id in waking_events and entry.message.type == "user.request")
+                    ):
                         original_events.append(entry.message)
             receipt_text = "\n".join(receipt.model_dump_json() for receipt in already.values())
-            language = await self._write_language(space, own)
+            language = await self._write_language(space, waking_events)
             proposal = (
                 await self._commander.wake(
                     space,
@@ -472,6 +478,7 @@ class Wake:
                     tools=tools,
                     already=already,
                     events=events,
+                    waking_events=waking_events,
                     phase=phase,
                     flows=flows,
                     trigger=trigger,
@@ -699,6 +706,7 @@ class Wake:
         tools: Mapping[str, AppManifest],
         already: Mapping[str, receipts.Receipt],
         events: Sequence[str],
+        waking_events: Sequence[str],
         phase: str,
         flows: dict[str, int],
         trigger: str,
@@ -720,10 +728,16 @@ class Wake:
         plans: Sequence[PlanOp] = proposal.plans
         dispatch = proposal.dispatch
         event_sources = []
-        if self._ledger is not None and (phase == FAST or already):
+        # The Commander read the original request even if intake only kept part of it. Its
+        # source must also travel with any resulting command for the flow policy to check.
+        if self._ledger is not None:
             for event_id in events:
                 entry = await self._ledger.get(space, event_id)
-                if entry is not None:
+                if entry is not None and (
+                    phase == FAST
+                    or already
+                    or (event_id in waking_events and entry.message.type == "user.request")
+                ):
                     event_sources.append(
                         EventSource(app=entry.message.source.app, type=entry.message.type)
                     )

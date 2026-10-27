@@ -75,9 +75,10 @@ async def test_the_difficulty_reaches_the_dispatch_envelope(tmp_path: Path) -> N
     request = DispatchRequest(
         title="T",
         goal="G",
-        completion_criteria=(),
+        completion_criteria=("a verdict",),
         context=(),
         budget=Budget(max_wall_seconds=60),
+        stop_conditions=("the sensor is unreachable",),
         difficulty="hard",
     )
     harness = CapturingHarness()
@@ -89,6 +90,9 @@ async def test_the_difficulty_reaches_the_dispatch_envelope(tmp_path: Path) -> N
     await runner._run("me", "dispatch-1", "decision-1", request, workspace=tmp_path, attempt=1)
     (envelope,) = harness.envelopes
     assert envelope.difficulty == "hard"
+    # #763: the Core's criteria are not dropped on the way to the harness.
+    assert envelope.completion_criteria == ("a verdict",)
+    assert envelope.stop_conditions == ("the sensor is unreachable",)
     assert envelope.goal == "G"
     assert [status for _, status, _ in core.statuses] == ["running", "reviewing"]
     assert lane.items, "the result was submitted for review"

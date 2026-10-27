@@ -403,6 +403,9 @@ event whose entries score low may be starved of them (#1114).
 > that order, as if each came alone: what an earlier event in the list establishes counts as held
 > when a later one refers to it ("that reminder" may be a record of an earlier event here, not an
 > entry). Every record names its `event_id`. `unplaced` is per event: give each item's `event_id`.
+> When records of different events here are one thing (two apps reporting the same item), observe
+> the first and reinforce with the other, naming the entry as `"record:<index>"` of the first: the
+> entry that record lands on, which has no id until this answer applies.
 
 A burst of one asks §3's `ingest.jurisdiction` exactly (byte-identical request); two or more ask
 this. Budget: effort `low` and `max_tokens` 4096 per event in the burst, up to 16384
@@ -416,7 +419,10 @@ this. Budget: effort `low` and `max_tokens` 4096 per event in the burst, up to 1
 
 An application bound to a record acts as that record's event's app, one without a record as the
 first event's; each event's `unplaced` items mark the entries its own event created (spec §14
-rule 12). A permanent failure of the ask judges each member alone on §3's path.
+rule 12). An `entry_id` argument or a link's `to` may be `record:<n>` (#1330): the entry record `n`
+landed on in this answer, the one its binding application created or changed. Applications
+naming one apply after the others, so the answer's order does not matter; one whose reference
+nothing resolved is dropped (rule 20 then keeps its record). A permanent failure of the ask judges each member alone on §3's path.
 
 ## 4. Batch intake (`ingest.batch_extract`, `ingest.batch_jurisdiction`)
 
@@ -616,6 +622,8 @@ the last two weeks failed or was rejected), `NOW`.
                "premises": ["entry or open work id"],
                "confidence": 0.0, "reason": "...", "expires_at": "time or null"}],
  "dispatch": {"goal": "...", "context": "...", "tools": ["tool"], "about": ["entry id"],
+              "completion_criteria": ["what the finished mission must show"],
+              "stop_conditions": ["when to stop trying"],
               "deadline": "time", "difficulty": "easy | medium | hard"} ,
  "plans": [{"op": "install | amend | stop", "plan_id": "...", "about": ["entry id"],
             "ends": "time",
@@ -673,6 +681,12 @@ filter with `set_by: user` (pinned, invariant 11). The Core adds its own notice 
 `dispatch` may be `null`; empty lists are fine. Its `difficulty` (default `medium`) is how hard
 the work is for an agent — `easy`: one small well-defined change; `hard`: open-ended, multi-step
 or needs judgment — and picks the engine, model and effort the mission runs with (#855).
+
+A dispatch's `completion_criteria` say what a finished mission must show, and its
+`stop_conditions` when the mission should stop trying. Both are carried to the mission as
+instructions and shown there as `COMPLETION` and `STOP`; they are advisory text for the model,
+never a check the Core runs on the answer and never an enforced cancellation. The deadline and
+the mission budget are the only stop controls PPMA enforces (#763).
 
 Budget (#688): `max_tokens` 6144 and effort `medium` (`DECIDE_BUDGET`), as for jurisdiction; one
 step more effort, since this is where PPMA acts.
@@ -815,6 +829,12 @@ Context: the dispatch's `goal`, its `context` (written by the Commander from the
 surface), `NOW`, the deadline, and `EFFECTS`: the app commands the dispatch names. They are
 never offered as callable `tools`: a mission cannot act on apps (invariant 4), and an agent told
 it had tools it could not call reported a finished brief as failed (#693).
+
+When the dispatch carries them, two more blocks appear: `COMPLETION` (the Commander's
+`completion_criteria`, what a finished mission must show) and `STOP` (its `stop_conditions`,
+when to stop trying). Both are model-facing instructions. `STOP` is advisory only: the request's
+deadline and budget are what HyperAgent enforces, so natural-language stop text is never claimed
+as a kill switch (#763).
 
 > You are carrying out one task for PPMA. Work only toward the goal, with the context given and
 > the tools allowed. You cannot change PPMA's memory or act on apps directly: anything you want

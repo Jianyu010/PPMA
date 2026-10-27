@@ -157,7 +157,13 @@ python scripts/ci_regression_metrics.py compare --history exported-metrics \
 ```
 
 Each case is still compared only to its **own** five earlier runs: cases of one scenario use
-different fixtures, so pooling their medians would compare unlike measurements. The report carries
+different fixtures, so pooling their medians would compare unlike measurements. The scenario
+comparison takes one lock-protected snapshot of validated records **and** audited reset markers
+for all cases before computing any deltas. Concurrent imports or baseline resets therefore
+cannot mix pre-change and post-change histories within one scenario report. Standalone case
+comparisons use the same snapshot path; resets serialize with imports and readers. This
+guarantees a consistent view of cooperating history writers, not provenance for untrusted
+external artifacts. The report carries
 the candidate SHA and run once, each case's identity (`case_id`, fixture `case_hash`,
 `cost_model_revision`), its own `baseline_count`/five, and only its flagged deltas. The Markdown is
 a case table followed by a WARN/CRITICAL/NOISY delta table; metrics that are `UNCALIBRATED`

@@ -7,17 +7,19 @@ import yaml  # type: ignore[import-untyped]
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/e2e-evidence.yml"
 
 
-def test_workflow_is_manual_trusted_main_and_never_pr_code() -> None:
+def test_workflow_is_only_callable_from_trusted_main_nightly() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     parsed = yaml.safe_load(source)
-    assert list(parsed[True]) == ["workflow_dispatch"]
-    assert parsed["run-name"] == "E2E #${{ inputs.issue }} ${{ inputs.route }}"
+    assert list(parsed[True]) == ["workflow_call"]
+    assert "workflow_dispatch:" not in source
     assert "pull_request_target" not in source
     assert "pull_request:" not in source
     assert "github.ref == 'refs/heads/main'" in source
+    assert "Jianyu010/PPMA/.github/workflows/nightly.yml@refs/heads/main" in source
     assert "runs-on: [self-hosted, ppma-gate]" in source
     assert parsed["permissions"] == {"contents": "read"}
     assert "issues: write" not in source
+    assert parsed["jobs"]["evidence"]["continue-on-error"] is True
     assert all(
         "${{ runner." not in str(value) for value in parsed["jobs"]["evidence"]["env"].values()
     )
@@ -43,7 +45,8 @@ def test_workflow_cold_starts_exact_trusted_source_without_git() -> None:
 
 def test_workflow_requires_confirmation_and_bounds_the_real_run() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
-    assert "RUN_BOUNDED_SYNTHETIC_SOAK" in source
+    executor = (WORKFLOW.parents[2] / "scripts/ci_e2e_evidence.py").read_text(encoding="utf-8")
+    assert 'LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"' in executor
     assert '--max-calls "$MAX_CALLS_INPUT"' in source
     assert "--timeout-seconds 9000" in source
     assert "timeout-minutes: 180" in source
@@ -66,3 +69,35 @@ def test_workflow_publishes_only_redacted_evidence_not_the_cassette() -> None:
     assert "soak-*.json" not in upload_paths
     assert "retention-days: 30" in source
     assert "issue_acceptance_verified" not in source  # coordinator fixes it false in code
+
+
+def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
+    root = WORKFLOW.parents[2]
+    nightly = (root / ".github/workflows/nightly.yml").read_text(encoding="utf-8")
+    coordinator = (root / ".github/workflows/e2e-closure-coordinator.yml").read_text(
+        encoding="utf-8"
+    )
+    jobs = yaml.safe_load(nightly)["jobs"]
+    planner = jobs["e2e-plan"]
+    caller = jobs["e2e-evidence"]
+    assert planner["needs"] == ["night"]
+    assert "github.event_name == 'schedule' || inputs.night" in planner["if"]
+    assert "github.ref == 'refs/heads/main'" in planner["if"]
+    assert "vars.E2E_NIGHTLY_ENABLED == 'true'" in planner["if"]
+    assert planner["permissions"] == {
+        "actions": "read",
+        "checks": "read",
+        "contents": "read",
+        "issues": "read",
+        "pull-requests": "read",
+    }
+    assert "scripts.ci_e2e_closure" in nightly
+    assert "scripts.ci_e2e_nightly" in nightly
+    assert caller["uses"] == "./.github/workflows/e2e-evidence.yml"
+    assert "live" in caller["needs"]
+    assert "needs.e2e-plan.outputs.ready == 'true'" in caller["if"]
+    assert caller["with"]["acceptance_fingerprint"] == ("${{ needs.e2e-plan.outputs.fingerprint }}")
+    assert "e2e-evidence" not in jobs["report"]["needs"]
+    assert "e2e-evidence" not in jobs["tag"]["needs"]
+    assert "workflows: [Nightly]" in coordinator
+    assert "workflows: [E2E evidence]" not in coordinator
