@@ -683,3 +683,52 @@ async def test_a_failure_after_egress_is_unknown_not_a_free_call() -> None:
     assert atom.status is UsageStatus.UNKNOWN
     assert atom.input_tokens is None
     assert atom.output_tokens is None
+
+
+class _Aggregate:
+    """An agent whose answer carries whatever usage it is given, for the atom's shape."""
+
+    def __init__(self, usage: Usage) -> None:
+        self._usage = usage
+
+    @property
+    def name(self) -> str:
+        return "aggregate"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        return AskAnswer(
+            text="ok",
+            json=None,
+            options=None,
+            calibrated=False,
+            provenance=ModelProvenance(adapter="aggregate", model=None, at=_clock()),
+            usage=self._usage,
+        )
+
+
+@pytest.mark.anyio
+async def test_an_aggregate_that_reports_nothing_records_no_zero() -> None:
+    """PR #1667 F8: an unreported aggregate is unknown, never "spent nothing" (#1530 §8.3).
+
+    ``AskAnswer.usage`` defaults to zero, so an adapter that reported nothing looks exactly like
+    one that reported zero. The atom's status already said unknown; its numbers must not say 0.
+    """
+    asks, profiler = _profiled(_Aggregate(Usage()))
+    await asks.text("converse.reply", "Reply.", "hi?")
+    (atom,) = profiler.usage
+    assert atom.status is UsageStatus.UNKNOWN
+    assert atom.calls == 1
+    assert (atom.input_tokens, atom.output_tokens) == (None, None)
+    assert (atom.cache_read_tokens, atom.cache_write_tokens) == (None, None)
+    assert atom.cost_usd is None
+
+
+@pytest.mark.anyio
+async def test_a_reported_aggregate_keeps_its_numbers() -> None:
+    asks, profiler = _profiled(
+        _Aggregate(Usage(input_tokens=11, output_tokens=3, cost_usd=0.25, cost_known=True))
+    )
+    await asks.text("converse.reply", "Reply.", "hi?")
+    (atom,) = profiler.usage
+    assert atom.status is UsageStatus.REPORTED
+    assert (atom.input_tokens, atom.output_tokens) == (11, 3)

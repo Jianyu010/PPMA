@@ -448,19 +448,26 @@ class Asks:
         profiler = profiling.profiler
         if not profiler.enabled:
             return
+        status = _aggregate_status(usage)
+        # An unknown aggregate reports no measurement at all: carrying the ``Usage`` default
+        # zeros through would turn "the adapter never said" into "this call spent nothing", and
+        # the atom would contradict its own status (#1530 §8.1, §8.3).
+        observed = None if status is UsageStatus.UNKNOWN else usage
         profiler.observe_usage(
             UsageObservation(
                 mode=profiling.usage_mode,
                 source=UsageSource.ADAPTER_AGGREGATE,
-                status=_aggregate_status(usage),
+                status=status,
                 engine_kind=profiling.engine_kind,
                 role=profiling.role,
-                input_tokens=None if usage is None else usage.input_tokens,
-                output_tokens=None if usage is None else usage.output_tokens,
-                cache_read_tokens=None if usage is None else usage.cache_read_tokens,
-                cache_write_tokens=None if usage is None else usage.cache_write_tokens,
+                input_tokens=None if observed is None else observed.input_tokens,
+                output_tokens=None if observed is None else observed.output_tokens,
+                cache_read_tokens=None if observed is None else observed.cache_read_tokens,
+                cache_write_tokens=None if observed is None else observed.cache_write_tokens,
                 calls=calls,
-                cost_usd=(usage.cost_usd if usage is not None and usage.cost_known else None),
+                cost_usd=(
+                    observed.cost_usd if observed is not None and observed.cost_known else None
+                ),
             )
         )
 
