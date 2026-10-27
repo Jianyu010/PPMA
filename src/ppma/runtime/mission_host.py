@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -34,11 +34,22 @@ from ppma.missions.task_manager import (
     TaskManager,
     TaskSnapshot,
 )
-from ppma.storage.ports.read import StateReader
+from ppma.storage.ports.read import StateReader, StateRecord
 from ppma_contracts.ids import new_ulid
 
 logger = logging.getLogger(__name__)
 Submit = Callable[[TimerTrigger], Awaitable[Handled]]
+
+TERMINAL_WATCH_LIFECYCLES = ("revoked", "completed", "failed")
+"""A task keeps its ``watch`` record after it ends; only a live one needs the drain (#170 F7)."""
+
+
+def watches_need_poll(rows: Sequence[StateRecord]) -> bool:
+    """Whether any watch is still live enough for ``watch_poll`` to act on."""
+    return any(
+        row.value.get("watch") and row.value.get("lifecycle") not in TERMINAL_WATCH_LIFECYCLES
+        for row in rows
+    )
 
 
 @dataclass
@@ -538,14 +549,13 @@ class MissionHost:
 
     async def poll(self, space: str) -> None:
         """Perform bounded Core work before draining sends; results remain durable on failure."""
-        if not self._waiting and not await self.state.list(space, prefix=keys.TASKS_PREFIX):
+        tasks = await self.state.list(space, prefix=keys.TASKS_PREFIX)
+        if not self._waiting and not tasks:
             return
         for pending_space, dispatch_id in sorted(self._waiting)[:64]:
             if pending_space == space:
                 await self.start_dispatch(space, dispatch_id)
-        if any(
-            row.value.get("watch") for row in await self.state.list(space, prefix=keys.TASKS_PREFIX)
-        ):
+        if watches_need_poll(tasks):
             await self.operation(space, "watch_poll", "all")
         await self.operation(space, "scan", "all")
         await self.operation(space, "decisions", "all")

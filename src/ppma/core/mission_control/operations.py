@@ -1,7 +1,7 @@
 """Produce committed mission controls from approved dispatches and owner operations."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -39,6 +39,32 @@ RESULT_ADAPTER = TypeAdapter(DispatchResult)
 STAGED_PREFIX = "staged_mission_results/"
 COMMIT_ATTEMPTS = 8
 """Use the Core's bounded CAS retry budget (facade/commits.ATTEMPTS), without model retries."""
+WATCH_POLL_ACTIONS = 64
+"""Most watches one poll settles in one commit; the rest wait for the next poll."""
+TERMINAL_LIFECYCLES = frozenset(
+    {wire.TaskLifecycle.REVOKED, wire.TaskLifecycle.COMPLETED, wire.TaskLifecycle.FAILED}
+)
+STALE_TASK_MESSAGES = ("task revision changed", "task owner changed")
+"""What a stale poll read reports; a concurrent control already decided the task."""
+
+
+def merge_watch_plans(plans: Sequence[MissionCommit]) -> MissionCommit | None:
+    """One commit settles every watch this poll found, so none waits a poll interval (#170 F8)."""
+    if not plans:
+        return None
+    if len(plans) == 1:
+        return plans[0]
+    receipts = [plan.receipt for plan in plans if plan.receipt is not None]
+    if len(receipts) > 1:
+        raise ValueError("a watch poll plan carries at most one receipt")
+    return MissionCommit(
+        records=tuple(record for plan in plans for record in plan.records),
+        intents=tuple(intent for plan in plans for intent in plan.intents),
+        receipt=receipts[0] if receipts else None,
+        extra=tuple(write for plan in plans for write in plan.extra),
+        deletes=tuple(key for plan in plans for key in plan.deletes),
+        boundary_routes=tuple(route for plan in plans for route in plan.boundary_routes),
+    )
 
 
 class MissionBlocked(ValueError):
@@ -172,41 +198,50 @@ class MissionOperations:
     async def _plan(self, space: str, op: MissionOperation) -> MissionCommit | None:
         now = self.clock()
         if op.kind == "mission.watch_poll":
-            from ppma.core.mission_control.watch_plans import review_wake
+            from ppma.core.mission_control.watch_plans import ingested_sequence, review_wake
+            from ppma.core.surface.entry import Entry
 
+            plans: list[MissionCommit] = []
             for row in await self.state.list(space, prefix=keys.TASKS_PREFIX):
+                if len(plans) >= WATCH_POLL_ACTIONS:
+                    break
                 watched = MissionTask.model_validate(row.value)
-                if watched.watch is None or watched.lifecycle in {
-                    wire.TaskLifecycle.REVOKED,
-                    wire.TaskLifecycle.COMPLETED,
-                    wire.TaskLifecycle.FAILED,
-                }:
+                if watched.watch is None or watched.lifecycle in TERMINAL_LIFECYCLES:
                     continue
-                from ppma.core.surface.entry import Entry
-
                 owner = await self.state.get(space, "surface/entries/" + watched.watch.owner_entry)
                 entry = Entry.model_validate(owner.value) if owner else None
                 owner_active = entry is not None and entry.active and not entry.is_unplaced
                 if watched.watch.until <= now or not owner_active:
-                    return await self._plan(
-                        space,
-                        MissionOperation(
-                            kind="mission.revoke",
-                            task_id=watched.task_id,
-                            expected_revision=watched.task_revision,
-                            expected_epoch=watched.owner_epoch,
-                            reason="watch lifetime expired or its owning entry retired",
-                        ),
-                    )
-                from ppma.core.mission_control.watch_plans import ingested_sequence
-
+                    try:
+                        revoked = await self._plan(
+                            space,
+                            MissionOperation(
+                                kind="mission.revoke",
+                                task_id=watched.task_id,
+                                expected_revision=watched.task_revision,
+                                expected_epoch=watched.owner_epoch,
+                                reason="watch lifetime expired or its owning entry retired",
+                            ),
+                        )
+                    except ValueError as exc:
+                        # A Commander control won the race between this list and the revoke's
+                        # own read. The next poll reads the newer task; failing the drain would
+                        # only delay the other watches in it (#170 review F5).
+                        if not any(text in str(exc) for text in STALE_TASK_MESSAGES):
+                            raise
+                        continue
+                    if revoked is not None:
+                        plans.append(revoked)
+                    continue
                 sequence = await ingested_sequence(self.state, space, watched)
                 if (
                     watched.watch.review_at <= now
                     and watched.watch_notified_revision != watched.task_revision
                 ) or sequence > watched.watch_notified_sequence:
-                    return review_wake(watched, now=now, wake_id=self.ids(), sequence=sequence)
-            return None
+                    plans.append(
+                        review_wake(watched, now=now, wake_id=self.ids(), sequence=sequence)
+                    )
+            return merge_watch_plans(plans)
         if op.kind == "mission.transport":
             return await transport_plan(self.state, space, now)
         if op.kind == "mission.scan":
@@ -463,16 +498,20 @@ class MissionOperations:
                 or (request.budget.max_tokens is not None)
             ):
                 raise ValueError("cannot resume an envelope with unknown remaining spend")
-            deadline = (
-                min(now + timedelta(seconds=request.budget.max_wall_seconds), task.watch.until)
-                if task.watch is not None
-                else request.deadline
-            )
-            if task.next_spec and task.next_spec.deadline_at is not None:
+            if task.watch is not None:
+                deadline: datetime | None = min(
+                    now + timedelta(seconds=request.budget.max_wall_seconds), task.watch.until
+                )
+                if task.next_spec and task.next_spec.deadline_at is not None:
+                    assert deadline is not None
+                    deadline = min(deadline, task.next_spec.deadline_at)
+            else:
+                # One-shot resume keeps its old precedence: a spec update's deadline replaces
+                # the original request deadline, rather than being capped by it (#170 review F3).
                 deadline = (
-                    min(deadline, task.next_spec.deadline_at)
-                    if deadline
-                    else task.next_spec.deadline_at
+                    task.next_spec.deadline_at
+                    if task.next_spec and task.next_spec.deadline_at is not None
+                    else request.deadline
                 )
             if deadline is not None and deadline <= now:
                 raise ValueError("mission deadline expired")

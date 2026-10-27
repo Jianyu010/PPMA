@@ -190,6 +190,10 @@ class MissionTask(_Record):
     source_dispatch_id: str | None = None
     next_spec: TaskSpecUpdate | None = None
     watch: WatchSpec | None = None
+    watch_scope_id: str | None = None
+    """The scope ``subscribe`` installed for the watch: an extend moves only this grant."""
+    watch_route_id: str | None = None
+    """The route ``subscribe`` installed for the watch: an extend moves only this delivery."""
     watch_notified_revision: int | None = None
     watch_notified_sequence: int = Field(default=0, ge=0)
 

@@ -198,7 +198,7 @@ NOTICE_TYPES = frozenset({UI_NOTIFY, UI_DELIVER_BRIEF})
 CONTROL_CLAIMS = {
     "extend": re.compile(r"\bextend(?:s|ed|ing)?\b", re.IGNORECASE),
     "continue": re.compile(r"\bcontinu(?:e|es|ed|ing)\b", re.IGNORECASE),
-    "finish": re.compile(r"\b(?:finish(?:es|ed|ing)?|end(?:s|ed|ing)?)\b", re.IGNORECASE),
+    "finish": re.compile(r"\bfinish(?:es|ed|ing)?\b", re.IGNORECASE),
     "pause": re.compile(r"\bpaus(?:e|es|ed|ing)\b", re.IGNORECASE),
     "resume": re.compile(r"\bresum(?:e|es|ed|ing)\b", re.IGNORECASE),
     "revoke": re.compile(

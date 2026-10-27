@@ -48,7 +48,9 @@ def subscribe(
         authorization_refs=(watch.owner_entry,),
         created_at=now,
     )
-    task = task.model_copy(update={"scope_ids": (scope_id,)})
+    task = task.model_copy(
+        update={"scope_ids": (scope_id,), "watch_scope_id": scope_id, "watch_route_id": route_id}
+    )
     route = MissionRoute(
         route_id=route_id,
         task_id=task.task_id,
@@ -121,13 +123,16 @@ async def reschedule(
     ]
     grants = []
     routes = []
+    # Extend only the subscription this watch installed. An owner's separate grant (or a route
+    # with its own shorter expiry) keeps the bound the owner approved: extending the watch must
+    # never widen or truncate an authorization it did not create (#170 review F2).
     for row in await state.list(space, prefix=keys.SCOPES_PREFIX):
         grant = MissionScope.model_validate(row.value)
-        if grant.task_id == task.task_id and grant.live:
+        if grant.live and grant.scope_id == task.watch_scope_id:
             grants.append(grant.model_copy(update={"expires_at": watch.until}))
     for row in await state.list(space, prefix=keys.ROUTES_PREFIX):
         route = MissionRoute.model_validate(row.value)
-        if route.task_id == task.task_id and route.delivering:
+        if route.delivering and route.route_id == task.watch_route_id:
             routes.append(route.model_copy(update={"expires_at": watch.until}))
     return MissionCommit(records=(*changed, *grants, *routes))
 
@@ -158,14 +163,25 @@ def review_wake(
 
 
 async def ingested_sequence(state: StateReader, space: str, task: MissionTask) -> int:
-    """Fast routing cannot wake reasoning about new facts before ingestion commits."""
+    """Fast routing cannot wake reasoning about new facts before ingestion commits.
+
+    Advance only over the contiguous prefix of open inputs: taking the maximum committed ledger
+    sequence would step over a lower input whose ingestion commits later, and that event would
+    then never wake the watch (#170 review F4).
+    """
     sequence = task.watch_notified_sequence
-    for row in await state.list(space, prefix=keys.inputs_prefix(task.task_id)):
+    rows = sorted(
+        await state.list(space, prefix=keys.inputs_prefix(task.task_id)),
+        key=lambda row: int(row.value.get("ledger_seq", 0)),
+    )
+    for row in rows:
         item = MissionInput.model_validate(row.value)
         if not item.open or item.ledger_seq <= sequence:
             continue
         record = await state.get(space, progress_key(item.event_id))
         progress = parse(dict(record.value)) if record else None
         if progress and progress.ingestion and progress.ingestion.status == "committed":
-            sequence = max(sequence, item.ledger_seq)
+            sequence = item.ledger_seq
+        else:
+            break
     return sequence
