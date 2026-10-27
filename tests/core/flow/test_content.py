@@ -426,3 +426,35 @@ def test_work_parts_are_the_reporting_apps_uris_and_their_parts() -> None:
     parts = work_parts(code_view().entries.values(), "code")
     assert {"jianyu010", "gameswarm", normalize(OWN_WORK)} <= parts
     assert work_parts(code_view().entries.values(), "calendar") == frozenset()
+
+
+@pytest.mark.parametrize(("space", "target"), [("me", "inbox"), ("space1", "code")])
+def test_a_notice_naming_the_claimed_work_is_not_health_copy(space: str, target: str) -> None:
+    """#1773 review F1: rule 21 reads the same index. A notice about the claimed work that names
+    its repository by the handle copies no health fact, wherever the notice goes."""
+    base = code_view()
+    inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
+    result = assemble(
+        replace(base, space=space, manifests={**base.manifests, "inbox": inbox}),
+        WokeBy(kinds=("surface",), refs=("work",)),
+        CommanderAnswer(
+            commands=[
+                CommandAnswer(
+                    target=target,
+                    type="ui.notify",
+                    args={
+                        "title": "Taking on a GameSwarm fix",
+                        "body": f"Claimed {HANDLE}/GameSwarm#627",
+                        "severity": "info",
+                    },
+                    about=["work"],
+                    reason="tell the owner",
+                )
+            ]
+        ),
+        cost=Cost(),
+        settings=Settings(
+            now=NOW, ids=ids(), default_deadline=timedelta(hours=1), mission_seconds=60
+        ),
+    )
+    assert [c.type for c in result.commands] == ["ui.notify"], result.basis

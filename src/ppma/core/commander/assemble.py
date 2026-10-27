@@ -536,8 +536,17 @@ class _Assembly:
         self.content_dependencies.update(copied)
         return copied
 
-    def _known_to(self, target: str) -> frozenset[str]:
-        return work_parts(self._view.entries.values(), target)
+    def _known_to(self, target: str, about: Iterable[str] = ()) -> frozenset[str]:
+        """The work URI parts ``target`` reported, and those of the work ``about`` names: an
+        identifier of work, never a copied fact (#1764)."""
+        apps = {target} | {
+            entry.source_app
+            for entry_id in about
+            if (entry := self._view.entries.get(entry_id)) is not None
+            and entry.hold is not None
+            and entry.source_app is not None
+        }
+        return frozenset().union(*(work_parts(self._view.entries.values(), app) for app in apps))
 
     def _content_note(self, target: str, type_: str, copied: Iterable[str]) -> str | None:
         """A copied surface fact contributes provenance even when the model binds elsewhere."""
@@ -591,7 +600,10 @@ class _Assembly:
         # copies a surface entry is about it even when the model binds nothing or binds
         # elsewhere (#1113 review F6): the same supplement rule 13's flow makes.
         named = self._entry_ids((*answered.about, *answered.premises))
-        copied = self.content.copied_from(answered.args)
+        # The work a notice is about is named by its URI: the handle in it is no health fact.
+        copied = self.content.copied_from(
+            answered.args, known=self._known_to(answered.target, named)
+        )
         if not health_copy.entries_declare_health(
             self._view.labeller, self._view.entries, (*named, *copied)
         ):

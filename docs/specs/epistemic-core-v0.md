@@ -979,7 +979,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `premises` naming work rather than an entry is read as that record's own `about`, as rule 13
     reads it, and a text that copies a surface entry is about it too, as rule 13's flow reads a
     copied fact: a notice that leaves `about` empty and repeats a health entry's words is still
-    checked. The check
+    checked. Naming a piece of work by its URI, or a part of it (an account handle), copies
+    nothing when the target or an entry the notice is about reported that work (#1764). The
+    check
     reads the text the user would read: a notify's title and body, a brief's title,
     `body_markdown` and the titles of its `resources`, an ask's question and options. Text that
     names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib` — spelled apart or
