@@ -62,24 +62,35 @@ class FakeEngine:
         self._lock = threading.Lock()
         self._observed = threading.Condition(self._lock)
         self.requests: list[dict[str, Any]] = []
+        self._received = 0
+        """Physical POSTs a route accepted, including ones refused before a scripted reply."""
         self._attempts = 0
+        """The script cursor: replies already consumed."""
         self.base_url = ""
 
     @property
     def calls(self) -> int:
-        """Number of physical POSTs received (including failed POSTs)."""
+        """Number of physical POSTs received (including ones a route refused)."""
         with self._lock:
-            return self._attempts
+            return self._received
 
     def wait_for_calls(self, count: int, *, timeout: float = 1.0) -> bool:
         """Wait until the handler has observed the given number of physical requests."""
         with self._observed:
-            return self._observed.wait_for(lambda: self._attempts >= count, timeout=timeout)
+            return self._observed.wait_for(lambda: self._received >= count, timeout=timeout)
+
+    def record_request(self, request: dict[str, Any]) -> None:
+        """Log a physical request that is refused without consuming a scripted reply."""
+        with self._observed:
+            self.requests.append(request)
+            self._received += 1
+            self._observed.notify_all()
 
     def next_reply(self, request: dict[str, Any]) -> EngineReply | None:
         """Consume one reply, refusing excess requests rather than looping silently."""
         with self._observed:
             self.requests.append(request)
+            self._received += 1
             index = self._attempts
             self._attempts += 1
             self._observed.notify_all()
@@ -150,7 +161,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         if self.path == DECISION_ROUTE and _offered_options(body) is None:
-            # Refuse before consuming a scripted reply: a malformed probe proves nothing.
+            # Refuse before consuming a scripted reply: a malformed probe proves nothing. It is
+            # still a physical request, so it is logged and counted like every other one.
+            cast(_Server, self.server).engine.record_request(body)
             self.send_error(400, "a decision needs an options list")
             return
         reply = cast(_Server, self.server).engine.next_reply(body)

@@ -18,6 +18,7 @@ from ppma.hyper_agent.ports import (
     ModelProvenance,
     Usage,
 )
+from tests.hyper_agent.conformance.factories import fake_agent_factory
 from tests.hyper_agent.conformance.kit import (
     AgentConformance,
     EngineBehaviour,
@@ -106,9 +107,14 @@ def test_broken_agent_fails_the_check(check: Callable[[ScriptedAgentFactory], No
 
 
 def test_honesty_rejects_a_wrapper_mark_the_answer_does_not_carry() -> None:
-    """A wrapper states its marks; the check verifies them instead of trusting them."""
-    with pytest.raises(AssertionError):
-        check_honesty(_broken_factory, expected_marks=("record:broken", "replay:broken"))
+    """A wrapper states its marks; the check verifies them instead of trusting them.
+
+    The adapter here is otherwise honest (``FakeAgent``), and the marks are what is wrong, so the
+    failure must be the mark comparison: on ``BrokenAgent`` the earlier calibration assertion
+    would be satisfied first and this test would prove nothing about ``expected_marks``.
+    """
+    with pytest.raises(AssertionError, match=r"provenance\.adapter="):
+        check_honesty(fake_agent_factory, expected_marks=("record:fake", "replay:fake"))
 
 
 def test_agent_conformance_base_is_not_collected() -> None:
