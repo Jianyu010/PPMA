@@ -55,6 +55,7 @@ import pytest
 
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.core.surface.entry import EventSource
 from ppma.core.workers import (
     MessageKind,
@@ -231,7 +232,8 @@ def _envelope(worker: WorkerRecord, tmp_path: Path, *, deadline: datetime) -> Di
     The record makes the round trip the Core's own state does (``worker_delta`` writes it,
     ``parse_worker`` reads it back), and the transcript reaches the envelope the way
     ``DispatchRunner._transcript`` hands it over (``core/workers/replay.history``, one message per
-    stored message).
+    stored message), and the framing and answer shape are the Core's, carried on the envelope as
+    every dispatch now does (ADR-0028 decision 4, #763).
     """
     record = parse_worker(worker_delta(worker).value)
     assert record.transcript == worker.transcript, "the stored transcript survives the round trip"
@@ -254,6 +256,8 @@ def _envelope(worker: WorkerRecord, tmp_path: Path, *, deadline: datetime) -> Di
         transcript=tuple(history(message) for message in record.transcript),
         preferred_engine=engine,
         preferred_trust_generation=generation,
+        instructions=MISSION_FRAMING,
+        answer_schema=MISSION_ANSWER_SCHEMA,
     )
 
 
@@ -368,6 +372,10 @@ def test_a_worker_mission_keeps_the_engine_its_transcript_ran_on(
     # Stage 3: the transcript reached that engine, verbatim and in order, under its own bounds.
     mission = worker_leg.seen[0]
     assert mission.task == "mission.run"
+    assert mission.instructions.startswith(MISSION_FRAMING), (
+        "the resume reads the Core's framing too: a Worker's transcript is prefixed by the same "
+        "framing as a fresh mission, not by one an adapter invented (ADR-0028 decision 4)"
+    )
     assert mission.history == envelope.transcript, (
         "each stored message is replayed as its own message, unchanged: one changed byte ends the "
         "prefix cache hit at that message (ADR-0041 point 9)"

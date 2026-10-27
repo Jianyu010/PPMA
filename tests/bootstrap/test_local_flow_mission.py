@@ -42,6 +42,7 @@ import pytest
 
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma.hyper_agent.ports.harness import (
@@ -126,7 +127,12 @@ class _LocalLeg:
 
 
 def _envelope(tmp_path: Path, *, deadline: datetime) -> DispatchEnvelope:
-    """One dispatch with a tool scope and a budget of its own, as the Core builds it."""
+    """One dispatch with a tool scope and a budget of its own, as the Core builds it.
+
+    The framing and the answer shape ride on the envelope because the Core owns both now
+    (ADR-0028 decision 4, #763): a harness renders what it is handed and fails the dispatch
+    closed without it, so an envelope built without them is not one the Core would send.
+    """
     return DispatchEnvelope(
         dispatch_id="d-1",
         goal="Find out whether the night's heart rate is a concern",
@@ -142,6 +148,8 @@ def _envelope(tmp_path: Path, *, deadline: datetime) -> DispatchEnvelope:
         # The dispatch is labelled, as a real one is: the engine that runs it must be cleared for
         # what it reads, which is why the app below is built with that clearance (ADR-0033).
         sensitivity=frozenset({"health"}),
+        instructions=MISSION_FRAMING,
+        answer_schema=MISSION_ANSWER_SCHEMA,
     )
 
 
@@ -208,6 +216,10 @@ def test_a_mission_keeps_its_own_engine_while_the_dial_is_on(
     # Stage 3: the ask carried the dispatch's own bounds, not the interactive ones (§12 point 1).
     mission = api.seen[0]
     assert mission.task == "mission.run"
+    assert mission.instructions.startswith(MISSION_FRAMING), (
+        "the framing the engine read is the Core's, carried through the routing layer rather than "
+        "written by a harness (ADR-0028 decision 4)"
+    )
     assert mission.deadline == envelope.deadline, "the mission keeps the deadline it was given"
     assert mission.budget.max_seconds is not None
     # The call policy trims the per-attempt cap by the seconds that really passed while the ask
