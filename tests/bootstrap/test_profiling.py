@@ -1138,6 +1138,20 @@ def test_a_start_cannot_replace_the_writer_while_a_toggle_holds_the_lock(
     assert controller.shutdown() is True
 
 
+def test_a_start_that_succeeds_clears_the_error_the_last_one_left(tmp_path: Path) -> None:
+    """F4: ``on`` must not carry the code of a failure this start has just made good."""
+    controller, _, _ = controller_at(tmp_path)
+    asyncio.run(controller.set_enabled(True))
+    controller._error = "stop_timeout"  # what a refused start or a corrupt preference left behind
+    assert controller.status().last_error_code == "stop_timeout"
+
+    asyncio.run(controller.start())
+    status = controller.status()
+    assert (status.enabled_requested, status.enabled_effective, status.state) == (True, True, "on")
+    assert status.last_error_code is None, "a healthy switch still reported the old failure"
+    assert controller.shutdown() is True
+
+
 def test_repeated_start_and_shutdown_are_harmless(tmp_path: Path) -> None:
     """The lifespan may run twice in a test process; a second start or stop must not fail."""
     controller, _, log = controller_at(tmp_path)

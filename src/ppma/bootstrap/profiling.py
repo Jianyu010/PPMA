@@ -132,6 +132,7 @@ class ProfilingController:
                     self._error = _error_code(failure)
                     return
             self._writer = writer
+            self._error = None
             self._collector.set_writer(writer)
             self._collector.set_enabled(True)
             self._collector.note_state(
