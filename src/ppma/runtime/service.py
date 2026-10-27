@@ -241,6 +241,7 @@ class Runtime:
         mission_committer: MissionCommitter | None = None,
         mission_inbox: MissionInbox | None = None,
         mission_repos: Mapping[str, Path] | None = None,
+        mission_code: bool = False,
     ) -> None:
         self._core = core
         self.mission_host: MissionHost | None = None
@@ -326,6 +327,7 @@ class Runtime:
             sleep=sleep,
             state=state,
             mission_repos=mission_repos,
+            mission_code=mission_code,
         )
         # The Host gateway Missions reaches: it validates an envelope, queues it as a typed trigger
         # on the missions lane and reads the Core's committed receipt back. It never commits, so the

@@ -706,6 +706,15 @@ complete, so a resumed attempt keeps the checkout it was working on and never ad
 A staging failure — no such work tree, an unsafe entry, the bounds — is reviewed as a failed run
 on both the managed and the legacy path; an unusable setting refuses to start.
 
+`PPMA_MISSION_CODE` (`on|off`, default `off`) lets a mission execute in an approved checkout
+(#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git
+identity and a `mission/<dispatch>` branch, and the harness tool scope gains `Bash` for a
+workspace that holds a `.git`. The clone has no remote and no credentials: the mission may run
+commands and commit locally, but cannot push or open a pull request. After the run PPMA collects
+`mission.patch` (the work tree against the clone's base, untracked files included) and
+`mission-commits.txt` as artifacts, so the result stays a proposal the Core reviews. An
+unreadable value refuses to start.
+
 The default server exposes owner-only loopback endpoints (these are not app contract commands):
 `GET /_local/missions?space=me`,
 `POST /_local/missions/{task_id}/control/{operation}?space=me`, and

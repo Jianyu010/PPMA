@@ -104,6 +104,15 @@ def _git(repository: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repository), *args], check=True, capture_output=True)
 
 
+def _git_output(repository: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repository), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
 @pytest.fixture
 def approved_repository(tmp_path: Path) -> Path:
     source = tmp_path / "source"
@@ -156,6 +165,35 @@ async def test_an_approved_repository_is_staged_in_the_workspace(
     assert (workspace / "repo" / "tracked.txt").read_text() == "approved"
     assert not (workspace / "repo" / "untracked-token").exists()
     assert not (workspace / "repo" / ".git").exists()
+
+
+@pytest.mark.anyio
+async def test_mission_code_stages_a_committable_checkout(
+    tmp_path: Path, approved_repository: Path
+) -> None:
+    """#1466: the owner's opt-in reaches the runner as a clone with no remote."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    runner = DispatchRunner(
+        cast(Any, RecordingCore()),
+        CapturingHarness(),
+        sandbox=Sandbox(tmp_path / "sandboxes"),
+        lanes=cast(Lanes, {"dispatches": DispatchesLane()}),
+        mission_repos={"owner/repo": approved_repository},
+        mission_code=True,
+    )
+    await runner._run(
+        "me",
+        "dispatch-1",
+        "decision-1",
+        _request("code://github/Owner/Repo/issues/1"),
+        workspace=workspace,
+        attempt=1,
+    )
+    repository = workspace / "repo"
+    assert (repository / ".git").is_dir()
+    assert _git_output(repository, "remote").strip() == ""
+    assert _git_output(repository, "branch", "--show-current").startswith("mission/")
 
 
 @pytest.mark.anyio
