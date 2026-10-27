@@ -23,12 +23,13 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.retrieval.lookup import lookup_entries
 from ppma.core.retrieval.types import MENU_FORMAT, entry_version
-from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
+from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind, Origin, Times
 from ppma.core.surface.layout import (
     SURFACE_DETAILS_EXTERNAL,
     SURFACE_EXTERNAL,
     SURFACE_MENU_EXTERNAL,
 )
+from ppma.core.surface.menu import PREVIEW_CHARS
 from ppma.core.surface.render import OpenWorkItem, estimate_tokens, render_surface
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
@@ -40,6 +41,7 @@ from tests.core.commander.helpers import (
     HEALTH,
     NOW,
     SPACE,
+    at,
     clock,
     command,
     decide,
@@ -524,3 +526,103 @@ async def test_a_retry_does_not_still_call_the_entry_it_dropped_a_menu_line() ->
         "the retry dropped s1 from the menu, so it is not a listed-and-unread entry"
     )
     assert [draft.about for draft in proposal.commands] == [("s1",)]
+
+
+def test_a_negation_past_the_preview_reaches_the_model_with_the_full_entry() -> None:
+    # A03: the catalogue shows at most ``PREVIEW_CHARS`` characters of a claim, so a constraint
+    # stated after that cannot be inferred from the menu. The entry the wake names must therefore
+    # arrive in full, or the model decides from a preview that hides the very words that make the
+    # action wrong.
+    constraint = "Do not book the Tuesday slot: the studio is closed that week."
+    preamble = "Weekly studio booking, raised twice and never settled. " * 2
+    item = _plain(entry("named", f"{preamble}{constraint}"))
+    assert len(preamble) > PREVIEW_CHARS, "the constraint has to sit past the preview's cut"
+    view = _view([item])
+
+    part = _read(view, _wake("named"))
+
+    listed = cast(list[dict[str, object]], _menu(part)["entries"])
+    preview = str(listed[0]["preview"])
+    assert constraint not in preview, "a preview cannot carry a constraint stated this late"
+    assert constraint in _block(part, SURFACE_DETAILS_EXTERNAL), "the full entry carries it"
+
+
+def test_two_entries_one_name_stay_two_objects_with_their_own_app() -> None:
+    # A04: the same name in two apps is two entries, not one fact with two homes. The wake names one
+    # by id, so only that one is read in full; the other keeps its own line and its own app, and
+    # nothing - neither text nor provenance - carries over from one to the other.
+    claim = "Alex owes the deposit for the flat"
+    here = _plain(entry("alex_here", claim)).model_copy(update={"source_app": HEALTH})
+    there = _plain(entry("alex_there", claim)).model_copy(update={"source_app": "megaentrance"})
+    view = _view([here, there])
+
+    part = _read(view, _wake("alex_there"))
+
+    listed = cast(list[dict[str, object]], _menu(part)["entries"])
+    assert [item["id"] for item in listed] == ["alex_here", "alex_there"]
+    assert [item["app"] for item in listed] == [HEALTH, "megaentrance"], "each keeps its own app"
+    assert [item["id"] for item in _details(part)] == ["alex_there"]
+    assert part.coverage.read_in_full("alex_here") is False, "a namesake is not a read"
+
+
+def test_a_defeated_claim_is_carried_beside_the_entry_that_prevails_over_it() -> None:
+    # A05: a contradicted record is not deleted (rule 10), so the record and the correction have to
+    # reach the model together. The mark is rendered on the entry that lost, naming the one that
+    # prevails; a decision handed only the record would revive what was already denied.
+    older = _plain(entry("older", "Dinner is at seven")).model_copy(
+        update={
+            "origin": Origin.APP,
+            "links": (Link(kind=LinkKind.CONTRADICTS, to="newer"),),
+            "times": Times(first_seen=at(-2), last_seen=at(-2), last_changed=at(-2), stated=at(-2)),
+        }
+    )
+    newer = _plain(entry("newer", "Dinner is at eight")).model_copy(
+        update={
+            "origin": Origin.APP,
+            "times": Times(first_seen=at(-1), last_seen=at(-1), last_changed=at(-1), stated=at(-1)),
+        }
+    )
+    view = _view([older, newer])
+
+    part = _read(view, _wake("older", "newer"))
+
+    details = {str(item["id"]): item for item in _details(part)}
+    assert set(details) == {"older", "newer"}, "both sides of the contradiction are read"
+    mark = details["older"]["challenged"]
+    assert isinstance(mark, dict)
+    assert mark["by"] == "newer", "the mark names the entry that prevails"
+    assert "prevails" in str(mark["note"])
+    assert "challenged" not in details["newer"], "the prevailing claim is not the marked one"
+
+
+def test_a_path_or_a_query_is_not_a_reference_the_view_can_resolve() -> None:
+    # A15: a file path, an SQL string, another space's id - none of them is an entry id. The lookup
+    # answers "no such entry" for each and reads nothing, and the view it is asked of holds this
+    # space's entries only, so there is no other space to leak from in the first place.
+    view = _view([_plain(entry("named", "A named change"))])
+    refs = ("../../etc/passwd", "SELECT * FROM surface", "otherspace:named", "health:e1")
+
+    bundle = lookup_entries(refs, reading.entry_view(view))
+
+    assert bundle.entries == (), "nothing was read for any of them"
+    assert sorted(bundle.missing) == sorted(refs), "an unsupported reference is simply not found"
+    assert bundle.not_allowed == (), "it is not an entry this view may not read either"
+
+    part = _read(view, _wake(*refs))
+
+    assert _details(part) == [], "a wake naming only unsupported references expands nothing"
+    assert _lines(part) == ["named"], "the menu still shows the space, and only the space"
+
+
+def test_a_sensitive_entry_the_menu_only_lists_still_labels_the_request() -> None:
+    # A16: the label set is worked out over what both blocks carry, so an entry that appears as a
+    # menu line alone still makes the request say it holds that kind of thing - and an engine
+    # without clearance is refused before the text is sent rather than after. The refusal itself is
+    # pinned by ``test_a_menu_reading_is_retried_without_what_the_engine_may_not_read``.
+    view = _view([_plain(entry("secret", "Card ending 4417 is the one to use"))])
+
+    part = _read(view, _wake())
+
+    assert part.coverage.full_versions == {}, "nothing was expanded for a wake that names nothing"
+    assert _lines(part) == ["secret"]
+    assert part.labels == frozenset({"health", "financial", "personal"})
