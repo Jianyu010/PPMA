@@ -108,10 +108,9 @@ def part(
     return closeness.part(
         surfaces,
         labeller,
-        messages,
+        closeness.queries(messages, about),
         budget=JURISDICTION_SLICE_TOKENS,
         keep=_keep,
         must=lambda entry: _must(surfaces, named, entry),
-        about=about,
         size=size,
     )

@@ -196,7 +196,8 @@ Nothing carries over between cases or repeats.
   isolated `ppma serve --profile fake --agent fake --auth dev` process (`ui: web`). `languages`
   lists the interface languages the case runs in (`en`, `zh`), one browser run per language; a
   translated control names both. Chromium and Playwright come from the opt-in `gui` dependency
-  group and a manual Linux runner workflow, never from `make check` (#1293).
+  group and the advisory D7 GUI lane (`gui-report.yml`, or its strict manual dispatch), never
+  from `make check` (#1293).
 - **No clock moves.** The default path runs on the wall clock (ADR-0031). Times in steps and
   payloads are relative to the run's start: `at: -2d`, `at: +3h`, `at: now`.
 
@@ -356,7 +357,10 @@ A case is selected when all hold:
    An applicable case with no available runner, reachable backend or judge is `BLOCKED`, not PASS;
 5. `status` is `active`, `probation` (runs, does not count) or `quarantined` (runs, does not
    count while today ≤ `quarantine.until`; after that the runner treats it exactly as `active`:
-   it counts, and its failure fails the scenario like any other).
+   it counts, and its failure fails the scenario like any other);
+6. a `ui: web` case (a `gui` step driving Chromium from the opt-in `gui` group, §5.2) is
+   selected only by a run that passes `--gui`; every other run omits it as **not applicable**,
+   so a job without the browser never selects it and never reports it `BLOCKED` (#1293).
 
 **Nightly case choice:** for each scenario, the nightly runs its `nightly`-tier cases. When a
 scenario has more than one, all run. The nightly does not rotate cases.
@@ -828,7 +832,7 @@ all cases being in probation:
 | `backends` | `backends-same-answer` on openai-compat and jiuwenswarm | the soak's agent options | nightly on one pinned backend; all at biweekly |
 | `missions` | `missions-dispatch-kinds` (investigation, execution, cron, custom trigger; stop; postpone) | `tests/live` dispatch tests | weekly |
 | `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py`, plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
-| `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): request box and settings controls are weekly/probation/automated on Linux fake only; trusted gate evidence and nightly live main path are **not yet** established; Electron and native windows manual | weekly (awaiting trusted fake gate proof and promotion) |
+| `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): the nightly request-box core and the weekly settings controls are probation/automated on Linux fake. `nightly.yml`'s `gui-fake` job calls `gui-report.yml` (`soft_fail: true`) and that workflow runs `tests.scenarios run --tier weekly --gui`, so both cases are selected (EN/ZH, zero calls, CN tier-1 pool); the lane is advisory and consumes per-attempt observations only (§15). The cadence fake jobs never pass `--gui`, so they never select a `ui: web` case and the nightly tier cannot red them (§7.1). Run 40377307929 executed both cases at 4604498b and predates the tier/goal change, which alters `case_hash`, so a run on the merged SHA is the current receipt. A live-model configure → Test → feed-answer main path is **not yet** established; Electron and native windows manual | weekly (the coverage floor; selection is `--tier weekly`; probation, promotion pending) |
 | `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
 
 The soak's two phases move into `history-import-then-operate`; once that scenario has been green
@@ -858,7 +862,7 @@ Decided by the owner on 2026-10-26 (#1476):
 | D9 | Default hard invariants | the twelve in §8.1 join `default`, report-only for the first week |
 | D10 | Desktop and installer platform | **Windows first.** Desktop, installer and upgrade checks are manual `case.md` checklists signed off by an assigned Windows tester; macOS rows, including macOS-only features such as EventKit, are optional and never block a release. Automation on a Windows runner comes after the Linux cases are green |
 | D11 | Cadence day | **Tuesday night** (§15): the weekly runs every Tuesday night; in a release week the biweekly on the candidate replaces it; Wednesday and Thursday are for fixes and sign-off; Friday releases `X.(Y+1).0` or skips |
-| D12 | Placement exceptions | the GUI main path runs **nightly on the fake profile** (its case is set to the nightly tier in `case.yaml` while its status stays `probation`, so the fake nightly job executes it — a run selects cases at or below its own tier (§7.1) — and the weekly promotion in §13.1 makes it count); `core-intake-filters` and `core-surface-size` keep a **weekly floor** with a `floor_reason` (the nightly cannot afford their event counts). Both are catalogue decisions (§5.1) and change only the placement, never a pass bar |
+| D12 | Placement exceptions | the GUI main path runs **nightly on the fake profile** (its case is set to the nightly tier in `case.yaml` while its status stays `probation`, so `nightly.yml`'s `gui-fake` job executes it through `gui-report.yml`'s `tests.scenarios run --tier weekly --gui` — a run selects cases at or below its own tier (§7.1), the scenario's weekly `floor` is a coverage requirement, not that selection, and `--gui` is what admits a `ui: web` case, so the cadence fake jobs never select it and the tier move cannot red a nightly — and the weekly promotion in §13.1 makes it count. That lane is advisory (`soft_fail: true`, absent from `report`/tag needs) and consumes per-attempt observations only, so it never decides a cadence verdict (§15)); `core-intake-filters` and `core-surface-size` keep a **weekly floor** with a `floor_reason` (the nightly cannot afford their event counts). Both are catalogue decisions (§5.1) and change only the placement, never a pass bar |
 
 ### 13.1 The promotion matrix
 
@@ -869,7 +873,7 @@ and its `merge-gate` are unchanged (Amendment 4); the cadence policy itself is A
 
 | Cadence | Evidence on the exact SHA | Allows | Refuses, and what happens instead |
 |---|---|---|---|
-| nightly | PASS: `check`, soak, live and the parallel fake-profile job all green, and no hard-invariant failure | the nightly tag `X.Y.(Z+1)` (Amendment 14) | — |
+| nightly | PASS: `check`, soak, live and the parallel fake-profile job (§15; the advisory GUI lane never decides a tag) all green, and no hard-invariant failure | the nightly tag `X.Y.(Z+1)` (Amendment 14) | — |
 | nightly | FAIL, BLOCKED, NOT_RUN or STALE | nothing | no tag; fix forward or wait for a later night that proves the same SHA; a newer failure is never replaced by an older PASS |
 | nightly | an LLM narrative finding | an advisory issue only | never vetoes a tag, checkpoint or release (Amendment 10) |
 | weekly | PASS: the live and fake-profile jobs green and ≥1 counted case passes, the rate is reported with a warning below 2/3 (D4) | the immutable checkpoint tag `weekly-YYYY-MM-DD`, created only by the post-run observer (§15) | does not authorize a stable release or a nightly tag |
@@ -912,9 +916,19 @@ case's data is synthetic.
   `python -m tests.scenarios run --tier <that cadence> --platform linux --backend fake --agent fake`.
   No call cap is needed (the fake agent makes no model calls). The nightly's wall time is bounded
   by `NIGHTLY_FAKE_MINUTE_BUDGET`, and the weekly and biweekly by their own job timeout. These
-  are the only jobs that run `backends: [fake]` cases, and the live jobs never select them (§7.1).
-  Each fake job's verdict is part of its cadence's: a red fake job is a red nightly (no patch
-  tag), a red weekly (no rollback tag) or a red biweekly row.
+  are the only cadence fake jobs that run `backends: [fake]` cases, and the live jobs never
+  select them (§7.1). Each fake job's verdict is part of its cadence's: a red fake job is a red
+  nightly (no patch tag), a red weekly (no rollback tag) or a red biweekly row.
+- **The GUI fake lane is separate from those fake jobs** (#1293 D7): `nightly.yml`'s `gui-fake`
+  job calls `gui-report.yml` with `soft_fail: true`, and that workflow runs
+  `python -m tests.scenarios run --tier weekly --backend fake --agent fake --agent-model fake
+  --gui`. It selects at `--tier weekly`, not at the cadence tier, so both GUI cases are selected
+  on every night, and `--gui` is what admits `ui: web` cases at all (§7.1): the cadence fake jobs
+  never pass it, so they cannot select a case whose Chromium they do not install. The job is
+  advisory — absent from `report` and every tag's needs — and it consumes only
+  `scenario-execution.json`, whose per-attempt observations carry no scenario vote; §7.3's
+  `run.json` with `verdict`/`vote` belongs to the future runner the cadence will use. Neither
+  §9's BLOCKED rule nor the red-fake-job rule above reaches this lane.
 - `weekly.yml` (new, #1284; today's `cadence-evidence.yml` moves here): **every Tuesday night**,
   after that night's nightly, on the latest green nightly SHA, `TIER=weekly`, call cap
   `WEEKLY_MAX_CALLS`; writes the reservoir index; opens the probation-promotion PR; on green, tags
