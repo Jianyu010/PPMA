@@ -199,7 +199,10 @@ class _Asker:
             return _Asked(ids, JurisdictionAnswer(), Cost(), failed, number, number or None)
         # What the ask shows (its entries and what they link to) and the open work's answers.
         # An unsliced ask renders through the stable layout, whose base may still hold departed
-        # entries' old lines (#1387): counted before the render, a superset of what it carries.
+        # entries' old lines (#1387). Rendered first, so ``held`` is exactly what it carries: an
+        # idle render rebases and drops those lines, and their labels with them (#1393).
+        view = self.surfaces.only(ids) if sliced else self.surfaces
+        blocks = view.blocks(now=self.now, task=prompts.TRIM)
         held = () if sliced else self.surfaces.held(prompts.TRIM)
         labels = self.labeller.sensitivity(
             (*entry_sources(self.surfaces.entries, (*ids, *held)), *self.answers)
@@ -209,7 +212,7 @@ class _Asker:
                 self.runner.asks.labelled(labels),
                 now=self.now,
                 measured=self.measured,
-                surfaces=self.surfaces.only(ids) if sliced else self.surfaces,
+                blocks=blocks,
                 verbs=self.registered.verbs,
                 part=part,
                 max_seconds=left,
