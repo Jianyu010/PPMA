@@ -43,10 +43,13 @@ def test_an_unknown_label_is_rejected() -> None:
 
 
 def test_clearance_levels_and_round_trip() -> None:
-    assert {level.value for level in ClearanceLevel} == {"ask", "full", "deny"}
-    clearance = Clearance(label="health", target="calendar", level="full", set_at=_AT)
+    # ``limited`` is the additive value ADR-0024 allows (#446): a reader that does not know it
+    # reads it as ``ask``, so a client never widens a clearance by falling back to ``full``.
+    assert {level.value for level in ClearanceLevel} == {"ask", "full", "deny", "limited"}
+    clearance = Clearance(label="health", target="calendar", level="limited", set_at=_AT)
     assert Clearance.model_validate_json(clearance.model_dump_json()) == clearance
     assert ClearanceRequest.model_validate({"level": "deny"}).level is ClearanceLevel.DENY
+    assert ClearanceRequest.model_validate({"level": "limited"}).level is (ClearanceLevel.LIMITED)
     with pytest.raises(ValidationError):
         Clearance(label="health", target="Calendar", level="full", set_at=_AT)
 
