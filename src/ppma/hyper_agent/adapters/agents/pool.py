@@ -27,12 +27,12 @@ from collections import deque
 
 from ppma.hyper_agent.ports import Agent, AskAnswer, AskRequest, ServiceClass, service_class
 
-CAPACITY = 12
+CAPACITY = 14
 """How many asks may be at an engine at once, both classes together.
 
 The Runtime's lanes can have about eleven asks in flight (one response, four interactive, four
-background, one dispatch, one mission), so this bounds a runaway producer without ever queueing
-normal work.
+background, one dispatch, one mission), so System 2 alone never queues either: ``capacity`` minus
+``system1_headroom`` is 12, above that peak. The bound is for a runaway producer, not a rate.
 """
 
 SYSTEM1_HEADROOM = 2

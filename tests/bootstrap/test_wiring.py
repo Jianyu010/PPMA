@@ -174,6 +174,17 @@ def test_cli_serve_defaults_to_the_default_path_on_configured_engines(
     assert "core" not in seen
 
 
+def test_a_mission_asks_the_tally_outside_the_core_pool(tmp_path: Path) -> None:
+    """#154 F2: a mission is one ask over the tally; the class-aware pool is the Core's."""
+    from ppma.hyper_agent.adapters.harnesses import AskHarness
+
+    app = build("fake")
+    harness = app.state.runtime._harness
+    assert isinstance(harness, AskHarness)
+    assert isinstance(harness._agent, TallyAgent), "counted in the shared tally"
+    assert not isinstance(harness._agent, PooledAgent), "a mission never holds a pooled slot"
+
+
 def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
     from datetime import UTC, datetime
 

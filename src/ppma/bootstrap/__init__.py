@@ -866,8 +866,9 @@ def build(
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     # The Core's asks share one class-aware pool (#154): a System-2 flood — an extraction or
     # dispatch burst — cannot take the slots a System-1 decision needs, so triage never waits
-    # behind work that has no deadline to miss. Missions keep the tally below, unpooled: their
-    # lane already bounds them, and they are never System 1.
+    # behind work that has no deadline to miss. Missions stay on the tally below, unpooled (the
+    # AskHarness at the end of this block, or the roster): their lane already bounds them, and no
+    # mission ask is a closed choice.
     core_agent = PooledAgent(built_agent)
     missions: Harness | None = None
     if inference == "live":
@@ -946,6 +947,9 @@ def build(
                 repos=tuple(sorted(repositories)),
                 code=code_missions,
             )
+    if missions is None:
+        # No roster: a mission is one ask over the tally, still outside the Core's pool (#154).
+        missions = AskHarness(built_agent, clock=_utcnow)
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
         sandbox_root,

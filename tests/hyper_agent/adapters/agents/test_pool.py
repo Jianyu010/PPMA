@@ -202,8 +202,10 @@ async def test_a_cancelled_waiter_leaves_the_queue() -> None:
     await asyncio.wait_for(pool.ask(_system2_request()), timeout=5)
 
 
-def test_the_defaults_leave_room_for_system1() -> None:
-    assert CAPACITY > SYSTEM1_HEADROOM >= 1
+def test_the_defaults_never_queue_normal_work() -> None:
+    # The lanes can have about eleven asks in flight (all System 2 today).
+    assert CAPACITY - SYSTEM1_HEADROOM >= 12, "normal System-2 work would wait for a slot"
+    assert SYSTEM1_HEADROOM >= 1, "System 1 needs slots System 2 never holds"
 
 
 @pytest.mark.parametrize(
