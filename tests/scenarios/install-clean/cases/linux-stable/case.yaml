@@ -2,7 +2,8 @@ id: linux-stable
 title: Install the current stable release on Linux
 tier: weekly
 status: probation
-implementation: documented
+implementation: automated
+entrypoint: tests/scenarios/install_entrypoint.py::run_case
 differs_by: state
 platforms: [linux]
 backends: [any]
