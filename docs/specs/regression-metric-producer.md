@@ -36,12 +36,20 @@ SIGKILL, power interruption or uncaught exception during serialization cannot
 expose a truncated `run.json`; a retry can create a fresh temporary file and
 publish normally. A kill before the link can leave a hidden temporary file;
 this is **not** evidence and must never be uploaded. Quarantine/remove such
-stale files only after checking no producer is still running. A filesystem
-without atomic hard-link support returns BLOCKED rather than falling back to
-an unsafe overwrite or partial direct write. Offline tests cover an actual
-killed child, a retry with an orphan temporary file, a racing writer and
-interrupted serialization. This is not proof of a genuine runner or durable
-storage across a whole-machine power loss.
+stale files only after checking no producer is still running. **Orphan
+retention/automatic bounded cleanup is still unresolved (OpenCode #1804 F3)**;
+retries do not delete other live writers' staging files. The complete,
+allowlisted JSON is chmod 0644 before its final hard link, so a different UID
+can read it where the directory permits. If chmod fails, no final file is
+published. If unlinking a staging file fails, the CLI emits a bounded WARNING
+without hiding an earlier write failure or misreporting a successfully linked
+final file as BLOCKED; the leftover temp is not evidence and must not be
+included in artifact uploads. A filesystem without atomic hard-link support
+returns BLOCKED rather than falling back to an unsafe overwrite or partial
+direct write. Offline tests cover an actual killed child, a retry with an
+orphan temporary file, a racing writer, interrupted serialization, injected
+cleanup/chmod failures and published mode. This is not proof of a genuine
+runner or durable storage across a whole-machine power loss.
 
 ## Publisher
 
