@@ -38,8 +38,22 @@ Python Protocol implemented by a module and registered in `bootstrap`.
 
 ![PPMA system map](docs/architecture/system-map.svg)
 
-The picture is component level only. Outside parties point at PPMA as a whole; where they sit
+The first panel is component level only. Outside parties point at PPMA as a whole; where they sit
 hints at the component or port closest to them.
+
+The second panel follows one trigger into a running mission (#1030, ADR-0044). Three things the
+component map cannot show are drawn there:
+
+- **The subscription rule source is the commit.** Core commits a mission's routes the way it
+  commits filters, and both reach the ingress on one committed channel, so the router never acts
+  on a rule the Core does not have.
+- **A subscribed event is copied, not diverted.** It enters the Missions mailbox and still
+  continues to the IntakeFilter and the Core: memory stays complete and the Commander does not
+  react to the same event twice.
+- **The Worker stays the task state of record.** Missions' `task_manager` only caches committed
+  state and keeps run-local progress, so there is no second source of truth. The boxes that used
+  to collide are named for their jobs: Missions mailbox and Core facade (both read "proxy"), and
+  Missions lifecycle (read "runtime", next to the Runtime component).
 
 ### 2.1 The four directions
 

@@ -10,7 +10,9 @@ proactively through apps. Goal-driven agents are bounded tools it launches, not 
 
 Apps report facts from the north (natively or through `ppma-bridge`); agents consult its memory from
 the west; third-party agents take delegated missions to the east; model vendors and storage sit to
-the south. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
+the south. The second panel follows one trigger into a running mission: the Core commits the routes
+it subscribes by, a subscribed event is copied rather than diverted, and the Worker stays the task
+state of record. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
 
 - Start here: [`AGENTS.md`](AGENTS.md) (for agents and humans alike)
 - Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
