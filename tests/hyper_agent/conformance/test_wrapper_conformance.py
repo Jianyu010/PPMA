@@ -340,11 +340,13 @@ class _Records:
 
     def __init__(self) -> None:
         self.records: list[ShadowRecord] = []
+        self.written = asyncio.Event()
 
     async def append(self, record: ShadowRecord) -> None:
-        """Store the record, replacing one with the same id."""
+        """Store the record, replacing one with the same id, and signal that it was written."""
         self.records = [kept for kept in self.records if kept.id != record.id]
         self.records.append(record)
+        self.written.set()
 
     async def attach_outcome(self, record_id: str, outcome: Mapping[str, Any]) -> bool:
         """No outcome arrives during a conformance run."""
@@ -440,14 +442,23 @@ async def test_a_shadowed_ask_asks_the_second_engine_off_the_live_path() -> None
         policy=_shadow_policy(),
         clock=lambda: FIXED_TIME,
     )
-    answer = await agent.ask(_json_request())
-    assert answer.json == VALID_JSON, "the live answer comes back before the shadow answers"
-    await asyncio.wait_for(second.started.wait(), timeout=5.0)
-    assert second.requests, "the sampled question was asked of the second engine"
-    assert second.requests[0].task == PROBE_TASK
-    second.release.set()
-    await agent.aclose()
-    assert records.records, "the finished shadow wrote its joined record"
+    try:
+        answer = await asyncio.wait_for(agent.ask(_json_request()), timeout=5.0)
+        assert answer.json == VALID_JSON, "the live answer comes back before the shadow answers"
+        await asyncio.wait_for(second.started.wait(), timeout=5.0)
+        assert second.requests, "the sampled question was asked of the second engine"
+        assert second.requests[0].task == PROBE_TASK
+        assert records.records == [], "nothing is recorded before the second engine answers"
+        second.release.set()
+        await asyncio.wait_for(records.written.wait(), timeout=5.0)
+        record = records.records[0]
+        assert record.s1 is not None, "the live side is recorded"
+        assert record.s1.json == VALID_JSON, "as the answer the caller received"
+        assert record.s2 is not None, "the record joins the shadow's answer"
+        assert record.s2.json == SHADOW_ANSWER, "and it is the answer the second engine gave"
+    finally:
+        second.release.set()
+        await agent.aclose()
 
 
 def _json_request() -> AskRequest:
