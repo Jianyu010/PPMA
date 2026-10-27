@@ -143,6 +143,8 @@ class Counting:
             self.last_failed = True
             if is_rate_limited(exc):
                 mark_rate_limited()
+            else:
+                clear_rate_limited()  # the latest failure is not a rate limit (F1)
             raise
         finally:
             self.in_flight -= 1

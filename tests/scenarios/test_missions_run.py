@@ -156,3 +156,29 @@ def test_other_provider_failure_stays_fail(tmp_path: Path, monkeypatch: pytest.M
     case, out = _fake_case(tmp_path, _RATE_LIMITED.replace("{code}", "500"), monkeypatch)
     result = missions_run.execute(case, out, live=False)
     assert result == {"verdict": "FAIL", "reason": "entrypoint_failed_or_skipped"}
+
+
+def test_rate_limit_then_other_failure_is_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.scenarios import missions_run
+
+    body = _RATE_LIMITED.replace("{code}", "429").replace(
+        "    assert counter.requests\n",
+        """    class Boom:
+        name = "boom"
+
+        async def ask(self, request):
+            raise RuntimeError("x")
+
+    counter._inner = Boom()
+    try:
+        asyncio.run(counter.ask(None))
+    except RuntimeError:
+        pass
+    assert counter.requests
+""",
+    )
+    case, out = _fake_case(tmp_path, body, monkeypatch)
+    result = missions_run.execute(case, out, live=False)
+    assert result == {"verdict": "FAIL", "reason": "entrypoint_failed_or_skipped"}
