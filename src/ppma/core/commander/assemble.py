@@ -911,10 +911,10 @@ class _Assembly:
         The effect is held to the answer of the mission it serves — the dispatch whose work woke
         this decision, else the answers whose scope the effect's ``about`` touches — never to
         every answer at once, or one mission's answer would authorize another's recipient
-        (#111 review F10). When nothing attributes it, the answers on record that woke the wake
-        are authority, and only what *all* of them named is authorized, so an effect cannot
-        escape the rule by leaving ``about`` empty or binding it off the mission (#111 review
-        F6) and a coalesced wake cannot merge two missions' consents into one (#111 review F10).
+        (#111 review F10). When nothing attributes it, every answer on record is authority, and
+        then only what *all* of them named is authorized, so an effect cannot escape the rule by
+        leaving ``about`` empty or binding it off the mission (#111 review F6) and a coalesced
+        wake cannot merge two missions' consents into one (#111 review F10).
 
         A value in the arguments that names a *different* entry of the space is what a widened
         plan looks like — a recipient the user never named — and holds the command. An identity
@@ -965,8 +965,8 @@ class _Assembly:
         The dispatch whose work woke this decision serves every effect of that wake, and its
         report's effects are its own work's. Otherwise the scope of each answer — what its ask
         was about and what the user named — says which answer an effect belongs to. When no
-        answer matches, every answer the wake carries is authority: an effect that names work no
-        answer touched must not thereby escape the rule, and the only value such an effect can
+        answer matches, every answer on record is authority: an effect that names work no answer
+        touched must not thereby escape the rule, and the only value such an effect can
         legitimately carry is one they all named (see :meth:`_named`).
         """
         woke = set(self._woke_by.plain_refs)
