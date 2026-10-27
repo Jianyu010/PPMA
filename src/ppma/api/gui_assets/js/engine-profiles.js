@@ -10,7 +10,7 @@
 //     "Credential saved" / "No credential" / "Credential unreadable", never as characters, and the
 //     password field is cleared as soon as a save succeeds.
 
-import { actionKey, PpmaError, profiles } from "./client.js";
+import { actionKey, finishAction, PpmaError, profiles } from "./client.js";
 import { fill, h } from "./dom.js";
 import { t } from "./i18n.js";
 import { busyLabel } from "./pending.js";
@@ -133,6 +133,47 @@ function currentMarker(list, slot) {
   return list?.active?.[slot] ?? null;
 }
 
+/**
+ * What the slot runs, as the freshest of the two server answers: its own view and the registry's
+ * marker. Both carry the connection's revision, so a rename or an update made here — which
+ * refreshes the list before the view is redrawn — never leaves the old name in the current line
+ * (#1464 F9).
+ */
+function markerFor(view, list, slot) {
+  const fromList = currentMarker(list, slot);
+  const fromView = view.profile_id
+    ? {
+      id: view.profile_id,
+      name: view.profile_name ?? "",
+      revision: view.profile_revision ?? 0,
+      outdated: Boolean(view.profile_outdated),
+    }
+    : null;
+  if (!fromView) return fromList;
+  if (!fromList || fromList.id !== fromView.id) return fromView;
+  return Number(fromList.revision ?? 0) > Number(fromView.revision ?? 0) ? fromList : fromView;
+}
+
+/** The props of the painted row for `slot`, so a change here can ask the owner to re-read it. */
+function propsFor(slot) {
+  for (const props of rows.values()) if (props.slot === slot) return props;
+  return null;
+}
+
+// A saved connection changed, so the slot's own view is stale too: one re-read keeps the list and
+// the view saying the same thing, without touching what the owner has typed (#1464 F9).
+function refreshSlot(slot) {
+  propsFor(slot)?.onRefresh?.(slot);
+}
+
+/**
+ * Re-read every saved connection, for a slot change made outside this row: the registry's markers
+ * are part of what a settings read refreshes (#1464 F9).
+ */
+export function refreshProfiles() {
+  return load(true);
+}
+
 /** Which saved connection a row's selection names, if it still exists. */
 function selectedItem(list, slot) {
   const id = state.draft[slot];
@@ -156,14 +197,9 @@ function paint(element, props) {
   const items = list?.items ?? [];
   const item = selectedItem(list, slot);
   // What this slot runs comes from the slot's own view, which the settings read refreshes with
-  // it; the registry's marker is the fallback, never the selection above (#1464 §4).
-  const marker = view.profile_id
-    ? {
-      id: view.profile_id,
-      name: view.profile_name ?? "",
-      outdated: Boolean(view.profile_outdated),
-    }
-    : currentMarker(list, slot);
+  // it; the registry's marker is the fallback, never the selection above (#1464 §4). Whichever of
+  // the two the server answered last wins, so a change made here is not drawn twice (#1464 F9).
+  const marker = markerFor(view, list, slot);
   const busy = state.busy;
 
   const options = [
@@ -434,15 +470,20 @@ async function create(slot, props) {
   state.busy = `save-${slot}`;
   state.message[slot] = null;
   paintAll();
+  const action = `create:${slot}`;
+  const change = {
+    name: values.name,
+    base_url: values.base_url,
+    model: values.model,
+    // Consent is only meaningful for a plain-HTTP URL; the server refuses the pair otherwise.
+    allow_insecure_http: isHttpUrl(values.base_url) && Boolean(values.allow_insecure_http),
+    credential,
+  };
   try {
-    await profiles.create({
-      name: values.name,
-      base_url: values.base_url,
-      model: values.model,
-      // Consent is only meaningful for a plain-HTTP URL; the server refuses the pair otherwise.
-      allow_insecure_http: isHttpUrl(values.base_url) && Boolean(values.allow_insecure_http),
-      credential,
-    }, actionKey());
+    // The key belongs to this exact form: a retried save replays, an edited one is a new request
+    // (#1464 F10).
+    await profiles.create(change, actionKey(action, change));
+    finishAction(action);
     const name = values.name.trim();
     state.form[slot] = null; // the key is gone as soon as it is stored
     state.panel[slot] = null;
@@ -454,6 +495,7 @@ async function create(slot, props) {
     };
     props.onSaved?.(slot);
     await load(true);
+    refreshSlot(slot);
   } catch (error) {
     // The name, URL and model stay so the owner can correct them; so does an unsaved key.
     state.message[slot] = { tone: "error", text: reason(error) };
@@ -482,9 +524,14 @@ async function use(slot, props) {
   state.busy = `use-${slot}`;
   state.message[slot] = null;
   paintAll();
+  const action = `use:${slot}:${item.id}`;
+  const slotRevision = Number(props.view.settings_revision ?? 0);
   try {
-    await profiles.activate(slot, item.id, item.revision,
-      Number(props.view.settings_revision ?? 0), actionKey());
+    // Same connection and same slot revision: a retried activation replays instead of queueing a
+    // second one (#1464 F10).
+    await profiles.activate(slot, item.id, item.revision, slotRevision,
+      actionKey(action, { slot, id: item.id, revision: item.revision, slotRevision }));
+    finishAction(action);
     state.message[slot] = { tone: "ok", text: t("Now using “{name}”.", { name: item.name }) };
     // The row now reads the slot back from the server, which is the only source of truth.
     props.onChanged?.(slot);
@@ -625,6 +672,7 @@ async function rename(entry, slot) {
     state.rename = null;
     state.message[slot] = { tone: "ok", text: t("Renamed to “{name}”.", { name: values.name }) };
     await load(true);
+    refreshSlot(slot);
   } catch (error) {
     state.message[slot] = { tone: "error", text: reason(error) };
   } finally {
@@ -751,6 +799,7 @@ async function update(entry, slot) {
         { name: values.name }),
     };
     await load(true);
+    refreshSlot(slot);
   } catch (error) {
     state.message[slot] = { tone: "error", text: reason(error) };
   } finally {
@@ -774,6 +823,7 @@ async function remove(entry, slot) {
         : t("Deleted “{name}”.", { name: entry.name }),
     };
     await load(true);
+    refreshSlot(slot);
   } catch (error) {
     state.confirm = null;
     state.message[slot] = { tone: "error", text: reason(error) };

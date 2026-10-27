@@ -737,6 +737,8 @@ class EngineManager:
         self._credentials = ProfileCredentials(self._secrets)
         self._journal = CredentialJournal(CredentialJournal.path_for(self.path))
         self._active: dict[str, dict[str, Any] | None] = {slot: None for slot in SLOTS}
+        self._active_raw: dict[str, Any] | None = None
+        """A foreign region's ``active_profiles`` verbatim: unreadable here, so never rewritten."""
         self._slot_revisions: dict[str, int] = {slot: 0 for slot in SLOTS}
         # What this process has itself observed of a credential reference: never inferred.
         self._credential_states: dict[str, tuple[CredentialState, datetime | None]] = {}
@@ -1019,6 +1021,10 @@ class EngineManager:
         """
         self._book = ProfileBook.load(data.get("connection_profiles"))
         active = data.get("active_profiles", {})
+        if not self._book.supported and isinstance(active, dict):
+            # Every marker names an item this build cannot read, so filtering them here would
+            # forget which connection a slot runs and then write that loss back (#1464 F13).
+            self._active_raw = dict(active)
         for slot in SLOTS:
             entry = active.get(slot) if isinstance(active, dict) else None
             marker: dict[str, Any] | None = None
@@ -1130,7 +1136,7 @@ class EngineManager:
             if dispatch_models is None
             else dispatch_models,
             "connection_profiles": (self._book if book is None else book).document(),
-            "active_profiles": self._active if active is None else active,
+            "active_profiles": self._markers(active),
             "slot_revisions": self._slot_revisions if revisions is None else revisions,
         }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
@@ -1145,6 +1151,16 @@ class EngineManager:
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
+
+    def _markers(self, active: dict[str, dict[str, Any] | None] | None) -> dict[str, Any]:
+        """The markers to publish: a foreign file's own, else the caller's or this build's.
+
+        A region this build cannot read owns its markers too: they name items that are
+        unreadable here, so replacing them with this build's empty ones would lose them (#F13).
+        """
+        if self._active_raw is not None:
+            return self._active_raw
+        return self._active if active is None else active
 
     def _view(self, slot: Slot) -> EngineView:
         current = self._config[slot]
@@ -1706,11 +1722,14 @@ class EngineManager:
                 if ref is not None:
                     self._discard_credential(ref)
                 raise ProfileUnavailable("Unable to save the connection settings") from None
-            if ref is not None:
-                self._journal.settle(ref)
+            # The file is the record from here on: a failed journal cleanup must not report a
+            # save that already happened, nor leave the manager one save behind (#1464 F15).
             with self._guard:
                 self._book = book
-                return self._profile_view(record)
+                view = self._profile_view(record)
+            if ref is not None:
+                self._settle_quietly(ref)
+            return view
 
     def update_profile(self, profile_id: str, change: ProfileUpdate) -> ProfileView:
         """Replace a saved connection's content; never the slot that is running it."""
@@ -1744,18 +1763,31 @@ class EngineManager:
                 book.revision += 1
             if ref is not None and key is not None:
                 self._store_credential(ref, base_url, key)
+            replaced = record.credential_ref
+            if replaced is not None and replaced != ref:
+                # Name the reference this update replaces before it stops being named anywhere,
+                # so a crash right after the publish still finds it (#1464 F14).
+                try:
+                    self._journal.record(
+                        JournalEntry(ref=replaced, state="cleanup", at=now.isoformat())
+                    )
+                except OSError:
+                    if ref is not None:
+                        self._discard_credential(ref)
+                    raise ProfileUnavailable("Unable to save the connection settings") from None
             try:
                 self._persist_profiles(book)
             except OSError:
                 if ref is not None:
                     self._discard_credential(ref)
                 raise ProfileUnavailable("Unable to save the connection settings") from None
-            if ref is not None:
-                self._journal.settle(ref)
             with self._guard:
                 self._book = book
-            self._reclaim(record.credential_ref, ref)
-            return self._profile_view(updated)
+                view = self._profile_view(updated)
+            if ref is not None:
+                self._settle_quietly(ref)
+            self._reclaim(replaced, ref)
+            return view
 
     def rename_profile(self, profile_id: str, change: ProfileRename) -> ProfileView:
         """Change only the name; no keychain access and no rebuild of a running slot."""
@@ -1767,16 +1799,31 @@ class EngineManager:
                     raise ProfileConflict("This saved connection changed; reload and retry")
                 name = clean_name(change.name)
                 self._ensure_free_name(name, exclude=profile_id)
+                now = self._clock()
                 book = self._book.copy()
-                renamed = record.model_copy(update={"name": name})
+                renamed = record.model_copy(
+                    update={
+                        "name": name,
+                        "revision": record.revision + 1,
+                        "updated_at": now.isoformat(),
+                    }
+                )
                 book.items[profile_id] = renamed
                 book.revision += 1
+                # The slots running it still run it: a name is not an endpoint to adopt, so
+                # their markers follow the new revision instead of reporting an update.
+                active = dict(self._active)
+                for slot in SLOTS:
+                    marker = active.get(slot)
+                    if marker is not None and marker["id"] == profile_id:
+                        active[slot] = {"id": profile_id, "revision": renamed.revision}
             try:
-                self._persist_profiles(book)
+                self._persist_profiles(book, active=active)
             except OSError:
                 raise ProfileUnavailable("Unable to save the connection settings") from None
             with self._guard:
                 self._book = book
+                self._active = active
                 return self._profile_view(renamed)
 
     def activate_profile(
@@ -2066,11 +2113,23 @@ class EngineManager:
         self._journal.settle(ref)
         self._credential_states.pop(ref, None)
 
+    def _settle_quietly(self, ref: str) -> None:
+        """Close a journal entry after the file was published; a failure is not the caller's."""
+        try:
+            self._journal.settle(ref)
+        except OSError:
+            logger.warning("A published credential kept its journal entry for the next start")
+
     def _reclaim(self, ref: str | None, keep: str | None) -> None:
         """Erase a replaced credential revision once no saved connection names it (§8.1.5)."""
         if not ref or ref == keep or ref in self._book.live_refs():
             return
-        self._journal.record(JournalEntry(ref=ref, state="cleanup", at=self._clock().isoformat()))
+        try:
+            self._journal.record(
+                JournalEntry(ref=ref, state="cleanup", at=self._clock().isoformat())
+            )
+        except OSError:
+            logger.warning("A replaced credential was not journaled before it is erased")
         try:
             self._credentials.erase(ref)
         except RuntimeError:
@@ -2113,7 +2172,11 @@ class EngineManager:
     def _replay_create(
         self, key: str | None, fingerprint: str, source: CredentialSource
     ) -> ProfileView | None:
-        """The first create for this key, or a 409 when the key was used for another request."""
+        """The first create for this key, or a 409 when the key was used for another request.
+
+        A reference the vault no longer holds was replaced by a later update, so its absence
+        proves nothing about the key; the replay still answers with the saved connection (#F17).
+        """
         if key is None:
             return None
         record = self._book.replay(key, "create")
@@ -2126,7 +2189,7 @@ class EngineManager:
                 _, stored = self._credentials.read(record.credential_ref)
             except RuntimeError:
                 raise ProfileUnavailable("The OS credential store is unavailable; retry") from None
-            if stored != source.api_key:
+            if stored is not None and stored != source.api_key:
                 raise ProfileConflict("That idempotency key was used for a different request")
         saved = self._book.items.get(cast(str, record.result.get("id", "")))
         if saved is None:

@@ -28,6 +28,7 @@ from ppma.hyper_agent.ports.engine_profiles import (
     ProfileConflict,
     ProfileCreate,
     ProfileCredential,
+    ProfileRename,
     ProfileUnavailable,
     ProfileUpdate,
     ProvidedCredential,
@@ -813,52 +814,71 @@ def test_f01_a_vault_refusal_is_a_503_on_every_route_never_a_500(tmp_path: Path)
     assert created.status_code == 201, created.text
     profile_id = created.json()["id"]
     secrets.failing = True  # the vault locks after the save
-    attempts = {
-        "list": client.get("/_local/engine-profiles", headers=headers),
-        "create": client.post(
-            "/_local/engine-profiles",
-            json=create(
-                "B",
-                credential={
-                    "kind": "profile",
+    # In this order, so each call presents the revision the previous one left. Only the rename
+    # succeeds, so it is the one call that moves a revision (#1464 F11).
+    attempts: dict[str, Any] = {}
+    for name, response in [
+        ("list", client.get("/_local/engine-profiles", headers=headers)),
+        (
+            "create",
+            client.post(
+                "/_local/engine-profiles",
+                json=create(
+                    "B",
+                    credential={
+                        "kind": "profile",
+                        "profile_id": profile_id,
+                        "expected_profile_revision": 1,
+                    },
+                ).model_dump(),
+                headers=headers,
+            ),
+        ),
+        (
+            "update",
+            client.put(
+                f"/_local/engine-profiles/{profile_id}",
+                json={
+                    "base_url": "https://one.test/v1",
+                    "model": "model-a",
+                    "credential": {
+                        "kind": "profile",
+                        "profile_id": profile_id,
+                        "expected_profile_revision": 1,
+                    },
+                    "expected_revision": 1,
+                },
+                headers=headers,
+            ),
+        ),
+        (
+            "activate",
+            client.post(
+                "/_local/engines/main/activate-profile",
+                json={
                     "profile_id": profile_id,
                     "expected_profile_revision": 1,
+                    "expected_slot_revision": 0,
                 },
-            ).model_dump(),
-            headers=headers,
+                headers=headers,
+            ),
         ),
-        "update": client.put(
-            f"/_local/engine-profiles/{profile_id}",
-            json={
-                "base_url": "https://one.test/v1",
-                "model": "model-a",
-                "credential": {
-                    "kind": "profile",
-                    "profile_id": profile_id,
-                    "expected_profile_revision": 1,
-                },
-                "expected_revision": 1,
-            },
-            headers=headers,
+        (
+            "rename",
+            client.patch(
+                f"/_local/engine-profiles/{profile_id}",
+                json={"name": "B", "expected_revision": 1},
+                headers=headers,
+            ),
         ),
-        "rename": client.patch(
-            f"/_local/engine-profiles/{profile_id}",
-            json={"name": "B", "expected_revision": 1},
-            headers=headers,
+        (
+            "delete",
+            client.delete(
+                f"/_local/engine-profiles/{profile_id}?expected_revision=2", headers=headers
+            ),
         ),
-        "activate": client.post(
-            "/_local/engines/main/activate-profile",
-            json={
-                "profile_id": profile_id,
-                "expected_profile_revision": 1,
-                "expected_slot_revision": 0,
-            },
-            headers=headers,
-        ),
-        "delete": client.delete(
-            f"/_local/engine-profiles/{profile_id}?expected_revision=1", headers=headers
-        ),
-    }
+    ]:
+        attempts[name] = response
     for name, response in attempts.items():
         assert response.status_code != 500, f"{name} leaked the vault failure: {response.text}"
         assert "key-1" not in response.text
@@ -956,3 +976,125 @@ def test_f07_an_idempotency_key_reused_with_another_key_is_a_conflict(tmp_path: 
     text = (tmp_path / "engines.json").read_text()
     for leaked in ("key-1", "key-2"):
         assert leaked not in text
+
+
+# -- Second review round: F11, F13, F14, F15, F16, F17 ----------------------------------
+
+
+def test_f11_a_rename_moves_the_revision_so_an_older_window_is_told(tmp_path: Path) -> None:
+    """Two windows holding revision 1: the rename wins once, the stale one is a conflict."""
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    renamed = instance.rename_profile(saved.id, ProfileRename(name="B", expected_revision=1))
+    assert (renamed.name, renamed.revision) == ("B", 2)
+    with pytest.raises(ProfileConflict):
+        instance.rename_profile(saved.id, ProfileRename(name="C", expected_revision=1))
+    assert instance.profiles().items[0].name == "B"
+
+
+def test_f11_a_rename_never_reports_the_running_slot_as_outdated(tmp_path: Path) -> None:
+    """A new name is not a new endpoint: the slot running it keeps running it, unchanged."""
+    instance = manager(tmp_path, MemorySecrets())
+    saved = instance.create_profile(create("A"))
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=saved.id, expected_profile_revision=1, expected_slot_revision=0
+        ),
+    )
+    instance.rename_profile(saved.id, ProfileRename(name="B", expected_revision=1))
+    view = next(item for item in instance.views() if item.slot == "main")
+    assert (view.profile_name, view.profile_outdated) == ("B", False)
+
+
+def test_f13_a_newer_builds_markers_survive_an_ordinary_save(tmp_path: Path) -> None:
+    """While the region is read-only, the markers that name its items are read-only too."""
+    instance = manager(tmp_path, MemorySecrets())
+    instance.create_profile(create("A"))
+    document = save_document(tmp_path)
+    document["connection_profiles"]["schema_version"] = 99
+    document["active_profiles"] = {"main": {"id": "01FUTURE", "revision": 7}}
+    (tmp_path / "engines.json").write_text(json.dumps(document), encoding="utf-8")
+    restarted = manager(tmp_path, MemorySecrets())
+    restarted.update(
+        "system1", EngineUpdate(kind="openai", base_url="https://s1.test/v1", model="m")
+    )
+    after = save_document(tmp_path)
+    assert after["active_profiles"] == {"main": {"id": "01FUTURE", "revision": 7}}
+    assert after["connection_profiles"]["schema_version"] == 99
+
+
+def test_f14_a_crash_before_the_replaced_key_is_erased_still_cleans_it_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reference an update replaces is journaled before the publish, so a crash keeps it."""
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A"))
+    old = _ref(instance, saved.id) or ""
+    monkeypatch.setattr(EngineManager, "_reclaim", lambda *args: None)  # the process dies here
+    instance.update_profile(
+        saved.id,
+        ProfileUpdate(
+            base_url="https://one.test/v1",
+            model="model-a",
+            credential=provided("key-2"),
+            expected_revision=1,
+        ),
+    )
+    new = _ref(instance, saved.id) or ""
+    assert new != old
+    assert stored(secrets, old) == "key-1", "the replaced key is still in the vault for now"
+    manager(tmp_path, secrets)  # the next start finishes the journaled cleanup
+    assert old not in secrets.data
+    assert stored(secrets, new) == "key-2"
+
+
+def test_f15_a_failed_journal_cleanup_does_not_report_a_lost_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the file is published the save happened; a journal unlink cannot undo the answer."""
+    instance = manager(tmp_path, MemorySecrets())
+
+    def refuse(ref: str) -> None:
+        raise OSError("the journal cannot be unlinked")
+
+    monkeypatch.setattr(instance._journal, "settle", refuse)
+    saved = instance.create_profile(create("A"))
+    assert [item.id for item in instance.profiles().items] == [saved.id]
+    assert save_document(tmp_path)["connection_profiles"]["items"][0]["id"] == saved.id
+
+
+def test_f16_a_saved_item_this_build_cannot_read_is_kept_in_the_file(tmp_path: Path) -> None:
+    """Skipping a broken item is a read; the next save must not turn it into a delete."""
+    instance = manager(tmp_path, MemorySecrets())
+    instance.create_profile(create("A"))
+    document = save_document(tmp_path)
+    broken = {"id": "01BROKEN", "name": 5}
+    document["connection_profiles"]["items"].append(broken)
+    (tmp_path / "engines.json").write_text(json.dumps(document), encoding="utf-8")
+    restarted = manager(tmp_path, MemorySecrets())
+    assert restarted.profiles().problems, "the broken item is reported"
+    restarted.create_profile(create("B"))
+    items = save_document(tmp_path)["connection_profiles"]["items"]
+    assert broken in items
+    assert len(items) == 3
+
+
+def test_f17_a_replay_still_stands_after_the_connections_key_was_replaced(tmp_path: Path) -> None:
+    """The record's reference was reclaimed, so its absence is not proof the key changed."""
+    instance = manager(tmp_path, MemorySecrets())
+    first = instance.create_profile(create("A", credential=provided("key-1")), idempotency_key="k")
+    instance.update_profile(
+        first.id,
+        ProfileUpdate(
+            base_url="https://one.test/v1",
+            model="model-a",
+            credential=provided("key-2"),
+            expected_revision=1,
+        ),
+    )
+    replayed = instance.create_profile(
+        create("A", credential=provided("key-1")), idempotency_key="k"
+    )
+    assert replayed.id == first.id

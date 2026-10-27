@@ -166,6 +166,12 @@ class ProfileBook:
         """Credential references a newer revision replaced; erased once the new one is saved."""
         self.idempotency: list[IdempotencyRecord] = []
         self.problems: list[str] = []
+        self.unreadable: list[Any] = []
+        """Raw ``items`` entries that failed validation: skipped here, written back as they are.
+
+        Dropping them would let the next save delete a saved connection this build merely could
+        not read, and leave its credential unreachable (#1464 F16).
+        """
         self.foreign: dict[str, Any] | None = None
         """A region this build does not understand; written back verbatim, never overwritten."""
 
@@ -183,6 +189,7 @@ class ProfileBook:
         other.orphans = list(self.orphans)
         other.idempotency = list(self.idempotency)
         other.problems = list(self.problems)
+        other.unreadable = list(self.unreadable)
         other.foreign = self.foreign
         return other
 
@@ -210,6 +217,7 @@ class ProfileBook:
                 record = ProfileRecord.model_validate(entry)
             except (ValidationError, ValueError):
                 book.problems.append("One saved connection could not be read and was skipped")
+                book.unreadable.append(entry)
                 continue
             if not record.id or record.id in book.items or len(book.items) >= MAX_PROFILES:
                 book.problems.append("One saved connection could not be read and was skipped")
@@ -243,7 +251,7 @@ class ProfileBook:
         return {
             "schema_version": PROFILE_SCHEMA_VERSION,
             "revision": self.revision,
-            "items": [item.model_dump() for item in items],
+            "items": [item.model_dump() for item in items] + list(self.unreadable),
             "deletions": {
                 key: tombstone.model_dump() for key, tombstone in sorted(self.tombstones.items())
             },

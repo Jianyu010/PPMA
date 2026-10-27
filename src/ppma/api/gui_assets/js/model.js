@@ -6,7 +6,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
-import { savedConnectionsRow } from "./engine-profiles.js";
+import { refreshProfiles, savedConnectionsRow } from "./engine-profiles.js";
 import { t } from "./i18n.js";
 import { busyLabel, busyName, spinner, track } from "./pending.js";
 import {
@@ -588,17 +588,27 @@ export function renderModel(root) {
       view,
       statusText: STATUS_TEXT[view.status] ?? view.status,
       // Read when the save form opens, not when this card was drawn: the owner may have typed.
-      draft: () => ({
-        dirty: isDirty(slot),
-        // The backend picker's own choice, so the row can offer to save a slot that is only
-        // drafted as API and has never been saved (#1464 F2).
-        kind: form[slot].kind ?? view.kind,
-        base_url: form[slot].base_url ?? "",
-        model: form[slot].model ?? "",
-        api_key: form[slot].api_key ?? "",
-        allow_insecure_http: Boolean(form[slot].allow_insecure_http),
-      }),
+      draft: () => {
+        // A slot only drafted as API has no saved view of its own, so its fields come from what
+        // this backend remembers — the same fallback the editor above shows (#1464 F12).
+        const remembered = savedFor(slot, "openai") ?? {};
+        return {
+          dirty: isDirty(slot),
+          // The backend picker's own choice, so the row can offer to save a slot that is only
+          // drafted as API and has never been saved (#1464 F2).
+          kind: form[slot].kind ?? view.kind,
+          base_url: form[slot].base_url ?? remembered.base_url ?? "",
+          model: form[slot].model ?? remembered.model ?? "",
+          api_key: form[slot].api_key ?? "",
+          allow_insecure_http: Boolean(
+            form[slot].allow_insecure_http ?? remembered.allow_insecure_http ?? false,
+          ),
+        };
+      },
       onChanged: (changed) => reloadSlot(changed),
+      // A saved connection changed: re-read this slot's view so the row and the summary agree,
+      // leaving the editor and this form exactly as the owner left them (#1464 F9).
+      onRefresh: (changed) => refreshView(changed),
       onSaved: (changed) => {
         // A key that is now stored in a saved connection leaves the form, and its input (#1464).
         form[changed].api_key = "";
@@ -626,6 +636,24 @@ export function renderModel(root) {
       state.message = null;
     } catch (error) {
       state.message = { slot, tone: "error", text: describe(error) };
+    }
+    draw();
+  };
+
+  // A saved connection was renamed, updated or deleted: re-read only this slot's own view, so the
+  // row's current line and the summary speak for the same state (#1464 F9). Nothing the owner has
+  // typed is discarded, because a saved connection is not a change to this form.
+  const refreshView = async (slot) => {
+    try {
+      const views = await engines.list();
+      if (sources.engines.mode !== "live") return;
+      const next = views.find((item) => item.slot === slot);
+      if (!next) return;
+      state[slot] = next;
+      if (slot === "system1") state.s1Enabled = Boolean(next.kind);
+    } catch {
+      // Keep showing the last view this page read; the row's own read reports list failures.
+      return;
     }
     draw();
   };
@@ -1076,9 +1104,16 @@ export function renderModel(root) {
         busy === "test" ? t("Couldn't test your {slot}", { slot: SLOT_NAME[slot] }) : t("Couldn't save your {slot}", { slot: SLOT_NAME[slot] }),
         action,
       );
+      const wasProfiled = Boolean(state[slot]?.profile_id);
       state[slot] = view;
       form[slot].api_key = "";
       form[slot].editedModel = false;
+      // Saving a slot can change which saved connection it runs — or stop it running one by
+      // switching backend — so the registry is re-read with it, and the row above never keeps an
+      // older marker (#1464 F9). A save that cannot touch one skips that read.
+      if (busy !== "test" && (wasProfiled || view.profile_id || view.kind === "openai")) {
+        await refreshProfiles();
+      }
       state.message = success(view);
     } catch (error) {
       state.message = { slot, tone: "error", text: describe(error, form[slot].kind) };

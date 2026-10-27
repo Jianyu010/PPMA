@@ -294,8 +294,7 @@ function savedConnections() {
   }
 }
 
-/** One random key per user action, so a lost response never creates a second connection. */
-export function actionKey() {
+function randomKey() {
   const bytes = new Uint8Array(16);
   if (globalThis.crypto?.getRandomValues) {
     globalThis.crypto.getRandomValues(bytes);
@@ -303,6 +302,29 @@ export function actionKey() {
     for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
   }
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// The key of a request that is still being retried, by action and by what it would send: a lost
+// reply must replay, while an edited form is a different request and gets a key of its own
+// (#1464 F10).
+const actionKeys = new Map();
+
+/**
+ * The idempotency key for `action` with `body`: unchanged while that same request is retried, new
+ * once the request changed. Call it beside the body it describes.
+ */
+export function actionKey(action, body) {
+  const stamp = JSON.stringify(body ?? null);
+  const known = action ? actionKeys.get(action) : null;
+  if (known && known.stamp === stamp) return known.key;
+  const key = randomKey();
+  if (action) actionKeys.set(action, { key, stamp });
+  return key;
+}
+
+/** Forget an action's key once the server answered: the next one is a new request. */
+export function finishAction(action) {
+  actionKeys.delete(action);
 }
 
 export const profiles = {

@@ -685,6 +685,7 @@ def _run(
     *,
     views: list[dict[str, Any]] | None = None,
     items: list[dict[str, Any]] | None = None,
+    active: dict[str, Any] | None = None,
     created: dict[str, Any] | None = None,
     create_status: int = 201,
     create_body: Any = None,
@@ -693,7 +694,7 @@ def _run(
     listing = {
         "revision": 1,
         "items": items or [],
-        "active": {"main": None, "system1": None},
+        "active": {"main": None, "system1": None, **(active or {})},
         "pending_cleanup": [],
         "problems": [],
     }
@@ -814,3 +815,165 @@ def test_f08_a_plain_http_connection_needs_consent_and_https_needs_none() -> Non
     assert data["before"] is False, "the box wakes up once the URL is plain HTTP"
     assert data["sent"] is True, "the consent the owner gave is what the server is told"
     assert data["body"]["credential"] == {"kind": "provided", "api_key": "sk-local"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f09_the_current_line_shows_whichever_answer_the_server_made_newer() -> None:
+    """A rename refreshes the list before the slot view: the current line must not lag behind."""
+    data = _run(
+        r"""
+      const line = find('[data-profile-current="main"]').textContent;
+      const option = find('[data-profile-select="main"]').children
+        .find(o => o.attrs.value === '01J0A');
+      console.log(JSON.stringify({
+        line,
+        option: option.textContent,
+        stale: root.textContent.includes(
+          'This saved connection was changed after it started'),
+      }));
+    """,
+        # The registry already has revision 3 of the running connection; the slot's own view is
+        # the answer the settings read made before the rename, at revision 2.
+        views=[
+            engine_view(
+                profile_id="01J0A",
+                profile_name="Old name",
+                profile_revision=2,
+                profile_outdated=False,
+            )
+        ],
+        items=[saved("01J0A", "Daily API", revision=3)],
+        active={"main": {"id": "01J0A", "name": "Daily API", "revision": 3, "outdated": True}},
+    )
+    assert data["line"].startswith("Current: Daily API"), data["line"]
+    assert "Old name" not in data["line"], "the newer name is what the owner sees"
+    assert data["stale"] is True, "and its revision is shown as not yet applied"
+    assert "(update available)" in data["option"]
+    assert "(current)" not in data["option"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f09_renaming_the_running_connection_re_reads_the_slot_it_runs_in() -> None:
+    """A save writes one source of truth; the slot's view is re-read so both say the same thing."""
+    data = _run(
+        r"""
+      const reads = () => calls.filter(c => c.url === '/_local/engines').length;
+      const inner = globalThis.fetch;
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === '/_local/engine-profiles/01J0A' && options.method === 'PATCH') {
+          calls.push({url, method: 'PATCH', headers: options.headers ?? {},
+            body: JSON.parse(options.body)});
+          list = {...list, revision: list.revision + 1,
+            items: list.items.map(i => ({...i, name: 'Daily API 2', revision: 3})),
+            active: {main: {id: '01J0A', name: 'Daily API 2', revision: 3, outdated: true}}};
+          views = views.map(v => ({...v, profile_name: 'Daily API 2', profile_revision: 3,
+            profile_outdated: true}));
+          return new Response(JSON.stringify(list.items[0]), {status: 200});
+        }
+        return inner(url, options);
+      };
+      const before = reads();
+      find('[data-profile-manage="main"]').events.click[0]();
+      await wait();
+      find('[data-profile-rename-open="01J0A"]').events.click[0]();
+      const input = find('[data-profile-rename-name="01J0A"]');
+      input.value = 'Daily API 2';
+      input.events.input[0]({target: input});
+      find('[data-profile-rename-save="01J0A"]').events.click[0]();
+      await wait();
+      console.log(JSON.stringify({
+        before,
+        after: reads(),
+        body: calls.filter(c => c.method === 'PATCH')[0]?.body ?? null,
+        line: find('[data-profile-current="main"]').textContent,
+      }));
+    """,
+        views=[
+            engine_view(
+                profile_id="01J0A",
+                profile_name="Daily API",
+                profile_revision=2,
+                profile_outdated=False,
+            )
+        ],
+        items=[saved("01J0A", "Daily API")],
+        active={"main": {"id": "01J0A", "name": "Daily API", "revision": 2, "outdated": False}},
+    )
+    assert data["body"] == {"name": "Daily API 2", "expected_revision": 2}
+    assert data["after"] > data["before"], "the slot's view is read again, not left stale"
+    assert data["line"].startswith("Current: Daily API 2"), data["line"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f10_a_retried_save_replays_and_an_edited_one_asks_for_a_new_request() -> None:
+    """The key belongs to the request: a retry replays, a corrected form does not (#1464 F10)."""
+    data = _run(
+        r"""
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const name = find('[data-profile-name="main"]');
+      name.value = 'Work API';
+      name.events.input[0]({target: name});
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();
+      // The same request again: the owner pressed save twice after a lost or failed reply.
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();
+      name.value = 'Work API 2';
+      name.events.input[0]({target: name});
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();
+      const keys = posts('/_local/engine-profiles')
+        .map(call => call.headers['Idempotency-Key'] ?? null);
+      console.log(JSON.stringify({keys}));
+    """,
+        create_status=503,
+        create_body="Unable to save the connection settings",
+    )
+    keys = data["keys"]
+    assert len(keys) == 3
+    assert all(len(key) == 32 for key in keys), "every attempt still sends its own key"
+    assert keys[0] == keys[1], "a retried save replays instead of saving a second connection"
+    assert keys[2] != keys[0], "a corrected form is a different request"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f12_a_slot_drafted_back_to_the_api_keeps_the_url_and_its_consent() -> None:
+    """A CLI slot drafted to API starts from what that backend remembers, not from nothing."""
+    data = _run(
+        r"""
+      find('[data-engine-update="main"]').events.click[0]();
+      await wait();
+      const kind = root.find(n => n.attrs.id === 'main-kind');
+      kind.value = 'openai';
+      kind.events.change[0]({target: kind});
+      await wait();
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const box = find('[data-profile-http="main"]');
+      console.log(JSON.stringify({
+        base_url: find('[data-profile-base-url="main"]').value,
+        model: find('[data-profile-model="main"]').value,
+        consent: Boolean(box), checked: box?.checked ?? null, disabled: box?.disabled ?? null,
+      }));
+    """,
+        views=[
+            engine_view(
+                kind="claude-code",
+                base_url=None,
+                model=None,
+                remembered={
+                    "openai": {
+                        "base_url": "http://127.0.0.1:8080/v1",
+                        "model": "model-a",
+                        "allow_insecure_http": True,
+                    }
+                },
+            )
+        ],
+    )
+    assert data["base_url"] == "http://127.0.0.1:8080/v1", "the remembered URL is not lost"
+    assert data["model"] == "model-a"
+    assert data["consent"] is True
+    assert data["disabled"] is False, "a plain-HTTP URL can be consented to"
+    assert data["checked"] is True, "and the consent it was saved with is carried over"
