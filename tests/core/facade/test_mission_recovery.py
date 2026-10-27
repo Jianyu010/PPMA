@@ -50,6 +50,7 @@ from ppma.core.mission_control.models import (
     MissionControl,
     MissionOutbox,
     MissionRecord,
+    MissionResourceLock,
     MissionRoute,
     MissionScan,
     MissionScope,
@@ -111,6 +112,7 @@ def _task(
     checkpoint_ref: str | None = None,
     scope_ids: tuple[str, ...] = (),
     resource_locks: tuple[str, ...] = (),
+    deadline_at: datetime | None = None,
     at: datetime = NOW,
 ) -> MissionTask:
     """One committed task record; ``READY`` with a checkpoint and no locks is resumable."""
@@ -129,6 +131,7 @@ def _task(
         scope_ids=scope_ids,
         resource_locks=resource_locks,
         checkpoint_ref=checkpoint_ref,
+        deadline_at=deadline_at,
         created_at=at,
         updated_at=at,
     )
@@ -245,6 +248,16 @@ def _scan(route_id: str, task_id: str, *, boundary: int = 80, cursor: int = 85) 
         cursor=cursor,
         live_joined=True,
         updated_at=NOW,
+    )
+
+
+def _lock(canonical_key: str, task_id: str) -> MissionResourceLock:
+    """One Core-owned business mutex held by ``task_id`` (§13.3)."""
+    return MissionResourceLock(
+        canonical_key=canonical_key,
+        task_id=task_id,
+        owner_epoch=1,
+        acquired_at=NOW,
     )
 
 
@@ -1151,3 +1164,96 @@ async def test_held_names_every_block_that_stops_a_resume() -> None:
         "task-revoked: scope or grant no longer authorizes a start",
         "task-unconfirmed: execution not confirmed unable to continue",
     )
+
+
+# ------------------------------------------- E: a lifetime that ran out (§17, PPMA#171)
+
+
+@pytest.mark.anyio
+async def test_a_restart_ends_a_task_whose_lifetime_ran_out() -> None:
+    """A mission past its committed deadline is ended by the restart, with its reason recorded.
+
+    Ending it is one commit with everything the dead mission still owned: the task's own terminal
+    record, the routes it may no longer deliver on, the business mutex it held, and the send intent
+    a restart would otherwise re-deliver — so no start of an expired mission is ever duplicated.
+    """
+    gone = _uid("task-lifetime-out")
+    live = _uid("task-lifetime-live")
+    recovery, state, seam = await _harness(
+        _task(gone, checkpoint_ref="cp-gone", deadline_at=NOW - timedelta(seconds=1)),
+        _task(live, checkpoint_ref="cp-live"),
+        _lock("code:repo/A:pr/1", gone),
+        _route("route-gone", gone),
+        _outbox("message-gone", task_id=gone, state=OutboxState.SENT),
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == (gone,)
+    assert survey.resume == (live,)
+    assert not any(item.startswith(f"{gone}: ") for item in survey.held)
+    assert "route-gone" not in survey.scans
+
+    await recovery.resume(SPACE)
+
+    # One commit, and the expired task is not started by it: only the live task gets a control.
+    assert seam.commits == 1
+    plan = seam.plans[0]
+    written = sorted(
+        item.task_id
+        for item in plan.intents
+        if item.kind is OutboxKind.CONTROL and item.control_id is not None
+    )
+    assert written == [live]
+
+    stored = await _stored(state, keys.task_key(gone))
+    assert stored is not None
+    ended = MissionTask.model_validate(stored)
+    assert ended.lifecycle is TaskLifecycle.FAILED
+    assert ended.execution is ExecutionCondition.FAILED
+    assert ended.blocked_reason == mission_recovery.DEADLINE_REASON
+    assert mission_recovery.DEADLINE_REASON in ended.reasons
+
+    route = await _stored(state, keys.route_key("route-gone"))
+    assert route is not None
+    assert route["state"] == RouteState.RETIRED.value
+    assert route["retired_cause"] == mission_recovery.DEADLINE_REASON
+
+    assert await _stored(state, keys.lock_key("code:repo/A:pr/1")) is None
+    intent = await _stored(state, keys.outbox_key("message-gone"))
+    assert intent is not None
+    assert intent["state"] == OutboxState.BLOCKED.value
+    assert intent["blocked_cause"] == mission_recovery.DEADLINE_REASON
+
+
+@pytest.mark.anyio
+async def test_a_restart_holds_an_expired_task_whose_execution_is_unproven() -> None:
+    """A lifetime that ran out does not end a run whose end nothing has proven (§18, L03).
+
+    Ending it would release the mutex another live execution may still hold, so the restart says
+    why it cannot end the task and leaves every record where it is.
+    """
+    task_id = _uid("task-lifetime-unproven")
+    recovery, state, seam = await _harness(
+        _task(
+            task_id,
+            lifecycle=TaskLifecycle.RUNNING,
+            execution=ExecutionCondition.UNKNOWN,
+            binding=_binding("attempt-lifetime-unproven", status=ExecutionCondition.UNKNOWN),
+            checkpoint_ref="cp-unproven",
+            deadline_at=NOW - timedelta(seconds=1),
+        ),
+        _attempt("attempt-lifetime-unproven", task_id, ExecutionCondition.UNKNOWN),
+        _lock("code:repo/A:pr/2", task_id),
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == ()
+    assert f"{task_id}: mission deadline expired while its execution is unproven" in survey.held
+    assert survey.resume == ()
+
+    await recovery.resume(SPACE)
+    assert seam.commits == 0
+    stored = await _stored(state, keys.task_key(task_id))
+    assert stored is not None
+    assert MissionTask.model_validate(stored).lifecycle is TaskLifecycle.RUNNING
+    assert await _stored(state, keys.lock_key("code:repo/A:pr/2")) is not None

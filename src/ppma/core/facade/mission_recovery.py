@@ -26,7 +26,7 @@ boundary exists to prevent.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -60,6 +60,7 @@ from ppma.core.mission_control.models import (
     OutboxKind,
     OutboxState,
     is_supported_version,
+    key_of,
     parse_mission_record,
 )
 from ppma.core.mission_control.plan import MissionCommit
@@ -76,6 +77,9 @@ BASIS = ("handoff-2026-10-22 §17",)
 
 HELD_SEPARATOR = ": "
 """What separates a held task id from its reason inside :attr:`MissionSurvey.held`."""
+
+DEADLINE_REASON = "mission deadline expired"
+"""The cause a restart records when it ends a task whose committed lifetime ran out (PPMA#171)."""
 
 _ACTIVE = frozenset(
     {
@@ -169,6 +173,12 @@ class _Plan:
     owed: tuple[MissionOutbox, ...]
     scans: tuple[str, ...]
     held: tuple[tuple[str, str], ...]
+    ends: tuple[MissionTask, ...] = ()
+    """The terminal task records that end a lifetime which ran out (§17, PPMA#171)."""
+    end_records: tuple[MissionRecord, ...] = ()
+    """What ending them writes besides the task: the routes it may no longer deliver on."""
+    end_deletes: tuple[str, ...] = ()
+    """The lock keys an ended task releases, so a dead mission holds no business mutex."""
 
 
 class MissionRecovery:
@@ -203,6 +213,7 @@ class MissionRecovery:
             owed=tuple(record.message_id for record in plan.owed),
             scans=plan.scans,
             held=tuple(f"{task_id}{HELD_SEPARATOR}{reason}" for task_id, reason in plan.held),
+            ended=tuple(task.task_id for task in plan.ends),
         )
 
     async def resume(self, space: str) -> Handled:
@@ -219,15 +230,22 @@ class MissionRecovery:
         resumes = await self._revalidated(space, plan.resume)
         started = _controls(resumes, now=now, ids=self._ids)
         attempts = _rearmed(plan, now=now)
-        intents = (*_rearmed_owed(plan.owed, now=now), *(item.intent for item in started))
-        if not (attempts or intents):
+        ended = {task.task_id for task in plan.ends}
+        intents = (
+            *_rearmed_owed(plan.owed, now=now, ended=ended),
+            *(item.intent for item in started),
+        )
+        if not (attempts or intents or plan.ends):
             return _handled(version, self._ids())
         plan_commit = MissionCommit(
             records=(
                 *attempts,
                 *(record for item in started for record in (item.attempt, item.task, item.control)),
+                *plan.ends,
+                *plan.end_records,
             ),
             intents=intents,
+            deletes=plan.end_deletes,
         )
         committed = await self._seam.commit_mission(
             space,
@@ -348,17 +366,29 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     Steps 1 and 6 are reads, not writes: every kind of committed record is read once here, and an
     owed Worker review is a delivery this survey hands over (``owed``) rather than a decision a
     restart may invent. Steps 2, 3, 5 and 7 produce the recorded actions ``resume`` commits.
+
+    A task whose committed lifetime ran out while the Core was down is ended here rather than
+    resumed (§17; PPMA#171): the restart records the failure with its reason, retires what the task
+    could still deliver and releases the locks it held.
     """
     tasks = {task.task_id: task for task in records.tasks}
     held = _held(records, tasks, now=now)
+    ends, blocked = _expired(records, tasks, now=now)
+    ended = {task.task_id for task in ends}
+    for task_id in ended:
+        held.pop(task_id, None)
+    held.update(blocked)
     return _Plan(
         inspect=_inspections(records, tasks, now=now),
-        resume=_resumes(records, tasks, held),
+        resume=_resumes(records, tasks, held, ended),
         owed=_owed(records),
-        scans=_scans(records, now=now),
+        scans=_scans(records, now=now, ended=ended),
         held=tuple(
             (task_id, reason) for task_id in sorted(held) for reason in sorted(held[task_id])
         ),
+        ends=ends,
+        end_records=_retired_routes(records, ended, now=now),
+        end_deletes=_held_locks(records, ended),
     )
 
 
@@ -459,6 +489,82 @@ def _targets(control: MissionControl) -> tuple[str, ...]:
     if control.target_attempts:
         return control.target_attempts
     return (control.attempt_id,) if control.attempt_id else ()
+
+
+def _expired(
+    records: _Records, tasks: Mapping[str, MissionTask], *, now: datetime
+) -> tuple[tuple[MissionTask, ...], dict[str, set[str]]]:
+    """The terminal records of tasks whose committed lifetime ran out, and the ones still held.
+
+    A task ends only when nothing about its execution is left unproven: an attempt whose end is
+    unconfirmed, or a stop pursuit that gave up, keeps the task (and its locks) where it is, and
+    the restart records why instead of ending a mission that may still be running (§18, L03).
+    The step itself comes from the lifecycle module, never from this module's own guess (§13.2).
+    """
+    ends: list[MissionTask] = []
+    blocked: dict[str, set[str]] = {}
+    by_task: dict[str, list[MissionAttempt]] = {task_id: [] for task_id in tasks}
+    for attempt in records.attempts:
+        by_task.setdefault(attempt.task_id, []).append(attempt)
+    for task in sorted(tasks.values(), key=lambda item: (item.created_at, item.task_id)):
+        if not task.alive or task.deadline_at is None or task.deadline_at > now:
+            continue
+        unproven = (
+            task.execution not in _SETTLED
+            or any(
+                attempt.condition not in _SETTLED and attempt.stop_confirmed_at is None
+                for attempt in by_task[task.task_id]
+            )
+            or any(_stop_exhausted(attempt, now=now) for attempt in by_task[task.task_id])
+        )
+        if unproven:
+            blocked[task.task_id] = {"mission deadline expired while its execution is unproven"}
+            continue
+        step = lifecycle.next_step(task.lifecycle, task.execution, LifecycleAction.FAILURE_ACCEPTED)
+        if not step.accepted or not step.changed:
+            continue
+        ends.append(_ended(task, step, now=now))
+    return tuple(ends), blocked
+
+
+def _ended(task: MissionTask, step: lifecycle.LifecycleStep, *, now: datetime) -> MissionTask:
+    """The terminal record an expiring step writes, with the reason it records (§17)."""
+    execution = task.execution if step.execution is None else step.execution
+    binding = task.binding
+    if binding is not None and binding.status is not execution:
+        binding = binding.model_copy(update={"status": execution})
+    return task.model_copy(
+        update={
+            "lifecycle": step.lifecycle,
+            "execution": execution,
+            "binding": binding,
+            "blocked_reason": DEADLINE_REASON,
+            "reasons": (*task.reasons, DEADLINE_REASON),
+            "updated_at": now,
+        }
+    )
+
+
+def _retired_routes(
+    records: _Records, ended: Collection[str], *, now: datetime
+) -> tuple[MissionRoute, ...]:
+    """Every route an ended task could still deliver on, retired by the same commit."""
+    return tuple(
+        route.model_copy(
+            update={
+                "state": RouteState.RETIRED,
+                "retired_at": now,
+                "retired_cause": DEADLINE_REASON,
+            }
+        )
+        for route in records.routes
+        if route.task_id in ended and route.state in _DELIVERING
+    )
+
+
+def _held_locks(records: _Records, ended: Collection[str]) -> tuple[str, ...]:
+    """The lock records an ended task releases: the mutex keys, never the task's own plan."""
+    return tuple(key_of(lock) for lock in records.locks if lock.task_id in ended)
 
 
 def _held(
@@ -562,6 +668,7 @@ def _resumes(
     records: _Records,
     tasks: Mapping[str, MissionTask],
     held: Mapping[str, set[str]],
+    ended: Collection[str],
 ) -> tuple[_Resume, ...]:
     """Tasks whose recorded work must be resumed, in §17 step 7's order.
 
@@ -577,6 +684,7 @@ def _resumes(
         and _start_lawful(task)
         and task.checkpoint_ref is not None
         and task.task_id not in held
+        and task.task_id not in ended
         and not task.managed
         and not _start_in_flight(task, records)
     ]
@@ -636,7 +744,7 @@ def _owed(records: _Records) -> tuple[MissionOutbox, ...]:
     return tuple(owed)
 
 
-def _scans(records: _Records, *, now: datetime) -> tuple[str, ...]:
+def _scans(records: _Records, *, now: datetime, ended: Collection[str] = ()) -> tuple[str, ...]:
     """Route ids whose durable scan must be re-armed, in committed-boundary order (§17 step 4).
 
     Every route that was committed, not retired and not expired hands over again, so an install
@@ -647,13 +755,16 @@ def _scans(records: _Records, *, now: datetime) -> tuple[str, ...]:
 
     An expired route is skipped rather than re-armed: a subscription may not outlive the grant
     that authorized it, so recovery must not restart delivering events for one whose expiry has
-    passed (§10.1). The record stays committed — retiring it is still the Mission's call.
+    passed (§10.1). The record stays committed — retiring it is still the Mission's call. A route
+    of a task this same restart ends is skipped too: it is retired by that commit.
     """
     scans = {scan.route_id: scan for scan in records.scans}
     routes = [
         route
         for route in records.routes
-        if route.state in _DELIVERING and (route.expires_at is None or route.expires_at > now)
+        if route.state in _DELIVERING
+        and (route.expires_at is None or route.expires_at > now)
+        and route.task_id not in ended
     ]
     routes.sort(key=lambda route: (_boundary_of(route, scans), route.route_id))
     return tuple(route.route_id for route in routes)
@@ -687,16 +798,31 @@ def _rearmed(plan: _Plan, *, now: datetime) -> tuple[MissionAttempt, ...]:
     return tuple(rearmed)
 
 
-def _rearmed_owed(owed: Sequence[MissionOutbox], *, now: datetime) -> tuple[MissionOutbox, ...]:
+def _rearmed_owed(
+    owed: Sequence[MissionOutbox], *, now: datetime, ended: Collection[str] = ()
+) -> tuple[MissionOutbox, ...]:
     """The owed intents a restart re-arms NOW, under their own message id (§17 step 5, R02).
 
     A ``sent`` or ``acked`` intent becomes ``pending`` again so the same id is re-sent and the
     receiver deduplicates it; ``sent_at``/``acked_at`` are history and stay. A ``blocked`` intent
-    is deliberately not re-armed: its refusal was not retryable.
+    is deliberately not re-armed: its refusal was not retryable. An intent owed by a task this
+    same restart ends is blocked instead of re-armed, so a mission past its lifetime is never
+    started by a re-delivery (PPMA#171).
     """
     rearmed: list[MissionOutbox] = []
     for record in owed:
         if record.state is OutboxState.BLOCKED:
+            continue
+        if record.task_id in ended:
+            rearmed.append(
+                record.model_copy(
+                    update={
+                        "state": OutboxState.BLOCKED,
+                        "blocked_cause": DEADLINE_REASON,
+                        "updated_at": now,
+                    }
+                )
+            )
             continue
         rearmed.append(
             record.model_copy(
