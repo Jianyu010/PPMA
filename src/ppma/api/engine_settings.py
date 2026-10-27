@@ -135,7 +135,9 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         except OSError:
-            raise HTTPException(status_code=503, detail="Unable to save purpose model settings") from None
+            raise HTTPException(
+                status_code=503, detail="Unable to save purpose model settings"
+            ) from None
 
     @router.get("/_local/engines/dispatch", response_model=list[DispatchAgentView])
     def list_dispatch_agents(response: Response) -> list[DispatchAgentView]:
