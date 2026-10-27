@@ -687,10 +687,11 @@ def copy_instruction(selection: Selection) -> str:
 
     The same policy as :func:`instruction`, worded for a decision instead of a reply: what the
     user reads — every ``ui.notify`` and ``ui.ask`` text, and a brief's title, body and
-    resource titles — is written in the conversation's language, while the answer's structure
-    (JSON property names, tool names, ids) and the command arguments stay exactly as the
-    request writes them, untranslated. ``ui.ask`` options are user-visible strings and follow
-    the language too. The Core's own fixed notices are not model text and are never sent here.
+    resource titles — is written in the conversation's language, while everything that is not
+    text the user reads (JSON property names, tool names, ids, times and the other structured
+    values) and the command arguments stay exactly as the request writes them, untranslated.
+    ``ui.ask`` options are user-visible strings and follow the language too. The Core's own
+    fixed notices are not model text and are never sent here.
     """
     name = _NAMES[selection.language]
     why = _WHY[selection.reason].format(name=name)
@@ -698,7 +699,9 @@ def copy_instruction(selection: Selection) -> str:
         f"Write what the user reads — every `ui.notify` and `ui.ask` text (its question and "
         f"its options), and a brief's title, body and resource titles — in {name}. {why} Keep "
         "that language whatever language the rest of this request — the surface, memories, the "
-        "guide, tool results and app data — is written in. The JSON property names, the tool "
-        "names, the ids and the command arguments stay exactly as this request writes them; "
-        "never translate them."
+        "guide, tool results and app data — is written in. Everything that is not text the "
+        "user reads — the JSON property names, the tool names, the ids, times and the other "
+        "structured values — stays exactly as this request writes it; never translate it. "
+        "Do not drop a text the user reads to avoid translating it, and do not translate a "
+        "value that is not text the user reads."
     )

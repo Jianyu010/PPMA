@@ -513,14 +513,18 @@ def test_the_instruction_says_why_for_each_reason() -> None:
 
 def test_the_command_instruction_names_the_user_read_texts_and_the_boundaries() -> None:
     """#1024: the Commander writes the ``ui.*`` texts in the conversation's language — asks'
-    options too — and never translates what a command is."""
+    options too — and never translates what is not text the user reads. A ``ui.notify``'s body
+    *is* a command argument and is translated, so the boundary cannot name the command
+    arguments (#1024 review F2)."""
     told = copy_instruction(Selection(HANS, "turn"))
     assert "Simplified Chinese" in told
     for text in ("`ui.notify`", "`ui.ask`", "options", "body", "resource titles"):
         assert text in told
     assert "whatever language the rest of this request" in told
-    assert "command arguments" in told
-    assert "never translate them" in told
+    assert "not text the user reads" in told
+    assert "JSON property names" in told
+    assert "never translate it" in told
+    assert "command arguments" not in told
 
 
 def test_the_command_instruction_says_why_for_each_reason() -> None:

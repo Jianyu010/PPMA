@@ -372,13 +372,17 @@ class Wake:
             if kept != woke_by.kinds:
                 woke_by = woke_by.model_copy(update={"kinds": kept})
             phase = FAST if FAST_WAKE in woke_by.kinds else NORMAL
-            events = _events_of(missions.shown)
-            woke_by = await self._with_feed_answers(space, woke_by, events, wakes)
+            # What woke *this* wake. The work records it is about carry the events that first
+            # raised them (``event_ids``), which for a long-running command is a request the
+            # conversation has long moved past; the language is read off these alone (#1024
+            # review F1).
+            own = _events_of(missions.shown)
+            woke_by = await self._with_feed_answers(space, woke_by, own, wakes)
             work = await self._commit.work(space)
             events = tuple(
                 dict.fromkeys(
                     (
-                        *events,
+                        *own,
                         *(
                             event_id
                             for ref in woke_by.plain_refs
@@ -421,7 +425,7 @@ class Wake:
                     if entry is not None:
                         original_events.append(entry.message)
             receipt_text = "\n".join(receipt.model_dump_json() for receipt in already.values())
-            language = await self._write_language(space, events)
+            language = await self._write_language(space, own)
             proposal = (
                 await self._commander.wake(
                     space,
@@ -559,6 +563,12 @@ class Wake:
         last clear turn (``facade.turns``: the same read the converse reply already makes),
         so a notice in an ongoing Chinese conversation is not suddenly English. A read that
         fails leaves the wake English rather than failing it.
+
+        ``events`` are the wake records' own (``_events_of(missions.shown)``), never the
+        provenance of the work the wake is about: a command issued on a Chinese request keeps
+        that request among its ``event_ids`` for as long as it is open, and reading the language
+        off it would answer a conversation that has since moved to English in Chinese (#1024
+        review F1).
         """
         if self._ledger is None:
             return ""
