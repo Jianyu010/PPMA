@@ -232,6 +232,96 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  #988 Stage B: only a real trusted Nightly may plan and call bounded E2E evidence.
+  # Off until the owner selects one Issue with E2E_NIGHTLY_ENABLED=true and
+  # E2E_NIGHTLY_ISSUE=N. The planner computes the current Stage-A fingerprint;
+  # no human-supplied digest or untrusted PR content can authorize a receipt.
+  e2e-plan:
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) && vars.E2E_NIGHTLY_ENABLED == 'true' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.target.outputs.ready }}
+      issue: ${{ steps.target.outputs.issue }}
+      route: ${{ steps.target.outputs.route }}
+      fingerprint: ${{ steps.target.outputs.fingerprint }}
+      max_calls: ${{ steps.target.outputs.max_calls }}
+      confirm: ${{ steps.target.outputs.confirm }}
+    steps:
+      - name: Fetch trusted Stage-A and Nightly target planner
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_dir=$(mktemp -d "$RUNNER_TEMP/e2e-plan.XXXXXX")
+          mkdir -p "$source_dir/scripts"
+          for file in ci_api.py ci_e2e_closure.py ci_e2e_nightly.py; do
+            curl -sSfL --connect-timeout 10 --max-time 45 --retry 3 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github.raw+json" \
+              -o "$source_dir/scripts/$file" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$file?ref=$GITHUB_SHA"
+          done
+          echo "E2E_PLAN_SOURCE=$source_dir" >> "$GITHUB_ENV"
+      - name: Inventory eligible acceptance from trusted main
+        timeout-minutes: 12
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd "$E2E_PLAN_SOURCE"
+          python3 -m scripts.ci_e2e_closure \
+            --repo "$GITHUB_REPOSITORY" --max-pages 15 \
+            --json-out "$RUNNER_TEMP/e2e-stage-a.json"
+      - name: Select one SHA-bound bounded target
+        id: target
+        if: always()
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          E2E_NIGHTLY_ISSUE: ${{ vars.E2E_NIGHTLY_ISSUE }}
+          E2E_NIGHTLY_ROUTE: ${{ vars.E2E_NIGHTLY_ROUTE || 'offline-check' }}
+          E2E_NIGHTLY_MAX_CALLS: ${{ vars.E2E_NIGHTLY_MAX_CALLS || '60' }}
+          E2E_NIGHTLY_ALLOW_LIVE: ${{ vars.E2E_NIGHTLY_ALLOW_LIVE || 'false' }}
+        run: |
+          if [ -n "${E2E_PLAN_SOURCE:-}" ] && [ -f "$E2E_PLAN_SOURCE/scripts/ci_e2e_nightly.py" ]; then
+            cd "$E2E_PLAN_SOURCE"
+            python3 -m scripts.ci_e2e_nightly \
+              --inventory "$RUNNER_TEMP/e2e-stage-a.json" \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::E2E Nightly BLOCKED: trusted planner unavailable"
+          fi
+      - name: Explain an unadmitted E2E target
+        if: ${{ always() && steps.target.outputs.ready != 'true' }}
+        run: |
+          echo "## Stage-B E2E: BLOCKED / NOT_RUN" >> "$GITHUB_STEP_SUMMARY"
+          echo "No E2E execution or acceptance proof was produced." >> "$GITHUB_STEP_SUMMARY"
+
+  # This is not a release prerequisite and can never turn missing evidence into PASS.
+  # The reusable executor's own error tolerance preserves its FAIL/BLOCKED receipt.
+  e2e-evidence:
+    needs: [night, live, e2e-plan]
+    if: ${{ !cancelled() && needs.e2e-plan.outputs.ready == 'true' && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
+    uses: ./.github/workflows/e2e-evidence.yml
+    with:
+      issue: ${{ fromJSON(needs.e2e-plan.outputs.issue) }}
+      route: ${{ needs.e2e-plan.outputs.route }}
+      acceptance_fingerprint: ${{ needs.e2e-plan.outputs.fingerprint }}
+      max_calls: ${{ fromJSON(needs.e2e-plan.outputs.max_calls) }}
+      confirm_live_spend: ${{ needs.e2e-plan.outputs.confirm }}
+    permissions:
+      contents: read
+
   #1293 D7: execute the existing bilingual Chromium tests on the trusted main
   # runner once per *real* night. This is synthetic GUI evidence only: it is
   # deliberately absent from check/report/tag.needs and cannot authorize a release.
