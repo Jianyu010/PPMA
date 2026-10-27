@@ -589,12 +589,30 @@ class MissionMessages:
                 MissionErrorCode.REFERENCE_UNAVAILABLE,
                 f"no committed control {payload.control_message_id} for task {task.task_id}",
             )
-        if message.owner_epoch not in {control.current_epoch, control.target_epoch}:
+        # A result echoes the epoch the control fenced, never the one the owner moved on to
+        # (§6.1, ADR-0044): accepting the new epoch would let a result about the execution that
+        # replaced the old attempt confirm a stop of that attempt, which is the one thing a
+        # revoke must never relabel. ``target_epoch`` is that fenced epoch for every operation.
+        if message.owner_epoch != control.target_epoch:
             return _refused(
                 message,
                 MissionErrorCode.STALE_OWNER,
                 f"control {control.control_id} targets epoch {control.target_epoch}, "
                 f"not {message.owner_epoch}",
+            )
+        # A control answers once: a second result would regress the state it already reached and
+        # rewrite the dispositions it resolved on, leaving the record claiming an answer the task
+        # never gave (§6.1, #1152). The one exception is an ``unknown`` left open for missing
+        # evidence: a later result that proves the stop may still settle it, while nothing weaker
+        # may replace what is already recorded. A stop of an attempt no control named belongs on
+        # that attempt, not on a control that is done.
+        if control.state.resolved and not (
+            control.state is ControlState.UNKNOWN and payload.result is ControlResultValue.STOPPED
+        ):
+            return _refused(
+                message,
+                MissionErrorCode.INVALID_MESSAGE,
+                f"control {control.control_id} already ended {control.state.value}",
             )
         now = self._clock()
         records: list[MissionRecord] = []
@@ -1221,13 +1239,31 @@ class MissionMessages:
         *,
         now: datetime,
     ) -> _Outcome:
-        """Retire a committed route; retiring one never needs a boundary."""
+        """Retire a committed route; retiring one is the current owner's own decision."""
+        # Withdrawing a subscription only removes work, so the grant's liveness is not the fence
+        # here — the owner epoch is. A request from a fenced epoch would end the subscription the
+        # task's current owner still relies on, and a late one would rewrite why a route the
+        # revoke or the task's end already retired went away (§10.1, ADR-0044 §6.1, #1152).
+        if message.owner_epoch != task.owner_epoch:
+            return _refused(
+                message,
+                MissionErrorCode.STALE_OWNER,
+                f"task {task.task_id} is owned by epoch {task.owner_epoch}",
+            )
         existing = await self._record(space, keys.route_key(payload.route_id or ""))
         if not isinstance(existing, MissionRoute) or existing.task_id != task.task_id:
             return _refused(
                 message,
                 MissionErrorCode.REFERENCE_UNAVAILABLE,
                 f"no route {payload.route_id} committed to task {task.task_id}",
+            )
+        if existing.state is RouteState.RETIRED:
+            # Retirement is recorded once with the cause that ended it: a second retire would
+            # replace "revoked" or "completed" with whatever a late sender claims.
+            return _refused(
+                message,
+                MissionErrorCode.INVALID_MESSAGE,
+                f"route {existing.route_id} is already retired",
             )
         retired = existing.model_copy(
             update={
