@@ -340,6 +340,7 @@ a command, …). Both are optional and may be absent or empty; consumers tolerat
 | `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|app\|inferred, editable, updated_at, challenged_by?}]}`; an unknown `origin` reads as `inferred`. `editable`: the owner may correct the statement with a `user.correction` naming it (held work is corrected in its app). `challenged_by`: the statement that prevails over this one (the user's correction of an app's record, or another app's newer record, PPMA#1143); the record stays, and a reader shows the prevailing one. Views: `about_me`, `project:{id}`. |
 | `GET` | `/v0/spaces/{space}/dispatches` · `/dispatches/{id}` | Bounded dispatch status. |
 | `GET` | `/v0/spaces/{space}/plans` | Owner only: `PlansResponse{space, items[{id, version, status: active\|stopped\|ended, title, about[text], ends?, next_step?{at?, what}, steps}]}`: the Commander's plans as the user reads them. `title` is derived from the `about` entries and the next step, never raw ids; `about` holds the entries' texts. |
+| `GET` | `/v0/spaces/{space}/held-missions` | Owner only: `HeldMissionsResponse{space, items[{decision_id, title, about[text], waiting_on[{id, what, answerable}], created_at}]}`: missions the Core has decided but holds for the answers its own decision asked for (#252). Shown until the answer's wake dispatches the mission; `about` holds the entries' texts, `what` the question or read the mission waits on (never a raw id: a tool's own words for a read), and `answerable` says whether that item is the owner's to answer or PPMA's own read (#839 F2). |
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}], summary?, steps?[{kind, ref, summary}]}` (§7). |
 | `GET` | `/v0/spaces/{space}/flow` | Owner only: `FlowPolicy{space, clearances[{label, target, level, set_at}], labels[{type, sensitivity, set_at}], pending[{label, target, first_held_at, last_held_at, held, example}]}` (§6a). |
 | `PUT` | `/v0/spaces/{space}/flow/clearances/{label}/{target}` | Owner only: `ClearanceRequest{level: full\|limited\|deny\|ask}` → `Clearance`; `ask` unpins the pair; any answer clears its pending flow. |
@@ -477,6 +478,7 @@ One line per module of `ppma_contracts`:
 | `standard` | Payloads of the reserved message types and the `STANDARD_TYPES` registry. |
 | `dispatches` | `DispatchStatus`, `DispatchView`, `DispatchList`. |
 | `plans` | `PlanStatus`, `PlanNextStep`, `PlanView`, `PlansResponse` (the owner's read of the Commander's plans). |
+| `held_missions` | `HeldMissionWaiting`, `HeldMissionView`, `HeldMissionsResponse` (missions decided but held for the owner's answers, #839). |
 | `converse` | `ConverseRequest`, the `converse.*` frames, `ConverseFrame` and its `TypeAdapter`. |
 | `manifest` | `AppManifest`, `ManifestReceipt`, execution policy and the auto-execute rule. |
 | `memory` | `Statement`, `MemoryView`, `MemoryViewSummary`, `MemoryViewList`, view helpers. |
@@ -782,3 +784,13 @@ Host. The owner-only mission listing omits unreadable task records instead of fa
 list; those records remain retained and blocked by recovery, not repaired or deleted.
 The manual Missions acceptance observer requires Zhou's pending data check in the same subject
 clause and rejects presentation completion percentages/first drafts as full completion (F25/F26).
+
+### Internal continuing Missions (#170)
+
+The published north HTTP/message schemas are unchanged. With `PPMA_MISSIONS=on`, a Core-approved
+internal dispatch can carry an optional watch (owning active entry, lifetime, next review, exact
+linked-app event matcher). Core alone commits and revises it. App facts continue through
+`POST /v0/spaces/{space}/messages`; a subscription copies events and never bypasses ingestion.
+A single reviewed cycle does not complete the continuing task. Commander may extend its time,
+continue analysis after a confirmed stop, or end authorization through revoke. No new app-facing
+command or route is introduced. See ADR-0044 and the prompts spec's Adaptive watches section.

@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
+from ppma.common.profiling import NULL_PROFILER, Component, Profiler
+
 
 class ExecutionState(StrEnum):
     """Observable state of one delegated execution attempt."""
@@ -80,6 +82,7 @@ async def confirm_stop(
     inspection_interval: float = 10.0,
     max_inspections: int = 3,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    profiler: Profiler = NULL_PROFILER,
 ) -> StopConfirmation:
     """Request stop, then confirm the same attempt has stopped.
 
@@ -87,6 +90,26 @@ async def confirm_stop(
     remain explicitly unconfirmed. A delivery acknowledgement or accepted stop request never
     suffices to claim pause completion.
     """
+    with profiler.span("missions.stop_confirm", component=Component.MISSIONS):
+        return await _confirm_stop(
+            control,
+            request,
+            timeout=timeout,
+            inspection_interval=inspection_interval,
+            max_inspections=max_inspections,
+            sleep=sleep,
+        )
+
+
+async def _confirm_stop(
+    control: ExecutionControl,
+    request: StopRequest,
+    *,
+    timeout: float,
+    inspection_interval: float,
+    max_inspections: int,
+    sleep: Callable[[float], Awaitable[None]],
+) -> StopConfirmation:
     if timeout <= 0 or inspection_interval < 0 or max_inspections < 0:
         raise ValueError("stop confirmation limits must be non-negative and timeout positive")
 

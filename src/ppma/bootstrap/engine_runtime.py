@@ -95,6 +95,7 @@ from ppma.hyper_agent.ports.settings import (
     Slot,
     TrustUpdate,
 )
+from ppma.hyper_agent.ports.tasks import check_route_key
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,9 @@ HEALTH_INTERVAL = 1.0
 # The dispatch roster re-checks a CLI's login and re-lists opencode's models at most this often:
 # both change only when the owner logs in or out or edits the CLI's providers (#855 review).
 DISPATCH_PROBE_TTL = 300.0
+
+_MISSING = object()
+"""A settings section the file did not have at all, distinct from one that failed to load (#156)."""
 # Health probes never invoke a billable inference prompt.
 
 
@@ -689,6 +693,11 @@ class EngineManager:
         self._dispatch_pins: dict[str, dict[str, Any]] = {}
         self._dispatch_models: dict[str, str] = {}
         self._purposes: dict[Purpose, dict[str, Any]] = {}
+        # Configured chain routes (#156): a routing key to the purposes asked in order.
+        self._chains: dict[str, tuple[Purpose, ...]] = {}
+        # The ``chains`` value read from disk when its section did not load. Settings writes
+        # put it back untouched rather than replacing an unread table with an empty one (F1).
+        self._raw_chains: Any = _MISSING
         # Per CLI kind: (ready, detail, monotonic time checked), and opencode's model listing
         # with its time; reused for DISPATCH_PROBE_TTL so a dispatch spawns no probe (#855).
         self._cli_login: dict[str, tuple[bool, str | None, float]] = {}
@@ -802,6 +811,9 @@ class EngineManager:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or data.get("version") != 1:
                 raise ValueError("Unsupported settings version")
+            # Captured before any section validates: whatever this file says about chains is
+            # what a later settings write puts back, so a failed load never erases the table (F1).
+            self._raw_chains = data.get("chains", _MISSING)
             slots = data.get("slots")
             if not isinstance(slots, dict):
                 raise ValueError("Missing settings slots")
@@ -914,7 +926,23 @@ class EngineManager:
                 # keeps it for the reconnect (#857 F8). What is in force is derived from the
                 # slot's current engine below.
                 self._purposes[purpose] = route.model_dump(exclude_none=True)
+            # Chain routes (#156): a routing key to the purposes asked in order. Absent: every
+            # task keeps its single route, as before.
+            raw_chains = data.get("chains", {})
+            if not isinstance(raw_chains, dict):
+                raise ValueError("Invalid chain routes")
+            chains: dict[str, tuple[Purpose, ...]] = {}
+            for key, entries in raw_chains.items():
+                if not isinstance(key, str) or not isinstance(entries, list) or not entries:
+                    raise ValueError("Invalid chain route")
+                check_route_key(key)
+                if any(entry not in PURPOSES for entry in entries):
+                    raise ValueError(f"Invalid chain route {key!r}")
+                chains[key] = tuple(cast(Purpose, entry) for entry in entries)
+            self._chains = chains
+            self._raw_chains = _MISSING
             self._apply_purposes()
+            self._apply_chains()
         except (OSError, ValueError, TypeError) as exc:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
@@ -1023,6 +1051,10 @@ class EngineManager:
             if dispatch_models is None
             else dispatch_models,
             "purposes": self._purposes if purposes is None else purposes,
+            # Kept verbatim on any other update: a slot change must not erase a chain (#156).
+            # A file whose load failed never populated ``_chains``, so what was read is written
+            # back untouched: repairing a typo must not cost the owner the table (F1).
+            "chains": self._chains_for_disk(),
         }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
@@ -1094,6 +1126,21 @@ class EngineManager:
                 cast(Effort | None, route.get("effort")),
                 cast(bool | None, route.get("thinking")),
             )
+
+    def _chains_for_disk(self) -> Any:
+        """The ``chains`` value a settings write puts back (#156).
+
+        After a successful load, the validated table. When the load failed, the value the file
+        already held, verbatim — never the empty table the failed load left in memory, which
+        would turn a typo being repaired into a lost routing table (F1).
+        """
+        if self._raw_chains is not _MISSING:
+            return self._raw_chains
+        return {key: list(entries) for key, entries in self._chains.items()}
+
+    def _apply_chains(self) -> None:
+        """Make the agent try each configured chain in order (#156)."""
+        self.agent.set_chains(self._chains)
 
     def purposes(self) -> list[PurposeRouteView]:
         """Advanced routes are opt-in; metrics are process-local and never contain prompts."""

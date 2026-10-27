@@ -23,6 +23,11 @@ from ppma_contracts.flow import (
     LabelSetting,
     PendingFlow,
 )
+from ppma_contracts.held_missions import (
+    HeldMissionsResponse,
+    HeldMissionView,
+    HeldMissionWaiting,
+)
 from ppma_contracts.holding import HoldingPolicy, TakeOpenRequest, TakeOpenSetting
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import (
@@ -148,4 +153,8 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     PlanNextStep,
     PlanView,
     PlansResponse,
+    # held_missions.py — missions held for the owner's answers (docs/contract.md §8)
+    HeldMissionWaiting,
+    HeldMissionView,
+    HeldMissionsResponse,
 )

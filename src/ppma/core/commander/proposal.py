@@ -23,6 +23,21 @@ from ppma.core.skeleton.nodes import Node, command_node, decision_node, mission_
 
 
 @dataclass(frozen=True, slots=True)
+class HeldDispatch:
+    """A decided mission the Core holds until its own decision's answers are in (#252).
+
+    The proposal cannot carry the ``DispatchRequest`` (nothing is dispatched yet), but the owner
+    should still see the work that is coming. ``waiting`` holds the positions, in
+    ``CommandProposal.commands``, of the queries and asks whose answers release the mission.
+    """
+
+    title: str
+    goal: str
+    about: tuple[str, ...]
+    waiting: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class CommandProposal:
     """One wake's result: the drafts, the unmet capabilities, the plan ops and the basis.
 
@@ -34,6 +49,8 @@ class CommandProposal:
     commands: tuple[CommandDraft, ...] = ()
     unmet: tuple[str, ...] = ()
     dispatch: DispatchRequest | None = None
+    held_dispatch: HeldDispatch | None = None
+    """The mission this decision holds for its own queries or asks (#252, #839)."""
     plans: tuple[PlanOp, ...] = ()
     filters: tuple[FilterOp, ...] = ()
     """Intake filter installs and lifts (ADR-0042): the facade commits them with the decision."""

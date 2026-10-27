@@ -13,6 +13,7 @@
 //   holding  ->  Core         /v0/spaces/me/holding     (ADR-0039, #735: take_open per app)
 //   writeScope -> Core        /v0/spaces/me/write-scope (ADR-0037 A2, #1094: what PPMA may change)
 //   about    ->  API          /_local/about             (#1314, version and platform for About PPMA)
+//   profiling -> Profiler     /_local/profiling         (#1530, the internal profiler's switch)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
 // stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
@@ -799,6 +800,20 @@ export const memory = {
       return (await preview.memory.plans()).items ?? [];
     }
   },
+  /**
+   * Missions the Core decided but holds for the owner's answers (#839), or [] on a backend that
+   * doesn't serve the route yet. Like the plans, its own read beside the others.
+   */
+  heldMissions: async () => {
+    try {
+      const result = await call("GET", `/v0/spaces/${MEMORY_SPACE}/held-missions`);
+      return result?.items ?? [];
+    } catch (error) {
+      if (!(error instanceof Missing)) throw error;
+      if (error.status === 404 || error.status === 405) return [];
+      return (await preview.memory.heldMissions()).items ?? [];
+    }
+  },
 };
 
 
@@ -816,4 +831,18 @@ export async function downloadArtifact(path) {
 export const interruptions = {
   get: () => call("GET", "/_local/interruptions"),
   set: (setting) => call("PUT", "/_local/interruptions", setting),
+};
+
+// ------------------------------------------------------------------ internal profiler (#1530)
+//
+// ProfileStatus { enabled_requested, enabled_effective, state: "off"|"on"|"degraded"|"error",
+//                 settings_revision, dropped_records, last_error_code, log_path, active_traces }
+// The saved preference and what is really on. There is no preview stand-in: a server without the
+// route (404/405) is unsupported, not "off", and a write sends only the switch and the revision
+// the page read, so a 409 means someone else changed it and the page must read it again.
+
+export const profiling = {
+  status: ({ signal } = {}) => call("GET", "/_local/profiling", undefined, { signal }),
+  set: (enabled, expectedRevision, { signal } = {}) =>
+    call("PUT", "/_local/profiling", { enabled, expected_revision: expectedRevision }, { signal }),
 };

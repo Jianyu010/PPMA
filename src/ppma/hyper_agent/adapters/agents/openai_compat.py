@@ -25,6 +25,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
@@ -35,7 +36,12 @@ from ppma.hyper_agent.adapters.agents._render import (
     is_text_attachment,
     render_body,
 )
-from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMError, LLMTransientError
+from ppma.hyper_agent.adapters.agents.llm_client import (
+    Completion,
+    LLMClient,
+    LLMError,
+    LLMTransientError,
+)
 from ppma.hyper_agent.ports import (
     DEFAULT_ASK_SECONDS,
     AskAnswer,
@@ -126,10 +132,12 @@ class OpenAIAgent:
         *,
         clock: Callable[[], datetime],
         files: FileResolver | None = None,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._client = client
         self._clock = clock
         self._files = files
+        self._profiling = profiling
 
     @property
     def name(self) -> str:
@@ -191,10 +199,21 @@ class OpenAIAgent:
             }
             if request.budget.thinking is not None:
                 completion_options["enable_thinking"] = request.budget.thinking
+
+            # The re-ask is the only place this agent calls twice, so it is the only place the
+            # span distinguishes the first POST from the repair one (#1530 §7).
+            async def send() -> Completion:
+                return await self._client.complete(request.task, messages, **completion_options)
+
             try:
-                completion = await self._client.complete(
-                    request.task, messages, **completion_options
-                )
+                if reask is None:
+                    completion = await send()
+                else:
+                    # The one shape-failure re-ask, which spends its own POST (#1530 §7).
+                    with self._profiling.profiler.span(
+                        "engine.repair", component=Component.HYPER_AGENT
+                    ):
+                        completion = await send()
             except LLMTransientError:
                 raise
             except LLMError as exc:
@@ -211,6 +230,9 @@ class OpenAIAgent:
                     model=completion.model,
                     at=self._clock(),
                     request_id=completion.request_id,
+                    # The response's model names the build that answered, which is what a
+                    # `.model` alias does not (#155).
+                    model_version=completion.model,
                 ),
             )
 

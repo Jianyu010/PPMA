@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core.asking import Asks, Cost, Reduction, Withheld
 from ppma.core.decisions import BasisRef, Refusal
 from ppma.core.filters import patterns_of
@@ -169,7 +170,9 @@ class Ingestor:
         threshold: float = DEFAULT_THRESHOLD,
         size_base: int = DEFAULT_TRIM_THRESHOLD,
         layouts: SurfaceLayouts | None = None,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
+        self._profiling = profiling
         self._runner = Runner(
             state,
             agent,
@@ -179,6 +182,7 @@ class Ingestor:
             threshold=threshold,
             size_base=size_base,
             layouts=layouts,
+            profiling=profiling,
         )
 
     async def ingest(
@@ -261,20 +265,21 @@ class Ingestor:
                 offered = list(registered.categories.values())
                 summary = event_summary(message)
             else:
-                gated, spent = await run_gate(
-                    gate_asks,
-                    now=now,
-                    message=message,
-                    attachments=attachments,
-                    reduction=Reduction(
-                        part=gate_slice.part(surfaces, labeller, message),
-                        fixed=own | labeller.sensitivity(filtered) | answer_labels,
-                        record=withheld.append,
-                        sent=gate_sent.append,
-                    ),
-                    categories=registered.categories,
-                    filters=rows,
-                )
+                with self._profiling.profiler.span("ingest.gate", component=Component.INGESTOR):
+                    gated, spent = await run_gate(
+                        gate_asks,
+                        now=now,
+                        message=message,
+                        attachments=attachments,
+                        reduction=Reduction(
+                            part=gate_slice.part(surfaces, labeller, message),
+                            fixed=own | labeller.sensitivity(filtered) | answer_labels,
+                            record=withheld.append,
+                            sent=gate_sent.append,
+                        ),
+                        categories=registered.categories,
+                        filters=rows,
+                    )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)
                 summary_labels = gate_sent[-1] if gate_sent else summary_labels
@@ -324,36 +329,38 @@ class Ingestor:
                 # (``ingest.intake``) for the records and what they do to memory, instead of
                 # extract then jurisdiction.
                 stage = prompts.INTAKE
-                extracted, answer, spent = await run_intake(
-                    with_surfaces,
-                    now=now,
-                    message=message,
-                    attachments=attachments,
-                    surfaces=surfaces,
-                    verbs=registered.verbs,
-                    categories=registered.categories,
-                    reduction=Reduction(
-                        part=jurisdiction_slice.part(
-                            surfaces, labeller, (message,), now=now, task=prompts.INTAKE
+                with self._profiling.profiler.span("ingest.intake", component=Component.INGESTOR):
+                    extracted, answer, spent = await run_intake(
+                        with_surfaces,
+                        now=now,
+                        message=message,
+                        attachments=attachments,
+                        surfaces=surfaces,
+                        verbs=registered.verbs,
+                        categories=registered.categories,
+                        reduction=Reduction(
+                            part=jurisdiction_slice.part(
+                                surfaces, labeller, (message,), now=now, task=prompts.INTAKE
+                            ),
+                            fixed=own | answer_labels,
+                            record=withheld.append,
                         ),
-                        fixed=own | answer_labels,
-                        record=withheld.append,
-                    ),
-                )
+                    )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)
                 notes.extend(extracted.notes)
             else:
                 stage = prompts.EXTRACT
-                extracted, spent = await run_extract(
-                    event_only,
-                    now=now,
-                    message=message,
-                    attachments=attachments,
-                    offered=offered,
-                    categories=registered.categories,
-                    command=command,
-                )
+                with self._profiling.profiler.span("ingest.extract", component=Component.INGESTOR):
+                    extracted, spent = await run_extract(
+                        event_only,
+                        now=now,
+                        message=message,
+                        attachments=attachments,
+                        offered=offered,
+                        categories=registered.categories,
+                        command=command,
+                    )
                 cost = cost.add(spent)
                 notes.extend(extracted.notes)
                 if (
@@ -376,29 +383,34 @@ class Ingestor:
                         notes=["outcome: no records beyond the command having run", *notes],
                     )
                 stage = prompts.JURISDICTION
-                answer, spent = await run_jurisdiction(
-                    # The gate's reason is model text: the ask carries it as such (#447 F3).
-                    with_surfaces.labelled(seen | summary_labels),
-                    now=now,
-                    message=message,
-                    summary=summary,
-                    records=extracted.records,
-                    surfaces=surfaces,
-                    verbs=registered.verbs,
-                    categories=registered.categories,
-                    reduction=Reduction(
-                        part=jurisdiction_slice.part(
-                            surfaces,
-                            labeller,
-                            (message,),
-                            records=extracted.records,
-                            now=now,
-                            task=prompts.JURISDICTION,
+                with self._profiling.profiler.span(
+                    "ingest.jurisdiction", component=Component.INGESTOR
+                ):
+                    answer, spent = await run_jurisdiction(
+                        # The gate's reason is model text: the ask carries it as such (#447 F3).
+                        with_surfaces.labelled(seen | summary_labels),
+                        now=now,
+                        message=message,
+                        summary=summary,
+                        records=extracted.records,
+                        surfaces=surfaces,
+                        verbs=registered.verbs,
+                        categories=registered.categories,
+                        reduction=Reduction(
+                            part=jurisdiction_slice.part(
+                                surfaces,
+                                labeller,
+                                (message,),
+                                records=extracted.records,
+                                now=now,
+                                task=prompts.JURISDICTION,
+                            ),
+                            fixed=(own if command is None else seen)
+                            | answer_labels
+                            | summary_labels,
+                            record=withheld.append,
                         ),
-                        fixed=(own if command is None else seen) | answer_labels | summary_labels,
-                        record=withheld.append,
-                    ),
-                )
+                    )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)
         except PermanentInferenceError as exc:
@@ -470,6 +482,13 @@ class Ingestor:
         events come here: a plain app event on the ``else`` branch, no outcome, no user event,
         no checkpoint to resume, the fast setting off.
         """
+        with self._profiling.profiler.span("ingest.prepare", component=Component.INGESTOR):
+            return await self._prepare(space, message, decision_id=decision_id)
+
+    async def _prepare(
+        self, space: str, message: Message, *, decision_id: str
+    ) -> Prepared | SurfaceProposal:
+        """The gate and extract of one event, inside its ``ingest.prepare`` span."""
         runner = self._runner
         registered = await runner.snapshot()
         surfaces = await runner.surfaces(space, registered)
@@ -498,20 +517,21 @@ class Ingestor:
                 summary_labels = own
             else:
                 rows, filtered = await runner.filter_rows(space)
-                gated, spent = await run_gate(
-                    runner.asks.labelled(seen | labeller.sensitivity(filtered)),
-                    now=now,
-                    message=message,
-                    attachments=attachments,
-                    reduction=Reduction(
-                        part=gate_slice.part(surfaces, labeller, message),
-                        fixed=own | labeller.sensitivity(filtered) | answer_labels,
-                        record=withheld.append,
-                        sent=gate_sent.append,
-                    ),
-                    categories=registered.categories,
-                    filters=rows,
-                )
+                with self._profiling.profiler.span("ingest.gate", component=Component.INGESTOR):
+                    gated, spent = await run_gate(
+                        runner.asks.labelled(seen | labeller.sensitivity(filtered)),
+                        now=now,
+                        message=message,
+                        attachments=attachments,
+                        reduction=Reduction(
+                            part=gate_slice.part(surfaces, labeller, message),
+                            fixed=own | labeller.sensitivity(filtered) | answer_labels,
+                            record=withheld.append,
+                            sent=gate_sent.append,
+                        ),
+                        categories=registered.categories,
+                        filters=rows,
+                    )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)
                 summary_labels = (
@@ -538,14 +558,15 @@ class Ingestor:
                 offered = list(gated.categories)
                 summary = gated.reason
             stage = prompts.EXTRACT
-            extracted, spent = await run_extract(
-                runner.asks.labelled(own),
-                now=now,
-                message=message,
-                attachments=attachments,
-                offered=offered,
-                categories=registered.categories,
-            )
+            with self._profiling.profiler.span("ingest.extract", component=Component.INGESTOR):
+                extracted, spent = await run_extract(
+                    runner.asks.labelled(own),
+                    now=now,
+                    message=message,
+                    attachments=attachments,
+                    offered=offered,
+                    categories=registered.categories,
+                )
             cost = cost.add(spent)
             notes.extend(extracted.notes)
         except PermanentInferenceError as exc:
@@ -644,28 +665,29 @@ class Ingestor:
             *(entry.basis() for entry in item.withheld),
         )
         try:
-            answer, spent = await run_jurisdiction(
-                asks,
-                now=now,
-                message=message,
-                summary=item.summary,
-                records=item.records,
-                surfaces=surfaces,
-                verbs=registered.verbs,
-                categories=registered.categories,
-                reduction=Reduction(
-                    part=jurisdiction_slice.part(
-                        surfaces,
-                        labeller,
-                        (message,),
-                        records=item.records,
-                        now=now,
-                        task=prompts.JURISDICTION,
+            with self._profiling.profiler.span("ingest.jurisdiction", component=Component.INGESTOR):
+                answer, spent = await run_jurisdiction(
+                    asks,
+                    now=now,
+                    message=message,
+                    summary=item.summary,
+                    records=item.records,
+                    surfaces=surfaces,
+                    verbs=registered.verbs,
+                    categories=registered.categories,
+                    reduction=Reduction(
+                        part=jurisdiction_slice.part(
+                            surfaces,
+                            labeller,
+                            (message,),
+                            records=item.records,
+                            now=now,
+                            task=prompts.JURISDICTION,
+                        ),
+                        fixed=item.own | answer_labels | item.summary_labels,
+                        record=withheld.append,
                     ),
-                    fixed=item.own | answer_labels | item.summary_labels,
-                    record=withheld.append,
-                ),
-            )
+                )
             basis = _left_out(basis, withheld)
         except PermanentInferenceError as exc:
             return skipped(
@@ -726,29 +748,32 @@ class Ingestor:
                 record.model_copy(update={"event_id": item.message.id}) for record in item.records
             )
         withheld: list[Withheld] = []
-        answer, spent = await run_burst_jurisdiction(
-            asks,
-            now=now,
-            messages=messages,
-            summaries=tuple(item.summary for item in items),
-            records=records,
-            surfaces=surfaces,
-            verbs=registered.verbs,
-            categories=registered.categories,
-            reduction=Reduction(
-                part=jurisdiction_slice.part(
-                    surfaces,
-                    labeller,
-                    messages,
-                    records=records,
-                    now=now,
-                    task=prompts.BURST_JURISDICTION,
+        with self._profiling.profiler.span(
+            "ingest.burst_jurisdiction", component=Component.INGESTOR
+        ):
+            answer, spent = await run_burst_jurisdiction(
+                asks,
+                now=now,
+                messages=messages,
+                summaries=tuple(item.summary for item in items),
+                records=records,
+                surfaces=surfaces,
+                verbs=registered.verbs,
+                categories=registered.categories,
+                reduction=Reduction(
+                    part=jurisdiction_slice.part(
+                        surfaces,
+                        labeller,
+                        messages,
+                        records=records,
+                        now=now,
+                        task=prompts.BURST_JURISDICTION,
+                    ),
+                    fixed=frozenset().union(*(item.own | item.summary_labels for item in items))
+                    | answer_labels,
+                    record=withheld.append,
                 ),
-                fixed=frozenset().union(*(item.own | item.summary_labels for item in items))
-                | answer_labels,
-                record=withheld.append,
-            ),
-        )
+            )
         cost = spent
         for item in items:
             cost = cost.add(item.cost)
@@ -833,9 +858,10 @@ class Ingestor:
         self, space: str, messages: Sequence[Message], *, import_id: str, decision_id: str
     ) -> SurfaceProposal:
         """Batch intake of one chunk (spec §6.5): no gate, batch extract, batch jurisdiction."""
-        return await batch.ingest_chunk(
-            self._runner, space, messages, import_id=import_id, decision_id=decision_id
-        )
+        with self._profiling.profiler.span("ingest.batch", component=Component.INGESTOR):
+            return await batch.ingest_chunk(
+                self._runner, space, messages, import_id=import_id, decision_id=decision_id
+            )
 
     async def trim(
         self,
@@ -847,14 +873,15 @@ class Ingestor:
         caused_by: str | None = None,
     ) -> SurfaceProposal:
         """The trimming pass (spec §10): the surface is over ``threshold`` at ``measured``."""
-        return await trim.trim(
-            self._runner,
-            space,
-            measured=measured,
-            threshold=threshold,
-            decision_id=decision_id,
-            caused_by=caused_by,
-        )
+        with self._profiling.profiler.span("ingest.trim", component=Component.INGESTOR):
+            return await trim.trim(
+                self._runner,
+                space,
+                measured=measured,
+                threshold=threshold,
+                decision_id=decision_id,
+                caused_by=caused_by,
+            )
 
     async def let_go(
         self, space: str, entry_id: str, reason: str, *, decision_id: str

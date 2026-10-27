@@ -22,10 +22,16 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from time import monotonic
 
+from ppma.common.profiling import (
+    NO_PROFILING,
+    Component,
+    ProfilingWiring,
+    QueueHandle,
+)
 from ppma.core.core import Handled
 from ppma.core.triggers import (
     DispatchResultTrigger,
@@ -104,10 +110,26 @@ def _trigger_token(trigger: Trigger) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class LaneItem:
-    """One queued unit of work: a trigger plus an optional streamed-reply callback."""
+    """One queued unit of work: a trigger plus an optional streamed-reply callback.
+
+    ``handle`` is filled in by the lane at submission time when profiling is on: a worker task
+    outlives many submissions and cannot inherit the submitter's context, so the trace pointer
+    travels *with the item* (#1530 §6). It is ``None`` when profiling is off, which is the only
+    cost the queue pays for diagnostics.
+    """
 
     trigger: Trigger
     on_delta: Callable[[str], Awaitable[None]] | None = None
+    handle: QueueHandle | None = None
+
+
+def _diagnostic_token(trigger: Trigger) -> str | None:
+    """The hashed trigger token for the diagnostics only: a broken one never strands an item."""
+    try:
+        return _trigger_token(trigger)
+    except Exception:
+        # The token is a log/diagnostic aid; losing it cannot lose the queued work itself.
+        return None
 
 
 def _fair_key(trigger: Trigger) -> str:
@@ -193,8 +215,10 @@ class Lane:
         retry_sleep: Sleeper = default_sleep,
         on_retry: RetryCallback | None = None,
         on_retry_end: RetryEndCallback | None = None,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._name = name
+        self._profiler = profiling.profiler
         self._profile = profile
         self._concurrency = concurrency
         self._handler = handler
@@ -218,6 +242,10 @@ class Lane:
 
     def submit(self, item: LaneItem) -> asyncio.Future[Handled]:
         """Queue ``item`` and return the future the worker will settle with the ``Handled``."""
+        handle = self._profiler.enqueue()
+        if handle is not None:
+            # Only copy the frozen item when there is something to carry: the OFF path queues it.
+            item = replace(item, handle=handle)
         future: asyncio.Future[Handled] = asyncio.get_running_loop().create_future()
         self._pending.add(future)
         future.add_done_callback(self._pending.discard)
@@ -286,7 +314,10 @@ class Lane:
 
             callback = on_delta if item.on_delta is not None else None
             try:
-                return await self._handler(item.trigger, self._profile, callback)
+                with self._profiler.span(
+                    "runtime.attempt", component=Component.RUNTIME, attempt=attempt
+                ):
+                    return await self._handler(item.trigger, self._profile, callback)
             except Exception as exc:
                 if emitted or not is_transient(exc) or attempt >= self._retry.max_attempts:
                     raise
@@ -301,12 +332,15 @@ class Lane:
                 )
                 if self._on_retry is not None:
                     self._on_retry(item.trigger, attempt, self._retry.max_attempts, delay, exc)
-                await self._sleep(delay)
+                with self._profiler.span(
+                    "runtime.retry_wait", component=Component.RUNTIME, attempt=attempt
+                ):
+                    await self._sleep(delay)
                 if self._on_retry_end is not None:
                     self._on_retry_end(item.trigger)
                 attempt += 1
 
-    def _log_dequeue(self, item: LaneItem, queued_at: float) -> None:
+    def _log_dequeue(self, item: LaneItem, queued_at: float, token: str | None) -> None:
         """Record queue wait while keeping the diagnostic entirely failure-isolated."""
         try:
             wait_s = max(0.0, monotonic() - queued_at)
@@ -315,7 +349,7 @@ class Lane:
                     "lane dequeued lane=%s trigger=%s token=%s wait_s=%.3f",
                     self._name,
                     type(item.trigger).__name__,
-                    _trigger_token(item.trigger) or "none",
+                    token or "none",
                     wait_s,
                 )
         except Exception:
@@ -327,10 +361,20 @@ class Lane:
             item, future, queued_at = await self._queue.get()
             self._queued.discard(future)
             try:
-                self._log_dequeue(item, queued_at)
+                token = _diagnostic_token(item.trigger)
+                self._log_dequeue(item, queued_at, token)
                 try:
-                    result = await self._attempt(item)
+                    # One bounded root per dequeued item, carrying this item's retries. The
+                    # handle restores the submitter's trace when there was one, and the root
+                    # joins it rather than opening a second one for the same work (#1530 §6).
+                    with (
+                        self._profiler.adopt(item.handle),
+                        self._profiler.trace("runtime.accept", trigger_token=token),
+                    ):
+                        result = await self._attempt(item)
                 except Exception as exc:
+                    # Outside the scope on purpose: the trace saw the failure, so its summary
+                    # reports ``error`` instead of a dishonest ``ok``.
                     logger.exception("lane %s handler failed", self._name)
                     await self._report_failure(item, exc)
                     if not future.done():

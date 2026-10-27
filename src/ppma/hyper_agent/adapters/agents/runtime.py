@@ -15,10 +15,13 @@ from __future__ import annotations
 import logging
 import time
 import urllib.error
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, Effort, OptionsShape
+from ppma.hyper_agent.adapters.agents._media import media_class
+from ppma.hyper_agent.adapters.agents.chain import ChainAgent
+from ppma.hyper_agent.adapters.agents.routing import matching_key
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, Effort
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
     AttachmentError,
@@ -30,7 +33,9 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
     UnverifiableBudgetError,
 )
+from ppma.hyper_agent.ports.service import ServiceClass, service_class
 from ppma.hyper_agent.ports.settings import PURPOSES, Purpose
+from ppma.hyper_agent.ports.tasks import check_route_key
 
 _log = logging.getLogger(__name__)
 
@@ -62,6 +67,28 @@ def purpose_of(request: AskRequest) -> Purpose | None:
     return None
 
 
+class _PurposeEngine:
+    """One entry of a chain route: the engine a purpose routes to, asked as that purpose (#156).
+
+    The chain asks entries as plain agents; a purpose is the configured unit (slot, effort and
+    thinking together), so this shim is what lets ``ChainAgent`` try purposes in order without a
+    second notion of an engine.
+    """
+
+    def __init__(self, runtime: RuntimeAgent, purpose: Purpose) -> None:
+        self._runtime = runtime
+        self._purpose = purpose
+
+    @property
+    def name(self) -> str:
+        """The purpose's name; the answer's provenance still comes from the engine."""
+        return f"purpose:{self._purpose}"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """Ask through the runtime, so health, the cap and the policy are unchanged."""
+        return await self._runtime._ask_purpose(request, self._purpose)
+
+
 class RuntimeAgent:
     """One stable Agent implementation with independently configured main and S1 slots."""
 
@@ -72,6 +99,7 @@ class RuntimeAgent:
         self._wrap: Callable[[Agent], Agent] | None = None
         self._retry: Callable[[Agent], Agent] | None = None
         self._purpose_routes: dict[Purpose, tuple[str, Effort | None, bool | None]] = {}
+        self._chains: dict[str, tuple[Purpose, ...]] = {}
         self._measurements = {name: _PurposeMeasurement() for name in PURPOSES}
 
     @property
@@ -128,6 +156,26 @@ class RuntimeAgent:
         else:
             raise ValueError("Unknown model slot")
 
+    def set_chains(self, chains: Mapping[str, Sequence[Purpose]]) -> None:
+        """Replace the configured chain routes (#156); an unspecified task keeps its default.
+
+        A chain key is a routing key (``<task>[@<media>]``, or a task prefix) and its entries are
+        purposes, asked in order until one answers: each purpose already carries its slot, effort
+        and thinking, so a chain is configuration rather than a second config format. Only an
+        unavailable engine falls through (``ChainAgent``): another engine asking the same question
+        is the point, another engine answering a broken request is not.
+        """
+        validated: dict[str, tuple[Purpose, ...]] = {}
+        for key, entries in chains.items():
+            check_route_key(key)
+            if not entries:
+                raise ValueError(f"the chain route {key!r} needs at least one purpose")
+            for entry in entries:
+                if entry not in PURPOSES:
+                    raise ValueError(f"unknown model purpose {entry!r} in chain {key!r}")
+            validated[key] = tuple(entries)
+        self._chains = validated
+
     def purpose_stats(self, purpose: Purpose) -> dict[str, int | float | None]:
         measure = self._measurements[purpose]
         return {
@@ -156,37 +204,20 @@ class RuntimeAgent:
         return answer
 
     async def _ask_routed(self, request: AskRequest, purpose: Purpose | None) -> AskAnswer:
-        """An explicit advanced choice wins; default keeps the existing optional-S1 behavior."""
-        route = self._purpose_routes.get(purpose) if purpose is not None else None
-        if route is not None:
-            slot, effort, thinking = route
-            agent = self.selected(slot)
-            if agent is None:
-                error = EngineUnavailableError("The selected purpose model is not configured")
-                error.calls = 0
-                raise error
-            if thinking is not None and agent.name != "openai":
-                error = EngineUnavailableError(
-                    "Thinking on/off requires an OpenAI-compatible configured engine"
-                )
-                error.calls = 0
-                raise error
-            if effort is not None or thinking is not None:
-                request = replace(
-                    request,
-                    budget=replace(
-                        request.budget,
-                        effort=effort if effort is not None else request.budget.effort,
-                        thinking=thinking if thinking is not None else request.budget.thinking,
-                    ),
-                )
-            return await self._invoke(slot, agent, request)
+        """A configured chain wins; then an explicit purpose route; then the optional-S1 default."""
+        chain_key = matching_key(self._chains, request.task, media_class(request))
+        if chain_key is not None:
+            return await ChainAgent(
+                [_PurposeEngine(self, entry) for entry in self._chains[chain_key]]
+            ).ask(request)
+        if purpose is not None and purpose in self._purpose_routes:
+            return await self._ask_purpose(request, purpose)
 
         # Snapshot each adapter once: a concurrent S1 disable must not
         # change the selected slot between the presence test and its use.
         system1 = self._system1
         main = self._main
-        use_s1 = isinstance(request.shape, OptionsShape) and system1 is not None
+        use_s1 = service_class(request) is ServiceClass.SYSTEM1 and system1 is not None
         slot = "system1" if use_s1 else "main"
         agent = system1 if use_s1 else main
         if agent is None:
@@ -208,6 +239,36 @@ class RuntimeAgent:
                 fallback_error.calls += spent
                 raise
             return replace(answer, calls=answer.calls + spent)
+
+    async def _ask_purpose(self, request: AskRequest, purpose: Purpose) -> AskAnswer:
+        """Ask the engine ``purpose`` routes to, with that purpose's effort and thinking."""
+        route = self._purpose_routes.get(purpose)
+        if route is None:
+            error = EngineUnavailableError(f"The {purpose} purpose has no configured model")
+            error.calls = 0
+            raise error
+        slot, effort, thinking = route
+        agent = self.selected(slot)
+        if agent is None:
+            error = EngineUnavailableError("The selected purpose model is not configured")
+            error.calls = 0
+            raise error
+        if thinking is not None and agent.name != "openai":
+            error = EngineUnavailableError(
+                "Thinking on/off requires an OpenAI-compatible configured engine"
+            )
+            error.calls = 0
+            raise error
+        if effort is not None or thinking is not None:
+            request = replace(
+                request,
+                budget=replace(
+                    request.budget,
+                    effort=effort if effort is not None else request.budget.effort,
+                    thinking=thinking if thinking is not None else request.budget.thinking,
+                ),
+            )
+        return await self._invoke(slot, agent, request)
 
     async def _invoke(self, slot: str, agent: Agent, request: AskRequest) -> AskAnswer:
         try:

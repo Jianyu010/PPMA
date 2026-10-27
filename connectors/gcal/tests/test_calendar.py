@@ -1426,3 +1426,119 @@ async def test_a_refused_scope_rejects_an_add_without_creating_a_block(tmp_path:
     finally:
         runtime.close()
         await client.aclose()
+
+
+class FlakyTokens:
+    """A grant the provider stops accepting part-way through a command's requests."""
+
+    def __init__(self, valid_calls: int) -> None:
+        self.valid_calls = valid_calls
+        self.calls = 0
+
+    async def token(self, *, force: bool = False) -> str:
+        self.calls += 1
+        return FAKE_TOKEN if self.calls <= self.valid_calls else "offline-revoked-token"
+
+
+@pytest.mark.anyio
+async def test_a_refused_read_back_reports_the_lost_insert_as_unverified(tmp_path: Path) -> None:
+    """The insert's response was lost and the grant then refused reads: say so, do not 401."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, _ = build(
+        tmp_path / "app.db", north, upstream, tokens=FlakyTokens(valid_calls=1)
+    )
+    try:
+        upstream.drop_insert_response = True
+        request = command()
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "failed"
+        assert "the created block could not be verified" in outcome.payload["detail"]
+        assert len(upstream.inserts) == 1
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_refused_read_back_reports_the_lost_move_as_unverified(tmp_path: Path) -> None:
+    """The PATCH's response was lost and the read-back is refused: an explained failure."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+    finally:
+        runtime.close()
+        await client.aclose()
+    # The get and the PATCH still hold the grant; the read-back after the lost response does not.
+    runtime, client, connector = build(
+        tmp_path / "app.db", north, upstream, tokens=FlakyTokens(valid_calls=2)
+    )
+    try:
+        upstream.drop_update_response = True
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "failed"
+        assert "the move could not be verified" in outcome.payload["detail"]
+        # The rejected read-back never turns into a second write.
+        assert [method for method, _ in upstream.requests].count("PATCH") == 1
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_recovery_reports_an_interrupted_write_it_cannot_verify(tmp_path: Path) -> None:
+    """A revoked grant at startup explains the interruption instead of aborting recovery."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, _ = build(tmp_path / "app.db", north, upstream)
+    request = command()
+    try:
+        upstream.crash_after_insert = True
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+        assert runtime.recorded_outcome(request.id) is None
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, _ = build(tmp_path / "app.db", north, upstream, tokens=RevokedTokens())
+    try:
+        await runtime._recover()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "failed"
+        assert "could not be verified" in outcome.payload["detail"]
+        assert len(upstream.inserts) == 1
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_recovery_reports_an_interrupted_move_it_cannot_verify(tmp_path: Path) -> None:
+    """A revoked grant during move reconciliation is an outcome, not a bare exception."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        request = move_command(identifier)
+        upstream.crash_after_update = True
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+        assert runtime.recorded_outcome(request.id) is None
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, _ = build(tmp_path / "app.db", north, upstream, tokens=RevokedTokens())
+    try:
+        await runtime._recover()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "failed"
+        assert "could not be verified" in outcome.payload["detail"]
+    finally:
+        runtime.close()
+        await client.aclose()

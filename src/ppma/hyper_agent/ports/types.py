@@ -24,6 +24,18 @@ class ModelProvenance:
     at: datetime
     request_id: str | None = None
     opened: tuple[str, ...] | None = None
+    model_version: str | None = None
+    """The model version the engine reported (#155): an OpenAI-compatible response's ``model``
+    id, say, which names a pinned build where the configured name is an alias. ``None``: the
+    engine reports none, so the answer carries the configured ``model`` only."""
+    latency_ms: float | None = None
+    """The ask's wall-clock latency, measured by the adapter around its engine call (#155).
+    ``None``: not measured — a replay carries the recorded answer's own measurement."""
+    calibration_set_version: str | None = None
+    """The calibration set an answer's ``calibrated`` flag rests on (#155, ADR-0006). ``None``
+    for every engine that is not calibrated — which is every engine today: a calibrated flag
+    without a named set could not be checked, so an adapter sets it only together with a real
+    calibration (ADR-0028 §7)."""
 
 
 @dataclass(frozen=True, slots=True)
