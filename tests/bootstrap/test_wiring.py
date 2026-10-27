@@ -272,8 +272,17 @@ def test_a_roster_mission_engine_sits_behind_the_same_call_policy_and_profiling(
     from ppma.bootstrap.wiring import build_agent
     from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
     from ppma.hyper_agent.adapters.harnesses import RosterHarness
+    from tests.hyper_agent.test_engine_runtime import MemorySecrets
 
-    app = build("default", data_dir=tmp_path / "data", agent="configured")
+    app = build(
+        "default",
+        data_dir=tmp_path / "data",
+        agent="configured",
+        # Keep the engine settings inside the test: the default location is the owner's
+        # ``~/.config/ppma``, which a CI runner's home cannot write (#1758).
+        engine_settings_path=tmp_path / "config" / "engines.json",
+        engine_secrets=MemorySecrets(),
+    )
     harness = app.state.runtime._harness
     assert isinstance(harness, RosterHarness)
     wrap: Any = harness._wrap
