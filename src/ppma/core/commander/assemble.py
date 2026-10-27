@@ -501,9 +501,14 @@ class _Assembly:
         if answered.type not in health_copy.TEXT_FIELDS:
             return None
         # What a work record is about is what the text is about (#1113 review F4), as ``flow``
-        # reads it: a step bound to a work record must not slip past the check.
+        # reads it: a step bound to a work record must not slip past the check. And a text that
+        # copies a surface entry is about it even when the model binds nothing or binds
+        # elsewhere (#1113 review F6): the same supplement rule 13's flow makes.
         named = self._entry_ids((*answered.about, *answered.premises))
-        if not health_copy.entries_declare_health(self._view.labeller, self._view.entries, named):
+        copied = self.content.copied_from(answered.args)
+        if not health_copy.entries_declare_health(
+            self._view.labeller, self._view.entries, (*named, *copied)
+        ):
             return None
         problem = health_copy.problem(
             " ".join(health_copy.outgoing_text(answered.type, answered.args))

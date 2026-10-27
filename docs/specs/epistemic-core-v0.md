@@ -950,13 +950,17 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     for its type, or its manifest's `sensitivity`; a source nothing declares fails closed for
     rule 13 but is not known health copy, so an ordinary notice about it is left alone. A
     `premises` naming work rather than an entry is read as that record's own `about`, as rule 13
-    reads it. The check
+    reads it, and a text that copies a surface entry is about it too, as rule 13's flow reads a
+    copied fact: a notice that leaves `about` empty and repeats a health entry's words is still
+    checked. The check
     reads the text the user would read: a notify's title and body, a brief's title,
     `body_markdown` and the titles of its `resources`, an ask's question and options. Text that
-    names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib`, and their Chinese names) or
+    names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib` — spelled apart or
+    hyphenated too, "A-fib" — and their Chinese names) or
     a diagnosis (`diagnose`, `diagnosed`, `diagnosis`, `diagnosing`, `诊断` — whole words, so an
-    ordinary "diagnostics" is not one), or that suggests no care (no doctor, physician, clinician
-    or emergency care, in English or Chinese), is withheld as unmet
+    ordinary "diagnostics" is not one), or that suggests no care (no doctor, physician, clinician,
+    hospital, emergency or urgent care, and no ambulance or emergency number: 911, 999, 112,
+    ER, A&E — in English or Chinese), is withheld as unmet
     ("withheld by core rule 21: health copy names a condition or diagnosis" / "… does not suggest
     a doctor"). A plan's effect step is checked when it fires and again as the step is committed
     (`facade/timers.py`), so a label or manifest that changes in between cannot let it through:

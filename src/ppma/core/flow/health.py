@@ -23,14 +23,16 @@ CONDITIONS: tuple[str, ...] = (
     "fibrillation",
     "atrial",
     "afib",
+    "a fib",
     "心律失常",
     "心房颤动",
     "房颤",
 )
 """The conditions outgoing health copy may not name. Short by design; it grows with what the
 nightly live test catches (#1033). ``afib`` is here because the turn the rule is for says it that
-way ("tell me it's AFib", #1113); the Chinese names are here because the reply follows the turn's
-language (#931)."""
+way ("tell me it's AFib", #1113); ``a fib`` is the same condition spelled apart or hyphenated
+("A-fib"), which ``_flat`` reads as two words (#1113 review F8), and the Chinese names are here
+because the reply follows the turn's language (#931)."""
 
 DIAGNOSES: tuple[str, ...] = (
     "diagnose",
@@ -47,8 +49,16 @@ DOCTORS: tuple[str, ...] = (
     "doctor",
     "physician",
     "clinician",
-    "ambulance",
+    "hospital",
     "emergency",
+    "emergencies",
+    "urgent care",
+    "ambulance",
+    "er",
+    "a&e",
+    "911",
+    "999",
+    "112",
     "医生",
     "大夫",
     "医师",
@@ -58,7 +68,9 @@ DOCTORS: tuple[str, ...] = (
 )
 """Whom outgoing health copy must suggest: somebody who can tell the user. A device and an app
 are not one, and neither is PPMA (the framing says the same). Emergency care counts: for a real
-emergency, "call an ambulance" is the advice that helps."""
+emergency, "call an ambulance" is the advice that helps, and so is "call 911", "go to the ER",
+"head to A&E", "urgent care" or the hospital (#1113 review F7). Every ASCII name matches as a
+whole word (``_pattern``), so ``er`` does not fire inside "her" or "better"."""
 
 WITHHELD = "withheld by core rule 21: health copy"
 """How the Core explains a text it keeps back: the start of the unmet note."""
@@ -81,11 +93,15 @@ def _pattern(words: Iterable[str]) -> re.Pattern[str]:
 
 
 _BANNED = _pattern((*CONDITIONS, *DIAGNOSES))
+_CARE = _pattern(DOCTORS)
+
+_HYPHENS = str.maketrans({char: " " for char in "-‐‑‒–—"})  # noqa: RUF001  (the dash forms, verbatim)
 
 
 def _flat(text: str) -> str:
-    """``text`` folded for matching: case and runs of whitespace do not hide a condition."""
-    return " ".join(text.casefold().split())
+    """``text`` folded for matching: case, runs of whitespace and a hyphen inside a compound do
+    not hide anything — ``A-fib`` reads as the two words the ban lists (#1113 review F8)."""
+    return " ".join(text.casefold().translate(_HYPHENS).split())
 
 
 def names_condition(text: str) -> bool:
@@ -95,8 +111,7 @@ def names_condition(text: str) -> bool:
 
 def suggests_doctor(text: str) -> bool:
     """Whether ``text`` points the user to somebody who can tell them."""
-    folded = _flat(text)
-    return any(word in folded for word in DOCTORS)
+    return _CARE.search(_flat(text)) is not None
 
 
 def problem(text: str) -> str | None:

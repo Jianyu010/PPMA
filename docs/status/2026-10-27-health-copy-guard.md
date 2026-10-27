@@ -24,4 +24,9 @@
   entry goes out as it is, and a reply that is neither health copy nor a condition costs no
   extra read. A `premises` naming work is read as that record's own `about`, as the flow check
   reads it, and a label state that cannot be read keeps a copying, doctorless reply back rather
-  than letting it out.
+  than letting it out. A text that copies a surface entry counts as being about it too, as rule
+  13 reads a copied fact, so a Commander notice that leaves `about` empty and repeats a health
+  entry's words is still checked. The care the text must suggest includes the emergency's own
+  advice — 911, 999, 112, the ER, A&E, urgent care, the hospital — matched as whole words so the
+  short forms do not fire inside ordinary ones, and a condition spelled apart or hyphenated
+  ("A-fib", "a fib") names it as surely as `afib`.

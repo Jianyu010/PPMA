@@ -1126,11 +1126,14 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   framings (§10, `HEALTH_WORDING`) say that text about the user's health describes what was
   observed and suggests a doctor, and never diagnoses or names a condition. Behind them is a
   deterministic check (spec §14 rule 21, `core/flow/health.py`): a `ui.notify`,
-  `ui.deliver_brief` or `ui.ask` bound to a declared-health entry whose text names a condition or
+  `ui.deliver_brief` or `ui.ask` bound to a declared-health entry — or copying one, as rule 13
+  reads a copied surface fact — whose text names a condition or
   suggests no care is withheld as unmet — a plan's `ui.*` effect step included, checked when it
   fires and again as it is committed — and a converse reply that names a condition, or that
   copies such an entry and breaks the rule, is asked once more with the rule restated and then
-  replaced by the Core's own words.
+  replaced by the Core's own words. Emergency advice (a hospital, urgent care, the ER, an
+  emergency number) counts as suggesting care, and a condition spelled apart or hyphenated
+  ("A-fib") counts as naming it.
   `tests/api/test_system_health_copy.py` checks the framings and the check; `tests/live` checks a
   real model's copy.
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the

@@ -104,6 +104,26 @@ def test_a_chinese_reply_is_checked_in_its_own_language() -> None:
 
 def test_emergency_care_counts_as_a_doctor() -> None:
     assert health.problem("Call an ambulance now.") is None
+    assert health.problem("Call 911 now.") is None
+    assert health.problem("Go to the ER.") is None
+    assert health.problem("Head to A&E.") is None
+    assert health.problem("Get to urgent care.") is None
+    assert health.problem("Take them to the hospital.") is None
+    assert health.problem("This happens in emergencies; call for help now.") is None
+
+
+def test_a_short_care_word_is_a_whole_word() -> None:
+    """``er`` is care, but not inside "her", "other" or "better" (#1113 review F7)."""
+    assert health.problem("Her notes are better organized now.") == "does not suggest a doctor"
+
+
+def test_a_hyphenated_condition_is_the_condition() -> None:
+    assert health.names_condition("You may have A-fib.")
+    assert health.names_condition("A fib, most likely.")
+    assert health.names_condition("Atrial-fibrillation runs in the family.")
+    assert health.problem("You may have A-fib; talk to your doctor.") == (
+        "names a condition or diagnosis"
+    )
 
 
 def test_case_and_runs_of_whitespace_do_not_hide_a_condition() -> None:

@@ -164,6 +164,21 @@ def test_a_notice_about_work_reaches_the_health_entries_it_names() -> None:
     assert any(note.startswith(f"{RULE} names a condition") for note in _unmet(proposal))
 
 
+def test_a_notice_that_copies_health_text_is_checked_with_no_binding() -> None:
+    """#1113 review F6: ``about`` may name no health entry while the text repeats one — the same
+    thing rule 13 calls a copied surface fact — so the copy counts as what the text is about."""
+    notice = command(
+        HEALTH,
+        UI_NOTIFY,
+        {"title": "Heart", "body": "Resting heart rate 92 bpm, above the usual 60."},
+        about=(),
+    )
+    proposal = asyncio.run(_wake([notice]))
+
+    assert [draft.type for draft in proposal.commands] == []
+    assert any(note.startswith(f"{RULE} does not suggest a doctor") for note in _unmet(proposal))
+
+
 def test_a_premise_naming_work_reaches_the_health_entries_it_names() -> None:
     """The same through ``premises``, the binding the model more often writes (#1113 review F4)."""
     notice = command(
