@@ -809,11 +809,13 @@ class EngineManager:
             return
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
+            # Captured before any section validates, the version included: whatever a readable
+            # object says about chains is what a later settings write puts back, so a failed load
+            # never erases the table (F1, F4). A value that is not an object says nothing.
+            if isinstance(data, dict):
+                self._raw_chains = data.get("chains", _MISSING)
             if not isinstance(data, dict) or data.get("version") != 1:
                 raise ValueError("Unsupported settings version")
-            # Captured before any section validates: whatever this file says about chains is
-            # what a later settings write puts back, so a failed load never erases the table (F1).
-            self._raw_chains = data.get("chains", _MISSING)
             slots = data.get("slots")
             if not isinstance(slots, dict):
                 raise ValueError("Missing settings slots")
