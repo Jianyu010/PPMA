@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `.github/workflows/nightly.yml`, `scripts/ci_nightly.py`, `make nightly/soak/live` | Existing real nightly check/soak/live; nightly tagger (#1303) | This is **not** a full weekly scenario suite |
 | `scripts/ci_cadence_actions.py`, `.github/workflows/cadence-evidence.yml` | Authenticated read-only Nightly Actions/ZIP audit and redacted report | Real successful cadence audit run; full Weekly receipts and artifact retention |
-| `scripts/ci_cadence_refs.py` | Disconnected create-only immutable `weekly/YYYY-MM-DD` helper | Owner approval, trusted full weekly PASS, actual authorized workflow caller and tag evidence |
+| `scripts/ci_cadence_refs.py` | Disconnected create-only immutable `weekly-YYYY-MM-DD` helper | Owner approval, trusted full weekly PASS, actual authorized workflow caller and tag evidence |
 | `scripts/ci_cadence.py` | Pure Weekly/candidate/matrix decision predicates | Tuesday immutable on-server candidate manifest; #1288 real matrix/manual receipts |
 | `scripts/ci_release.py`, `.github/workflows/release-ppma.yml` | Existing #527 newest-green-nightly release PR path | Owner-approved exact frozen candidate/Thursday-Friday release binding and real failing-candidate zero-stable-tag audit |
 | `scripts/ci_cadence_pointer.py` | New disconnected monotonic **read-only** pointer planner | A real server-atomic expected-old-SHA update primitive; no mutable write permitted yet |
@@ -23,8 +23,8 @@ after PATCH does not repair the window. The planner therefore **does not write**
 
 Its `PASS` is only an *already-correct, no-write observation*; never interpret
 it as release authorization. Callers must independently authenticate a fully
-paginated tag listing **before filtering**, normalize `refs/tags/weekly/YYYY-MM-DD`
-to `weekly/YYYY-MM-DD`, and pass only those checkpoint refs into the planner.
+paginated tag listing **before filtering**, normalize `refs/tags/weekly-YYYY-MM-DD`
+to `weekly-YYYY-MM-DD`, and pass only those checkpoint refs into the planner.
 Nightly/release tags and the `latest-weekly-pass` alias must not be passed as
 checkpoint entries. Exact lightweight tag SHA, candidate artifact digests, and
 GitHub compare ancestry also require independent authentication. Any

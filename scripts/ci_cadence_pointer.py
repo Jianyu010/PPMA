@@ -14,9 +14,9 @@ from scripts.ci_cadence import SHA, Decision
 
 
 def _weekly_date(name: str) -> date | None:
-    if not isinstance(name, str) or not name.startswith("weekly/"):
+    if not isinstance(name, str) or not name.startswith("weekly-"):
         return None
-    raw = name.removeprefix("weekly/")
+    raw = name.removeprefix("weekly-")
     try:
         day = date.fromisoformat(raw)
     except ValueError:
@@ -35,7 +35,7 @@ def plan_latest_weekly_pass(
 ) -> Decision:
     """Validate a complete trusted ref snapshot; never authorize a mutable write.
 
-    `checkpoint_refs` contains ONLY normalized `weekly/YYYY-MM-DD` keys,
+    `checkpoint_refs` contains ONLY normalized `weekly-YYYY-MM-DD` keys,
     filtered from a fully paginated authenticated GitHub tags listing.
     `refs_complete` attests to pagination BEFORE filtering; never pass an
     incomplete page or the raw unfiltered listing. `current_is_ancestor`

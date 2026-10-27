@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -402,6 +403,26 @@ def test_unstable_read_uses_bounded_retry_backoff(
     state = scanner.observe(state).state
     assert attempts == 2
     assert state.pending["retry.md"]["failures"] == 2
+
+
+def test_windows_dir_entry_without_file_identity_still_reads_stable_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows may expose identity only through Path.stat(), not DirEntry.stat()."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "windows.md").write_text("# Windows note\n", encoding="utf-8")
+    scanner = Scanner(root)
+    entries = scanner._walk()
+    original = entries["windows.md"]
+    signature = (original.signature[0], original.signature[1], 0, 0)
+    without_identity = replace(original, signature=signature, file_id=None)
+    monkeypatch.setattr(scanner, "_walk", lambda: {"windows.md": without_identity})
+
+    state, changes = _stable(scanner, VaultState())
+
+    assert state.pending == {}
+    assert _types(changes) == ["obsidian.note_observed"]
 
 
 def test_cli_directory_exclusion_pattern_honors_trailing_slash(tmp_path: Path) -> None:

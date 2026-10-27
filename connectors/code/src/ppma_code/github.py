@@ -1,7 +1,8 @@
 """GitHub's REST API, just what the connector needs; the token never leaves this process.
 
 Reads: the user's login, issues and pull requests that involve them updated since a time
-(``/search/issues``), public repository search (``/search/repositories``), their assignees, a pull
+(``/search/issues``), public repository search (``/search/repositories``), authenticated
+repository directory and bounded UTF-8 source reads, their assignees, a pull
 request's details, reviews and checks, and the comments written on an item since a time (issue
 comments and a pull request's line comments).
 Writes: the user's *pending* review (create, add a comment, delete), which GitHub shows to no one
@@ -9,13 +10,57 @@ else until the user submits it, and the claim calls of ``claiming.py`` (ADR-0039
 label, an assignment). Every call is bounded and never follows redirects.
 """
 
+import base64
+import binascii
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 API = "https://api.github.com"
+MAX_REPOSITORY_FILE_BYTES = 1024 * 1024
+"""Only GitHub Contents API text files up to 1 MiB may be read."""
+MAX_REPOSITORY_OUTPUT_CHARS = 16_000
+"""Characters returned by one file-read tool call (range reads paginate)."""
+MAX_REPOSITORY_DIRECTORY_ENTRIES = 1000
+"""GitHub Contents API's maximum entries per directory."""
+
+
+def _contents_url(repo: str, path: str, *, root_allowed: bool = False) -> str:
+    """Only literal GitHub repository paths; never arbitrary URLs or local filesystem paths."""
+    names = repo.split("/")
+    if (
+        len(repo) > 200
+        or len(names) != 2
+        or any(part in {".", ".."} for part in names)
+        or re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) is None
+    ):
+        raise GitHubError("Invalid GitHub repository; expected owner/name.")
+    if not path and not root_allowed:
+        raise GitHubError("A repository file path is required.")
+    if path and (
+        len(path) > 1024
+        or path.startswith("/")
+        or any(part in {"", ".", ".."} for part in path.split("/"))
+        or any(char in path for char in ("\\", "?", "#", "%"))
+        or any(ord(char) < 32 or ord(char) == 127 for char in path)
+    ):
+        raise GitHubError("Invalid repository path; use a relative slash-separated path.")
+    suffix = f"/{quote(path, safe='/')}" if path else ""
+    return f"/repos/{repo}/contents{suffix}"
+
+
+def _contents_params(ref: str | None) -> dict[str, str]:
+    if ref is None:
+        return {}
+    if not ref or len(ref) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in ref):
+        raise GitHubError("Invalid GitHub ref.")
+    return {"ref": ref}
+
+
 MAX_PAGES = 5
 """Search pages per poll (100 items each)."""
 MAX_REVIEW_PAGES = 10
@@ -104,12 +149,135 @@ class GitHub:
             response = await self._http.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
             raise GitHubError(f"GitHub is unreachable ({type(exc).__name__}).") from exc
-        if response.status_code >= 400:
+        if response.status_code >= 300:
             raise GitHubError(
                 f"GitHub refused {method} {path.split('?')[0]} ({response.status_code}).",
                 status=response.status_code,
             )
         return response.json() if response.content else None
+
+    async def list_repository_files(
+        self,
+        repo: str,
+        path: str = "",
+        *,
+        ref: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """List one directory using the linked user's authorization (private repos included)."""
+        if offset < 0 or offset >= MAX_REPOSITORY_DIRECTORY_ENTRIES or not 1 <= limit <= 100:
+            raise GitHubError("Invalid directory page; offset 0..999, limit 1..100.")
+        endpoint = _contents_url(repo, path, root_allowed=True)
+        raw = await self._call("GET", endpoint, params=_contents_params(ref))
+        if not isinstance(raw, list):
+            raise GitHubError("The requested repository path is not a directory.")
+        if len(raw) > MAX_REPOSITORY_DIRECTORY_ENTRIES:
+            raise GitHubError("GitHub returned an oversized directory listing.")
+        if any(not isinstance(item, dict) for item in raw):
+            raise GitHubError("GitHub returned a malformed directory listing.")
+        entries = [
+            {
+                "name": str(item.get("name", "")),
+                "path": str(item.get("path", "")),
+                "type": str(item.get("type", "")),
+                "sha": str(item.get("sha", "")),
+                "size": item.get("size", 0),
+            }
+            for item in raw[offset : offset + limit]
+        ]
+        next_offset = offset + len(entries) if offset + len(entries) < len(raw) else None
+        return {
+            "repo": repo,
+            "path": path,
+            "ref": ref or "default",
+            "entries": entries,
+            "count": len(entries),
+            "next_offset": next_offset,
+            "incomplete": len(raw) == MAX_REPOSITORY_DIRECTORY_ENTRIES,
+        }
+
+    async def read_repository_file(
+        self,
+        repo: str,
+        path: str,
+        *,
+        ref: str | None = None,
+        start_line: int = 1,
+        start_column: int = 1,
+        max_lines: int = 120,
+    ) -> dict[str, Any]:
+        """Read a bounded UTF-8 window, with column pagination for minified single lines."""
+        if start_line < 1 or start_column < 1 or not 1 <= max_lines <= 200:
+            raise GitHubError("Invalid source window; line/column >= 1 and max_lines 1..200.")
+        endpoint = _contents_url(repo, path)
+        raw = await self._call("GET", endpoint, params=_contents_params(ref))
+        if not isinstance(raw, dict) or raw.get("type") != "file":
+            raise GitHubError("The requested repository path is not a regular file.")
+        size = raw.get("size")
+        if not isinstance(size, int) or size < 0:
+            raise GitHubError("GitHub returned invalid file metadata.")
+        if size > MAX_REPOSITORY_FILE_BYTES:
+            raise GitHubError("Repository file exceeds the 1 MiB text-read limit.")
+        if raw.get("encoding") != "base64" or not isinstance(raw.get("content"), str):
+            raise GitHubError("GitHub did not return base64 source content.")
+        encoded = "".join(raw["content"].split())
+        if len(encoded) > ((MAX_REPOSITORY_FILE_BYTES + 2) // 3) * 4:
+            raise GitHubError("Repository file exceeds the 1 MiB text-read limit.")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+            content = data.decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError) as exc:
+            raise GitHubError("Repository file is binary or is not valid UTF-8.") from exc
+        if len(data) > MAX_REPOSITORY_FILE_BYTES or b"\x00" in data:
+            raise GitHubError("Repository file is binary or exceeds the text-read limit.")
+        lines = content.splitlines(keepends=True)
+        if start_line > max(1, len(lines)):
+            raise GitHubError("start_line is beyond the end of the repository file.")
+        if lines and start_column > len(lines[start_line - 1]):
+            raise GitHubError("start_column is beyond the end of the source line.")
+        if not lines and start_column != 1:
+            raise GitHubError("start_column is beyond the end of the empty file.")
+
+        selected: list[str] = []
+        chars = 0
+        index = start_line - 1
+        column = start_column - 1
+        visited = 0
+        end_line = 0
+        end_column = 0
+        while index < len(lines) and visited < max_lines and chars < MAX_REPOSITORY_OUTPUT_CHARS:
+            line = lines[index]
+            part = line[column : column + MAX_REPOSITORY_OUTPUT_CHARS - chars]
+            selected.append(part)
+            chars += len(part)
+            end_line = index + 1
+            end_column = column + len(part)
+            if end_column < len(line):
+                # A partial long line stays on the same line; next_column makes progress.
+                column = end_column
+                break
+            index += 1
+            column = 0
+            visited += 1
+        next_line = index + 1 if index < len(lines) else None
+        next_column = column + 1 if next_line is not None else None
+        return {
+            "repo": repo,
+            "path": path,
+            "ref": ref or "default",
+            "sha": str(raw.get("sha", "")),
+            "size": size,
+            "total_lines": len(lines),
+            "start_line": start_line if lines else 0,
+            "start_column": start_column if lines else 0,
+            "end_line": end_line,
+            "end_column": end_column,
+            "content": "".join(selected),
+            "next_line": next_line,
+            "next_column": next_column,
+            "truncated": next_line is not None,
+        }
 
     async def newest(self, path: str, pages: int) -> list[dict[str, Any]]:
         """The newest ``pages`` pages (100 each) of a list GitHub gives oldest first, oldest
@@ -119,7 +287,7 @@ class GitHub:
             first = await self._http.get(path, params={**params, "page": 1})
         except httpx.HTTPError as exc:
             raise GitHubError(f"GitHub is unreachable ({type(exc).__name__}).") from exc
-        if first.status_code >= 400:
+        if first.status_code >= 300:
             raise GitHubError(
                 f"GitHub refused GET {path} ({first.status_code}).", status=first.status_code
             )

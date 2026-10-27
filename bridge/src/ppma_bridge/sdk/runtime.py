@@ -1107,8 +1107,13 @@ class AppRuntime:
         if tool is None:
             return OutcomePath.AUTO
         entry = self._store.get_policy(tool.name) or PolicyEntry.from_tool(tool)
-        confidence = command.confidence if command.confidence is not None else 0.0
-        auto = should_auto_execute(confidence, entry, tool)
+        if command.confidence is None:
+            # ADR-0045 point 4: a hand-built command with no confidence fails safe. Reading the
+            # absence as 0.0 would auto-run it on a threshold-0 (`Just do it`) row. A `none` tool
+            # always runs, so its missing confidence decides nothing. `==`, like
+            # `should_auto_execute`: a wire-form string effect still reads as `none`.
+            return OutcomePath.AUTO if tool.effect == ToolEffect.NONE else OutcomePath.ASKED
+        auto = should_auto_execute(command.confidence, entry, tool)
         return OutcomePath.AUTO if auto else OutcomePath.ASKED
 
     async def _execute(

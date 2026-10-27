@@ -16,6 +16,13 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ppma.common.mission_protocol import (
+    MissionReportPayload,
+    SnapshotRead,
+    SubmitReceipt,
+    SubmitStatus,
+    body_digest,
+)
 from ppma.common.space import ASK_SPACE
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
@@ -44,6 +51,8 @@ from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.interruptions import Interruptions
 from ppma.core.facade.locks import UrgentFirstLock
+from ppma.core.facade.mission_messages import MissionMessages
+from ppma.core.facade.mission_recovery import MissionRecovery
 from ppma.core.facade.proactivity import Proactivity
 from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
 from ppma.core.facade.recovery import Recovery
@@ -59,6 +68,9 @@ from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.surfaces import load_entries
 from ppma.core.interruptions import OwnerSetting, QuietHours
+from ppma.core.mission_control.evidence import MissionEvidence
+from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+from ppma.core.mission_control.survey import MissionResumption
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import SPACES_PREFIX, SYSTEM_SPACE
@@ -68,6 +80,7 @@ from ppma.core.triggers import (
     ContinuationTrigger,
     DispatchResultTrigger,
     EventTrigger,
+    MissionMessageTrigger,
     Profile,
     SurfaceChangedTrigger,
     TimerTrigger,
@@ -79,6 +92,7 @@ from ppma.core.workers.lifecycle import WORKER_IDLE
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.storage.ports.read import (
     EventLedgerReader,
+    FileReader,
     FileRef,
     LedgerEntry,
     StateReader,
@@ -149,6 +163,7 @@ class EpistemicCore:
         plugins: Sequence[PluginSeed] = (),
         fast_events: bool = False,
         default_zone: str = "UTC",
+        files: FileReader | None = None,
     ) -> None:
         self._committer = committer
         self._state = state
@@ -166,6 +181,12 @@ class EpistemicCore:
             horizon=horizon or clock,
         )
         self._commit = commit
+        self._mission_messages = MissionMessages(
+            committer, state, ids=ids, clock=clock, evidence=MissionEvidence(state, ledger)
+        )
+        self._mission_operations = MissionOperations(committer, state, ledger, ids=ids, clock=clock)
+        self._mission_review_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._mission_review_waiters: dict[tuple[str, str], int] = {}
         reads = IntakeReads(commit, ingestor)
         self._bursts = Bursts()
         self._events = Events(
@@ -179,6 +200,7 @@ class EpistemicCore:
             lock=self._ingest_lock,
             reads=reads,
             fast=fast_events,
+            files=files,
         )
         self._wake = Wake(commit, commander, ids=ids, ledger=ledger)
         self._flows = Flows(commit, ids=ids)
@@ -202,6 +224,7 @@ class EpistemicCore:
         self._ingest_locks: dict[str, UrgentFirstLock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
         self._recovery = Recovery(committer, state, ledger)
+        self._mission_recovery = MissionRecovery(committer, state, ids=ids, clock=clock)
         self._filtering = Filtering(commit, ledger, ids=ids)
         self._ledger = ledger
         self._rewake: set[str] = set()
@@ -772,6 +795,10 @@ class EpistemicCore:
                     deadline=deadline,
                 )
             case TimerTrigger():
+                if str(trigger.payload.get("kind", "")).startswith("mission."):
+                    return await self._mission_operations.handle(
+                        space, MissionOperation.model_validate(dict(trigger.payload))
+                    )
                 return await self._timer(trigger)
             case SurfaceChangedTrigger():
                 return await self._surface_changed(trigger)
@@ -798,7 +825,104 @@ class EpistemicCore:
                     message_id=message_id,
                 )
                 return handled
+            case MissionMessageTrigger() as mission:
+                # One inbound mission message is one handle: authorize it, apply only what it is
+                # entitled to, and record the durable receipt in the same commit (§16, §12.2).
+                handled = await self._mission_messages.handle(mission)
+                if isinstance(mission.message.payload, MissionReportPayload) and (
+                    mission.message.payload.dispatch_result_ref is not None
+                ):
+                    receipt = await self._mission_messages.receipt(
+                        space,
+                        mission.message.message_id,
+                        sender_key="task:" + mission.message.task_id,
+                        body_hash=body_digest(mission.message),
+                    )
+                    if receipt is not None and receipt.status is not SubmitStatus.REJECTED:
+                        try:
+                            return await self._review_mission(mission, handled, profile)
+                        except Exception:
+                            # Count only failures after entering Core review, never transport
+                            # refusal or a racing snapshot read in the Host.
+                            await self._mission_operations.handle(
+                                space,
+                                MissionOperation(
+                                    kind="mission.review_failed",
+                                    task_id=mission.message.task_id,
+                                    attempt_id=mission.message.attempt_id,
+                                ),
+                            )
+                            raise
+                return handled
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
+
+    async def _review_mission(
+        self, trigger: MissionMessageTrigger, prior: Handled, profile: Profile
+    ) -> Handled:
+        """Replay durable staged results through the existing Ingestor/Worker review path."""
+        key = (trigger.space, trigger.message.attempt_id or "")
+        lock = self._mission_review_locks.setdefault(key, asyncio.Lock())
+        self._mission_review_waiters[key] = self._mission_review_waiters.get(key, 0) + 1
+        try:
+            async with lock:
+                return await self._review_mission_locked(trigger, prior, profile)
+        finally:
+            # The map is keyed by attempt, so without release it grows with every reviewed
+            # result. The lock lives exactly as long as it has a holder or a waiter.
+            remaining = self._mission_review_waiters[key] - 1
+            if remaining:
+                self._mission_review_waiters[key] = remaining
+            else:
+                del self._mission_review_waiters[key]
+                self._mission_review_locks.pop(key, None)
+
+    async def _review_mission_locked(
+        self, trigger: MissionMessageTrigger, prior: Handled, profile: Profile
+    ) -> Handled:
+        """A crash or concurrent duplicate cannot ingest the same terminal result twice."""
+        from ppma.core.mission_control.operations import RESULT_ADAPTER
+
+        payload = trigger.message.payload
+        assert isinstance(payload, MissionReportPayload)
+        staged = await self._state.get(trigger.space, payload.dispatch_result_ref or "")
+        if staged is None or staged.value.get("reviewed"):
+            return prior
+        result = RESULT_ADAPTER.validate_python(staged.value["result"])
+        dispatch = await self._state.get(trigger.space, "dispatches/" + result.dispatch_id)
+        if dispatch is None:
+            raise ValueError("staged result has no committed dispatch")
+        reviewed = prior
+        if dispatch.value.get("status") not in ("completed", "failed", "cancelled"):
+            reviewed = await self._route(
+                DispatchResultTrigger(
+                    trigger.space,
+                    result.dispatch_id,
+                    str(dispatch.value.get("decision_id", "")),
+                    result,
+                ),
+                profile,
+                on_delta=None,
+            )
+        settled = await self._mission_operations.handle(
+            trigger.space,
+            MissionOperation(
+                kind="mission.reviewed",
+                task_id=trigger.message.task_id,
+                attempt_id=trigger.message.attempt_id,
+                message_id=trigger.message.message_id,
+            ),
+        )
+        deltas = (*reviewed.decision.deltas, *settled.decision.deltas)
+        kind = reviewed.decision.kind
+        if kind.value == "noop" and deltas:
+            from ppma.core.decisions import DecisionKind
+
+            kind = DecisionKind.UPDATE_STATE
+        return replace(
+            reviewed,
+            decision=replace(reviewed.decision, kind=kind, deltas=deltas),
+            applied=replace(reviewed.applied, version=settled.applied.version),
+        )
 
     async def _event(
         self, space: str, message: Message, seq: int, *, urgent: bool, reread: bool = False
@@ -905,6 +1029,30 @@ class EpistemicCore:
 
         return await self._commit.apply(space, build, trigger=trigger)
 
+    # ------------------------------------------------------------------ missions (§16)
+
+    async def get_mission_snapshot(
+        self, space: str, task_id: str, *, min_revision: int | None = None
+    ) -> SnapshotRead:
+        """The authorized committed view of one mission task; reading executes nothing (§9)."""
+        return await self._mission_messages.get_snapshot(space, task_id, min_revision=min_revision)
+
+    async def mission_receipt(
+        self, space: str, message_id: str, *, sender_key: str, body_hash: str | None = None
+    ) -> SubmitReceipt | None:
+        """The receipt already committed for one message, so a retry never commits twice (§9.1).
+
+        ``body_hash`` is the digest of the message asking: the same id with different content is a
+        conflict, answered without committing and without touching the committed receipt.
+        """
+        return await self._mission_messages.receipt(
+            space, message_id, sender_key=sender_key, body_hash=body_hash
+        )
+
+    async def resume_missions(self, space: str) -> MissionResumption:
+        """Survey the committed missions and resume them in one ordered commit (§17)."""
+        return await self._mission_recovery.perform(space)
+
     async def _after_entries(self, space: str, handled: Handled, trigger: str) -> Handled:
         return await self._events.after_entries(space, handled, trigger=trigger)
 
@@ -936,6 +1084,8 @@ class EpistemicCore:
                 return space, None, None, f"timer:{timer_id}"
             case SurfaceChangedTrigger(space=space, version=version):
                 return space, None, None, f"surface:{version}"
+            case MissionMessageTrigger(space=space, message=message):
+                return space, None, None, f"mission:{message.message_id}"
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
 
     @staticmethod

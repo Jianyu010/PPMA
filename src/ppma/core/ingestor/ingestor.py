@@ -20,7 +20,7 @@ from ppma.core.decisions import BasisRef, Refusal
 from ppma.core.filters import patterns_of
 from ppma.core.flow.import_labels import source_for
 from ppma.core.flow.labels import SENSITIVE, Labeller
-from ppma.core.ingestor import batch, gate_slice, prompts, trim
+from ppma.core.ingestor import batch, gate_slice, jurisdiction_slice, prompts, trim
 from ppma.core.ingestor.applying import (
     PPMA_APP,
     USER_REQUEST,
@@ -333,7 +333,9 @@ class Ingestor:
                     verbs=registered.verbs,
                     categories=registered.categories,
                     reduction=Reduction(
-                        part=surfaces.part(labeller, now=now, task=prompts.INTAKE),
+                        part=jurisdiction_slice.part(
+                            surfaces, labeller, (message,), now=now, task=prompts.INTAKE
+                        ),
                         fixed=own | answer_labels,
                         record=withheld.append,
                     ),
@@ -385,7 +387,14 @@ class Ingestor:
                     verbs=registered.verbs,
                     categories=registered.categories,
                     reduction=Reduction(
-                        part=surfaces.part(labeller, now=now, task=prompts.JURISDICTION),
+                        part=jurisdiction_slice.part(
+                            surfaces,
+                            labeller,
+                            (message,),
+                            records=extracted.records,
+                            now=now,
+                            task=prompts.JURISDICTION,
+                        ),
                         fixed=(own if command is None else seen) | answer_labels | summary_labels,
                         record=withheld.append,
                     ),
@@ -645,7 +654,14 @@ class Ingestor:
                 verbs=registered.verbs,
                 categories=registered.categories,
                 reduction=Reduction(
-                    part=surfaces.part(labeller, now=now, task=prompts.JURISDICTION),
+                    part=jurisdiction_slice.part(
+                        surfaces,
+                        labeller,
+                        (message,),
+                        records=item.records,
+                        now=now,
+                        task=prompts.JURISDICTION,
+                    ),
                     fixed=item.own | answer_labels | item.summary_labels,
                     record=withheld.append,
                 ),
@@ -720,7 +736,14 @@ class Ingestor:
             verbs=registered.verbs,
             categories=registered.categories,
             reduction=Reduction(
-                part=surfaces.part(labeller, now=now, task=prompts.BURST_JURISDICTION),
+                part=jurisdiction_slice.part(
+                    surfaces,
+                    labeller,
+                    messages,
+                    records=records,
+                    now=now,
+                    task=prompts.BURST_JURISDICTION,
+                ),
                 fixed=frozenset().union(*(item.own | item.summary_labels for item in items))
                 | answer_labels,
                 record=withheld.append,

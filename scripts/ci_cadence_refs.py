@@ -16,7 +16,7 @@ from typing import Any
 
 from scripts.ci_cadence import DIGEST, SHA, Decision, immutable_ref
 
-_WEEKLY = re.compile(r"weekly/(\d{4}-\d{2}-\d{2})\Z")
+_WEEKLY = re.compile(r"weekly-(\d{4}-\d{2}-\d{2})\Z")
 
 
 def _valid_checkpoint(name: str) -> bool:

@@ -23,9 +23,9 @@ it decided. Each check is a pure function of an ``Observation``.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
+from tests.soak import ledger
 from tests.soak.driver import Observation
 
 TRIGGER_FAILED = "ppma.trigger_failed"
@@ -60,11 +60,7 @@ def _check(name: str, group: str, failures: list[str]) -> Check:
 
 
 def _kind(seen: Observation, kind: str) -> list[dict[str, Any]]:
-    return [entry for entry in seen.ledger if entry.get("kind") == kind]
-
-
-def _app_events(seen: Observation) -> list[dict[str, Any]]:
-    return [entry for entry in _kind(seen, "event") if entry.get("source_app") != "ppma"]
+    return ledger.of_kind(seen.ledger, kind)
 
 
 def error_logs(seen: Observation) -> Check:
@@ -171,21 +167,13 @@ def driver_problems(seen: Observation) -> Check:
     return _check("driver_problems", "errors", list(seen.problems))
 
 
-def _decided(seen: Observation) -> dict[str, list[dict[str, Any]]]:
-    by_ref: dict[str, list[dict[str, Any]]] = {}
-    for decision in _kind(seen, "decision"):
-        trigger = decision.get("trigger") or {}
-        by_ref.setdefault(str(trigger.get("ref")), []).append(decision)
-    return by_ref
-
-
 def requests_answered(seen: Observation) -> Check:
     """(b) Every ``user.request`` got a command: one its own decision issued, or any command to
     the asking app recorded after it (the Commander may answer on a later wake)."""
-    decided = _decided(seen)
+    decided = ledger.decided(seen.ledger)
     commands = _kind(seen, "command")
     missing = []
-    for entry in _app_events(seen):
+    for entry in ledger.app_events(seen.ledger):
         if entry.get("type") != "user.request":
             continue
         own = decided.get(str(entry.get("message_id")), [])
@@ -200,40 +188,9 @@ def requests_answered(seen: Observation) -> Check:
     return _check("requests_answered", "no_response", missing)
 
 
-def _import_cover(seen: Observation) -> dict[str, str]:
-    """Each event inside an import session → the message id of that session's ``import.finished``.
-
-    The ledger carries no ``correlation_id``, so a session is an app's events between its
-    ``import.started`` and the ``import.finished`` with the same ``import_id``.
-    """
-    open_sessions: dict[str, tuple[str, list[str]]] = {}
-    cover: dict[str, str] = {}
-    for entry in _app_events(seen):
-        app = str(entry.get("source_app"))
-        payload = entry.get("payload") or {}
-        message_id = str(entry.get("message_id"))
-        if entry.get("type") == "import.started":
-            open_sessions[app] = (str(payload.get("import_id")), [])
-        elif entry.get("type") == "import.finished" and app in open_sessions:
-            import_id, members = open_sessions.pop(app)
-            if payload.get("import_id") == import_id:
-                cover.update(dict.fromkeys(members, message_id))
-        elif app in open_sessions:
-            open_sessions[app][1].append(message_id)
-    return cover
-
-
 def events_decided(seen: Observation) -> Check:
     """(b) Every app event got a decision (an imported one through its ``import.finished``)."""
-    decided = _decided(seen)
-    cover = _import_cover(seen)
-    missing = []
-    for entry in _app_events(seen):
-        message_id = str(entry.get("message_id"))
-        if message_id in decided or cover.get(message_id) in decided:
-            continue
-        missing.append(f"{entry.get('type')} {message_id} got no decision")
-    return _check("events_decided", "no_response", missing)
+    return _check("events_decided", "no_response", ledger.undecided_events(seen.ledger))
 
 
 def no_stall(seen: Observation) -> Check:
@@ -259,24 +216,15 @@ def ends_idle(seen: Observation) -> Check:
     )
 
 
-def _instant(value: Any) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
-
-
 def no_owed_answers(seen: Observation) -> Check:
     """(c) Every command got an outcome, except a ``ui.ask`` or one expired by the end."""
     answered = {str(entry.get("command_id")) for entry in _kind(seen, "outcome")}
-    now = _instant(seen.status.get("now"))
+    now = ledger.instant(seen.status.get("now"))
     owed = []
     for command in _kind(seen, "command"):
         if str(command.get("command_id")) in answered or command.get("type") == "ui.ask":
             continue
-        expires = _instant(command.get("expires_at"))
+        expires = ledger.instant(command.get("expires_at"))
         if expires is not None and now is not None and expires <= now:
             continue
         owed.append(f"{command.get('type')} {command.get('command_id')} to {command.get('target')}")

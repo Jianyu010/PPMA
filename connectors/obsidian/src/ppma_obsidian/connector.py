@@ -14,6 +14,7 @@ from ppma_obsidian.scanner import Scanner, VaultState
 
 logger = logging.getLogger(__name__)
 _STATE_TABLE = "obsidian_vault_state"
+CAUSE_TABLE = "obsidian_write_causes"
 
 
 class Connector:
@@ -33,6 +34,7 @@ class Connector:
         if len(self.scanners) != len(scanners):
             raise ValueError("the same canonical vault was selected more than once")
         self.poll_seconds = poll_seconds
+        self.lock = asyncio.Lock()
         self.states: dict[str, VaultState] = {}
         self.saved_payloads: dict[str, str | None] = {}
         self.last_attempt_at: str | None = None
@@ -46,6 +48,11 @@ class Connector:
             conn.execute(
                 f"CREATE TABLE IF NOT EXISTS {_STATE_TABLE} "
                 "(vault_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+            )
+            conn.execute(
+                f"CREATE TABLE IF NOT EXISTS {CAUSE_TABLE} ("
+                "vault_id TEXT NOT NULL, path TEXT NOT NULL, content_hash TEXT NOT NULL, "
+                "command_id TEXT NOT NULL, PRIMARY KEY (vault_id, path, content_hash))"
             )
             for vault_id in self.scanners:
                 row = conn.execute(
@@ -61,6 +68,7 @@ class Connector:
     def _reset_for_new_install(self, conn: sqlite3.Connection) -> None:
         """Forget only this connector's cursors on a real PPMA install switch."""
         conn.execute(f"DELETE FROM {_STATE_TABLE}")
+        conn.execute(f"DELETE FROM {CAUSE_TABLE}")
         self.states = {vault_id: VaultState() for vault_id in self.scanners}
         self.saved_payloads = {vault_id: None for vault_id in self.scanners}
         self.last_counts.clear()
@@ -99,11 +107,44 @@ class Connector:
             if saved != expected:
                 return 0
             for change in result.changes:
+                path = change.payload.get("path")
+                note = result.state.notes.get(str(path)) if path is not None else None
+                cause: str | None = None
+                if note is not None:
+                    row = conn.execute(
+                        f"SELECT command_id FROM {CAUSE_TABLE} "
+                        "WHERE vault_id = ? AND path = ? AND content_hash = ?",
+                        (vault_id, note.path, note.content_hash),
+                    ).fetchone()
+                    if row is not None:
+                        cause = str(row[0])
+                        conn.execute(
+                            f"DELETE FROM {CAUSE_TABLE} "
+                            "WHERE vault_id = ? AND path = ? AND content_hash = ?",
+                            (vault_id, note.path, note.content_hash),
+                        )
                 self.runtime.queue_event(
                     conn,
                     change.type,
                     change.payload,
                     occurred_at=change.occurred_at,
+                    causation_id=cause,
+                )
+            # A write whose note event never arrives — an identical-content update, a rename, a
+            # crash-recovered write — would otherwise keep its row forever and could later
+            # attach its command to an unrelated change (#1521 F4).
+            for (path,) in conn.execute(
+                f"SELECT DISTINCT path FROM {CAUSE_TABLE} WHERE vault_id = ?",
+                (vault_id,),
+            ).fetchall():
+                # A path still settling has not emitted the change that will carry its
+                # command yet, so its row must survive this scan.
+                if str(path) in result.state.pending:
+                    continue
+                # Any other row is unconsumed: this scan emitted every change it will emit.
+                conn.execute(
+                    f"DELETE FROM {CAUSE_TABLE} WHERE vault_id = ? AND path = ?",
+                    (vault_id, path),
                 )
             conn.execute(
                 f"INSERT INTO {_STATE_TABLE} (vault_id, payload) VALUES (?, ?) "
@@ -117,6 +158,11 @@ class Connector:
 
     async def sync_once(self) -> int:
         """Poll each vault and commit its events and new cursor in the same SQLite transaction."""
+        async with self.lock:
+            return await self._sync_once()
+
+    async def _sync_once(self) -> int:
+        """Run one serialized scan while no write handler can change a selected vault."""
         self.last_attempt_at = datetime.now(UTC).isoformat()
         queued = 0
         failure: Exception | None = None

@@ -1,22 +1,28 @@
 """Build a public, read-only project management snapshot from GitHub evidence."""
+# Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 import re
 import zipfile
 from urllib.parse import quote
 
-from .ci_lanes import build_lanes
+from . import daily_history, history_sync
+from .ci_lanes import DISPLAY_ZONE, WINDOW_DAYS, build_lanes, lane_of, parse
 from .ci_gates import parse_artifact as parse_gate_artifact, summary as gate_summary
+from .morning import PROOF_STEPS, build_morning, nightly_runs
 from .tagged import TaggedStore
 from .collectors import Context, collect_issues, collect_prs
 from .config import Config
 from .github import GitHubError
 from .reports import artifact_layer, parse_report_zip
+from .run_window import collect as collect_run_window
 
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+# How many runs get jobs and artifacts read. Nightly is picked first.
+DETAILED_RUNS = 16
 
 
 def channel(run, rules):
@@ -56,7 +62,13 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     try:
         jobs = gh.paginate(base + f"/attempts/{run['attempt']}/jobs", key="jobs", max_pages=2)
         run["jobs"] = [{"name": j.get("name"), "status": j.get("status"), "conclusion": j.get("conclusion"),
-                        "url": j.get("html_url"), "failed_steps": [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"]}
+                        "url": j.get("html_url"), "failed_steps": [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"],
+                        # The nightly proof is a *step* conclusion, not a job conclusion: the soak
+                        # and live jobs still succeed when the owner has turned the night off.
+                        # Only the proof and failed steps are kept; the snapshot stays small.
+                        "steps": [{"name": s.get("name"), "conclusion": s.get("conclusion")}
+                                  for s in j.get("steps", [])
+                                  if s.get("name") in PROOF_STEPS or s.get("conclusion") == "failure"][:60]}
                        for j in jobs]
         run["jobs_status"] = "available"
     except GitHubError:
@@ -157,7 +169,64 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     return run
 
 
-def build_project(gh, repo, settings=None):
+def select_detailed_runs(runs, rules, default_branch, limit=DETAILED_RUNS):
+    """Pick the runs whose jobs and artifacts are worth reading.
+
+    The newest runs are all PR-gate fan-out. Detail is spent first on the
+    Nightly (the morning decision), the latest run of every lane, and the
+    latest Nightly with soak/live proof, then on the newest distinct
+    workflow/lane. Without this order a busy repository never inspects the
+    nightly at all.
+    """
+    latest = {}
+    for run in runs:
+        if run.get("id") is None:
+            continue
+        previous = latest.get(run["id"])
+        if previous is None or (run.get("attempt") or 1) >= (previous.get("attempt") or 1):
+            latest[run["id"]] = run
+    runs = sorted(latest.values(), key=lambda run: run.get("created_at") or "", reverse=True)
+    picked, seen = [], set()
+
+    def add(run):
+        if run and run.get("id") not in seen:
+            seen.add(run.get("id"))
+            picked.append(run)
+
+    # The card reads the default-branch Nightly (a manual run on a feature branch is not
+    # "last night"), so the budget goes there first rather than to whichever branch
+    # happened to dispatch a Nightly in the newest runs.
+    nightly = nightly_runs(runs, rules)
+    on_default = [run for run in nightly if run.get("branch") in (None, "", default_branch)]
+    nightly = on_default or nightly
+    for run in nightly[:4]:
+        add(run)
+    for run in nightly:
+        if run.get("conclusion") == "success":
+            add(run)
+            break
+    for run in nightly:
+        if run.get("conclusion") in ("failure", "timed_out", "startup_failure"):
+            add(run)
+            break
+    lanes = set()
+    for run in runs:
+        lane = lane_of(run, rules, default_branch)
+        if lane and lane not in lanes:
+            lanes.add(lane)
+            add(run)
+    workflows = set()
+    for run in runs:
+        key = (run.get("workflow_id"), lane_of(run, rules, default_branch) or run.get("channel"))
+        if key not in workflows:
+            workflows.add(key)
+            add(run)
+        if len(picked) >= limit:
+            break
+    return picked[:limit]
+
+
+def build_project(gh, repo, settings=None, *, history=None):
     if not REPO_RE.fullmatch(repo):
         raise ValueError("expected owner/repository")
     settings = settings or {}
@@ -167,12 +236,18 @@ def build_project(gh, repo, settings=None):
     if (meta.get("private") or meta.get("visibility", "public") != "public") and not cfg.allow_private:
         raise ValueError("public dashboard export only accepts public source repositories")
     now = datetime.now(timezone.utc)
+    today = now.astimezone(DISPLAY_ZONE).date()
+    # The calendar never starts before the repository existed: an empty cell then means
+    # "nothing ran", not "nothing existed".
+    created = parse(meta.get("created_at"))
+    window_days = min(WINDOW_DAYS, (today - created.astimezone(DISPLAY_ZONE).date()).days + 1) if created else WINDOW_DAYS
+    window_days = max(1, window_days)
     context = Context(gh, cfg, now, meta)
     doc = {"schema_version": 1, "generated_at": now.isoformat(), "repository": {
         "name": repo, "url": meta["html_url"], "description": meta.get("description"),
         "default_branch": meta["default_branch"], "stars": meta.get("stargazers_count", 0)},
         "issues": None, "prs": None, "quality": {"runs": [], "workflows": [], "required_checks": None},
-        "releases": [], "notices": [], "limits": {"open_issues": 500, "open_prs": 200, "runs": 100, "detailed_runs": 12}}
+        "releases": [], "notices": [], "limits": {"open_issues": 500, "open_prs": 200, "runs": 100, "detailed_runs": DETAILED_RUNS}}
     # Reuse the existing metadata collectors. No private ops, traffic, auth or security data is exported.
     with ThreadPoolExecutor(max_workers=2) as pool:
         pending = {"issues": pool.submit(collect_issues, context), "prs": pool.submit(collect_prs, context)}
@@ -186,20 +261,20 @@ def build_project(gh, repo, settings=None):
             except GitHubError:
                 doc["notices"].append({"section": section, "message": "GitHub 数据读取失败；未将缺失数据计为零。"})
     rules = settings.get("workflows", {})
+    # The CI aggregate classifies runs into the same lanes as the calendar.
+    context.rules = rules
     tagged = TaggedStore()
+    raw_runs, coverage = {}, {}
     try:
-        raw_runs = gh.get(f"/repos/{repo}/actions/runs", {"per_page": 100}).get("workflow_runs", [])
-        runs = sorted([slim_run(r, rules) for r in raw_runs], key=lambda r: r.get("created_at") or "", reverse=True)
+        # Every displayed lane's own trigger is paged back over the calendar window; the
+        # repository's newest runs stay in the list so the PR lane and live activity match.
+        raw_runs, coverage = collect_run_window(gh, repo, now,
+                                                patterns=[pattern for values in rules.values() for pattern in values])
+        runs = sorted([slim_run(r, rules) for r in raw_runs.values()], key=lambda r: r.get("created_at") or "", reverse=True)
         workflows = gh.get(f"/repos/{repo}/actions/workflows").get("workflows", [])
         doc["quality"]["workflows"] = [{k: w.get(k) for k in ("id", "name", "path", "state", "html_url")} for w in workflows]
         # Inspect latest per lane/workflow first, then fill remaining slots with recent runs.
-        selected, seen = [], set()
-        for run in runs:
-            key = (run["workflow_id"], run["channel"])
-            if key not in seen:
-                seen.add(key)
-                selected.append(run)
-        selected = (selected + [r for r in runs if r not in selected])[:12]
+        selected = select_detailed_runs(runs, rules, meta["default_branch"])
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(lambda r: run_details(gh, cfg, r), selected))
         for run in runs:
@@ -209,6 +284,32 @@ def build_project(gh, repo, settings=None):
     except GitHubError:
         doc["quality"]["status"] = "unavailable"
         doc["notices"].append({"section": "quality", "message": "Actions 数据不可读取，构建与测试结果未知。"})
+    # The daily store carries the days this collection did not re-read; the walk stops at
+    # what it already holds, so a collection only pays for the days since the last one.
+    history_store, history_note = None, None
+    if history:
+        try:
+            history_store = daily_history.load(history)
+            summary = history_sync.sync(gh, repo, history_store, rules=rules,
+                                        default_branch=meta["default_branch"], now=now,
+                                        run_pages=int(settings.get("history_run_pages", 600)))
+            daily_history.save(history, history_store)
+            notes = []
+            if summary["runs_stop"] not in ("end", "done"):
+                # The stored days are still drawn; the note says where the history ends.
+                notes.append(f"历史采集停在 {summary['runs_stop']}"
+                             f"{'（已存到 ' + summary['through'] + '）' if summary['through'] else ''}；"
+                             "可在 board-config 调大 history_run_pages，或运行 make dashboard-backfill 往回补。")
+            # The item lists feed the Issue / PR trend cards: a short one is a gap in those
+            # cards, not a finished history, so say it instead of letting the cards lie.
+            if summary["prs_stop"] not in ("end", "done") or summary["issues_stop"] not in ("end", "done"):
+                notes.append("PR / Issue 列表没有读完"
+                             f"（PR {summary['prs_stop']}、Issue {summary['issues_stop']}），"
+                             "趋势卡可能缺项，再采集一次会补上。")
+            history_note = "".join(notes) or None
+        except (OSError, ValueError) as error:
+            history_store = None
+            history_note = f"本地历史不可读写（{type(error).__name__}），看板只显示这次采集的窗口。"
     try:
         branch = quote(meta["default_branch"], safe="")
         branch_meta = gh.get(f"/repos/{repo}/branches/{branch}")
@@ -236,15 +337,46 @@ def build_project(gh, repo, settings=None):
         doc["notices"].append({"section": "releases", "message": "版本列表读取失败。"})
     # Never accidentally include the collector credential in public output.
     from .public_sections import extend_project
+    # The CI section reads the same merged window instead of paging the newest runs again.
+    context.lane_runs = list(raw_runs.values()) or None
     extend_project(doc, context)
     ci = doc["sections"]["ci"].get("data")
     if ci is not None:
         runs = doc["quality"]["runs"]
-        # This export reads a single page of runs; earlier days are marked uncollected.
-        ci["lanes"] = build_lanes(runs, default_branch=meta["default_branch"], now=now, rules=rules,
+        # Each lane knows how far its own trigger was read; a lane that reached the
+        # window start flags nothing, one that stopped early hatches the days it lacks.
+        # The page cancels that hatch for the days the store already covers, so a refused
+        # lane still marks the days after the stored frontier that nobody read.
+        ci["lanes"] = build_lanes(runs, default_branch=meta["default_branch"], now=now, rules=rules, days=window_days,
                                   prs=[pr for key in ("items", "recent_merged", "recent_closed_unmerged") for pr in (doc["prs"] or {}).get(key, [])],
-                                  collected_since=runs[-1]["created_at"] if len(runs) >= 100 else None)
+                                  collected_since=coverage,
+                                  history=history_store["runs"] if history_store else None)
         ci["gates"] = gate_summary(runs)
+        if history_store is not None:
+            ci["history"] = daily_history.totals(history_store)
+    if history_note:
+        doc["notices"].append({"section": "ci", "message": history_note})
+    if history_store is not None:
+        # The trend cards read the same per-day counts the template's incremental path builds.
+        for kind in ("issues", "prs"):
+            data = (doc["sections"].get(kind) or {}).get("data")
+            if isinstance(data, dict):
+                data["trend"] = daily_history.trend(history_store, kind, today.isoformat())
+    try:
+        try:
+            anchor = date.fromisoformat(str(settings.get("release_anchor") or "2026-10-23"))
+        except ValueError:
+            anchor = date(2026, 10, 23)
+        try:
+            period_days = max(1, int(settings.get("release_period_days", 14)))
+        except (TypeError, ValueError):
+            period_days = 14
+        morning = build_morning(doc, now=now, rules=rules, default_branch=meta["default_branch"],
+                                anchor=anchor, period_days=period_days)
+        doc["sections"]["morning"] = {"status": "ok", "data": morning, "notes": [], "error": None}
+    except Exception as error:  # noqa: BLE001 - the brief must never break the export
+        doc["sections"]["morning"] = {"status": "error", "data": None, "notes": [],
+                                      "error": {"kind": "internal", "message": f"morning brief: {type(error).__name__}"}}
     try:
         # The vocabulary only fills defaults; an unreadable copy must not hide Actions data.
         tagged.refresh_schema(gh.get_text_file, repo)

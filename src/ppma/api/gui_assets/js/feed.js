@@ -1,6 +1,6 @@
 // The home screen: PPMA's feed (#286). Questions that need you on top, everything else below.
 
-import { feed, sources, interruptions } from "./client.js";
+import { downloadArtifact, feed, sources, interruptions } from "./client.js";
 import { ago, fill, h, icon, inZone } from "./dom.js";
 import { locale, t, tn, tx } from "./i18n.js";
 import { busyLabel, busyProps, spinner } from "./pending.js";
@@ -224,10 +224,42 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       ),
       h("p", { class: "empty-title", role: "status" }, modelCopy()?.title ?? t("PPMA is listening.")),
       h("p", { class: "empty-text" }, modelCopy()?.detail ?? t("Link an app and what PPMA notices, suggests and asks will show up here.")),
-      h("button", { class: "btn btn-primary", type: "button", onclick: openApps }, icon("link", 16), t("Configure app")),
+      h("button", { class: "btn btn-primary", type: "button", "aria-label": t("Configure app to link your first one"), onclick: openApps }, icon("link", 16), t("Configure app")),
       sources.feed.mode === "preview" &&
         h("p", { class: "fineprint" }, ...tx("Feed not connected yet: {reason}.", { reason: sources.feed.reason })),
     );
+
+  const artifactActions = (item, text) => {
+    // Only the local artifact route becomes interactive; arbitrary model Markdown stays text.
+    // Model replies may escape Markdown punctuation, including the opening parenthesis and
+    // `_local`. Normalize only for action discovery; keep the displayed body unchanged.
+    const actionText = text.replace(/\\([\[\]()_])/g, "$1");
+    const links = [...actionText.matchAll(/\[([^\]\n]{1,256})\]\((\/_local\/artifacts\/[^/\s)]+\/[0-9a-f]{64}(?:\?space=[^\s)]*)?)\)/g)];
+    const unique = [...new Map(links.map((match) => [match[2], match])).values()];
+    return unique.length ? h("div", { class: "card-actions" }, unique.map(([, name, path]) =>
+      h("button", { class: "btn", type: "button", onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        button.setAttribute("aria-busy", "true");
+        button.textContent = t("Downloading…");
+        try {
+          const blob = await downloadArtifact(path);
+          const url = URL.createObjectURL(blob);
+          const link = h("a", { href: url, download: name.replace(/.*[\\/]/, ""), hidden: true });
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          errors.delete(item.id);
+        } catch (error) {
+          errors.set(item.id, error.message || String(error));
+        } finally {
+          button.disabled = false;
+          button.removeAttribute("aria-busy");
+          draw();
+        }
+      } }, t("Download {name}", { name })))) : null;
+  };
 
   const card = (item) => {
     const answered = item.status === "answered";
@@ -251,6 +283,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       h("h3", { class: "card-title" }, item.title),
       fullBody && h("p", { class: `card-body${longBody && !openDetails.has(item.id) ? " card-body-preview" : ""}` },
         longBody && !openDetails.has(item.id) ? `${fullBody.slice(0, BODY_PREVIEW_LIMIT).trimEnd()}…` : fullBody),
+      artifactActions(item, fullBody),
       item.kind === "question" && item.status === "pending" &&
         (submitting.has(item.id)
           ? h(

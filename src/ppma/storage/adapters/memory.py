@@ -19,7 +19,14 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ppma.storage.ports.read import CommitProvenance, FileRef, IndexHit, LedgerEntry, StateRecord
-from ppma.storage.ports.write import AppendResult, CommitResult, ConflictError, StateChange
+from ppma.storage.ports.write import (
+    AppendResult,
+    BoundaryCommitResult,
+    BoundaryUnavailable,
+    CommitResult,
+    ConflictError,
+    StateChange,
+)
 from ppma_contracts.envelope import Message
 
 if TYPE_CHECKING:
@@ -57,13 +64,17 @@ class _LedgerSpace:
 
     __slots__ = ("condition", "lock")
 
-    def __init__(self) -> None:
-        self.lock = asyncio.Lock()
-        self.condition = asyncio.Condition(self.lock)
+    def __init__(self, lock: asyncio.Lock) -> None:
+        self.lock = lock
+        self.condition = asyncio.Condition(lock)
 
 
 class _SpaceLocks:
-    """Registry of per-space ``asyncio.Lock``s, created lazily on first use."""
+    """Registry of per-space ``asyncio.Lock``s, created lazily on first use.
+
+    Passing ONE registry to a ledger and a state store is what makes their per-space operations
+    ordered against each other (``in_memory_storage``); the default is one registry per store.
+    """
 
     def __init__(self) -> None:
         self._locks: dict[str, asyncio.Lock] = {}
@@ -85,8 +96,11 @@ class InMemoryEventLedger:
     then waits on a per-space condition notified by ``append``; it is cancelled by its consumer.
     """
 
-    def __init__(self, *, clock: Callable[[], datetime] | None = None) -> None:
+    def __init__(
+        self, *, clock: Callable[[], datetime] | None = None, order: _SpaceLocks | None = None
+    ) -> None:
         self._clock = clock if clock is not None else _utcnow
+        self._order = order if order is not None else _SpaceLocks()
         self._entries: dict[str, list[LedgerEntry]] = {}
         self._by_id: dict[str, dict[str, LedgerEntry]] = {}
         self._spaces: dict[str, _LedgerSpace] = {}
@@ -94,7 +108,7 @@ class InMemoryEventLedger:
     def _space(self, name: str) -> _LedgerSpace:
         state = self._spaces.get(name)
         if state is None:
-            state = _LedgerSpace()
+            state = _LedgerSpace(self._order.for_space(name))
             self._spaces[name] = state
         return state
 
@@ -162,11 +176,13 @@ class InMemoryStateStore:
     order.
     """
 
-    def __init__(self, *, clock: Callable[[], datetime] | None = None) -> None:
+    def __init__(
+        self, *, clock: Callable[[], datetime] | None = None, order: _SpaceLocks | None = None
+    ) -> None:
         self._clock = clock if clock is not None else _utcnow
         self._records: dict[str, dict[str, StateRecord]] = {}
         self._versions: dict[str, int] = {}
-        self._locks = _SpaceLocks()
+        self._locks = order if order is not None else _SpaceLocks()
 
     async def get(self, space: str, key: str) -> StateRecord | None:
         record = self._records.get(space, {}).get(key)
@@ -192,41 +208,108 @@ class InMemoryStateStore:
     ) -> CommitResult:
         lock = self._locks.for_space(space)
         async with lock:
-            current = self._versions.get(space, 0)
+            return self._commit_locked(space, changes, provenance, expected_version)
+
+    def _commit_locked(
+        self,
+        space: str,
+        changes: Sequence[StateChange],
+        provenance: CommitProvenance,
+        expected_version: int | None,
+    ) -> CommitResult:
+        """Apply ``changes``; the caller holds this space's ordering lock (see ``_SpaceLocks``)."""
+        current = self._versions.get(space, 0)
+        if expected_version is not None and expected_version != current:
+            raise ConflictError(expected=expected_version, actual=current)
+        if not changes:
+            raise ValueError("commit requires at least one change")
+        new_version = current + 1
+        stamp = self._clock()
+        records = dict(self._records.get(space, {}))
+        written: dict[str, StateRecord] = {}
+        for change in changes:
+            if change.value is None:
+                records.pop(change.key, None)
+                written.pop(change.key, None)
+            else:
+                record = StateRecord(
+                    space=space,
+                    key=change.key,
+                    value=copy.deepcopy(change.value),
+                    version=new_version,
+                    updated_at=stamp,
+                    provenance=provenance,
+                )
+                records[change.key] = record
+                written[change.key] = record
+        self._records[space] = records
+        self._versions[space] = new_version
+        return CommitResult(
+            version=new_version,
+            records=tuple(
+                sorted(
+                    (_copy_record(record) for record in written.values()),
+                    key=lambda record: record.key,
+                )
+            ),
+        )
+
+
+class InMemoryLedgerBoundary:
+    """The authorized-boundary capability over one ORDERED in-memory ledger/state pair.
+
+    Build the pair with :func:`in_memory_storage`, which gives both stores the same per-space
+    ordering registry; a boundary over unshared stores is refused, because its "boundary" would
+    not be ordered against ``append`` and could name a sequence a concurrent append then takes.
+    """
+
+    def __init__(self, ledger: InMemoryEventLedger, state: InMemoryStateStore) -> None:
+        if ledger._order is not state._locks:
+            raise BoundaryUnavailable(
+                "an in-memory ledger boundary needs one ledger and state sharing their "
+                "per-space ordering; build them with in_memory_storage()"
+            )
+        self._ledger = ledger
+        self._state = state
+
+    async def commit_with_boundary(
+        self,
+        space: str,
+        build: Callable[[int], Sequence[StateChange]],
+        provenance: CommitProvenance,
+        *,
+        expected_version: int | None = None,
+    ) -> BoundaryCommitResult:
+        async with self._state._locks.for_space(space):
+            # Refuse a stale decision before anything else, so it neither runs ``build`` nor
+            # consumes a boundary (``_commit_locked`` re-checks under the same held lock).
+            current = self._state._versions.get(space, 0)
             if expected_version is not None and expected_version != current:
                 raise ConflictError(expected=expected_version, actual=current)
-            if not changes:
-                raise ValueError("commit requires at least one change")
-            new_version = current + 1
-            stamp = self._clock()
-            records = dict(self._records.get(space, {}))
-            written: dict[str, StateRecord] = {}
-            for change in changes:
-                if change.value is None:
-                    records.pop(change.key, None)
-                    written.pop(change.key, None)
-                else:
-                    record = StateRecord(
-                        space=space,
-                        key=change.key,
-                        value=copy.deepcopy(change.value),
-                        version=new_version,
-                        updated_at=stamp,
-                        provenance=provenance,
-                    )
-                    records[change.key] = record
-                    written[change.key] = record
-            self._records[space] = records
-            self._versions[space] = new_version
-            return CommitResult(
-                version=new_version,
-                records=tuple(
-                    sorted(
-                        (_copy_record(record) for record in written.values()),
-                        key=lambda record: record.key,
-                    )
-                ),
-            )
+            # The ledger's ``append`` takes the SAME lock, so holding it makes this boundary
+            # exact: every entry with seq <= boundary is already stored, and no append can
+            # interleave before the changes below become visible.
+            boundary = await self._ledger.head(space)
+            changes = tuple(build(boundary))
+            result = self._state._commit_locked(space, changes, provenance, expected_version)
+        return BoundaryCommitResult(
+            version=result.version, records=result.records, boundary=boundary
+        )
+
+
+def in_memory_storage(
+    *, clock: Callable[[], datetime] | None = None
+) -> tuple[InMemoryEventLedger, InMemoryStateStore, InMemoryLedgerBoundary]:
+    """Build the in-memory ledger, state store and their authorized-boundary capability.
+
+    The three share ONE per-space ordering registry, so an ``append``, a ``commit`` and a
+    ``commit_with_boundary`` in a space are mutually ordered exactly as the SQLite adapters
+    order them through one database file (handoff 2026-10-22 §12.3).
+    """
+    order = _SpaceLocks()
+    ledger = InMemoryEventLedger(clock=clock, order=order)
+    state = InMemoryStateStore(clock=clock, order=order)
+    return ledger, state, InMemoryLedgerBoundary(ledger, state)
 
 
 class InMemoryFileStore:

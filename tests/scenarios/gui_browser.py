@@ -8,6 +8,7 @@ The shared scenario runner can call ``run`` after its own setup and evidence adm
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -28,9 +29,22 @@ from urllib.parse import urlsplit
 _MAX_OWNER_RESPONSE = 16 * 1024 * 1024  # A bounded ledger read, never a proxy or redirect.
 
 _ALLOWED_ROLES = frozenset(
-    {"button", "menuitem", "textbox", "heading", "dialog", "checkbox", "link", "status"}
+    {
+        "button",
+        "menuitem",
+        "textbox",
+        "heading",
+        "dialog",
+        "checkbox",
+        "radio",
+        "combobox",
+        "slider",
+        "spinbutton",
+        "link",
+        "status",
+    }
 )
-_ALLOWED_ACTIONS = frozenset({"click", "fill", "expect"})
+_ALLOWED_ACTIONS = frozenset({"click", "fill", "select", "check", "expect"})
 _ALLOWED_KEYS = frozenset({"action", "role", "name", "value"})
 
 
@@ -69,11 +83,24 @@ def _origin(base_url: str) -> str:
     return f"http://127.0.0.1:{parsed.port}"
 
 
+def _translated(value: Any, label: str) -> dict[str, str] | str:
+    """Accept one string or an ``{en, zh}`` pair of nonempty labels."""
+    if isinstance(value, dict):
+        if set(value) != {"en", "zh"}:
+            raise GuiCaseError(f"translated {label} must provide both en and zh")
+        texts = list(value.values())
+    else:
+        texts = [value]
+    if any(not isinstance(text, str) or not text.strip() or len(text) > 180 for text in texts):
+        raise GuiCaseError(f"GUI step requires a nonempty {label}")
+    return cast(dict[str, str] | str, value)
+
+
 def validate_gui_step(step: Any) -> dict[str, Any]:
     """Accept only a named accessible control, never CSS, XPath or arbitrary JS."""
     if not isinstance(step, dict) or not set(step) <= _ALLOWED_KEYS:
         raise GuiCaseError("gui step must be a mapping of action, role, name and optional value")
-    action, role, name = step.get("action"), step.get("role"), step.get("name")
+    action, role = step.get("action"), step.get("role")
     if not {"action", "role", "name"} <= set(step):
         raise GuiCaseError("gui step must explicitly name action, role and accessible name")
     if (
@@ -83,19 +110,21 @@ def validate_gui_step(step: Any) -> dict[str, Any]:
         or role not in _ALLOWED_ROLES
     ):
         raise GuiCaseError("unsupported GUI action or accessible role")
-    if isinstance(name, dict):
-        if set(name) != {"en", "zh"}:
-            raise GuiCaseError("translated accessible name must provide both en and zh")
-        names = list(name.values())
-    else:
-        names = [name]
-    if any(not isinstance(value, str) or not value.strip() or len(value) > 180 for value in names):
-        raise GuiCaseError("GUI step requires a nonempty accessible name")
+    _translated(step["name"], "accessible name")
     if action == "fill":
         if role != "textbox" or not isinstance(step.get("value"), str):
             raise GuiCaseError("fill requires a textbox and string value")
+    elif action == "select":
+        # A <select> option is chosen by its visible label, the same exact text a
+        # reader sees; a translated label is allowed because option text is localized.
+        if role != "combobox" or "value" not in step:
+            raise GuiCaseError("select requires a combobox and an option label")
+        _translated(step["value"], "option label")
+    elif action == "check":
+        if role not in ("checkbox", "radio") or "value" in step:
+            raise GuiCaseError("check requires a checkbox or radio without a value")
     elif "value" in step:
-        raise GuiCaseError("only fill accepts a value")
+        raise GuiCaseError("only fill and select accept a value")
     return cast(dict[str, Any], step)
 
 
@@ -106,10 +135,17 @@ def _perform(page: Any, step: dict[str, Any], *, language: str = "en") -> None:
     names = item["name"]
     name = names[language] if isinstance(names, dict) else names
     locator = page.get_by_role(item["role"], name=name, exact=True)
+    value = item.get("value")
+    if isinstance(value, dict):
+        value = value[language]
     if item["action"] == "click":
         locator.click(timeout=10_000)
     elif item["action"] == "fill":
-        locator.fill(item["value"], timeout=10_000)
+        locator.fill(value, timeout=10_000)
+    elif item["action"] == "select":
+        locator.select_option(label=value, timeout=10_000)
+    elif item["action"] == "check":
+        locator.check(timeout=10_000)
     else:
         locator.wait_for(state="visible", timeout=10_000)
 
@@ -257,7 +293,16 @@ def run(
     output_dir.mkdir(parents=True, exist_ok=True)
     # A successful rerun must not inherit an earlier attempt's failure artifact.
     (output_dir / "failure.png").unlink(missing_ok=True)
-    outcome: dict[str, Any] = {"status": "FAIL", "language": language}
+    # Hash the validated mapping actually executed, not the report wrapper's case path.
+    # This is a consistency binding, not a signed provenance attestation.
+    case_digest = hashlib.sha256(
+        json.dumps(case, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    outcome: dict[str, Any] = {
+        "status": "FAIL",
+        "language": language,
+        "case_sha256": case_digest,
+    }
     denied_hits = [0]
     page: Any | None = None
     try:

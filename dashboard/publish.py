@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -135,11 +136,18 @@ def main():
     parser.add_argument("--repo", default="Jianyu010/PPMA")
     parser.add_argument("--output", default=str(ROOT / "dist"))
     parser.add_argument("--settings", default=str(ROOT / "board-config.json"))
+    parser.add_argument("--history", default=None,
+                        help="per-day store kept between collections, one per repository "
+                             "(default: dashboard/.cache/<owner>_<name>/history.json); "
+                             "pass an empty string to disable it")
     parser.add_argument("--publish-repo")
     parser.add_argument("--branch", default="main")
     parser.add_argument("--incremental", action="store_true", help="resume .sync/ from this checkout")
     parser.add_argument("--request-budget", type=int, default=180)
     args = parser.parse_args()
+    if args.history is None:
+        # One store per repository: a store built for another one would claim its days.
+        args.history = str(ROOT / ".cache" / re.sub(r"[^A-Za-z0-9_.-]+", "_", args.repo) / "history.json")
     token, _ = discover_token()
     publish_token = os.environ.get("GSB_PUBLISH_TOKEN", "").strip() or token
     gh = GitHub(token, timeout=30)
@@ -161,7 +169,7 @@ def main():
             snapshot = build_snapshot(sync)
             records = e2e_run_records(sync, snapshot)
         else:
-            snapshot = build_project(gh, args.repo, settings)
+            snapshot = build_project(gh, args.repo, settings, history=args.history or None)
         if deployment:
             snapshot["deployment"] = deployment
         export_site(args.output, snapshot)

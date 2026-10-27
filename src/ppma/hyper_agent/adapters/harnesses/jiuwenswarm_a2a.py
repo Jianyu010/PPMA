@@ -105,6 +105,22 @@ def _squash(value: str) -> str:
     return "".join(value.split())
 
 
+def _without_blank_ends(parts: list[str]) -> list[str]:
+    """``parts`` without the leading and trailing segments that carry no text.
+
+    The gateway streams one part per token, so a chunk can be blank. At either end it is stream
+    framing, not text: a blank last part cannot be the assembled answer the restatement check
+    looks for — leaving it last would hide that answer and report the reply twice — and a blank
+    first part would otherwise open the report with a space the answer never had (#1513, F1/F2).
+    """
+    start, end = 0, len(parts)
+    while start < end and not parts[start].strip():
+        start += 1
+    while end > start and not parts[end - 1].strip():
+        end -= 1
+    return parts[start:end]
+
+
 _TOOL_TRACE_PREFIXES = (
     "[tool_call] ",
     "[tool_result",  # "[tool_result] …" and "[tool_result:bash] …" alike
@@ -136,8 +152,15 @@ therefore applies to the artifacts, and the transport's own byte cap bounds the 
 """
 
 
-def parse_final_response(response: object, request_id: str, context_id: str) -> str:
-    """Read only a terminal task's 'response' text artifact; never thought or tool traces."""
+def task_of(response: object, request_id: str, context_id: str) -> Mapping[str, Any]:
+    """The task this reply answers, or a permanent error (#807).
+
+    A reply is evidence only about the exchange it belongs to. Both the answer reader
+    (``parse_final_response``) and the tool-enforcement classifier
+    (``jiuwenswarm_enforcement.tool_attempt``) bind it to the JSON-RPC request id, the A2A
+    context and a non-empty task id before reading any content, so a reply to another request —
+    or one synthesized to look like this exchange's — cannot be counted as evidence for it.
+    """
     if not isinstance(response, Mapping):
         raise PermanentInferenceError("A2A response is not an object")
     if response.get("jsonrpc") != "2.0" or response.get("id") != request_id:
@@ -152,6 +175,12 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
         raise PermanentInferenceError("A2A result is not a task")
     if task.get("contextId") != context_id or not (isinstance(task.get("id"), str) and task["id"]):
         raise PermanentInferenceError("A2A task identity mismatch")
+    return task
+
+
+def parse_final_response(response: object, request_id: str, context_id: str) -> str:
+    """Read only a terminal task's 'response' text artifact; never thought or tool traces."""
+    task = task_of(response, request_id, context_id)
     try:
         size = len(
             json.dumps(
@@ -172,6 +201,7 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
         raise PermanentInferenceError("A2A completed without a response artifact")
     texts: list[str] = []
     traces = False
+    answer_started = False
     seen_response = False
     for artifact in artifacts:
         if not isinstance(artifact, Mapping):
@@ -203,28 +233,44 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
             if any(field in part for field in ("file", "data", "url", "raw")):
                 raise PermanentInferenceError("A2A response includes unsupported non-text data")
             value = part.get("text")
-            if not isinstance(value, str) or not value.strip():
+            # A part is a segment of the answer, not an answer of its own: the gateway strips
+            # the chunks it streams, so one of them can be blank, and blank text must not fail
+            # the reply it belongs to (#1512).
+            if not isinstance(value, str):
                 raise PermanentInferenceError("A2A response includes unsupported non-text data")
             if _is_tool_trace(value):
                 # Leading tool events are working state. A marker after answer text
                 # began is ambiguous: the assembled final answer may itself start
                 # with a marker while earlier streamed tokens remain in `texts`.
                 # Refuse instead of displaying broken-up tool-event text (F1).
-                if texts:
+                # A blank segment is not answer text, so it keeps a later trace leading
+                # (#1513, review F1).
+                if answer_started:
                     raise PermanentInferenceError("A2A response mixes tool traces with an answer")
                 traces = True
                 continue
             texts.append(value)
+            answer_started = answer_started or bool(value.strip())
     if not seen_response or not texts:
         if traces:
             raise PermanentInferenceError("A2A response carries only tool traces; no answer")
         raise PermanentInferenceError("A2A missing final text response")
-    if _restates_its_parts(texts):
+    body = _without_blank_ends(texts)
+    if _restates_its_parts(body):
         # The pinned gateway streams one text part per token and appends the assembled answer
-        # as a last part: keeping both would report the answer twice, and reporting only the
-        # stream would lose its separators. The last part is the answer.
-        texts = texts[-1:]
-    report = "\n".join(texts)
+        # as a last part: keeping both would report the answer twice, and the assembled part is
+        # the answer exactly as served.
+        body = body[-1:]
+    # The parts of one artifact are consecutive segments of its text, not blocks of their own.
+    # The gateway streams one part per token and strips it, so a boundary can fall inside a
+    # word (``Jian`` + ``yu010``): a separator inserted here would be formatting the reply
+    # never had, which is what turned a streamed answer into one fragment per line (#1512).
+    # Concatenating keeps every character the gateway sent between the first and last segment
+    # that carries text; only a space it removed itself at a boundary stays lost, and the
+    # assembled part above carries the answer exactly when the gateway serves it.
+    report = "".join(body)
+    if not report.strip():
+        raise PermanentInferenceError("A2A response carries no text")
     if len(report.encode("utf-8")) > MAX_REPORT_BYTES:
         raise PermanentInferenceError("A2A final report exceeds allowed byte size")
     return report

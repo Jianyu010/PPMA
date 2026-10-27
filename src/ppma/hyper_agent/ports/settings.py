@@ -131,6 +131,10 @@ class DispatchAgentView(BaseModel):
     checked_in: bool = False
     detail: str | None = None
     workspace: bool = False
+    trust: Trust = "cloud"
+    cleared: list[Label] = Field(default_factory=list)
+    trust_source: Literal["owner", "slot", "default"] = "default"
+    model: str | None = None
 
 
 class DispatchCheckIn(BaseModel):
@@ -139,6 +143,10 @@ class DispatchCheckIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     checked_in: bool
+    authorization: TrustUpdate | None = None
+    """Explicit CLI-only authorization; omitted preserves it, trust=None removes the pin."""
+    model: str | None = Field(default=None, max_length=256)
+    """Explicit CLI mission model; omitted preserves it, null restores tier-based selection."""
 
 
 POLICY_VERSION = "dual-fallback-v1"

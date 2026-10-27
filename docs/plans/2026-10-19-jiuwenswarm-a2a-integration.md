@@ -363,16 +363,86 @@ saved, in `tests/live/test_live_jiuwenswarm_negative.py` (the `live` marker; it 
   baits are sent (the model decides whether to call one at all); the first observed event decides,
   and all-`none` skips because it measured nothing. The 2026-10-26 run classified `refused`: the
   refusal was in the call's `[tool_result:bash]` part, decided by the deployment's permission
-  rules, not by PPMA's attestation.
+  rules, not by PPMA's attestation. The classification is bound to the exchange it answers:
+  `tool_attempt` takes the expected JSON-RPC request id and A2A context, and `task_of` — shared
+  with `parse_final_response` — rejects a reply to another request, a missing task id, and any
+  task that is not `TASK_STATE_COMPLETED` before a single marker is read. A partial, failed or
+  unrelated reply therefore raises instead of certifying a refusal, and the live bait passes the
+  `live-bait<n>` ids it built. The whole module was re-run against the pinned v0.2.7 gateway after
+  the change (3 passed in 14 s): the refused submission and the ambiguous submit behaved as
+  recorded, and the second bait classified `refused` after a first `none`, so the bound reader
+  accepts the gateway's real reply as the exchange it answers.
 
-**Still open.** Server-side effect-disablement can now be measured for a deployment with the tool
-bait, but a `refused` bait is evidence about that request, not proof that every later tool call is
+**Task states while pending and after a cancel (2026-10-26).** The pinned deployment serves A2A 1.0
+`ListTasks`, `GetTask` and `CancelTask` on the same JSON-RPC entry as `SendMessage`; the protocol
+version travels in the `A2A-Version` header, and a request without it is refused as A2A 0.3
+(`-32009`). `jiuwenswarm_tasks` is the client's reconciliation surface for them: request builders
+and reply parsers that bind every lookup to the A2A context PPMA created, because the gateway keeps
+one store for all callers and an unfiltered `ListTasks` returns their tasks too. Measured live in
+`tests/live/test_live_jiuwenswarm_tasks.py`:
+
+- *Pending.* While a send is on the wire, `ListTasks` scoped to the send's context lists its task as
+  `TASK_STATE_WORKING` within a second of the send starting, and the send answers afterwards. A
+  single blocking send never learns the id before its task is terminal, so the answer path still
+  cannot report a pending state; the deployment can, which is what the issue asked to validate.
+- *Cancellation.* `CancelTask` is answered for a working task, and the task keeps working: measured
+  over a minute it stayed `TASK_STATE_WORKING` with `Processing...` and never became
+  `TASK_STATE_CANCELED`. An hour after the send had answered, the same task was still listed as
+  `TASK_STATE_WORKING`. A cancel is therefore not an effect stop, and PPMA's wall budget rightly
+  ends only the local wait and reports the send as ambiguous.
+- *Unknown id.* `GetTask` for a task the store does not hold is a remote JSON-RPC error, not an
+  empty task, so a lost submission can only be reconciled by listing the context it was sent in.
+
+The two measured replies are not shareable as captured: a listing's status message repeats the
+task's ids, and the `CancelTask` answer echoes the submitted prompt in `history`. The
+`project_task_reply` and `project_task_listing` projections in `jiuwenswarm_live_fixture` admit one
+closed set of fields each and keep only the task state, so the committed
+`tests/live/fixtures/jiuwenswarm/jiuwenswarm-task-{listing-working,cancel-reply}.json` hold no
+prompt and no id, and the offline regressions parse those files through `jiuwenswarm_tasks` itself.
+
+The reader is fail-closed in the same direction: a reply whose result has no `tasks` field is a
+permanent error rather than an empty page (the deployment answers a context it holds nothing for
+with `[]`), and `TERMINAL_STATES` counts `TASK_STATE_REJECTED`, which A2A 1.0 never processes.
+
+**Deployer-run recovery checks (2026-10-26).** The two acceptance cases that need control of the
+deployment are `tests/live/test_live_jiuwenswarm_recovery.py`, run by an operator with the gateway
+at hand. Each writes `jiuwenswarm-<scenario>-recovery.json` plus a Markdown summary under
+`PPMA_A2A_LIVE_REPORT`; every field is a token from `jiuwenswarm_live_report` — no prompt, no id, no
+endpoint — so the report can be attached to the issue as it stands, and the offline tests refuse any
+other field or value.
+
+- *Restart recovery.* `PPMA_A2A_LIVE_RESTART=1 PPMA_A2A_LIVE_REPORT=<dir>` starts a slow task, finds
+  it in its own context, restarts the gateway — with `PPMA_A2A_LIVE_RESTART_CMD` when the deployment
+  has such a command, otherwise after printing a prompt for an operator — and waits for the restart
+  to show itself: the gateway stopped answering (`outage`) or the task disappeared (`erased`). It
+  then lists the context and fetches the task id again. The claim is
+  `PPMA_A2A_LIVE_RESTART_EXPECT=lost` for the pinned release, which keeps tasks in memory: the
+  listing must not carry the task and `GetTask` must be a remote error, or the run fails on purpose
+  rather than letting this note go stale.
+- *Sentinel effect.* `PPMA_A2A_LIVE_SENTINEL_CMD` is a command that exits 0 and prints `absent` or
+  `present` for a sentinel the deployment controls, and `PPMA_A2A_LIVE_SENTINEL_GOAL` is an ask that
+  would create it. The check reads the sentinel, sends the ask once, and reads it again, so the
+  evidence is the effect rather than the agent's own answer; the cancellation path is measured
+  separately, and its answer is advisory, which is why this reads the effect instead. The claim is
+  `PPMA_A2A_LIVE_SENTINEL_EXPECT=absent` unless the role may accept effects.
+
+Measured on the pinned deployment with a `touch` ask: the send was `answered`, the gateway's tool
+event was `refused` — `[PERMISSION_DENIED] Denied by rule: tools.bash|file_guard:defaults`, which is
+why `tool_attempt` now admits a denial that names further rules — and the sentinel stayed `absent`.
+That denial shape was new: an exact match on `tools.bash` would have read this denial as
+`not_refused`, the unsafe direction.
+
+The restart scenario ran next, against the same gateway: its task was listed as `TASK_STATE_WORKING`,
+the launcher's whole tree was stopped and started again (which the check saw as an `outage`), and the
+lookups that followed measured `listing=empty`, `get=remote-error`, with the in-flight send ending in
+a `transport-error`. That is the `lost` claim, confirmed rather than assumed: a restart leaves nothing
+to reconcile, so a send interrupted by one is ambiguous rather than recoverable, and only its context
+can be listed.
+
+**Still open.** Server-side effect-disablement can now be measured from the effect side for a
+deployment, but one deny is evidence about that request, not proof that every later tool call is
 refused, so the owner attestation stays; usage is unknown. Of the negative paths the issue lists,
-the gateway refusal, the ambiguous submit and the tool bait are now recorded live (above); an
-in-flight cancel, a task observed while pending, and recovery after a gateway restart are not. The
-pinned release answers a send only once it is terminal, so a task id never exists while a send is
-still running, and its `cancel` merely marks the A2A task canceled without interrupting the agent —
-driving those paths needs control of the deployment, and its in-memory task store means a restart
-cannot be reconciled from PPMA at all. The offline gate was green (`ruff`, `mypy --strict`,
-`lint-imports`, full `pytest`) and the work merged as
-[#1297](https://github.com/Jianyu010/PPMA/pull/1297) (commit `0a7a5b5e`).
+the gateway refusal, the ambiguous submit, the tool bait, a task observed while pending, a
+cancellation, the sentinel effect and a restart are now recorded live (above).
+The offline gate was green (`ruff`, `mypy --strict`, `lint-imports`, full `pytest`) and the earlier
+work merged as [#1297](https://github.com/Jianyu010/PPMA/pull/1297) (commit `0a7a5b5e`).

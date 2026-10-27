@@ -11,6 +11,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -184,6 +185,12 @@ class GitHub:
         except TimeoutError:
             raise GitHubError("request timed out", kind="network",
                               hint="请求超时：检查网络后重试。", url=url) from None
+        except (http.client.HTTPException, ConnectionError) as err:
+            # A response cut short while it was being read is a bad link, not a bad request:
+            # classify it like any other network failure so the caller can retry the page
+            # (#1468: a truncated 1 MB run list used to abort the whole read).
+            raise GitHubError(f"network error: {type(err).__name__}", kind="network",
+                              hint="连接中断：检查网络后重试。", url=url) from None
 
     # ------------------------------------------------------------------ public
     def get(self, path: str, params: dict | None = None) -> Any:

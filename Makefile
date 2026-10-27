@@ -9,7 +9,7 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: scenarios-check check lint fmt types arch test hygiene secrets nightly soak live conformance-profiles conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test dashboard dashboard-collect dashboard-test security-suppressions
+.PHONY: scenarios-check check lint fmt types arch test hygiene secrets nightly soak live conformance-profiles conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test dashboard dashboard-collect dashboard-backfill dashboard-test security-suppressions
 
 check: lint types arch test review-tool-test dashboard-test conformance-profiles conformance-linking conformance-connectors contracts-check contracts-breaking security-suppressions ## Full gate = CI
 
@@ -53,6 +53,9 @@ dashboard-collect: ## Collect PPMA's board into dashboard/dist (needs GITHUB_TOK
 
 dashboard: dashboard-collect ## Collect the board and serve it on 127.0.0.1:8790
 	python3 dashboard/server.py
+
+dashboard-backfill: ## Read the repo's whole history into dashboard/.cache/<owner>_<name>/history.json (once; later collections extend it)
+	python3 dashboard/backfill.py --repo Jianyu010/PPMA --settings dashboard/board-config.ppma.json
 
 dashboard-test: ## Unit tests of the vendored dashboard collector (stdlib only)
 	cd dashboard && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -q tests

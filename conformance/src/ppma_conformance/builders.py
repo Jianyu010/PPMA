@@ -88,7 +88,11 @@ def make_command(
 
 
 def manifest_for(app: str) -> AppManifest:
-    """A minimal valid manifest for ``app`` with a single ``<app>.touch`` tool."""
+    """A minimal valid manifest for ``app`` with a single ``<app>.touch`` tool.
+
+    The tool omits ``default_threshold`` on purpose: it exercises the effect default (a
+    reversible update seeds 0.7, ADR-0045).
+    """
     return AppManifest(
         app=app,
         version="1.0.0",
@@ -100,12 +104,11 @@ def manifest_for(app: str) -> AppManifest:
                 input_schema={"type": "object"},
                 effect=ToolEffect.UPDATE,
                 reversible=True,
-                default_threshold=0.5,
             )
         ],
     )
 
 
 def conformance_manifest() -> AppManifest:
-    """The test manifest for app ``conformance`` (one tool, threshold 0.5)."""
+    """The test manifest for app ``conformance`` (one tool, effect default 0.7)."""
     return manifest_for(CONFORMANCE_APP)

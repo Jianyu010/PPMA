@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
@@ -12,9 +13,19 @@ import pytest
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import parse_final_response
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_fixture import (
     MAX_FAILED_STATUS_TEXT,
+    TASK_FIXTURE_CONTEXT_ID,
+    TASK_FIXTURE_REQUEST_ID,
+    TASK_FIXTURE_TASK_ID,
     check_failed_reply,
     project_card,
     project_completed_reply,
+    project_task_listing,
+    project_task_reply,
+)
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_tasks import (
+    TaskSummary,
+    task_in,
+    tasks_in,
 )
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
 
@@ -354,3 +365,265 @@ def test_card_projection_rejects_hidden_conflicting_url_or_version(
     raw[field] = value
     with pytest.raises(ValueError, match="unexpected alternate URL or protocol"):
         project_card(raw, endpoint_url="http://127.0.0.1:19100/a2a")
+
+
+def _working_task(*, context: str = "context-secret", task: str = "task-secret") -> dict[str, Any]:
+    """The measured v0.2.7 listing shape for a task the gateway is still working on."""
+    return {
+        "id": task,
+        "contextId": context,
+        "status": {
+            "state": "TASK_STATE_WORKING",
+            "message": {
+                "messageId": "message-secret",
+                "contextId": context,
+                "taskId": task,
+                "role": "ROLE_AGENT",
+                "parts": [{"text": f"Processing... {SECRET}", "filename": "", "mediaType": ""}],
+                "extensions": [],
+                "referenceTaskIds": [],
+            },
+        },
+        "artifacts": [],
+        "history": [],
+    }
+
+
+def _listing(
+    *, context: str = "context-secret", tasks: list[object] | None = None
+) -> dict[str, Any]:
+    listed = [_working_task(context=context)] if tasks is None else tasks
+    return {
+        "jsonrpc": "2.0",
+        "id": "request-secret",
+        "result": {
+            "tasks": listed,
+            "pageSize": 1,
+            "totalSize": len(listed),
+            "nextPageToken": "",
+        },
+    }
+
+
+def _cancel_reply(*, context: str = "context-secret") -> dict[str, Any]:
+    """A ``CancelTask`` reply: the same task, plus the submitted prompt echoed in history."""
+    return {
+        "jsonrpc": "2.0",
+        "id": "request-secret",
+        "result": {
+            **_working_task(context=context),
+            "history": [
+                {
+                    "messageId": "message-secret",
+                    "contextId": context,
+                    "taskId": "task-secret",
+                    "role": "ROLE_USER",
+                    "parts": [{"text": SECRET}],
+                }
+            ],
+        },
+    }
+
+
+def test_task_listing_projection_keeps_only_the_state_and_parses_back() -> None:
+    listing = project_task_listing(
+        _listing(),
+        expected_request_id="request-secret",
+        expected_context_id="context-secret",
+        expected_page_size=1,
+    )
+    serialized = json.dumps(listing)
+    for forbidden in (SECRET, "request-secret", "task-secret", "context-secret", "Processing"):
+        assert forbidden not in serialized
+    tasks = tasks_in(listing, TASK_FIXTURE_REQUEST_ID, TASK_FIXTURE_CONTEXT_ID)
+    assert [(task.task_id, task.state) for task in tasks] == [
+        (f"{TASK_FIXTURE_TASK_ID}-1", "TASK_STATE_WORKING")
+    ]
+
+
+def test_task_reply_projection_drops_the_echoed_prompt_and_parses_back() -> None:
+    projected = project_task_reply(
+        _cancel_reply(), expected_request_id="request-secret", expected_context_id="context-secret"
+    )
+    serialized = json.dumps(projected)
+    assert SECRET not in serialized
+    assert "history" not in serialized
+    task = task_in(
+        projected,
+        TASK_FIXTURE_REQUEST_ID,
+        TASK_FIXTURE_CONTEXT_ID,
+        expected_task_id=TASK_FIXTURE_TASK_ID,
+    )
+    assert task == TaskSummary(TASK_FIXTURE_TASK_ID, "TASK_STATE_WORKING")
+
+
+def test_an_empty_page_is_admitted_only_with_a_zero_total() -> None:
+    empty = project_task_listing(
+        _listing(tasks=[]),
+        expected_request_id="request-secret",
+        expected_context_id="context-secret",
+        expected_page_size=1,
+    )
+    assert cast(dict[str, Any], empty)["result"]["tasks"] == []
+    assert tasks_in(empty, TASK_FIXTURE_REQUEST_ID, TASK_FIXTURE_CONTEXT_ID) == ()
+    partial = _listing(tasks=[])
+    cast(dict[str, Any], partial["result"])["totalSize"] = 4
+    with pytest.raises(ValueError, match="empty page cannot be a partial one"):
+        project_task_listing(
+            partial,
+            expected_request_id="request-secret",
+            expected_context_id="context-secret",
+            expected_page_size=1,
+        )
+
+
+@pytest.mark.parametrize(
+    ("mutate", "reason"),
+    [
+        (lambda raw: raw["result"].update(tasks="not-a-list"), "unexpected tasks"),
+        (lambda raw: raw["result"].update(pageSize=2), "unexpected page size"),
+        (lambda raw: raw["result"].update(totalSize=0), "unexpected total size"),
+        (lambda raw: raw["result"].update(nextPageToken=None), "unexpected page token"),
+        (
+            lambda raw: raw["result"].update(nextPageToken="cursor-secret"),
+            "a page cursor is not copied",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["status"].update(state=["TASK_STATE_WORKING"]),
+            "unknown task state",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["history"].append(
+                {
+                    "messageId": "m",
+                    "contextId": "context-secret",
+                    "taskId": "task-secret",
+                    "role": ["ROLE_AGENT"],
+                    "parts": [{"text": "ok"}],
+                }
+            ),
+            "unexpected history author",
+        ),
+        (lambda raw: raw["result"].update(extra=1), "unexpected result"),
+        (lambda raw: raw.update(error={"code": -32009}), "remote error envelope"),
+        (lambda raw: raw.update(id="someone-else"), "mismatched JSON-RPC identity"),
+        (lambda raw: raw["result"]["tasks"][0].update(state="TASK_STATE_WORKING"), "task fields"),
+        (lambda raw: raw["result"]["tasks"][0].update(extra=1), "unexpected task fields"),
+        (
+            lambda raw: raw["result"]["tasks"][0].update(contextId="other-context"),
+            "mismatched context",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["status"].update(state="TASK_STATE_UNKNOWN"),
+            "unknown task state",
+        ),
+        (lambda raw: raw["result"]["tasks"][0]["status"].update(extra=1), "unexpected status"),
+        (
+            lambda raw: raw["result"]["tasks"][0]["status"]["message"].update(role="ROLE_USER"),
+            "unexpected status author",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["status"]["message"].update(taskId="other"),
+            "not for this task",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["status"]["message"].update(parts=[{"part": 1}]),
+            "unsupported status message part",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["status"]["message"].update(
+                parts=[{"text": "x" * (MAX_FAILED_STATUS_TEXT + 1)}]
+            ),
+            "text is too long",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0].update(artifacts=[{"name": "response"}]),
+            "not a state to keep",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["history"].append({"parts": [{"text": SECRET}]}),
+            "unexpected history fields",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["history"].append(
+                {
+                    "messageId": "m",
+                    "contextId": "context-secret",
+                    "taskId": "task-secret",
+                    "role": "ROLE_AGENT",
+                    "parts": [{"text": "ok"}],
+                    "extra": 1,
+                }
+            ),
+            "unexpected history fields",
+        ),
+    ],
+)
+def test_task_listing_projection_refuses_what_it_was_not_measured_to_accept(
+    mutate: Callable[[dict[str, Any]], object], reason: str
+) -> None:
+    raw = _listing()
+    mutate(raw)
+    with pytest.raises(ValueError, match=reason):
+        project_task_listing(
+            raw,
+            expected_request_id="request-secret",
+            expected_context_id="context-secret",
+            expected_page_size=1,
+        )
+
+
+@pytest.mark.parametrize(
+    ("name", "state"),
+    [
+        ("jiuwenswarm-task-listing-working.json", "TASK_STATE_WORKING"),
+        ("jiuwenswarm-task-cancel-reply.json", "TASK_STATE_WORKING"),
+    ],
+)
+def test_the_committed_task_fixtures_are_sanitized_and_still_parse(name: str, state: str) -> None:
+    """What is committed is the projection's output, so the offline reader still accepts it."""
+    fixture = Path(__file__).resolve().parents[2] / "live" / "fixtures" / "jiuwenswarm" / name
+    raw = json.loads(fixture.read_text(encoding="utf-8"))
+    serialized = fixture.read_text(encoding="utf-8")
+    assert "live-" not in serialized
+    assert "Processing" not in serialized
+    if "tasks" in raw["result"]:
+        tasks = tasks_in(raw, TASK_FIXTURE_REQUEST_ID, TASK_FIXTURE_CONTEXT_ID)
+        assert [task.state for task in tasks] == [state]
+    else:
+        asked = task_in(
+            raw,
+            TASK_FIXTURE_REQUEST_ID,
+            TASK_FIXTURE_CONTEXT_ID,
+            expected_task_id=TASK_FIXTURE_TASK_ID,
+        )
+        assert asked.state == state
+
+
+@pytest.mark.parametrize(
+    ("mutate", "reason"),
+    [
+        (lambda raw: raw.update(result=[]), "unexpected result"),
+        (lambda raw: raw.update(error={"code": -32001}), "remote error envelope"),
+        (lambda raw: raw.update(id="someone-else"), "mismatched JSON-RPC identity"),
+        (lambda raw: raw["result"].pop("contextId"), "unexpected task fields"),
+        (lambda raw: raw["result"].update(contextId="other"), "mismatched context"),
+        (
+            lambda raw: raw["result"].update(history=[{"parts": [{"text": "x"}]}]),
+            "unexpected history fields",
+        ),
+        (
+            lambda raw: raw["result"]["status"].update(message={"role": "ROLE_AGENT", "secret": 1}),
+            "unexpected status message fields",
+        ),
+    ],
+)
+def test_task_reply_projection_refuses_what_it_was_not_measured_to_accept(
+    mutate: Callable[[dict[str, Any]], object], reason: str
+) -> None:
+    raw = _cancel_reply()
+    mutate(raw)
+    with pytest.raises(ValueError, match=reason):
+        project_task_reply(
+            raw, expected_request_id="request-secret", expected_context_id="context-secret"
+        )

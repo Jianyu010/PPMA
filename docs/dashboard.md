@@ -8,20 +8,62 @@ is private, what it reads, and how it fits the repository.
 ## What it shows
 
 - Issues and pull requests, with daily trends, age buckets and a table/board switch;
-- Actions runs split into PR, main, merge-queue, daily and release lanes;
+- Actions runs split into PR, main, merge-queue, daily, weekly, bi-weekly and release lanes, each
+  read back over the 30-day calendar from its own trigger, with a local per-day history so earlier
+  days keep their counts;
 - test and coverage reports, and E2E records that source workflows publish as artifacts;
 - recent releases and the default branch's health.
 
 The collector computes all of this from GitHub's API. It does not run tests, read the source tree
 or change anything.
 
-## Why it is local only
+The PR section's 30-day counts come from the search API (`is:merged merged:>=…` and
+`is:unmerged is:closed closed:>=…`), because the list endpoint pages by *update* time and its first
+page reaches back only a day in this repository. `total_count` is the whole window; the newest 500
+merged rows are read only to measure time-to-merge, so the median and P90 tiles state their sample
+size. The overview's Nightly line names the failing job and step from the latest completed daily
+run (`prs`/`ci` sections' `latest_daily`), not just that the run is red.
+
+## Morning brief
+
+The overview opens with one card meant to be read once each morning (`dashboard/gsb/morning.py`,
+added for the Nightly/release watch). It contains:
+
+- **A verdict** — 红 / 黄 / 绿 with the headline reason. A Nightly that is missing, late or
+  cancelled is never green.
+- **The Nightly** — latest run, its age, its stage chips, and whether soak and live *actually ran*.
+  Proof is read from the `Soak night (make soak)` and `Live tests (make live)` **steps**, because
+  the soak/live jobs still succeed when the owner has turned the night off.
+- **Release readiness** — the every-other-Friday schedule (anchor `2026-10-23`, 14-day period),
+  the last `ppma-vX.Y.Z` tag, the next version, the candidate commit (newest Nightly with soak +
+  live proof), an open release PR, and what blocks the release.
+- **Triage** — one row per distinct problem, deduplicated by fingerprint (job, finding marker, run
+  id). Each row carries its kind (infra / flake / regression / model / config), how often it has
+  been seen and when it was last seen, the suggested action and a link.
+- **Trends** — Nightly success rate, green streak, MTTR, median/p95 duration, open findings, and
+  the main branch's red streak.
+
+The brief is a projection over the same snapshot: no extra API calls, no writes, and a failure is
+contained to `sections.morning` (`status: "error"`) so the rest of the board still renders. The
+collector spends its detailed-run budget on the Nightly first (`select_detailed_runs`), so the
+nightly's jobs are inspected even when the PR gate has dominated the newest runs.
+
+`release_anchor` and `release_period_days` can be set in `dashboard/board-config.ppma.json`; both
+default to the values above, so existing configurations need no change.
+
+## Hosting
 
 `Jianyu010/PPMA` is a private repository on a personal Free account, so GitHub Pages cannot host
 it. Public hosting would also publish issue bodies, PR text and test results, which the multi-repo
 dashboard is not allowed to receive.
 
-Therefore:
+The team copy therefore runs on the tier-1 CI box (`ppma-ci-cn`, 113.44.239.137), not on Pages:
+a 30-minute systemd timer collects into `/var/lib/ppma-dashboard/dist`, and nginx puts basic auth
+in front of the loopback server. [`dashboard/deploy/`](../dashboard/deploy/README.md) holds the
+units, the nginx site and the install steps. Anyone with the URL and the shared password can read
+the board; no one can write to the repository through it.
+
+The publisher path stays closed:
 
 - `dashboard/publish.py` is only run with `GSB_ALLOW_PRIVATE=1` and without `--publish-repo`; the
   upstream publisher refuses a private publishing target, and this integration does not add a
@@ -30,33 +72,100 @@ Therefore:
   `dashboard/dist` as a run artifact;
 - `dashboard/dist`, `dashboard/.sync` and `dashboard/.cache` are ignored by git.
 
+Basic auth over HTTP keeps the page private but does not encrypt the password on the wire; add a
+TLS terminator (a domain, or a tunnel in front of 8088) before sharing the URL beyond the team.
+
 ## Use
 
 ```bash
 export GITHUB_TOKEN="$(gh auth token)"
-make dashboard        # collect, then serve http://127.0.0.1:8790/
-make dashboard-collect  # collect only
-make dashboard-test     # the vendored collector's unit tests
+make dashboard-backfill  # once: read the whole repo history into dashboard/.cache
+make dashboard           # collect, then serve http://127.0.0.1:8790/
+make dashboard-collect   # collect only (extends the stored history by the new days)
+make dashboard-test      # the vendored collector's unit tests
 ```
 
 From a `Dashboard` run, download the `ppma-dashboard` artifact, unzip it and run
 `python3 dashboard/server.py --directory <unzipped-directory>`.
 
-Every run uses the template's compatibility mode: one page of Actions runs, plus the current
-issues, PRs and releases. The template's incremental history keeps `.sync/` state and
-`site/data/history/` between runs through its publisher, which writes to a target repository;
-since this board is never published, that path is off (#1299 follow-up), so there is no `.sync`
-checkpoint or cache yet.
+A run collects the current issues, PRs and releases, and pages each lane's own trigger
+(`schedule`, `workflow_dispatch`, `push`, `merge_group`) back over the calendar instead of reading
+the newest page of runs (#1468). That difference is what fills the lanes: on a repository that
+fans out into several workflows per PR push, the newest 100 runs cover minutes, so only the PR
+lane ever had cells, and `Nightly` never appeared at all. Each lane now reports how far it got and
+hatches only the empty days it did not reach — the scheduled lanes (daily, weekly, bi-weekly) and
+the release lane cover the window, the main lane a few days, the PR lane the current day — so an
+empty cell is never mistaken for a night that did not run. A lane fed by two triggers (a push and a
+manual dispatch, say) is read only as deep as the shallower of them: if the push page stopped at
+three days, the days before that stay hatched even when the dispatch page reached the window
+start, because that day's push runs were never read; a refused page marks the whole window unread.
+
+### Periodic layers
+
+Nightly, weekly and bi-weekly are calendar promises rather than events, so each of those lanes
+carries its interval (1, 7 and 14 days) and the head prints `节奏 N 天 · 应 M 天 · 实 K 天` over the
+whole days that lane actually reached — "the window should have carried M days with a run, K did".
+It counts days, not runs, it never compares against the cron's exact date, and today is left out of
+the expectation because its slot may not have fired yet, so it is an estimate of a missing layer,
+not a slot audit; a lane with no run at all prints "窗口内没有 run（还没有匹配的定时工作流跑过）"
+instead of a shortfall. All three layers are read from the `schedule` list, so one read sets the
+same coverage for each; a workflow joins its lane by name — `weekly` / `每周` for the weekly lane,
+`bi-weekly` / `biweekly` / `双周` / `每两周` for the bi-weekly one, with the longer name matched
+first. The board therefore shows a layer the day its workflow starts running, and an increasing
+`估算缺 K` is what surfaces a layer that stopped firing.
+
+PPMA has no weekly or bi-weekly workflow yet, so both rows read "窗口内没有 run" until one exists;
+the names are recognised by the collector's defaults rather than by `board-config.ppma.json`,
+because `tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a real
+workflow. Pin the name in the config once the workflow is there.
+
+### History between collections
+
+A collection reads only the window it pages back, so without stored history the calendar knows
+nothing before that window and no trend card has a series at all. `dashboard/gsb/daily_history.py`
+keeps it in `dashboard/.cache/<owner>_<name>/history.json`, one file per repository (ignored by
+git, re-creatable at any time):
+
+- **runs** — per local day, per lane, per outcome counts. A day is written only from a read that
+  saw every run newer than its start, and a later read replaces the day instead of adding to it, so
+  a rerun is never counted twice and a short window never shrinks a stored day. The read is
+  newest-first, so its oldest page may stop inside a day: that day is not written, and the days
+  below it keep what an earlier read stored. The frontier (`final_through`) only moves over days
+  that are stored, so a read that stopped early leaves the gap for the next one instead of drawing
+  it as days nothing ran;
+- **items** — one row per pull request and issue with its created, closed and merged days, which
+  the trend cards read as daily series.
+
+`make dashboard-backfill` (`dashboard/backfill.py`) walks every Actions run and every pull request
+and issue back to the repository's first day — one time, ~450 requests for a three-week-old
+repository. Each collection after that stops as soon as it reaches the stored frontier, so it pays
+for the days since the previous one (a page or two of runs) and nothing more. Days the collection
+did not re-read are drawn from the stored counts (a proportional block per lane, no run links) and
+are hatched only when neither a run nor a stored count exists and the day is outside the stored
+range — a stored day with no runs really did not run.
+
+PPMA is the exception that proves the page budget: every PR push fans out into several workflows,
+so a day carries hundreds to thousands of runs and one page covers minutes. `history_run_pages`
+(default 600) caps the runs part of a collection; PPMA sets it to 40 so `make dashboard` stays a
+few minutes, which keeps the stored **runs** days shallow. The pull and issue lists are small
+enough to read to their end in one go, so the **items** — what the Issue / PR trend cards draw —
+are complete, and the trend note stops saying "历史仍在回填" once they are.
+
+The template's own incremental history keeps `.sync/` state and publishes `site/data/history/` to a
+target repository; since this board is never published, that path stays off (#1299 follow-up) and
+the local store above is what carries history instead.
 
 ## Configuration
 
 [`dashboard/board-config.ppma.json`](../dashboard/board-config.ppma.json) maps PPMA's workflow
-names to the five lanes:
+names to the lanes:
 
 | Lane | Workflows |
 | --- | --- |
 | `gate` | `CI`, `Gate`, `Gate queue` |
 | `daily` | `Nightly` |
+| `weekly` | by name from the collector's defaults: `weekly` / `每周` / `每週` |
+| `biweekly` | likewise: `bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週` |
 | `release` | `Release PPMA`, `Release contracts` |
 
 The merge-queue lane is filled by `merge_group` events. Other workflows still appear in run records

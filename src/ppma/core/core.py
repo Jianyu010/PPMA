@@ -9,11 +9,13 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ppma.common.mission_protocol import SnapshotRead, SubmitReceipt
 from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
 from ppma.core.decisions import ActivationDecision, DispatchRequest, Refusal
 from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.interruptions import OwnerSetting
+from ppma.core.mission_control.survey import MissionResumption
 from ppma.core.triggers import ContinuationTrigger, EventTrigger, Profile, Trigger
 from ppma.core.user_zone import UserZone
 from ppma.storage.ports.read import FileRef, LedgerEntry, StateRecord
@@ -49,6 +51,8 @@ class Handled:
     released: tuple[EventTrigger, ...] = ()
     """Held events a lifted intake filter reads again (ADR-0042): the Runtime queues them as
     ordinary events once this commit is in."""
+    mission_work: bool = False
+    """This commit published durable mission sends; wake the Host outbox consumer."""
 
     def dispatches(self) -> tuple["Handled", ...]:
         """Every commit of this ``handle`` that queued a dispatch, in order."""
@@ -227,3 +231,29 @@ class Core(Protocol):
         summary: str | None = None,
         attempt: int | None = None,
     ) -> Applied: ...
+
+    async def get_mission_snapshot(
+        self, space: str, task_id: str, *, min_revision: int | None = None
+    ) -> SnapshotRead:
+        """An authorized committed mission task view; reading never executes anything (§9)."""
+        ...
+
+    async def mission_receipt(
+        self, space: str, message_id: str, *, sender_key: str, body_hash: str | None = None
+    ) -> SubmitReceipt | None:
+        """The durable receipt of ``message_id`` in the authenticated ``sender_key`` namespace.
+
+        The Host bridge reads it back so a legal retry returns the original receipt instead of
+        committing twice (§9.1); ``None`` when the message has no recorded outcome yet. Passing
+        ``body_hash`` makes a retry that reuses the id for other content an ``idempotency_conflict``
+        rather than a duplicate, answered without a commit.
+        """
+        ...
+
+    async def resume_missions(self, space: str) -> MissionResumption:
+        """Survey the committed missions of ``space`` and resume them in one ordered commit.
+
+        Startup calls this before it routes anything in the space, and it asks no model, so a
+        stop or a route is still confirmed with every engine offline (§17, §21.7 I10).
+        """
+        ...

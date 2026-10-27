@@ -147,7 +147,7 @@ export function renderImport(root) {
         job.can_read_again &&
           h(
             "button",
-            { class: "link-btn", type: "button", disabled: Boolean(state.busy), onclick: () => readAgain(job) },
+            { class: "link-btn", type: "button", "aria-label": t("Read again: {name}", { name: job.file_name }), disabled: Boolean(state.busy), onclick: () => readAgain(job) },
             busyLabel(state.busy === job.import_id, t("Read again"), t("Reading again…")),
           ),
       ),

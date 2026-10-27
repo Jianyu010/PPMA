@@ -463,8 +463,12 @@ def _admit_timeout(timeout: float, *, label: str) -> None:
         raise ValueError(f"{label} must be finite and positive")
 
 
-def _headers(token: str | None) -> dict[str, str]:
-    """The one header policy both a dispatch and an Agent Card probe use."""
+def request_headers(token: str | None) -> dict[str, str]:
+    """The one header policy every request to a gateway uses: dispatch, card, task lookup.
+
+    The protocol version travels in ``A2A-Version``, not in the JSON body: the pinned deployment
+    answers a request without it as A2A 0.3 and refuses it (`-32009`).
+    """
     headers = {
         "A2A-Version": PROTOCOL_VERSION,
         "Accept": "application/json",
@@ -694,7 +698,7 @@ class A2AHttpTransport:
             return None
         return self._post(
             self._endpoint,
-            _headers(self._token),
+            request_headers(self._token),
             body,
             self._timeout,
             MAX_JSON_ESCAPE_FACTOR * len(body) + self._max_response_bytes,
@@ -824,7 +828,7 @@ def fetch_agent_card(
     attestation.admit()
     _admit_timeout(timeout, label="A2A Agent Card timeout")
     _admit_token(token)
-    card = get(endpoint, _headers(token), timeout)
+    card = get(endpoint, request_headers(token), timeout)
     try:
         return read_agent_card(card, endpoint)
     except A2AEgressError as exc:

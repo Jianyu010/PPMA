@@ -114,7 +114,7 @@ class FakeGitHub(GitHub):
             "user": {"login": "dev"},
         }
         self.changed = ["src/ppma/core/x.py"]
-        self.runs = list(GREEN)
+        self.runs: list[dict[str, Any]] = list(GREEN)  # a queued run has no conclusion
         self.review_list = [_review()]
         self.produced: list[dict[str, Any]] = [dict(RUN)]
         self.thread_list: list[dict[str, Any]] = []
@@ -1485,6 +1485,36 @@ def test_the_sweep_does_not_re_run_a_review_that_cannot_unblock_the_pr() -> None
     sweep(gh, REQUIRED, "run")
     assert gh.reruns == ["/actions/runs/42/rerun"]
     assert gh.posted[-1][2].endswith("review re-run (2/3)")  # shown before tier 1 still running
+
+
+def test_the_sweep_spends_a_re_run_only_after_the_static_check_passed() -> None:
+    """#1529: the review's preflight refuses a red or still-running `check`, so a re-run then
+    spends an attempt to produce nothing."""
+    gh = _unreviewed()
+    gh.runs = [
+        {"name": "check", "status": "in_progress", "conclusion": None, "started_at": None},
+        GREEN[1],
+    ]
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == []
+    assert gh.posted[-1][2] == "automatic route: `check` is still in_progress"
+    gh = _unreviewed()
+    gh.runs = [{**GREEN[0], "conclusion": "failure"}, GREEN[1]]
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == []
+    assert gh.posted == []  # revoke has already failed the gate; nothing to add
+
+
+def test_an_unreadable_check_leaves_the_review_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F3: the read sits inside the function, so a failed one cannot take the sweep down."""
+
+    def check_runs(sha: str) -> list[dict[str, Any]]:
+        raise urllib.error.URLError("connection reset")
+
+    gh = _unreviewed()
+    monkeypatch.setattr(gh, "check_runs", check_runs)
+    assert ci_gate.rerun_review(gh, SHA) == ""
+    assert gh.reruns == []
 
 
 def test_a_failed_re_run_call_does_not_stop_the_sweep(monkeypatch: pytest.MonkeyPatch) -> None:

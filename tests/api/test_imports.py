@@ -23,6 +23,7 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import NotClearedError, TransientInferenceError
 from ppma.storage.ports.read import LedgerEntry
+from ppma_contracts.errors import PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE
 from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_ITEM, IMPORT_STARTED
 from tests.api import helpers
 from tests.api import system_helpers as v0
@@ -183,20 +184,21 @@ async def test_an_upload_is_kept_and_read_as_one_import_session(tmp_path: Path) 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("name", "mime", "size", "status"),
+    ("name", "mime", "size", "status", "code"),
     [
-        ("report.docx", "application/vnd.openxmlformats", 10, 415),
-        ("huge.pdf", "application/pdf", 20 * 1024 * 1024 + 1, 413),
+        ("report.docx", "application/vnd.openxmlformats", 10, 415, UNSUPPORTED_MEDIA_TYPE),
+        ("huge.pdf", "application/pdf", 20 * 1024 * 1024 + 1, 413, PAYLOAD_TOO_LARGE),
     ],
 )
 async def test_an_unreadable_or_oversize_file_is_refused_and_nothing_is_posted(
-    tmp_path: Path, name: str, mime: str, size: int, status: int
+    tmp_path: Path, name: str, mime: str, size: int, status: int, code: str
 ) -> None:
     async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
         response = await _upload(
             app, [("ok.json", "application/json", JSON), (name, mime, b"x" * size)]
         )
         assert response.status == status
+        assert response.json()["error"] == code
         assert name in response.json()["detail"]
         assert await v0.ledger_messages(app, space=SPACE) == []
         assert await _jobs(app) == []

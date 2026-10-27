@@ -26,6 +26,9 @@
 - Proposed 2026-10-24 (#1337): `devN` counts merges into `main` (first parents), not every
   commit; supersedes Amendment 13's count and its "Rejected: exactly +1 per merge". See
   "Amendment 15" at the end.
+- Proposed 2026-10-27 (#1553, #1293): the GUI browser lane runs on the CN tier-1 pool, because no
+  `ppma-gate` host can install the pinned Chromium; supersedes Amendment 12's "no other job joins
+  a CN pool" for that one workflow. See "Amendment 17" at the end.
 
 ## Context
 
@@ -630,7 +633,9 @@ covers the nightly, and points 2 and 3 apply to it as follows:
   (`source/nightly`, `type/ci`, `priority/high`) naming the last run and the expected night, or
   comments once per further missed night on the open one. Only the next completed night closes it,
   not one that merely started, so a nightly that starts every night and never finishes still
-  alarms.
+  alarms. The timer and the fallback share no lock, so both can open one within seconds: `check`
+  closes the duplicates it finds, keeping the lowest number, and a write whose response was lost
+  is never repeated — the state is re-read instead (#1312).
 - **Install.** `sh tools/ci/install-nightly-timers` from a checkout of `main` copies the script,
   the units and main's `gate-job-started` hook (which admits `nightly-watch.yml`) to hp-laptop
   over ssh. Until then `nightly.yml`'s schedule starts the night as before, best-effort, and the
@@ -819,8 +824,8 @@ no meaning.
   (`version`), the tray (from `desktop.json`), provenance (`Source.app_version`), backup and
   export manifests.
 - A dev checkout counts its own local tags; one without `ppma-v*` tags fetched reads `0.1.0.devN`.
-- `scripts/install.ps1` still records the floor on Windows, and the installed PPMA there reads
-  `+unknown` until it writes the record too.
+- `scripts/install.ps1` recorded the floor on Windows, and the installed PPMA there read
+  `+unknown`; #1315 makes it record the build version and the `install.json` record too.
 
 ## Amendment 14 (Proposed 2026-10-23, #1303): the patch number belongs to the nightly
 
@@ -897,8 +902,14 @@ version of its own.
   moment a fixed commit's number changes besides a stable tag.
 - The first nightly tag can only be verified after the first green full nightly with this job
   on `main`.
-- `scripts/install.ps1` still records the floor on Windows (Amendment 13), so a Windows nightly
-  install reads `+unknown` until it writes the build version too.
+- `scripts/install.ps1` now records the build version too (#1315): it asks the same
+  `common.version` rule `install.sh` asks and writes the tool environment's `install.json`, so a
+  Windows install of `ppma-vX.Y.Z` reads `X.Y.Z` there as well, and one whose history is out of
+  reach reads `<floor>+unknown` as on the other platforms.
+- Both installers take a `ppma-vX.Y.Z` tag as its own version when the module cannot run
+  (#1559 F1, Amendment 13 point 5): a tag from before `common.version` — the current stable
+  `ppma-v0.1.0` is one — has no module to ask, and reading its `<floor>+unknown` would name a
+  build PEP 440 orders above the release it is.
 
 ## Amendment 15 (Proposed 2026-10-24, #1337): `devN` counts merges into `main`
 
@@ -947,3 +958,123 @@ night.
   recorded the old count (for example, `0.1.1.dev180 < 0.1.1.dev1028`). ADR-0035's version-keyed
   backup rule and restore guard compare builds, so until the next tag a restore can refuse a
   backup made by an older-count build as "newer"; the first green nightly tag (`0.1.1`) ends it.
+
+## Amendment 16 (Proposed 2026-10-26, #1283): the three cadences are decided; no new gate runs yet
+
+Status: **Proposed**; the owner decided D1–D11 on 2026-10-26 (#1283). The policy text is
+`docs/specs/regression-scenarios.md` §13, and §13.1 states the promotion matrix this amendment
+refers to. This amendment records the decisions in the ADR and names the earlier points they
+change. It enables nothing by itself: no weekly or biweekly workflow, gate, checkpoint or tag
+exists yet, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
+
+**Why.** Amendment 4 built one release every other Friday from the newest `main` commit whose
+nightly passed, and Amendments 14–15 fixed what a green nightly tags. The middle cadence — a
+weekly rollback checkpoint — and the release-week freeze, manual acceptance and skip policy were
+left open in #1283. The owner has now settled them, so the ADR must say what the accepted policy
+changes before any linked implementation starts.
+
+1. **Tuesday anchor (D11).** The weekly runs every Tuesday night, after that night's nightly, on
+   the latest green nightly SHA, and tags the immutable checkpoint `weekly-YYYY-MM-DD`. In a
+   release week the automated biweekly runs that same Tuesday night on that day's green nightly —
+   the **frozen candidate** — and replaces the weekly. Wednesday and Thursday are for fixes and
+   the Windows sign-offs; Thursday stamps PASS or FAIL; Friday's release PR cuts `X.(Y+1).0`, or
+   the release is skipped. This **amends Amendment 4 point 2's candidate choice for a release
+   week**: the candidate is not "the newest `main` commit whose nightly passed" on the release
+   day, but the Tuesday candidate. `scripts/ci_release.py` keeps its current newest-green-nightly
+   search until #1284 implements the freeze; this paragraph is policy, not a code change.
+2. **Immutable checkpoints and the frozen candidate.** A weekly green tags
+   `weekly-YYYY-MM-DD`; a green biweekly replaces that week's weekly and also tags the checkpoint.
+   A release-week candidate has an immutable freeze record (SHA, case, fixture and model pins,
+   cutoff). After the Tuesday cutoff an ordinary merge to `main` does not enter the frozen
+   candidate and waits for the next release. A Wednesday or Thursday **candidate fix** is allowed
+   as a **new** SHA with its own freeze record and a fresh full proof; ordinary merges are never
+   substituted into the candidate, and no fix repoints an existing checkpoint, tag or freeze
+   record. Friday's release PR (the candidate plus its version commit) is exempt from the cutoff.
+3. **Pass bars, repeats and budgets (D3–D8).** The nightly floor is one case and at most one soft
+   retry. The weekly runs every selected case — active, probation, and quarantined ones, which run
+   but count only once their date has passed — with three repeats under a hard `WEEKLY_MAX_CALLS`
+   cap (starting near 1,500), and passes with ≥1 counted case while reporting the rate and warning
+   below 2/3; probation cases run there and are promoted by the run's PR once they pass on the
+   run's exact SHA and current `case_hash`, whatever the checkpoint's verdict — a stale pass
+   promotes nothing (spec §7.1, §10). The biweekly needs ≥2/3 per required row. The nightly live
+   budget is 300 calls and 45 minutes. Fake-profile cases run in their own parallel job under their
+   own minute cap, outside the live budget. A provider `budget_exceeded` is BLOCKED
+   (infrastructure), never PASS. New or changed cases start in probation and count after one
+   weekly in which they passed — the run's own verdict does not gate that promotion PR (§10) — or
+   one PASS sign-off for a manual case; quarantine needs an owner, a reason and at most 14 days,
+   after which the case counts again. A hard-invariant failure overrides every vote, however the
+   repeats or the judge voted (spec §8.1).
+4. **Human acceptance, Windows first (D1, D10).** Biweekly manual rows are separate required
+   sign-offs on the exact candidate SHA, carrying the `case_hash`, platform, backend, agent,
+   model and tester; they are not votes. Desktop, installer and upgrade checks are `case.md`
+   checklists signed off by the assigned Windows tester, collected Wednesday and Thursday. A
+   missing, stale or failing required sign-off means no release that Friday. macOS rows,
+   including macOS-only features such as EventKit, are optional and never block a release (D10).
+   This **amends
+   Amendment 4 point 3's "nothing run by hand"**: the automatic proofs remain required, and the
+   manual acceptance is added on top for those rows.
+5. **Findings stay advisory (Amendment 10 unchanged).** An LLM narrative finding never vetoes a
+   nightly tag, a checkpoint or a release. Only a deterministic, evidence-backed hard invariant
+   fails a run. The twelve invariants D9 adds to `default` are report-only for their first week of
+   real runs, then hard.
+6. **Tags remain earned by an exact SHA.** Nightly tags stay Amendment 14's `X.Y.(Z+1)`, weekly
+   checkpoints are `weekly-YYYY-MM-DD`, and a written candidate freeze record is immutable. The
+   stable route is unchanged: the release PR merges behind `merge-gate` and the `ppma-vX.Y.0` tag
+   follows its head (Amendment 4). No report-only decision grants a tag.
+7. **Not enabled, and delegated.** #1285 (reservoir), #1286 (votes and judge), #1287 (baselines),
+   #1284 (cadence orchestration) and #1288 (platform matrix and sign-off) own the build. Until
+   each lands and proves green, the current nightly, release job and PR gates are unchanged.
+   D2 (the feature-gate escape hatch needs a maintainer's approving review) is #1292's to turn
+   from warning into a block. Performance thresholds remain undecided and report-only until
+   #1287 supplies comparable baselines; a later owner-approved threshold may block, but nothing
+   blocks now.
+
+**Consequences.**
+- A release week no longer picks up a green merge made after the Tuesday freeze; that merge waits
+  for the next release. A candidate that cannot be proved, or whose required Windows sign-off is
+  missing, skips the Friday rather than being promoted.
+- A second tag namespace exists to roll back to, and a checkpoint is never repointed.
+- Fixing a candidate after the freeze costs a full proof on the new SHA, not an incremental check.
+- Nothing changes in CI until #1284 wires the state machine in; this amendment only aligns the
+  ADR with the policy the owner accepted.
+
+## Amendment 17 (Proposed 2026-10-27, #1553, #1293): the GUI browser lane runs on the CN pool
+
+Status: **Proposed**; needs the owner's acceptance. It records what #1553 had to change to run
+the pinned browser at all. Until the owner accepts it, Amendment 12's "no other job joins a CN
+pool" no longer holds literally: `tests/ci/test_ci_hosts.py` lists this one exception and pins
+its trust boundary in its own test.
+
+**Why.** #1293's browser lane pins Playwright 1.57.0 and therefore Chromium 1200. That build
+publishes no `ubuntu26.04-x64` archive, which is the `ppma-gate` host's distribution, and the
+hosted minutes that would supply `ubuntu-24.04` are billing-blocked (#342, #1545). Nightly run
+`40316116551` failed at `playwright install chromium` for exactly that reason, and the 2026-10-26
+validation dispatch `40367573273` on `hp-laptop-ppma-gate-2` failed at `Set up runner` before any
+step. The CN host accepts the browser — Playwright falls back to its generic
+`chromium-linux.zip` — once the host carries the browser's shared libraries, a one-time root
+install there (docs/specs/gui-browser-checks.md, "Runner platform").
+
+1. **`gui-report.yml` runs on `[self-hosted, ppma-ci-cn-check]`**, both its `admission` and its
+   `report` job. This is the one exception to Amendment 12's verification clause; no other job
+   joins a CN pool, and no job lists both pools.
+2. **The trust boundary is unchanged.** The lane accepts only `refs/heads/main`, fetches `main`'s
+   exact `GITHUB_SHA` tree through the API, asks for `contents: read`, holds no model credential,
+   has no `pull_request`/`pull_request_target` trigger and never checks out an event ref. It
+   therefore brings the pool no privilege the pool does not already have: under Amendment 11
+   point 2 the CN host already runs PR-controlled code as the unprivileged `ppma-ci` user.
+3. **The browser's system libraries are host state, not workflow state.** `--with-deps` is not
+   used — the host is EulerOS with `dnf`, not `apt` — so the packages are installed once as root
+   and recorded in the spec. The browser download itself stays in the job's `$RUNNER_TEMP`.
+4. **Acceptance.** A dispatch of `gui-report.yml` on `main` lands on a CN runner, downloads the
+   pinned Chromium and produces the SHA-bound EN/ZH artifact. **Met on 2026-10-27**: run
+   [40377307929](https://github.com/Jianyu010/PPMA/actions/runs/40377307929) on `main` at
+   `4604498b` succeeded end to end — `admission` on `ppma-ci-cn-check-06`, `report` on
+   `ppma-ci-cn-check-05` — with both cases `PASS` in `en`/`zh` normal, their `en`/`zh`
+   broken-route runs in the expected `FAIL` state, and `verified: true` on all eight rows
+   (docs/specs/gui-browser-checks.md, "First CN-pool execution"). What remains Proposed is the
+   *policy* — that this lane, alone among main-only jobs, may share a CN pool — not the plumbing.
+
+**Consequences.** The GUI lane shares the six stage runners, and its ~172 MB browser download can
+delay a PR's `check` while it runs; the alternative was no browser evidence at all. If the owner
+later provides a `ppma-gate`-class host on `ubuntu-24.04` or older, the labels move back and this
+amendment retires.

@@ -65,7 +65,7 @@ from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
 from ppma.hyper_agent.ports.trust import EngineTrust
 from ppma.runtime.ingress.router import Router
-from ppma.storage.ports.read import EventLedgerReader, StateReader
+from ppma.storage.ports.read import EventLedgerReader, FileReader, StateReader
 
 logger = logging.getLogger(__name__)
 
@@ -547,6 +547,7 @@ def wire_core(
     fast_events: bool = False,
     default_zone: str = "UTC",
     cache_price_ratio: float = PRICE_RATIO,
+    files: FileReader | None = None,
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
@@ -598,10 +599,11 @@ def wire_core(
         plugins=plugins,
         fast_events=fast_events,
         default_zone=default_zone,
+        files=files,
     )
     return WiredCore(
         core=core,
-        views=Views(state, registry, ledger),
+        views=Views(state, registry, ledger, files),
         harness=harness if harness is not None else AskHarness(agent, clock=clock),
         router=Router(core),
         trim_threshold=trim_threshold,

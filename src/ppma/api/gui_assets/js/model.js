@@ -71,6 +71,9 @@ const DISPATCH_KIND_LABELS = {
   "jiuwenswarm-a2a": "JiuwenSwarm (A2A)",
 };
 
+// How a sentence names each slot ("Test connection for the main agent").
+const SLOT_NAME = { main: t("main agent"), system1: t("System-1 model") };
+
 // How often an install's record is read while PPMA walks it (#773 §8.4). Once a second is slower
 // than the runtime reports bytes and faster than a page needs: the download is minutes long, and a
 // record read is a few hundred bytes of JSON.
@@ -382,8 +385,9 @@ export function renderModel(root) {
         ? (view.workspace ? t("Can edit files in the task's workspace.") : t("Answers in text; it cannot edit files."))
         : t("Not available"));
     return h(
-      "label",
-      { class: "check" },
+      "div",
+      { class: "dispatch-agent" },
+      h("label", { class: "check" },
       h("input", {
         type: "checkbox",
         checked: Boolean(view.checked_in),
@@ -399,17 +403,68 @@ export function renderModel(root) {
         h("span", { class: "slot-title" }, label),
         h("span", { class: "slot-sub block" }, sub),
       ),
+      ),
+      dispatchPermissions(view),
     );
   };
 
-  const setDispatch = async (view, checked_in) => {
+  const dispatchPermissions = (view) => {
+    const labels = [
+      ["personal", t("Personal data")],
+      ["financial", t("Financial data")],
+      ["health", t("Health data")],
+    ];
+    const allowed = new Set(view.cleared ?? []);
+    const summary = allowed.size
+      ? t("Authorized data: {labels}", {
+          labels: labels.filter(([key]) => allowed.has(key)).map(([, name]) => name).join("、"),
+        })
+      : t("General data only; tasks requiring sensitive data cannot use this engine.");
+    if (view.kind === "openai") return h("p", { class: "hint" }, summary);
+    const modelInput = h("input", {
+      class: "input", type: "text", value: view.model ?? "", maxlength: "256",
+      "data-dispatch-model": view.id,
+      disabled: state.busy !== null || sources.engines.mode !== "live",
+    });
+    const inputs = labels.map(([key, label]) => {
+      const input = h("input", {
+        type: "checkbox", checked: allowed.has(key),
+        disabled: state.busy !== null || sources.engines.mode !== "live",
+        "data-dispatch-clearance": key,
+      });
+      return { key, input, node: h("label", { class: "check" }, input, h("span", {}, label)) };
+    });
+    return h("details", { "data-dispatch-permissions": view.id },
+      h("summary", {}, t("Data permissions"), ": ", summary),
+      h("p", { class: "hint", role: "status" }, summary),
+      h("p", { class: "hint" }, t("Only authorize data you allow this engine's provider to receive. Checking in an engine does not grant data permissions.")),
+      inputs.map(({ node }) => node),
+      h("label", { class: "field" },
+        h("span", { class: "field-label" }, t("Mission model (optional)")), modelInput),
+      h("p", { class: "hint" }, t("For custom gateways, enter an allowed model ID. Leaving this blank lets PPMA choose a model for each task.")),
+      h("button", {
+        class: "btn", type: "button", disabled: state.busy !== null || sources.engines.mode !== "live",
+        "data-dispatch-save-permissions": view.id,
+        onclick: () => setDispatch(view, Boolean(view.checked_in), {
+          trust: view.trust ?? "cloud",
+          cleared: inputs.filter(({ input }) => input.checked).map(({ key }) => key),
+        }, modelInput.value.trim() || null),
+      }, t("Save execution settings")),
+    );
+  };
+
+  const setDispatch = async (view, checked_in, authorization, model) => {
     if (state.busy !== null) return;
     state.busy = "dispatch";
     state.message = null;
     draw();
     try {
-      const updated = await engines.dispatch.set(view.id, { checked_in });
+      const updated = await engines.dispatch.set(view.id, {
+        checked_in, ...(authorization ? { authorization } : {}),
+        ...(model !== undefined ? { model } : {}),
+      });
       state.dispatch = (state.dispatch ?? []).map((item) => (item.id === updated.id ? updated : item));
+      if (authorization) state.message = { slot: "dispatch", tone: "ok", text: t("Data permissions saved.") };
     } catch (error) {
       state.message = { slot: "dispatch", tone: "error", text: describe(error, view.kind) };
       // The row outlived its engine (a raced or missed change): re-read the roster so the GUI
@@ -923,6 +978,7 @@ export function renderModel(root) {
             class: "btn btn-primary", type: "button",
             disabled: state.busy !== null,
             "data-engine-update": slot,
+            "aria-label": t("Update the {slot}", { slot: SLOT_NAME[slot] }),
             onclick: () => {
               editing[slot] = true;
               editingSaved[slot] = true;
@@ -934,6 +990,7 @@ export function renderModel(root) {
             class: "btn", type: "button",
             disabled: state.busy !== null || !isTestable(slot),
             "data-engine-test": slot,
+            "aria-label": t("Test connection for the {slot}", { slot: SLOT_NAME[slot] }),
             onclick: () => test(slot),
           }, busyLabel(state.busy === `test-${slot}`, t("Test connection"), t("Testing…"))),
         ),
@@ -957,13 +1014,14 @@ export function renderModel(root) {
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, t("Save"), t("Saving…"))),
+        h("button", { class: "btn btn-primary", type: "button", "aria-label": t("Save the {slot}", { slot: SLOT_NAME[slot] }), disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, t("Save"), t("Saving…"))),
         // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
         // the read-only summary without saving (#818 F1).
         editing[slot] && editingSaved[slot] && h("button", {
           class: "btn", type: "button",
           disabled: state.busy !== null,
           "data-engine-cancel": slot,
+          "aria-label": t("Cancel editing the {slot}", { slot: SLOT_NAME[slot] }),
           onclick: () => {
             editing[slot] = false;
             editingSaved[slot] = false;
@@ -979,6 +1037,7 @@ export function renderModel(root) {
           class: "btn", type: "button",
           disabled: state.busy !== null || !isTestable(slot),
           "data-engine-test": slot,
+          "aria-label": t("Test connection for the {slot}", { slot: SLOT_NAME[slot] }),
           onclick: () => test(slot),
         }, busyLabel(state.busy === `test-${slot}`, t("Test connection"), t("Testing…"))),
       ),
@@ -1205,7 +1264,6 @@ export function renderModel(root) {
   };
 
   // A test or save outlives the panel (#739): closed mid-way, its outcome shows on the home screen.
-  const SLOT_NAME = { main: t("main agent"), system1: t("System-1 model") };
   const OPEN_MODEL = { label: t("Open"), run: () => { window.location.hash = "model"; } };
   const outlive = (key, text, done, failed, action) =>
     track(key, { text, done, failed, action: OPEN_MODEL, visible: () => !disposed }, action);

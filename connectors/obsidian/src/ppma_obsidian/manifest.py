@@ -1,16 +1,17 @@
-"""The read-only Obsidian app's declared knowledge-change events.
+"""The Obsidian app's knowledge-change events and opt-in write tools.
 
-The connector never writes notes. Every event is labelled personal; excerpts are absent unless
-the owner explicitly enables them, and no event contains a whole note or a vault dump.
+Writes are absent by default and appear only when the owner starts the connector with
+``--allow-writes``. Every event is labelled personal; excerpts are absent unless the owner
+explicitly enables them, and no event contains a whole note or a vault dump.
 """
 
 from typing import Any
 
 from ppma_contracts.flow import Sensitivity
-from ppma_contracts.manifest import AppManifest, EventTypeDecl
+from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl, ToolEffect
 
 APP = "obsidian"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 _STRING = {"type": "string"}
 _TIME = {"type": "string", "format": "date-time"}
@@ -49,6 +50,11 @@ _NOTE_REQUIRED = [
     "links",
     "relations",
 ]
+_WRITE_CONTENT = {
+    "type": "string",
+    "maxLength": 800_000,
+    "description": "Complete UTF-8 Markdown content; update_note replaces the whole note.",
+}
 
 
 def _object(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -125,3 +131,73 @@ MANIFEST = AppManifest(
         ),
     ),
 )
+
+_WRITE_RESULT_FIELDS = {
+    "vault_id": _STRING,
+    "vault_label": _STRING,
+    "path": _STRING,
+    "content_hash": _STRING,
+    "verified_on_disk": {"type": "boolean", "const": True},
+}
+
+_WRITE_TOOLS = (
+    ToolDecl(
+        name="obsidian.create_note",
+        description=(
+            "Create one Markdown note in an existing directory of an explicitly selected vault."
+        ),
+        input_schema=_object(
+            {
+                "vault_id": _STRING,
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Vault-relative .md path; traversal and hidden paths are refused."
+                    ),
+                },
+                "content": _WRITE_CONTENT,
+            },
+            ["vault_id", "path", "content"],
+        ),
+        output_schema=_object(
+            _WRITE_RESULT_FIELDS,
+            ["vault_id", "vault_label", "path", "content_hash", "verified_on_disk"],
+        ),
+        effect=ToolEffect.CREATE,
+        reversible=True,
+        default_threshold=0.5,
+    ),
+    ToolDecl(
+        name="obsidian.update_note",
+        description=(
+            "Replace the complete Markdown content of an observed note, only if it has not "
+            "changed since the connector last read it."
+        ),
+        input_schema=_object(
+            {"vault_id": _STRING, "note_id": _STRING, "content": _WRITE_CONTENT},
+            ["vault_id", "note_id", "content"],
+        ),
+        output_schema=_object(
+            {**_WRITE_RESULT_FIELDS, "note_id": _STRING},
+            ["vault_id", "vault_label", "path", "content_hash", "verified_on_disk", "note_id"],
+        ),
+        effect=ToolEffect.UPDATE,
+        # Nothing retains the replaced body, so a whole-note update cannot be undone (#1521 F9).
+        # ADR-0045: an irreversible update is seeded 0.85, above the cold-start ceiling, so the
+        # default it inherits is the strict one; this tool states no threshold of its own.
+        reversible=False,
+    ),
+)
+
+
+def manifest(*, allow_writes: bool = False) -> AppManifest:
+    """Return the default sensor manifest or the explicitly write-enabled variant."""
+    if not allow_writes:
+        return MANIFEST
+    return MANIFEST.model_copy(
+        update={
+            "display_name": "Obsidian (writes enabled)",
+            "version": VERSION,
+            "tools": _WRITE_TOOLS,
+        }
+    )

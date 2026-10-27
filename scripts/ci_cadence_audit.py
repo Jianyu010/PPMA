@@ -245,6 +245,43 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
     return result
 
 
+# One line per promotion stage; each names its own evidence, so the summary cannot claim a
+# checkpoint or candidate the report does not carry (#1284 item 7).
+STAGE_LABELS = {
+    "weekly_checkpoint": "Weekly rollback checkpoint",
+    "biweekly_candidate": "Tuesday candidate",
+    "stable_release": "Friday stable release",
+}
+_TAG = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
+_MAX_TEXT = 200
+
+
+def _flat(value: Any, limit: int = _MAX_TEXT) -> str:
+    """One bounded single-line value: reasons are our own text or an exception type, never raw."""
+    return " ".join(str(value).split())[:limit]
+
+
+def _stage(report: Mapping[str, Any], key: str) -> str:
+    """Render one promotion stage from the report's own state, SHA/tag and reason."""
+    label = STAGE_LABELS[key]
+    stage = report.get(key)
+    if not isinstance(stage, Mapping):
+        return f"- {label}: BLOCKED (no evidence recorded)"
+    line = f"- {label}: {_flat(stage.get('state') or 'BLOCKED', 32)}"
+    details = []
+    sha = stage.get("sha")
+    if isinstance(sha, str) and _SHA.fullmatch(sha):
+        details.append(f"sha {sha}")
+    tag = stage.get("tag")
+    if isinstance(tag, str) and _TAG.fullmatch(tag):
+        details.append(f"tag {tag}")
+    if details:
+        line += " (" + ", ".join(details) + ")"
+    if str(stage.get("reason") or "").strip():
+        line += f" — {_flat(stage['reason'])}"
+    return line
+
+
 def summary(report: Mapping[str, Any]) -> str:
     """Deterministic Markdown from fixed-field values; no prompts or credentials."""
     latest = report["latest_observed"]
@@ -257,10 +294,13 @@ def summary(report: Mapping[str, Any]) -> str:
         f"- Latest observed Nightly: {latest['state']}",
         f"- Latest proven Nightly: {night['state']}",
     ]
+    observed_run = (latest.get("run_id"), latest.get("attempt"))
+    if all(type(part) is int for part in observed_run):
+        lines.append(f"- Latest observed run / attempt: {observed_run[0]} / {observed_run[1]}")
     if latest["state"] != "PASS":
-        lines.append(f"- Latest observed reason: {latest['reason']}")
+        lines.append(f"- Latest observed reason: {_flat(latest['reason'])}")
     if night["state"] != "PASS":
-        lines.append(f"- Latest proven reason: {night['reason']}")
+        lines.append(f"- Latest proven reason: {_flat(night['reason'])}")
     if night["state"] == "PASS":
         lines += [
             f"- SHA: {night['sha']}",
@@ -268,12 +308,8 @@ def summary(report: Mapping[str, Any]) -> str:
             f"- Soak artifact SHA-256: {night['artifact_sha256']['soak']}",
             f"- Live artifact SHA-256: {night['artifact_sha256']['live']}",
         ]
-    lines += [
-        "- Weekly rollback checkpoint: BLOCKED (no full Weekly suite evidence)",
-        "- Tuesday candidate: BLOCKED (#1283 owner policy pending)",
-        "- Friday stable release: NOT AUTHORIZED (existing #527 untouched)",
-        "",
-    ]
+    lines += [_stage(report, key) for key in STAGE_LABELS]
+    lines.append("")
     return "\n".join(lines)
 
 

@@ -6,6 +6,7 @@ Python assertions disabled and reject missing, stale, or synthetic PASS evidence
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -26,12 +27,41 @@ def _require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def validate(path: Path, head_sha: str) -> None:
+def validate(path: Path, head_sha: str, expected_case: Path | None = None) -> None:
     """Fail closed unless all four exact-SHA browser results are present and valid."""
     _require(len(head_sha) == 40, "missing or invalid GITHUB_SHA")
     report: Any = json.loads(path.read_text(encoding="utf-8"))
     _require(isinstance(report, dict), "report is not an object")
     _require(report.get("head_sha") == head_sha, "stale or unbound report")
+    expected_digest: str | None = None
+    expected_ledger: list[dict[str, str]] | None = None
+    if expected_case is not None:
+        _require(expected_case.is_file(), "expected GUI case is missing")
+        # The workflow invokes this file as a script; its directory, not the repo root,
+        # is sys.path[0]. Import the canonical schema from the checked-out root.
+        root = str(Path(__file__).resolve().parents[2])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from tests.scenarios.schema import Case, _read_yaml
+
+        # Revalidate the checked-in case itself: the report's `case` field is not proof.
+        selected_case = Case.model_validate(_read_yaml(expected_case)).model_dump(
+            mode="json", exclude_none=True
+        )
+        expected_digest = hashlib.sha256(
+            json.dumps(
+                selected_case, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        ).hexdigest()
+        expected_ledger = [
+            item["ledger"] for item in selected_case["predicates"] if "ledger" in item
+        ]
+        _require(bool(expected_ledger), "expected GUI case has no ledger predicate")
+        selected = report.get("case")
+        _require(
+            isinstance(selected, str) and Path(selected).resolve() == expected_case.resolve(),
+            "GUI report case mismatch",
+        )
     _require(report.get("status") == "PASS", "GUI browser proof failed")
     _require(
         report.get("report_only") is True and report.get("release_evidence") is False,
@@ -68,6 +98,15 @@ def validate(path: Path, head_sha: str) -> None:
         )
         evidence: Any = json.loads(result_path.read_text(encoding="utf-8"))
         _require(isinstance(evidence, dict), "GUI result is not an object")
+        if expected_digest is not None:
+            _require(
+                evidence.get("case_sha256") == expected_digest,
+                "GUI result case digest mismatch",
+            )
+            _require(
+                evidence.get("case_ledger") == expected_ledger,
+                "GUI result case ledger mismatch",
+            )
         _require(evidence.get("language") == language, "GUI result language mismatch")
         _require(evidence.get("status") == expected, "GUI result status mismatch")
         if mode == "broken-route":
@@ -126,12 +165,12 @@ def validate(path: Path, head_sha: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Return nonzero on any missing, invalid or unbound evidence."""
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1:
-        print("usage: validate_gui_report.py REPORT_JSON", file=sys.stderr)
+    if len(args) not in (1, 2):
+        print("usage: validate_gui_report.py REPORT_JSON [EXPECTED_CASE_YAML]", file=sys.stderr)
         return 2
     try:
         sha = os.environ.get("GITHUB_SHA", "")
-        validate(Path(args[0]), sha)
+        validate(Path(args[0]), sha, Path(args[1]) if len(args) == 2 else None)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         print(f"GUI_REPORT_ONLY_FAIL: {exc}", file=sys.stderr)
         return 1

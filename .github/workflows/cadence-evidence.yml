@@ -1,9 +1,10 @@
 # Weekly observation only (#1284); no tag/ref writes, candidate cutoff or release gate.
-# The real full automated Weekly lane remains blocked on owner policy #1283.
+# This lane runs checks but cannot promote without trusted Weekly proof and approved release policy.
 name: Cadence evidence (report-only)
 on:
   schedule:
-    - cron: "0 3 * * 1"
+    # Owner D11 (#1283): Tuesday 23:00 Asia/Shanghai, after Tuesday 02:00 nightly.
+    - cron: "0 15 * * 2"
   workflow_dispatch:
 
 concurrency:
@@ -60,7 +61,7 @@ jobs:
         run: |
           # Never import Python modules from a reused self-hosted workspace.
           cd "$RUNNER_TEMP"
-          PYTHONSAFEPATH=1 python3 - <<'PY'
+          env -u PYTHONPATH python3 -I - <<'PY'
           import json
           import os
           import re
@@ -113,6 +114,7 @@ jobs:
       SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
       SOAK_MODEL: ${{ vars.SOAK_MODEL }}
       SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+      WEEKLY_MAX_CALLS: ${{ vars.WEEKLY_MAX_CALLS || '1500' }}
       PPMA_LIVE_MAX_CALLS: ${{ vars.LIVE_MAX_CALLS || '60' }}
       PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
       PPMA_AGENT_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT || '120' }}
@@ -147,8 +149,7 @@ jobs:
         id: check
         run: make check
 
-      # #1285 currently has a schema/index but no executable 'run' command.
-      # This must FAIL, not silently count documented cases as Weekly PASS.
+      # Runner blocks documented-only cases and cannot authorize promotion.
       - name: Execute every applicable Weekly scenario
         id: scenarios
         shell: bash
@@ -161,14 +162,39 @@ jobs:
               echo "::error::BLOCKED: non-default agent needs a pinned model"
               exit 2
             fi
-            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
+            SOAK_MODEL=$(env -u PYTHONPATH uv run ${PPMA_UV_LOCK:---locked} python -I -c \
               'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
           fi
+          # GITHUB_ENV applies only to subsequent steps. Pin this step's
+          # worker and its children to the same model before any paid call.
+          export PPMA_LLM_MODEL="$SOAK_MODEL" PPMA_AGENT_MODEL="$SOAK_MODEL"
           printf 'PPMA_LLM_MODEL=%s\nPPMA_AGENT_MODEL=%s\n' "$SOAK_MODEL" "$SOAK_MODEL" >> "$GITHUB_ENV"
-          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
+          case "$SOAK_AGENT" in
+            openai) BACKEND=openai-compat ;;
+            claude-code) BACKEND=claude-code ;;
+            jiuwenswarm) BACKEND=jiuwenswarm ;;
+            *) echo "::error::BLOCKED: unsupported pinned Weekly agent"; exit 2 ;;
+          esac
+          # Reserve all three attempts per case plus separate soak/live ceilings
+          # within the owner's D8 Weekly cap, before starting any paid child.
+          for value in "$WEEKLY_MAX_CALLS" "$SOAK_MAX_CALLS" "$PPMA_LIVE_MAX_CALLS"; do
+            [[ "$value" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "::error::BLOCKED: invalid Weekly call ceiling"; exit 2; }
+            if (( value > 1500 )); then
+              echo "::error::BLOCKED: Weekly call ceiling exceeds owner D8 hard cap"
+              exit 2
+            fi
+          done
+          SCENARIO_MAX_CALLS=$((WEEKLY_MAX_CALLS - SOAK_MAX_CALLS - PPMA_LIVE_MAX_CALLS))
+          if (( SCENARIO_MAX_CALLS <= 0 )); then
+            echo "::error::BLOCKED: no call budget left after soak/live reservation"
+            exit 2
+          fi
+          # The checked-out candidate is the only import root. Never inherit
+          # PYTHONPATH from the persistent self-hosted runner.
+          env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
-            --backend openai-compat --platform linux \
-            --max-calls "$SOAK_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
+            --backend "$BACKEND" --platform linux \
+            --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
 
       - name: Full live-model soak (make soak)
         id: soak
@@ -199,7 +225,7 @@ jobs:
         run: |
           # A checked-out candidate must not shadow stdlib during receipt creation.
           cd "$RUNNER_TEMP"
-          PYTHONSAFEPATH=1 python3 - <<'PY'
+          env -u PYTHONPATH python3 -I - <<'PY'
           import json
           import os
           import re
@@ -247,6 +273,188 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: weekly-execution-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/weekly-execution.json
+          path: |
+            ${{ runner.temp }}/weekly-execution.json
+            ${{ runner.temp }}/weekly-scenarios/scenario-execution.json
           retention-days: 30
           if-no-files-found: error
+
+  # Owner D7: deterministic fake cases run independently of paid live cases.
+  # Their observed result is NOT a release proof or a substitute for the live row.
+  weekly_fake:
+    needs: audit
+    if: ${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+      SOURCE_RUN_ID: ${{ needs.audit.outputs.nightly_run_id }}
+      SOURCE_ATTEMPT: ${{ needs.audit.outputs.nightly_attempt }}
+    steps:
+      - name: Fetch exact proven SHA for fake cases
+        id: tree
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 \
+              -H "Accept: application/vnd.github+json" \
+              -o "$RUNNER_TEMP/weekly-fake-tree.tar.gz" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$CANDIDATE_SHA"
+          tar -xzf "$RUNNER_TEMP/weekly-fake-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+          rm -f "$RUNNER_TEMP/weekly-fake-tree.tar.gz"
+
+      - uses: astral-sh/setup-uv@v7
+        id: uv
+
+      - name: Install pinned fake-profile dependencies
+        id: install
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Dependency installation also runs without inherited model credentials
+          # or a runner-controlled Python import path.
+          env -u PYTHONPATH -u PYTHONSAFEPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
+            -u PPMA_LLM_BASE_URL -u OPENAI_BASE_URL -u ANTHROPIC_API_KEY \
+            -u GEMINI_API_KEY -u AZURE_OPENAI_API_KEY -u HF_TOKEN \
+            -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+            -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
+            uv sync ${PPMA_UV_LOCK:---locked}
+
+      - name: Execute zero-model-call Weekly fake cases
+        id: scenarios
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The fake backend refuses nonzero calls. Strip inherited provider
+          # credentials and any Python path from this self-hosted runner.
+          env -u PYTHONPATH -u PYTHONSAFEPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
+            -u PPMA_LLM_BASE_URL -u OPENAI_BASE_URL -u ANTHROPIC_API_KEY \
+            -u GEMINI_API_KEY -u AZURE_OPENAI_API_KEY -u HF_TOKEN \
+            -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+            -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
+            uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
+              --tier weekly --agent fake --agent-model fake \
+              --backend fake --platform linux --max-calls 0 \
+              --out "$RUNNER_TEMP/weekly-fake"
+
+      - name: Write redacted SHA-bound fake execution receipt
+        if: ${{ always() }}
+        shell: bash
+        env:
+          TREE: ${{ steps.tree.outcome }}
+          UV: ${{ steps.uv.outcome }}
+          INSTALL: ${{ steps.install.outcome }}
+          SCENARIOS: ${{ steps.scenarios.outcome }}
+        run: |
+          set -euo pipefail
+          # Always write a provenance receipt even when fetch/install/runner fails.
+          # Never import scripts from the fetched candidate or reused workspace.
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          sha = os.environ.get("CANDIDATE_SHA", "")
+          run_id = os.environ.get("SOURCE_RUN_ID", "")
+          attempt = os.environ.get("SOURCE_ATTEMPT", "")
+          steps = {name: os.environ[name] for name in
+                   ("TREE", "UV", "INSTALL", "SCENARIOS")}
+          evidence = Path(os.environ["RUNNER_TEMP"], "weekly-fake",
+                          "scenario-execution.json")
+          report = {
+              "schema_version": 1,
+              "mode": "report-only; no promotion",
+              "candidate_sha": sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None,
+              "nightly_run_id": int(run_id) if run_id.isdigit() else None,
+              "nightly_attempt": int(attempt) if attempt.isdigit() else None,
+              "steps": steps,
+              "scenario_evidence_present": evidence.is_file() and evidence.stat().st_size > 0,
+              "state": "BLOCKED",
+              "reason": "fake observations are not authenticated Weekly release proof",
+              "weekly_checkpoint": "NOT_AUTHORIZED",
+              "stable_release": "NOT_AUTHORIZED",
+          }
+          Path(os.environ["RUNNER_TEMP"], "weekly-fake-execution.json").write_text(
+              json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          PY
+          if [[ "$SCENARIOS" == "success" && ! -s "$RUNNER_TEMP/weekly-fake/scenario-execution.json" ]]; then
+            echo "::error::BLOCKED: successful fake runner produced no evidence"
+            exit 2
+          fi
+
+      - name: Publish redacted fake observations (never a promotion receipt)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-fake-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/weekly-fake-execution.json
+            ${{ runner.temp }}/weekly-fake/scenario-execution.json
+          retention-days: 30
+          if-no-files-found: error
+
+  # One bounded Mission real-engine smoke runs independently of documented-only reservoir seeds.
+  # Existing main-only gate hook admits this workflow; no new server-side allowlist deployment.
+  missions-weekly:
+    needs: audit
+    if: ${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      PPMA_MISSIONS: 'on'
+      TIER: weekly
+      BACKEND: openai-compat
+      CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+      PPMA_LIVE_AGENT: openai
+      PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+      MISSION_MODEL: ${{ vars.SOAK_MODEL }}
+    steps:
+      - name: Fetch the exact candidate (API archive, no git)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
+            -o "$RUNNER_TEMP/missions-tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$CANDIDATE_SHA"
+          tar -xzf "$RUNNER_TEMP/missions-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+      - name: Install locked dependencies
+        # PPMA_UV_LOCK is --frozen on the package-mirror runners (Makefile, #342); a hardcoded
+        # --locked fails there before the Weekly's own cases run (#1284).
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+      - name: Execute reservoir cases and committed-state predicates
+        run: |
+          set -euo pipefail
+          if [ -n "$MISSION_MODEL" ]; then export PPMA_LLM_MODEL="$MISSION_MODEL"; fi
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios check
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios.missions_run \
+            --tier "$TIER" --backend "$BACKEND" --output .ppma/missions-cadence
+      - name: Publish diagnostics (not release attestation)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: missions-${{ github.run_id }}-${{ github.run_attempt }}-openai-compat
+          path: |
+            .ppma/missions-cadence/run.json
+            .ppma/missions-cadence/*/missions.json
+            .ppma/missions-cadence/*/junit.xml
+            .ppma/missions-cadence/*/pytest.log
+          if-no-files-found: error
+          retention-days: 30
