@@ -377,8 +377,14 @@ contradict each other:
 > merges what overlaps.
 
 Each such proposal records `size` in its basis: `before=<tokens> level=<n> after=<tokens>
-created=<n> changed=<n>`, where `before` and `level` are what the framing was given (measured on
-the blocks the ask carries) and survive a re-apply; runs with no such framing record none.
+created=<n> changed=<n> model_created=<n> new_reason=<n>`, where `before` and `level` are what the
+framing was given (measured on the blocks the ask carries) and survive a re-apply; runs with no
+such framing record none. `model_created` counts the entries the run's verb applications created,
+and `new_reason` how many of those gave the level 2 reason beginning `new:` (#697), so compliance
+with what the top level asks is measurable without judging it: entries the Core's own rules create
+(rule 2's fallback, rule 12's marking, rule 18's corrections, holding) count only in `created`,
+never in either. Refs written before those two fields existed carry neither, so a share over them
+is unknown, not zero.
 
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
