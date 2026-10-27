@@ -144,6 +144,7 @@ jobs:
           rm -f "$RUNNER_TEMP/weekly-tree.tar.gz"
 
       - uses: astral-sh/setup-uv@v7
+        if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Install pinned dependencies
         id: install
@@ -320,6 +321,7 @@ jobs:
           rm -f "$RUNNER_TEMP/weekly-fake-tree.tar.gz"
 
       - uses: astral-sh/setup-uv@v7
+        if: ${{ runner.environment == 'github-hosted' }}
         id: uv
 
       - name: Install pinned fake-profile dependencies
