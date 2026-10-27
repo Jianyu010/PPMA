@@ -1,6 +1,7 @@
 - 2026-10-27 — **#773 base sync: main's 616 commits** (r123): The base took main
-  (`3e8f20f9`) as a merge and is now behind it by nothing: `rev-list --left-right` reads `0 204`
-  and `main` is an ancestor of the base. Six files conflicted. Five were the same
+  (`3e8f20f9`) as a merge and is now behind it by nothing: `rev-list --left-right` reads `0 205`
+  on the pushed tree (`0 204` on the merge commit alone, before this entry's own commit) and
+  `main` is an ancestor of the base. Six files conflicted. Five were the same
   both-sides-appended-here shape and keep both sides: 111 model-preference zh keys beside the 36
   gateway ones, two `model.js` constants, the local-runtime metrics route beside main's artifact
   and mission routes, `_persist`'s `routing`/`local` beside `dispatch_pins`/`dispatch_models`, and
