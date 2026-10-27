@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
-from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import A2AEgressError
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import A2AEgressError, A2AEndpoint
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from tests.live import test_live_jiuwenswarm_recovery as recovery
+
+ENDPOINT = A2AEndpoint.parse("http://127.0.0.1:9", allow_plain_http=True)
+"""Never contacted: every test below replaces ``_listing``."""
 
 
 @pytest.mark.parametrize(
@@ -49,13 +54,13 @@ def test_wait_for_restart_keeps_watching_through_a_json_rpc_error(
     monkeypatch.setattr(
         recovery, "_listing", _listing_returning([PermanentInferenceError("listing refused"), None])
     )
-    monkeypatch.setattr(recovery.time, "sleep", lambda _seconds: None)
-    assert recovery._wait_for_restart(None, "ctx", "task-1", timeout=5.0) == "erased"
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    assert recovery._wait_for_restart(ENDPOINT, "ctx", "task-1", timeout=5.0) == "erased"
 
 
 def test_wait_for_restart_still_reports_an_outage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         recovery, "_listing", _listing_returning([A2AEgressError("gateway down"), None])
     )
-    monkeypatch.setattr(recovery.time, "sleep", lambda _seconds: None)
-    assert recovery._wait_for_restart(None, "ctx", "task-1", timeout=5.0) == "outage"
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    assert recovery._wait_for_restart(ENDPOINT, "ctx", "task-1", timeout=5.0) == "outage"
