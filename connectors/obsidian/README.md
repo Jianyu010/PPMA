@@ -35,6 +35,12 @@ while the question is open, Allow writes nothing and the outcome says the note c
 reviewed it. Without the desktop app (or with `--no-dialogs`) on Windows nobody is asked, and the
 write expires unrun.
 
+PPMA learns which vaults it may write into from the connector itself (#1691): with writes
+enabled, each write tool names the selected vaults as `label = vault_id`, `vault_id` may be
+omitted when exactly one vault is selected and a vault's label is accepted in its place, and
+every note event carries the vault's `vault_label`. PPMA never needs to ask you which vault
+you selected, and cannot pick one you did not.
+
 When `obsidian.create_note` or `obsidian.update_note` actually finishes, its command outcome
 returns the selected vault label and vault-relative `.md` path, SHA-256 content hash and
 `verified_on_disk: true` **only after a bounded read-back of the landed file**. The receipt

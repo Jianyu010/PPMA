@@ -521,6 +521,7 @@ class Scanner:
                         "obsidian.note_excluded",
                         {
                             "vault_id": self.vault_id,
+                            "vault_label": self.root.name,
                             "note_id": old.note_id,
                             "path": relative,
                             "reason": reason,
@@ -576,6 +577,7 @@ class Scanner:
                     "obsidian.note_deleted",
                     {
                         "vault_id": self.vault_id,
+                        "vault_label": self.root.name,
                         "note_id": note.note_id,
                         "path": relative,
                         "title": note.title,
@@ -949,6 +951,7 @@ class Scanner:
         """Build the bounded event payload; the content hash and full note body stay local."""
         payload: dict[str, Any] = {
             "vault_id": self.vault_id,
+            "vault_label": self.root.name,
             "note_id": note.note_id,
             "path": note.path,
             "title": note.title,

@@ -83,7 +83,10 @@ def build(
     if allow_writes and asker is None:
         raise ValueError("writes need an asker: an asked write would otherwise wait unseen")
     data_dir.mkdir(parents=True, exist_ok=True)
-    active_manifest = manifest(allow_writes=allow_writes)
+    active_manifest = manifest(
+        allow_writes=allow_writes,
+        vaults=[(scanner.vault_id, scanner.root.name) for scanner in scanners],
+    )
     placeholder = ContractClient(
         "http://127.0.0.1:8765",
         "unpaired",
