@@ -438,8 +438,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   run there: the commit records the verdict in a durable per-event progress record
   (`core/ingestor/progress.py`, `ingest/<event_id>`: the gate checkpoint, the early branch's
   status, the ingestion's status) and owes extract and jurisdiction as a continuation, which
-  resumes from the checkpoint instead of asking the gate a second time. With the setting off the
-  checkpoint is not kept at all — nothing will resume it.
+  resumes from the checkpoint instead of asking the gate a second time. Every commit writes that
+  progress record, with the setting on or off; with it off the record carries the ingestion's
+  final status and no gate checkpoint or early branch, so nothing resumes it.
 - **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome
   (except a plain auto-shown notice, #721), a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
   work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide;
