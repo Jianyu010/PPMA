@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 
 import pytest
 
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.hyper_agent.adapters.harnesses import roster
 from ppma.hyper_agent.adapters.harnesses.roster import (
     Candidate,
@@ -200,6 +201,8 @@ def _envelope(
         workspace=workspace or Path("/tmp/dispatch-1"),
         sensitivity=sensitivity,
         difficulty=difficulty,
+        instructions=MISSION_FRAMING,
+        answer_schema=MISSION_ANSWER_SCHEMA,
     )
 
 

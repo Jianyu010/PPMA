@@ -11,8 +11,10 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from ppma.core.asking import Asks
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+from ppma.hyper_agent.adapters.harnesses.workspace import WORKSPACE_RULE, WorkspaceHarness
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskBudget,
@@ -21,6 +23,7 @@ from ppma.hyper_agent.ports import (
     ContextItem,
     DispatchEnvelope,
     DispatchOutcome,
+    JsonShape,
 )
 
 NOW = datetime(2026, 10, 21, 0, 0, tzinfo=UTC)
@@ -90,7 +93,41 @@ def _envelope(workspace: Path, context: tuple[ContextItem, ...]) -> DispatchEnve
         stop_conditions=(),
         workspace=workspace,
         sensitivity=frozenset({"general"}),
+        instructions=MISSION_FRAMING,
+        answer_schema=MISSION_ANSWER_SCHEMA,
     )
+
+
+def test_both_mission_harnesses_render_the_cores_framing_and_answer_shape(
+    tmp_path: Path,
+) -> None:
+    """ADR-0028 decision 4 (#763): the Core owns the framing and the shape; no harness writes
+    task text. The workspace harness adds only its own sandbox rule and ``artifacts`` field."""
+    ask_engine = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    workspace_engine = FakeAgent(
+        {"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock
+    )
+    envelope = _envelope(tmp_path, ())
+    asyncio.run(AskHarness(ask_engine, clock=_clock).run(envelope))
+    asyncio.run(
+        WorkspaceHarness(lambda _: workspace_engine, clock=_clock).run(
+            replace(envelope, workspace=tmp_path)
+        )
+    )
+
+    asked = ask_engine.requests[0]
+    assert asked.instructions == MISSION_FRAMING
+    assert isinstance(asked.shape, JsonShape)
+    assert asked.shape.schema == MISSION_ANSWER_SCHEMA
+
+    works = workspace_engine.requests[0]
+    assert works.instructions == f"{MISSION_FRAMING}\n\n{WORKSPACE_RULE}"
+    assert isinstance(works.shape, JsonShape)
+    assert (
+        works.shape.schema["properties"]["outcome"]
+        == MISSION_ANSWER_SCHEMA["properties"]["outcome"]
+    )
+    assert "artifacts" in works.shape.schema["properties"]
 
 
 def test_mission_output_context_is_staged_without_side_effects(tmp_path: Path) -> None:
