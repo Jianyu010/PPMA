@@ -127,7 +127,6 @@ class DispatchCheckIn(BaseModel):
     """Explicit CLI mission model; omitted preserves it, null restores tier-based selection."""
 
 
-
 class PurposeRouteUpdate(BaseModel):
     """Optional advanced route. A null slot resets to the unified main-agent default (#857).
 
