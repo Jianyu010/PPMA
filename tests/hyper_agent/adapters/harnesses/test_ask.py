@@ -23,6 +23,7 @@ from ppma.hyper_agent.ports import (
     EngineTrust,
     HistoryMessage,
     MissionAnswer,
+    MoneyPolicy,
     TrustLevel,
 )
 from ppma.hyper_agent.ports.ask import JsonShape
@@ -547,3 +548,45 @@ def test_a_long_unspaced_handoff_is_cut_by_characters(tmp_path: Path) -> None:
     )
     result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
     assert result.report_for_worker == "x" * 2000 + " …"
+
+
+# ------------------------------------------------------- the dispatch's money (#157 B2/B4)
+
+POLICY = MoneyPolicy(daily_ceiling_micro_usd=2_000_000, attempt_ceiling_micro_usd=20_000)
+
+
+def _paid(tmp_path: Path) -> DispatchEnvelope:
+    """The envelope a paid dispatch runs under: the Core's Space, and its own cost cap."""
+    return replace(
+        _envelope(tmp_path),
+        space="owner-space",
+        budget=Budget(max_wall_seconds=60, max_tokens=5000, max_cost_usd=0.25),
+    )
+
+
+def test_a_harness_with_the_owner_s_policy_stamps_the_dispatch_s_terms(tmp_path: Path) -> None:
+    """The Core's Space and Dispatch are the ledger's keys, its cap the dispatch ceiling."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    asyncio.run(AskHarness(agent, clock=_clock, money=POLICY).run(_paid(tmp_path)))
+    (request,) = agent.requests
+    assert request.money is not None, "a paid mission must carry its admission (#157 B3)"
+    assert (request.money.space, request.money.dispatch_id) == ("owner-space", "d-1")
+    assert request.money.daily_ceiling_micro_usd == 2_000_000
+    assert request.money.dispatch_ceiling_micro_usd == 250_000, "the Core's own cap, in micro-USD"
+    assert request.money.attempt_prefix == "owner-space:d-1"
+
+
+def test_a_harness_without_a_policy_stamps_no_money(tmp_path: Path) -> None:
+    """An unconfigured deployment reserves nothing; the capped ask is still refused at egress."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    asyncio.run(AskHarness(agent, clock=_clock).run(_paid(tmp_path)))
+    (request,) = agent.requests
+    assert request.money is None
+
+
+def test_a_dispatch_that_names_no_space_is_admitted_by_nothing(tmp_path: Path) -> None:
+    """A ledger key nobody holds would be a charge the owner cannot find, so it is not minted."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    asyncio.run(AskHarness(agent, clock=_clock, money=POLICY).run(_envelope(tmp_path)))
+    (request,) = agent.requests
+    assert request.money is None, "the default envelope names no Space"

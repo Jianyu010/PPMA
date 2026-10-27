@@ -1,8 +1,12 @@
 """Transactional, durable S2 monetary reservations for Dispatch and Space/day (#157).
 
-This storage adapter is deliberately *not* wired to agent egress yet. Until a provider can
-supply a trustworthy per-call cost ceiling and observed settlement, an admission decision
-cannot be advertised as a hard monetary cap. Values are integer micro-USD, never floats.
+An admission decision here is a durable reservation, not a provider guarantee: what one
+physical attempt can be billed is still not proven by any adapter, so a cap is only ever as
+good as the ceiling the owner reserved for it. Values are integer micro-USD, never floats.
+
+It is wired to agent egress by ``bootstrap.money``: ``LedgerMonetary`` bridges this store to
+HyperAgent's ``MonetaryLedger``, and ``MoneyAgent`` reserves every paid attempt here before it
+is sent and settles it afterwards (#157 B2/B4).
 
 Each reservation charges **both** its dispatch and its UTC admission day. An unresolved
 cancellation retains its liability, including across restarts; a reservation can be
@@ -193,8 +197,9 @@ class SqliteMonetaryBudget(SqliteStoreBase):
 
     Passing the existing PPMA SQLite path gives durability and transactions across processes.
     Budget-table revision tracking is migrated transactionally on connection; full
-    application schema versioning/wiring remains a separate integration step.
-    This unconnected adapter makes **no** live budget enforcement claim.
+    application schema versioning remains a separate integration step. This adapter itself
+    makes no claim about what a provider may bill: it holds the ceilings the owner configured
+    (#157 B2/B4), and ``MoneyAgent`` is what reserves against them before egress.
     """
 
     _SCHEMA_SQL = _SCHEMA

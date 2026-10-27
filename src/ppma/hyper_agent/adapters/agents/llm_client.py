@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from ppma.common.profiling import UsageStatus
-from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_client_cost
 from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
@@ -270,7 +270,7 @@ class LLMClient:
         """
         # Direct-client callers are guarded too, before the first POST and any
         # HTTP 400 fallback that would drop output budget fields.
-        refuse_unverified_hard_cost(max_cost_usd)
+        refuse_unverified_client_cost(max_cost_usd)
         body: dict[str, Any] = {
             "model": self._model,
             "messages": messages,

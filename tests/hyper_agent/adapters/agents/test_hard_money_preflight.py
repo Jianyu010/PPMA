@@ -1,8 +1,8 @@
 """Issue #157 B3: unverified monetary hard caps must cause zero physical egress.
 
-These are offline transport/subprocess negative tests. They do *not* assert
-that PPMA has a provider whose dollar ceiling is verified or that B2 reserves
-money for uncapped asks; both features are still pending.
+These are offline transport/subprocess negative tests: they assert that no provider whose
+dollar ceiling is unproven is called for a capped ask. A cap that *is* held — one whose ask
+carries B2's admission — is no longer refused, which the closing tests pin down.
 """
 
 import asyncio
@@ -14,6 +14,7 @@ from typing import Any, Literal, cast
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
@@ -29,6 +30,7 @@ from ppma.hyper_agent.ports import (
     Usage,
     is_transient,
 )
+from ppma.hyper_agent.ports.money import MoneyTerms
 
 
 def _request(*, cap: float | None = 0.01) -> AskRequest:
@@ -131,6 +133,109 @@ def test_call_policy_must_not_retry_unverified_money_preflight() -> None:
     agent = CallPolicyAgent(inner, clock=_clock, policy=CallPolicy(max_attempts=5, base_delay=0))
     with pytest.raises(UnverifiableBudgetError) as info:
         asyncio.run(agent.ask(replace(_request(), task="ingest.gate")))
+    assert info.value.calls == 0
+
+
+def test_a_money_carrying_capped_ask_is_sent() -> None:
+    """#157 B2: the refusal lifts only for an attempt the ledger already holds."""
+    calls: list[dict[str, Any]] = []
+
+    def post(
+        _url: str, _headers: dict[str, str], body: dict[str, Any], _timeout: float
+    ) -> dict[str, Any]:
+        calls.append(body)
+        return {
+            "model": "unverified",
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+
+    client = LLMClient(base_url="https://unverified.example", model="unverified", post=post)
+    request = replace(
+        _request(cap=0.01),
+        money=MoneyTerms(
+            space="owner-space",
+            dispatch_id="d-1",
+            daily_ceiling_micro_usd=1_000_000,
+            dispatch_ceiling_micro_usd=10_000,
+            attempt_prefix="owner-space:d-1",
+        ),
+    )
+    result = asyncio.run(OpenAIAgent(client, clock=_clock).ask(request))
+    assert result.text == "ok"
+    assert len(calls) == 1, "a cap the ledger holds no longer blocks the call"
+
+
+def _admitted(request: AskRequest, *, bounded_attempt: bool = True) -> bool:
+    """Whether the pre-egress guard lets ``request`` through to the provider."""
+    try:
+        refuse_unverified_hard_cost(request, bounded_attempt=bounded_attempt)
+    except UnverifiableBudgetError:
+        return False
+    return True
+
+
+def test_the_guard_lifts_only_the_admission_it_was_given() -> None:
+    refused = replace(_request(cap=0.01))
+    assert not _admitted(refused), "a cap nobody holds is still refused"
+    assert _admitted(
+        replace(
+            refused,
+            money=MoneyTerms(
+                space="owner-space",
+                dispatch_id="d-1",
+                daily_ceiling_micro_usd=1_000_000,
+                dispatch_ceiling_micro_usd=10_000,
+                attempt_prefix="owner-space:d-1",
+            ),
+        )
+    ), "B2's admission is what lifts the refusal, not the presence of a number"
+
+
+def test_an_adapter_that_cannot_bound_one_attempt_keeps_refusing_a_cap() -> None:
+    """#157 review F6: the admission is an upper bound only on an ask that spends one call.
+
+    A CLI ask may issue an unbounded number of internal paid calls, so the held attempt
+    ceiling says nothing about its bill and the cap must stay refused even with terms.
+    """
+    admitted = replace(
+        _request(cap=0.01),
+        money=MoneyTerms(
+            space="owner-space",
+            dispatch_id="d-1",
+            daily_ceiling_micro_usd=1_000_000,
+            dispatch_ceiling_micro_usd=10_000,
+            attempt_prefix="owner-space:d-1",
+        ),
+    )
+    assert not _admitted(admitted, bounded_attempt=False)
+
+
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+def test_a_cli_adapter_keeps_refusing_a_held_cap(
+    kind: Literal["claude-code", "codex", "opencode"],
+) -> None:
+    """#157 review F6: terms do not make a CLI's internal calls bounded, so nothing is spawned."""
+    if kind == "claude-code":
+        agent: Agent = ClaudeCodeAgent(
+            clock=_clock, hidden=(), run=_unexpected_cli, sandbox=_unexpected_sandbox
+        )
+    else:
+        agent = CliAgent(
+            kind, clock=_clock, hidden=(), run=_unexpected_cli, sandbox=_unexpected_sandbox
+        )
+    request = replace(
+        _request(cap=0.01),
+        money=MoneyTerms(
+            space="owner-space",
+            dispatch_id="d-1",
+            daily_ceiling_micro_usd=1_000_000,
+            dispatch_ceiling_micro_usd=10_000,
+            attempt_prefix="owner-space:d-1",
+        ),
+    )
+    with pytest.raises(UnverifiableBudgetError, match="nothing was sent") as info:
+        asyncio.run(agent.ask(request))
     assert info.value.calls == 0
 
 

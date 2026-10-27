@@ -17,10 +17,13 @@ def reliability(pairs: Sequence[tuple[Mapping[str, Any], bool]]) -> dict[str, An
 
     ``brier`` is the mean squared error of the emitted confidence; ``bins`` the reliability
     table by emitted confidence (tenths); ``buckets`` per coarse bucket, with the labels a fit
-    would use. ``None`` ratios when nothing is judged yet, never a perfect score.
+    would use; ``versions`` per engine version, which is the evidence a version must gather
+    before its self-rating counts (#156). ``None`` ratios when nothing is judged yet, never a
+    perfect score.
     """
     bins = [{"count": 0, "confidence_sum": 0.0, "correct": 0} for _ in range(10)]
     buckets: dict[str, dict[str, Any]] = {}
+    versions: dict[str, dict[str, Any]] = {}
     squared = 0.0
     correct = 0
     for record, ok in pairs:
@@ -40,6 +43,12 @@ def reliability(pairs: Sequence[tuple[Mapping[str, Any], bool]]) -> dict[str, An
             entry["judged"] += 1
             entry["correct"] += int(ok)
             entry["confidence_sum"] += value
+        version = record.get("model_version")
+        if isinstance(version, str):
+            graded = versions.setdefault(version, {"judged": 0, "correct": 0, "squared": 0.0})
+            graded["judged"] += 1
+            graded["correct"] += int(ok)
+            graded["squared"] += (value - float(ok)) ** 2
     judged_count = sum(cell["count"] for cell in bins)
     return {
         "judged": judged_count,
@@ -65,6 +74,15 @@ def reliability(pairs: Sequence[tuple[Mapping[str, Any], bool]]) -> dict[str, An
                 "mean_confidence": entry["confidence_sum"] / entry["judged"],
             }
             for name, entry in sorted(buckets.items())
+        ],
+        "versions": [
+            {
+                "version": name,
+                "judged": entry["judged"],
+                "correct_rate": entry["correct"] / entry["judged"],
+                "brier": entry["squared"] / entry["judged"],
+            }
+            for name, entry in sorted(versions.items())
         ],
     }
 

@@ -81,6 +81,11 @@ class DispatchEnvelope:
     else ``entry:<id>`` — copied from the Core's request, as the envelope carries every other
     Core-decided value. The harness does not interpret it; the layer that prepares the workspace
     reads it to stage the work's owner-approved local checkout (#862). ``None``: no work key."""
+    space: str = ""
+    """The Space the Core granted this dispatch in, copied from its request (#157): the ledger
+    keys one dispatch's money on it, so an attempt is charged to the Space and day whose ceiling
+    admitted it. The harness never interprets it. Empty: the envelope was built outside the
+    Core's dispatch path, and none of its paid attempts is reserved for."""
     instructions: str = ""
     """The Core's framing for this mission (prompts doc §8; ADR-0028 decision 4, #763): what the
     task is, that its answer is only a proposal, and what to report. A harness renders it as the

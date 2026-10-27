@@ -945,16 +945,22 @@ that outlasts the retries, or a refused key or provider, becomes `EngineUnavaila
 marks the slot failing.
 `LLMClient` normally makes one POST per call; a 400 rejecting optional budget fields may trigger
 one compatibility POST without them. Both physical POSTs count toward `AskAnswer.calls` or
-`InferenceError.calls`, including failures, shape re-asks and policy retries (#157). This does
-**not** provide S2 Space/day or Dispatch monetary reservations; admission before each physical
-send remains open in #157. The conformance kit checks that an adapter raises the first
+`InferenceError.calls`, including failures, shape re-asks and policy retries (#157). S2
+Space/day and Dispatch monetary reservations are separate: `MoneyAgent`, under the call policy,
+holds each physical attempt's ceiling in the Stage-A ledger before anything is sent (#157 B2).
+The conformance kit checks that an adapter raises the first
 transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
-(R6). Still to come under #157: per-space and per-dispatch money budgets, and cost accounting per
-space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).
+(R6). Still to come under #157: cost accounting per space. PPMA imposes no rate limits on engine
+calls (ADR-0028 Amendment 1).
 An explicit, unverifiable live `max_cost_usd` hard ceiling is refused before
 HTTP or CLI egress with `UnverifiableBudgetError(calls=0)` (#157 B3):
 this is an unsupported ceiling, not spent funds (`BudgetExhaustedError`).
-It does not implement #157 B2's authoritative Space/day or Dispatch reservation.
+A capped ask that carries `AskRequest.money` was admitted by that ledger first, and the refusal
+then lifts only where the reservation bounds the bill: an adapter that spends at most one
+provider request per ask — the OpenAI-compatible client — may send it, while the CLI adapters
+(claude-code with tools, codex, opencode) and the JiuwenSwarm A2A adapter keep refusing, because
+one of their asks can issue an unbounded number of internal paid calls and nothing reports what
+they cost (#1793 F6).
 
 **Output budgets** (#688). A model call's time follows its output length, and a reasoning model's
 hidden reasoning is most of that output (DeepSeek-V4.1-Flash on #688: two thirds or more, and a

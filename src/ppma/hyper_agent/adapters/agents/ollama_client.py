@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_client_cost
 from ppma.hyper_agent.adapters.agents.llm_client import (
     MAX_RESPONSE_BYTES,
     Completion,
@@ -146,7 +146,9 @@ class OllamaClient(LLMClient):
         timeout: float | None = None,
         max_cost_usd: float | None = None,
     ) -> Completion:
-        refuse_unverified_hard_cost(max_cost_usd)
+        # A direct client call, like ``LLMClient.complete``: there is no ``AskRequest`` here,
+        # so no admission holds the cap and the client-level guard is the honest one (#157).
+        refuse_unverified_client_cost(max_cost_usd)
         seconds = timeout if timeout is not None else self.timeout
         options: dict[str, Any] = {"temperature": temperature, "num_ctx": self.context_tokens}
         if max_tokens is not None:

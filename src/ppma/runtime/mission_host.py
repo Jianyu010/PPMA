@@ -301,6 +301,7 @@ class MissionHost:
                     transcript = tuple(history(item) for item in worker.transcript)
         envelope = DispatchEnvelope(
             dispatch_id=message.dispatch_id,
+            space=message.space,
             goal=request.goal,
             completion_criteria=request.completion_criteria,
             context=context,

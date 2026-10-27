@@ -717,7 +717,7 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
 | Category | name, description for the model, extraction hints, data fields, identity hint, default tier, surface threshold |
 | Verb | name, description, preconditions, effect as primitives |
 | Suite guide | playbook text, in every Commander prompt |
-| Calibration priors | per command type (suite TOML at startup; not a state record); normal model commands form an effective prior by shrinking raw 0–1 self-rating toward it with `raw_weight ≤ 0.5`; judged outcomes then move that prior using `calibration/labels/` joined with `calibration/issued/` (#821, #865) |
+| Calibration priors | per command type (suite TOML at startup; not a state record); normal model commands form an effective prior by shrinking raw 0–1 self-rating toward it with `raw_weight ≤ 0.5`; judged outcomes then move that prior using `calibration/labels/` joined with `calibration/issued/` (#821, #865); the raw shrinking needs `min_labels` judged labels **of the answering engine version**, so a new S1 model version starts from the configured prior and passes its own recalibration check before its self-rating counts (#156, ADR-0006) |
 
 - **Plug-ins are state records**, like manifests: stored through `core.commit` with provenance,
   and read from state on every call. A new or changed plug-in takes effect on the next call that

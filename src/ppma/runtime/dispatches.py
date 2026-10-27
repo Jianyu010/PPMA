@@ -131,6 +131,7 @@ class DispatchRunner:
         )
         envelope = DispatchEnvelope(
             dispatch_id=dispatch_id,
+            space=space,
             goal=dispatch.goal,
             completion_criteria=dispatch.completion_criteria,
             context=dispatch.context,

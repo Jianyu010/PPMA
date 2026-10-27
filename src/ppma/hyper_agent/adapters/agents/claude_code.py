@@ -255,8 +255,10 @@ class ClaudeCodeAgent:
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Run ``claude -p`` for the request; re-ask once on a shape failure."""
         # The CLI's --max-budget-usd is a postflight signal, not a pre-egress
-        # ceiling. Fail before sandbox setup or any subprocess creation.
-        refuse_unverified_hard_cost(request.budget.max_cost_usd)
+        # ceiling. Fail before sandbox setup or any subprocess creation. A tool-using
+        # `claude -p` makes an unbounded number of internal paid calls per ask, so even a
+        # held attempt ceiling does not bound the bill (#157 review F6).
+        refuse_unverified_hard_cost(request, bounded_attempt=False)
         request = await asyncio.to_thread(resolve_attachments, request, self._files)
         # Refuse a deadline that has already gone before a temp dir, an attachment or a sandbox
         # is made for an answer that can no longer arrive. Each call below then takes its own

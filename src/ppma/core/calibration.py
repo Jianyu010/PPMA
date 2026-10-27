@@ -52,6 +52,8 @@ LABELS_PREFIX = "calibration/labels/"
 ISSUED_PREFIX = "calibration/issued/"
 TALLIES_PREFIX = "calibration/tallies/"
 TALLIES_READY = "calibration/tallies_ready"
+TALLIES_VERSION = 2
+"""Which kinds the backfill marker covers: 1 is tool and band, 2 adds the engine version (#156)."""
 
 CORRECT = frozenset({"executed"})
 """Outcome statuses that mean the command was correct as issued."""
@@ -169,10 +171,25 @@ def raw_informed_prior(prior: float, raw: float, learning: Learning) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Fit:
-    """The judged labels of a space, per coarse and fine bucket."""
+    """The judged labels of a space, per coarse and fine bucket, and per engine version."""
 
     tools: Mapping[str, Tally] = field(default_factory=dict)
     bands: Mapping[str, Tally] = field(default_factory=dict)
+    versions: Mapping[str, Tally] = field(default_factory=dict)
+
+    def recalibrated(self, version: str | None, learning: Learning) -> bool:
+        """Whether an engine version has passed its own recalibration check (#156, ADR-0006).
+
+        A version's raw self-rating moves an emitted confidence only once the version itself has
+        ``min_labels`` judged labels: a model swap is a config change, and the new version starts
+        from the configured prior instead of reusing what the old version's labels said about its
+        self-rating. A draft that names no version has no self-rating to qualify — a plan's step, a
+        policy draft, a source that reported no engine — so the check does not apply to it.
+        """
+        if version is None:
+            return True
+        tally = self.versions.get(version)
+        return tally is not None and tally.total >= learning.min_labels
 
     def confidence(self, prior: float, tool: str, fine: str | None, learning: Learning) -> float:
         """The prior moved by the tool's labels; once the band has ``min_labels`` of its own, by
@@ -204,6 +221,7 @@ def fit(pairs: Iterable[tuple[Mapping[str, Any], bool]]) -> Fit:
     """Tally judged pairs by bucket (records written by ``learn``; malformed ones skipped)."""
     tools: dict[str, Tally] = {}
     bands: dict[str, Tally] = {}
+    versions: dict[str, Tally] = {}
     for record, ok in pairs:
         tool = record.get("tool")
         if not isinstance(tool, str):
@@ -212,7 +230,10 @@ def fit(pairs: Iterable[tuple[Mapping[str, Any], bool]]) -> Fit:
         fine = record.get("band")
         if isinstance(fine, str):
             bands.setdefault(fine, Tally()).add(ok)
-    return Fit(tools=tools, bands=bands)
+        name = record.get("model_version")
+        if isinstance(name, str):
+            versions.setdefault(name, Tally()).add(ok)
+    return Fit(tools=tools, bands=bands, versions=versions)
 
 
 async def judged_pairs(state: StateReader, space: str) -> list[tuple[Mapping[str, Any], bool]]:
@@ -249,13 +270,21 @@ async def tally_deltas(
     if not labels:
         return ()
     ready = await state.get(space, TALLIES_READY)
-    if ready is None:
+    # A space backfilled before the version tallies existed is backfilled once more (#156): the
+    # marker names the kinds it covers, and only a backfill that covered them all may read the
+    # tallies alone afterwards.
+    current = int(ready.value.get("version", 1)) if ready is not None and ready.value else 0
+    if current < TALLIES_VERSION:
         historical = fit(await judged_pairs(state, space))
         tools = {key: Tally(value.correct, value.total) for key, value in historical.tools.items()}
         bands = {key: Tally(value.correct, value.total) for key, value in historical.bands.items()}
+        versions = {
+            key: Tally(value.correct, value.total) for key, value in historical.versions.items()
+        }
     else:
         tools = {}
         bands = {}
+        versions = {}
     issued_in_commit = {
         item.key: item.value for item in changes if item.key.startswith(ISSUED_PREFIX)
     }
@@ -274,6 +303,7 @@ async def tally_deltas(
         for kind, bucket, tally_map in (
             ("tool", record.get("tool"), tools),
             ("band", record.get("band"), bands),
+            ("version", record.get("model_version"), versions),
         ):
             if not isinstance(bucket, str):
                 continue
@@ -302,20 +332,23 @@ async def tally_deltas(
 
     result = [
         Delta(tally_key(kind, bucket), {"correct": tally.correct, "total": tally.total})
-        for kind, mapping in (("tool", tools), ("band", bands))
+        for kind, mapping in (("tool", tools), ("band", bands), ("version", versions))
         for bucket, tally in mapping.items()
     ]
-    if ready is None:
-        result.append(Delta(TALLIES_READY, {"version": 1}))
+    if current < TALLIES_VERSION:
+        result.append(Delta(TALLIES_READY, {"version": TALLIES_VERSION}))
     return tuple(result)
 
 
 async def tallied_fit(state: StateReader, space: str) -> Fit:
     """Read O(number of buckets) once a space has been backfilled."""
-    if await state.get(space, TALLIES_READY) is None:
+    ready = await state.get(space, TALLIES_READY)
+    if ready is None or ready.value is None or int(ready.value.get("version", 1)) < TALLIES_VERSION:
+        # Not backfilled, or backfilled before the version tallies existed: read the pairs, which
+        # always carry every kind (#156).
         return fit(await judged_pairs(state, space))
     mappings: list[dict[str, Tally]] = []
-    for kind in ("tool", "band"):
+    for kind in ("tool", "band", "version"):
         prefix = f"{TALLIES_PREFIX}{kind}/"
         data: dict[str, Tally] = {}
         for row in await state.list(space, prefix=prefix):
@@ -324,7 +357,7 @@ async def tallied_fit(state: StateReader, space: str) -> Fit:
             bucket = unquote(row.key.removeprefix(prefix))
             data[bucket] = Tally(int(row.value["correct"]), int(row.value["total"]))
         mappings.append(data)
-    return Fit(tools=mappings[0], bands=mappings[1])
+    return Fit(tools=mappings[0], bands=mappings[1], versions=mappings[2])
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,7 +487,10 @@ class LearnedCalibrator:
             tool = tool_bucket(phase, draft.origin, draft.target, draft.type)
             fine = band_bucket(tool, draft.origin, draft.confidence)
             raw_informed = (
-                phase == NORMAL and draft.origin == MODEL_ORIGIN and self.learning.enabled
+                phase == NORMAL
+                and draft.origin == MODEL_ORIGIN
+                and self.learning.enabled
+                and fitted.recalibrated(draft.model_version, self.learning)
             )
             effective_prior = (
                 raw_informed_prior(prior, draft.confidence, self.learning)
@@ -477,6 +513,9 @@ class LearnedCalibrator:
                         "prior": prior,
                         "effective_prior": effective_prior if raw_informed else None,
                         "confidence": emitted,
+                        # The engine version the raw rating came from (#156): a version's own
+                        # labels are what let its self-rating count, so the record must name it.
+                        "model_version": draft.model_version,
                     },
                 )
             )

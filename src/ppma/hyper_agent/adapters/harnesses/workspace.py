@@ -24,6 +24,7 @@ from ppma.hyper_agent.ports import (
     Artifact,
     DispatchEnvelope,
     MissionAnswer,
+    MoneyPolicy,
     WorkspaceMissionAnswer,
 )
 from ppma.hyper_agent.ports.ask import Agent
@@ -47,9 +48,13 @@ class WorkspaceHarness(MissionHarness):
     answer_shape: ClassVar[type[MissionAnswer]] = WorkspaceMissionAnswer
 
     def __init__(
-        self, agent_for: Callable[[Path], Agent], *, clock: Callable[[], datetime]
+        self,
+        agent_for: Callable[[Path], Agent],
+        *,
+        clock: Callable[[], datetime],
+        money: MoneyPolicy | None = None,
     ) -> None:
-        super().__init__(clock=clock)
+        super().__init__(clock=clock, money=money)
         self._make = agent_for
 
     @property
