@@ -91,6 +91,10 @@ def test_live_mode_counts_every_answer_as_live() -> None:
             "live": 2,
             "hits": 0,
             "calls": 2,
+            "live_input_tokens": 20,
+            "live_output_tokens": 4,
+            "replay_input_tokens": 0,
+            "replay_output_tokens": 0,
             "transient": 0,
             "permanent": 0,
             "not_cleared": 0,
@@ -140,6 +144,11 @@ def test_record_mode_counts_live_calls_and_hits_apart(tmp_path: Path) -> None:
     }
     assert snapshot["tasks"]["ingest.gate"]["live"] == 2
     assert snapshot["tasks"]["ingest.gate"]["hits"] == 1
+    per_task = snapshot["tasks"]["ingest.gate"]
+    assert per_task["live_input_tokens"] == snapshot["live"]["input_tokens"]
+    assert per_task["live_output_tokens"] == snapshot["live"]["output_tokens"]
+    assert per_task["replay_input_tokens"] == snapshot["hits"]["input_tokens"]
+    assert per_task["replay_output_tokens"] == snapshot["hits"]["output_tokens"]
 
 
 def test_replay_mode_counts_hits_and_misses(tmp_path: Path) -> None:
@@ -174,6 +183,10 @@ def test_failed_asks_are_counted_by_kind_and_re_raised() -> None:
         "live": 1,
         "hits": 0,
         "calls": 1,
+        "live_input_tokens": 0,
+        "live_output_tokens": 0,
+        "replay_input_tokens": 0,
+        "replay_output_tokens": 0,
         "transient": 1,
         "permanent": 1,
         "not_cleared": 0,

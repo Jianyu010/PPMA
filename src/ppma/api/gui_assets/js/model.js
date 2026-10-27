@@ -71,13 +71,13 @@ const DISPATCH_KIND_LABELS = {
   "jiuwenswarm-a2a": "JiuwenSwarm (A2A)",
 };
 
-// How a sentence names each slot ("Test connection for the main agent").
-const SLOT_NAME = { main: t("main agent"), system1: t("System-1 model") };
-
 // How often an install's record is read while PPMA walks it (#773 §8.4). Once a second is slower
 // than the runtime reports bytes and faster than a page needs: the download is minutes long, and a
 // record read is a few hundred bytes of JSON.
 const INSTALL_POLL_MS = 1000;
+
+// How a sentence names each slot ("Test connection for the main agent").
+const SLOT_NAME = { main: t("main agent"), system1: t("System-1 model") };
 
 export function renderModel(root) {
   const state = {

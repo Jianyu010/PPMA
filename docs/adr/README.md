@@ -51,3 +51,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0044](0044-missions-scoped-routes-and-confirmed-lifecycle.md) | Missions scoped routes, state ownership and confirmed lifecycle | Accepted |
 | [0045](0045-execution-policy-defaults.md) | Execution-policy defaults, how thresholds move, and the interruption budget | Accepted |
 | [0046](0046-one-item-several-apps-entry-keeps-each-apps-handle.md) | One item, several apps: an entry keeps each app's handle | Accepted |
+| [0047](0047-optional-local-model-task-routing.md) | Optional local models, task admission, API-only control and measured performance | Proposed; owner-confirmed operating requirements recorded |

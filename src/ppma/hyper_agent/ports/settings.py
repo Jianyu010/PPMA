@@ -16,8 +16,8 @@ DeploymentMode = Literal["none", "managed", "external"]
 StrictPercentage = Annotated[int, Field(strict=True, ge=0, le=100)]
 """The preference dial's position: an integer 0-100, never a bool, a float or a string.
 
-The owner's saved value is a preference, not a data clearance (#773, ADR-0033): the dial says
-which engine is tried first when both are usable, and either end still allows one failure switch.
+The owner's saved value never grants a data clearance (#773, ADR-0033). Zero is local-first
+with API backup; 100 prohibits local inference, fallback and shadow (ADR-0047).
 ``strict=True`` refuses ``True``/``50.0``/``"50"`` outright; nothing is clamped silently.
 """
 StrictFlag = Annotated[bool, Field(strict=True)]
@@ -149,12 +149,11 @@ class DispatchCheckIn(BaseModel):
     """Explicit CLI mission model; omitted preserves it, null restores tier-based selection."""
 
 
-POLICY_VERSION = "dual-fallback-v1"
+POLICY_VERSION = "local-tasks-v2"
 """The routing policy this build implements (#773).
 
 A saved configuration naming another version is not reinterpreted silently: an older feature
-config is shown to the owner for an explicit save, because the older "0 forbids the API" /
-"100 forbids local" semantics would otherwise widen what leaves the machine (A09).
+config is shown for an explicit save, because task scope, timing and the API-only end changed.
 """
 
 
@@ -179,10 +178,10 @@ class ShadowSettings(BaseModel):
 class RoutingSettings(BaseModel):
     """The engine preference and routing bounds (#773 §9); not a data clearance.
 
-    ``strictness`` is the preference dial: 0 tries local first, 100 tries the API first. Both
-    ends still allow one failure switch, so the dial never grants or revokes a clearance
+    ``strictness`` is the preference dial: 0 tries local first; 100 is API-only and forbids
+    local inference, including fallback/shadow. The dial never grants a data clearance
     (ADR-0033). ``interactive_deadline_seconds`` is the owner-confirmed hard bound for one
-    interactive reply (30 s at most), counted from the server accepting the request.
+    interactive reply (120 s at most), counted from the server accepting the request.
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -190,7 +189,7 @@ class RoutingSettings(BaseModel):
     enabled: StrictFlag = False
     policy_version: str = POLICY_VERSION
     strictness: StrictPercentage = 100
-    interactive_deadline_seconds: float = Field(default=30.0, gt=0.0, le=30.0)
+    interactive_deadline_seconds: float = Field(default=120.0, gt=0.0, le=120.0)
     max_target_switches: StrictSwitchCount = 1
     shadow: ShadowSettings = Field(default_factory=ShadowSettings)
 
@@ -219,7 +218,7 @@ class RoutingUpdate(BaseModel):
 
     enabled: StrictFlag | None = None
     strictness: StrictPercentage | None = None
-    interactive_deadline_seconds: float | None = Field(default=None, gt=0.0, le=30.0)
+    interactive_deadline_seconds: float | None = Field(default=None, gt=0.0, le=120.0)
     max_target_switches: StrictSwitchCount | None = None
     shadow: ShadowUpdate | None = None
 
@@ -289,6 +288,13 @@ class LocalEngineView(BaseModel):
     loaded with a larger window than the install was verified against (so nothing was cut), or a
     record written before this was measured. Read :attr:`context_room` rather than this field, so a
     record that has no measurement still holds an ask against the window.
+    """
+    request_context_tokens: int | None = None
+    """Native per-request num_ctx selected from reviewed geometry/RAM (ADR-0047).
+
+    Separate from the installation's loaded window and measured input room. The router reserves
+    output/framing inside this window; it must not present this request as a measurement.
+    ``None`` keeps the legacy/external-provider admission rules.
     """
     media: tuple[str, ...] | None = None
     """The media classes the bound local model reads, when this build's catalog is where it came

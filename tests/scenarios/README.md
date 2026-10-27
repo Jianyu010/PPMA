@@ -70,7 +70,19 @@ until the owner decides #1283 D2.
 the end-of-run state, the manifests and the artifact directory). Each cites the Core rule it
 guards. They are report-only until the date in `REPORT_ONLY`: a failure is recorded and shown but
 does not fail the case. Renewing or removing an entry is a PR. `events_decided` shares its ledger
-reads with the soak (`tests/soak/ledger.py`). The current #1284 runner does **not yet** call `invariants.check`; its `hard_invariants` receipt is entrypoint-declared and **not D9 verification**. The redacted report explicitly says `d9_invariants: NOT_VERIFIED` and never authorizes a rollback checkpoint or stable release. This gap must be closed before Weekly PASS.
+reads with the soak (`tests/soak/ledger.py`).
+
+The runner calls `invariants.check` on every attempt whose entrypoint wrote the spec §7.3 evidence
+(`ledger.json`, `feed.json`, `status.json`, `log.txt`) in its attempt directory. Each result is
+recorded in that attempt's `d9_invariants` entry as `Result.render()`. That entry is `VERIFIED`,
+`FAILED` (a failure past its report-only window) or `NOT_VERIFIED`; a `FAILED` attempt fails the
+case with `hard invariant failed: <name>` even when every declared step and predicate passed, and
+the run stops further paid attempts. An attempt without that evidence stays `NOT_VERIFIED` —
+never scored as an empty pass — and the run-level `d9_invariants` is `VERIFIED` only when every
+planned attempt ran and every one was `VERIFIED`, so a hard failure can never leave the run
+looking D9-clean. The current entrypoints write no D9
+evidence yet, so today's runs still report `NOT_VERIFIED` and never authorize a rollback
+checkpoint, Weekly PASS or stable release.
 
 ## Weekly execution adapter (#1284; report-only)
 

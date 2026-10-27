@@ -118,7 +118,7 @@ def _options() -> AskRequest:
     return _ask(OptionsShape(options=("yes", "no")))
 
 
-def _view(*, enabled: bool = True, strictness: int = 100, local: bool = True) -> RoutingView:
+def _view(*, enabled: bool = True, strictness: int = 99, local: bool = True) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
             enabled=enabled,
@@ -274,7 +274,7 @@ def test_a_peer_call_goes_through_the_wrap_and_marks_the_main_slot() -> None:
 
 def test_routing_on_asks_the_api_peer_directly() -> None:
     main, s1, local = Leg("main"), Leg("s1"), Leg("local")
-    view = _view(strictness=100)
+    view = _view(strictness=99)
     router = _router(_wire(main, s1), local, view)
     answer = asyncio.run(router.ask(_options()))
     assert answer.provenance.adapter == "main"
@@ -307,7 +307,7 @@ def test_without_a_main_engine_the_local_model_answers() -> None:
     """No API peer is not a failed first slice: the only existing peer answers (§20 R11)."""
     s1, local = Leg("s1"), Leg("local")
     stats = SwitchStats(clock=Clock())
-    router = _router(_wire(None, s1), local, _view(strictness=100), stats=stats)
+    router = _router(_wire(None, s1), local, _view(strictness=99), stats=stats)
     answer = asyncio.run(router.ask(_options()))
     assert answer.provenance.adapter == "local"
     assert not s1.seen

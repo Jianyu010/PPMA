@@ -195,6 +195,10 @@ class LLMClient:
         """Whether this endpoint takes ``max_tokens`` / ``reasoning_effort`` (see the module)."""
 
     @property
+    def adapter_name(self) -> str:
+        return "openai"
+
+    @property
     def timeout(self) -> float:
         """The transport timeout a call that names none uses."""
         return self._timeout

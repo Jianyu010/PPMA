@@ -1,5 +1,7 @@
 # PPMA Local LLM：独立 Feature 设计与开发交接文档
 
+> 2026-10-27 更新：当前约束见 [ADR-0047](../adr/0047-optional-local-model-task-routing.md)。交互总时限为 120 秒，100 为仅 API；首批本地范围是回复、筛选、提取。下文的 30 秒、两端均兜底和 converse-only 为历史设计，不覆盖当前记录。
+
 日期：**2026-10-23**（Asia/Shanghai）　负责人：**BESTTOOLBOX**　实现接收方：**DeepSeek**
 
 关联：[#773](https://github.com/Jianyu010/PPMA/issues/773)。唯一交付分支：**`independent_feature/local_llm`**。本次产物是设计和实现交接；功能尚待开发，下面的接口、默认值和测试矩阵不得表述为 main 已经具备的能力。

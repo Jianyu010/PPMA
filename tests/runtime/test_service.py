@@ -247,7 +247,7 @@ async def test_the_converse_reply_is_bounded_from_when_the_turn_arrived(tmp_path
     """#773 §15: one interactive bound, computed when the server accepts the turn.
 
     The reply's ask inherits that absolute instant instead of a bound of its own, so queueing
-    inside the runtime spends the same 30 seconds the user is waiting, and the bound is the
+    inside the runtime spends the same 120 seconds the user is waiting, and the bound is the
     documented maximum rather than something longer.
     """
     arrived = datetime(2026, 10, 23, 9, 0, tzinfo=UTC)
@@ -265,7 +265,7 @@ async def test_the_converse_reply_is_bounded_from_when_the_turn_arrived(tmp_path
         async for _ in built.runtime.converse(_SPACE, request):
             pass
         (ask,) = [r for r in built.agent.requests if r.task == "converse.reply"]
-        assert INTERACTIVE_REPLY_SECONDS <= 30.0
+        assert INTERACTIVE_REPLY_SECONDS == 120.0
         assert ask.deadline == arrived + timedelta(seconds=INTERACTIVE_REPLY_SECONDS)
     finally:
         await built.runtime.stop()

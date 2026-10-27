@@ -1,7 +1,7 @@
 """Which engine the middle of the dial asks first, as the handoff writes it (§10, §10.3 point 4).
 
 The two ends of the dial are not this module's business: point 3 fixes ``0`` to start with the
-local model and ``100`` to start with the API, and each end lets the other answer one failure. What
+local model and ``100`` to use only the API (ADR-0047). What
 is left is ``1``-``99``, where point 4 allows the local model to be asked first only when a matching
 profile carries enough evidence *and* the whole foreground path can be priced; otherwise the API
 starts and the shadow keeps collecting. Both conditions are absent in this build (§20 B14, R13), so
@@ -71,7 +71,11 @@ LATENCY_WEIGHT = 0.25
 """How much a second of waiting costs, relative to the 30-second bound (§10.3, versioned value)."""
 
 BUDGET_SECONDS = 30.0
-"""The interactive bound a reply has to fit in (§10.3 point 3); the weight is relative to it."""
+"""The original score's latency reference scale, not the 120-second request deadline.
+
+Retaining the scale retains the worked forecast's weights; changing a wait bound does not
+silently recalibrate the cost/latency tradeoff (ADR-0047).
+"""
 
 REASON_LOCAL_CHEAPER = "local_cheaper"
 REASON_API_CHEAPER = "api_cheaper"

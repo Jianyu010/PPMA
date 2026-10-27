@@ -35,7 +35,14 @@ from ppma.hyper_agent.ports.settings import (
 )
 from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowRecord
 from ppma.hyper_agent.ports.types import Usage
-from tests.hyper_agent.adapters.agents.test_local_router import NOW, Clock, Leg, _ask, _router
+from tests.hyper_agent.adapters.agents.test_local_router import (
+    NOW,
+    Clock,
+    Leg,
+    Spends,
+    _ask,
+    _router,
+)
 
 POLICY = "p-2026-10-24"
 
@@ -90,7 +97,7 @@ class JsonLeg(NamedLeg):
         return replace(answer, text=None, json={"decision": "approve"})
 
 
-def _view(*, policy_version: str = POLICY, strictness: int = 100) -> RoutingView:
+def _view(*, policy_version: str = POLICY, strictness: int = 99) -> RoutingView:
     """The API preferred, every request sampled, under a named policy version."""
     return RoutingView(
         settings=RoutingSettings(
@@ -308,19 +315,28 @@ def test_a_shadow_with_no_time_left_to_wait_for_is_not_asked_again_alongside() -
     # The run is still going and the bound leaves no slice to wait in: the reply ends rather than
     # send the same question to the local engine while that run is using it (H02, R15).
     async def scenario() -> list[int]:
-        api = NamedLeg("api", request_id="call-1")
+        clock = Clock()
+
+        class DelayedFailure(NamedLeg):
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                if self.error is not None:
+                    clock.now += timedelta(seconds=4)
+                return await super().ask(request)
+
+        api = DelayedFailure("api", request_id="call-1")
         local = Held("local", usage=Usage(input_tokens=5, output_tokens=2))
-        store = ShadowPairs(clock=Clock())
+        store = ShadowPairs(clock=clock)
         view = _view().model_copy(
             update={
                 "settings": _view().settings.model_copy(
-                    update={"interactive_deadline_seconds": 6.0}
+                    update={"interactive_deadline_seconds": 10.0}
                 )
             }
         )
-        router = _router(api, local, view, shadow=store)
+        router = _router(api, local, view, shadow=store, clock=clock)
         request = _ask()
         await router.ask(request)
+        await asyncio.sleep(0)  # Start the already-queued shadow before the foreground retry.
         api.error = TransientInferenceError("the API is down")
         with pytest.raises(TransientInferenceError):
             await router.ask(request)
@@ -367,7 +383,10 @@ def test_a_shadow_with_no_slice_left_is_not_even_waited_on() -> None:
     # still not asked the same question twice (§13 point 7). This is the other half of the in-flight
     # case above: that one has a slice to wait in, this one has none.
     async def scenario() -> tuple[list[int], int]:
-        api = NamedLeg("api", request_id="call-1", error=TransientInferenceError("the API is down"))
+        clock = Clock()
+        api = Spends(
+            "api", clock=clock, seconds=4, error=TransientInferenceError("the API is down")
+        )
         local = NamedLeg("local")
         record = ShadowRecord(
             pair=ShadowPair(
@@ -384,11 +403,11 @@ def test_a_shadow_with_no_slice_left_is_not_even_waited_on() -> None:
         view = _view().model_copy(
             update={
                 "settings": _view().settings.model_copy(
-                    update={"interactive_deadline_seconds": 5.0}
+                    update={"interactive_deadline_seconds": 10.0}
                 )
             }
         )
-        router = _router(api, local, view, shadow=store)
+        router = _router(api, local, view, shadow=store, clock=clock)
         with pytest.raises(TransientInferenceError):
             await router.ask(_ask())
         return [len(api.seen), len(local.seen)], store.settle_calls

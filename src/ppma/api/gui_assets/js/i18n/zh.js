@@ -463,6 +463,11 @@ export default {
   "Session": "本次会话",
   "Local saved": "本地节省",
   "Local runtime": "本地运行",
+  "Local speed": "本地速度",
+  "API only": "仅 API",
+  "API only: no local inference, fallback or comparison.": "仅用 API，不调用本地模型或进行本地对照。",
+  "The local model is not used, even if the API fails.": "API 失败时也不调用本地模型。",
+  "Replies, event filtering and extraction.": "支持回复、信息筛选和提取。",
   "CPU {cpu} · RAM {memory}": "CPU {cpu} · 内存 {memory}",
   "Current local model": "当前本地模型",
   "Choose a local model": "选择本地模型",
@@ -729,7 +734,6 @@ export default {
   "The model on this machine": "这台机器上的模型",
   "PPMA installed {model}.": "PPMA 安装了 {model}。",
   "PPMA installed {model}, using {size}.": "PPMA 安装了 {model}，占用 {size}。",
-  "The local model and the API engine are the same endpoint and model, so neither backs the other up. Point them at different engines to get a real fallback.": "本地模型和 API 模型用的是同一个接口和同一个模型，两者无法互相备份。请让它们指向不同的模型，才能得到真正的回退。",
   "Delete the model": "删除模型",
   "Delete the model ({size})": "删除模型（{size}）",
   "Deleting frees the space and leaves you on the API engine.": "删除会释放这些空间，之后由 API 引擎回答。",
@@ -852,5 +856,6 @@ export default {
   "Save timezone": "保存时区",
   "Read again: app events": "重新读取：应用事件",
   "Read again: {name}": "重新读取：{name}",
-  "Configure app to link your first one": "配置应用，连接你的第一个应用"
+  "Configure app to link your first one": "配置应用，连接你的第一个应用",
+  "The local model and the API engine are the same endpoint and model, so neither backs the other up. Point them at different engines to get a real fallback.": "本地与 API 当前使用同一模型服务，无法相互兜底；请分别配置。"
 };

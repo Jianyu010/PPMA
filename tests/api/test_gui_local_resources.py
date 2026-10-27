@@ -24,7 +24,8 @@ def test_resources_refresh_even_without_tokens_and_cleanup_aborts_inflight_reads
       }});
       const requests = []; let fail = false, hold = false, heldSignal;
       let metrics = {{model: "qwen3:8b", status: "ok", cpu_percent: 12.5,
-                      memory_bytes: 1.5 * 1024 ** 3}};
+                      memory_bytes: 1.5 * 1024 ** 3, tokens_per_second: 35.4,
+                      speed_source: "ollama_eval"}};
       globalThis.fetch = async (path, options) => {{
         requests.push(path);
         if (options.method !== "GET" || options.headers["X-PPMA-Setup-Token"] !== "owner")
@@ -44,26 +45,29 @@ def test_resources_refresh_even_without_tokens_and_cleanup_aborts_inflight_reads
       const settle = () => new Promise(resolve => setImmediate(resolve));
       const row = () => walk(display).find(n => "data-local-resources" in n.attrs);
       const seen = () => row() ? text(row()) : null;
+      const speed = () => text(walk(display).find(n => "data-local-speed" in n.attrs));
       const poll = async () => {{
         const entry = [...timers].find(([, timer]) => timer.ms === 2000);
         if (!entry) throw new Error("resource poll missing");
         timers.delete(entry[0]); await entry[1].fn(); await settle();
       }};
-      await settle(); const first = seen();
+      await settle(); const first = seen(), firstSpeed = speed();
       metrics = {{...metrics, cpu_percent: 250, memory_bytes: 800 * 1024 ** 2}};
       await poll(); const updated = seen();
-      fail = true; await poll(); const stale = seen();
+      fail = true; await poll(); const stale = seen(), staleSpeed = speed();
       fail = false; metrics = {{...metrics, status: "sampling", cpu_percent: 9}};
       await poll(); const sampling = seen();
       metrics = {{...metrics, status: "ok", cpu_percent: null, memory_bytes: null}};
       await poll(); const unknown = seen();
       metrics = null; await poll(); const detached = seen();
       metrics = {{model: "llama3.2:3b", status: "ok", cpu_percent: 0, memory_bytes: 0}};
-      listeners.get("ppma:engines-changed")(); await settle(); const switched = seen();
+      listeners.get("ppma:engines-changed")(); await settle();
+      const switched = seen(), switchedSpeed = speed();
       hold = true; const pending = poll(); await settle();
       const resourceReads = requests.filter(p => p === "/_local/metrics/local-runtime").length;
       stop();
-      console.log(JSON.stringify({{first, updated, stale, sampling, unknown, detached, switched,
+      console.log(JSON.stringify({{first, firstSpeed, updated, stale, staleSpeed,
+        sampling, unknown, detached, switched, switchedSpeed,
         resourceReads, tokenReads: requests.filter(p => p.includes("status?")).length,
         aborted: heldSignal.aborted, timers: [...timers.values()].map(v => v.ms),
         listeners: [...listeners.keys()]}}));
@@ -71,6 +75,9 @@ def test_resources_refresh_even_without_tokens_and_cleanup_aborts_inflight_reads
     seen = _run_node(script)
     assert "CPU 12.5%" in seen["first"]
     assert "RAM 1.5 GB" in seen["first"]
+    assert "35.4 tokens/s" in seen["firstSpeed"]
+    assert "— tokens/s" in seen["staleSpeed"]
+    assert "— tokens/s" in seen["switchedSpeed"]
     assert "CPU 250%" in seen["updated"]
     assert "800 MB" in seen["updated"]
     for state in ("stale", "sampling", "unknown"):

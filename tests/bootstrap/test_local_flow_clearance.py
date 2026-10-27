@@ -39,6 +39,7 @@ from ppma.bootstrap import engine_runtime as engine_module
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.errors import NotClearedError
 from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate, TrustUpdate
 from ppma.hyper_agent.ports.trust import TrustLevel
 from tests.bootstrap.test_local_flow_end_to_end import _Leg, _router_of
@@ -119,13 +120,14 @@ def _ask(agent: Agent, label: str) -> AskAnswer:
     return asyncio.run(agent.ask(request))
 
 
-def test_an_api_cleared_for_one_label_never_sees_the_other_even_at_100(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("strictness", [99, 100])
+def test_an_api_cleared_for_one_label_never_sees_the_other_in_api_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strictness: int
 ) -> None:
     """E02: at the API-first end, the API answers its own label and refuses the other unsent."""
     path = _two_clearances(tmp_path, monkeypatch)
     api, local = _Leg("api", "the api said this"), _Leg("local", "the local said this")
-    app, _ = _chain(path, tmp_path, monkeypatch, strictness=100, api=api, local=local)
+    app, _ = _chain(path, tmp_path, monkeypatch, strictness=strictness, api=api, local=local)
     agent = app.state.core._events._asks._agent
 
     # The control: the label the API is cleared for is answered by it, with no switch.
@@ -133,7 +135,12 @@ def test_an_api_cleared_for_one_label_never_sees_the_other_even_at_100(
     assert (cleared.text, cleared.provenance.adapter) == ("the api said this", "api")
     assert [len(api.seen), len(local.seen)] == [1, 0], "the preferred engine answered"
 
-    # The other label is the local engine's: the API is never handed it, and the reply still comes.
+    # A clearance refusal may use local at 99; API-only at 100 preserves the refusal unsent.
+    if strictness == 100:
+        with pytest.raises(NotClearedError):
+            _ask(agent, "health")
+        assert [len(api.seen), len(local.seen)] == [1, 0]
+        return
     refused = _ask(agent, "health")
     assert (refused.text, refused.provenance.adapter) == ("the local said this", "local")
     assert len(api.seen) == 1, "the API slot was never sent the label it is not cleared for"

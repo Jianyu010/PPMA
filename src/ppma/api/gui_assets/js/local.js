@@ -24,7 +24,7 @@ import {
 /** The two named ends of the dial; the thumb may sit anywhere between them. */
 const ENDS = [
   { position: DIAL_MIN, engine: "local", label: t("Local first") },
-  { position: DIAL_MAX, engine: "api", label: t("API first") },
+  { position: DIAL_MAX, engine: "api", label: t("API only") },
 ];
 
 const END_LABEL = { local: t("Local first"), api: t("API first") };
@@ -32,8 +32,7 @@ const END_LABEL = { local: t("Local first"), api: t("API first") };
 // The fixed sentence every preference control carries (#773 §9): the dial decides the normal first
 // pick, and it is not a permission. Never reword it per page: it is the same promise everywhere.
 const SWITCH_NOTE = t(
-  "If one engine fails or its answer isn't good enough, PPMA may switch to the other one. "
-  + "What each engine may see is set separately.",
+  "If one engine fails or its answer isn't good enough, PPMA may switch to the other one. What each engine may see is set separately.",
 );
 
 const LOCAL_STATUS = {
@@ -172,7 +171,7 @@ export function localCard(
         "div",
         {},
         h("h3", { class: "slot-title" }, t("Model preference")),
-        h("p", { class: "slot-sub" }, t("Which engine PPMA tries first. The other one stays available.")),
+        h("p", { class: "slot-sub" }, t("Replies, event filtering and extraction.")),
       ),
     ),
   ];
@@ -186,7 +185,8 @@ export function localCard(
   // save path still sends the owner's own integer, so the display never invents one.
   const position = dialPosition(settings.strictness) ?? DIAL_MAX;
   body.push(dialRow({ position, busy, onChange }));
-  body.push(h("p", { class: "hint", "data-preference-note": "" }, SWITCH_NOTE));
+  body.push(h("p", { class: "hint", "data-preference-note": "" },
+    position === DIAL_MAX ? t("API only: no local inference, fallback or comparison.") : SWITCH_NOTE));
   body.push(
     h(
       "label",
@@ -326,6 +326,7 @@ function followEnds(value, thumb) {
 
 /** The end the dial asks for, read aloud: "Local first", with no sentence punctuation. */
 function ariaText(position) {
+  if (position === DIAL_MAX) return t("API only");
   const engine = preferredEngine(position);
   return engine === null ? String(position) : END_LABEL[engine];
 }
@@ -333,11 +334,12 @@ function ariaText(position) {
 /** "Local first." — the end the dial asks for, or the position when it has no engine. */
 function summaryEnd(position) {
   const engine = preferredEngine(position);
-  return engine === null ? "" : t("{end}. ", { end: END_LABEL[engine] });
+  return engine === null ? "" : t("{end}. ", { end: ariaText(position) });
 }
 
 /** Which engine answers when the preferred one fails. */
 function summarySwitch(position) {
+  if (position === DIAL_MAX) return t("The local model is not used, even if the API fails.");
   return preferredEngine(position) === "local"
     ? t("If the local model fails, PPMA goes to the API engine.")
     : t("If the API engine fails, PPMA goes to the local model.");

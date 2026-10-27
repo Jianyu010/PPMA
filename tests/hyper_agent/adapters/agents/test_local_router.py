@@ -39,7 +39,6 @@ from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.contract import contract_key
 from ppma.hyper_agent.adapters.agents.latency import MIN_SPANS, LocalSpans
 from ppma.hyper_agent.adapters.agents.local_router import (
-    BACKUP_SLICE_SECONDS,
     FINALIZE_RESERVE_SECONDS,
     FIRST_SLICE_SECONDS,
     SHADOW_SKIP_NO_MEDIA,
@@ -72,7 +71,6 @@ from ppma.hyper_agent.ports.ask import (
     ToolSpec,
 )
 from ppma.hyper_agent.ports.errors import (
-    AnswerShapeError,
     AttachmentError,
     BudgetExhaustedError,
     EngineUnavailableError,
@@ -170,7 +168,7 @@ def _ask(deadline: datetime | None = None, sensitivity: frozenset[str] | None = 
         instructions="reply",
         question="hello",
         shape=TextShape(),
-        budget=AskBudget(max_seconds=30),
+        budget=AskBudget(max_seconds=120),
         deadline=deadline,
         sensitivity=sensitivity,
     )
@@ -179,9 +177,9 @@ def _ask(deadline: datetime | None = None, sensitivity: frozenset[str] | None = 
 def _view(
     *,
     enabled: bool = True,
-    strictness: int = 100,
+    strictness: int = 99,
     switches: int = 1,
-    seconds: float = 30.0,
+    seconds: float = 120.0,
     local: bool = True,
     shadow: bool = False,
     shadow_rate: float = 1.0,
@@ -346,7 +344,7 @@ def test_the_dial_only_decides_who_is_asked_first() -> None:
     local_first_api, local_first_local = Leg("api"), Leg("local")
     _run(_router(local_first_api, local_first_local, _view(strictness=0)), request)
     api_first_api, api_first_local = Leg("api"), Leg("local")
-    _run(_router(api_first_api, api_first_local, _view(strictness=100)), request)
+    _run(_router(api_first_api, api_first_local, _view(strictness=99)), request)
 
     (local_saw,) = local_first_local.seen
     (api_saw,) = api_first_api.seen
@@ -384,7 +382,7 @@ def test_an_api_timeout_switches_once_to_the_local_model() -> None:
     """
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local")
-    answer = _run(_router(api, local, _view(strictness=100)))
+    answer = _run(_router(api, local, _view(strictness=99)))
     assert answer.provenance.adapter == "local"
     assert len(api.seen) == len(local.seen) == 1
 
@@ -393,13 +391,13 @@ def test_a_clearance_refusal_still_tries_the_other_target() -> None:
     """The dial grants nothing (ADR-0033), but a refusal makes the *other* engine worth asking."""
     api = Leg("api", error=NotClearedError("api is not cleared for health"))
     local = Leg("local")
-    answer = _run(_router(api, local, _view(strictness=100)))
+    answer = _run(_router(api, local, _view(strictness=99)))
     assert answer.provenance.adapter == "local"
 
 
 @pytest.mark.parametrize(
     ("strictness", "last_failure"),
-    [(0, "api is down"), (100, "local is down")],
+    [(0, "api is down"), (99, "local is down")],
     ids=["local-then-api", "api-then-local"],
 )
 def test_both_targets_failing_raises_the_last_failure_and_never_loops(
@@ -427,7 +425,7 @@ def test_a_permanent_failure_propagates_without_a_second_target() -> None:
     """A defect or a bad configuration is not an availability problem: switching pays twice."""
     api = Leg("api", error=ValueError("the request is malformed"))
     local = Leg("local")
-    router = _router(api, local, _view(strictness=100))
+    router = _router(api, local, _view(strictness=99))
     with pytest.raises(ValueError, match="malformed"):
         _run(router)
     assert not local.seen
@@ -444,7 +442,7 @@ def test_an_exhausted_budget_is_the_owners_policy_not_an_outage() -> None:
     """
     api = Leg("api", error=BudgetExhaustedError("the ask budget is spent"))
     local = Leg("local")
-    router = _router(api, local, _view(strictness=100))
+    router = _router(api, local, _view(strictness=99))
     with pytest.raises(BudgetExhaustedError, match="budget is spent"):
         _run(router)
     assert not local.seen, "a refusal for money is not an availability failure"
@@ -466,11 +464,11 @@ def test_a_money_refusal_keeps_the_api_unsent_when_local_refused_first() -> None
     assert not api.seen, "a refusal for money may not become an API send"
 
 
-@pytest.mark.parametrize("dial", [0, 100])
+@pytest.mark.parametrize("dial", [0, 99])
 @pytest.mark.parametrize(
     "refusal",
     [
-        AnswerShapeError("task=converse.reply: answer does not fit"),
+        PermanentInferenceError("task=converse.reply: request is invalid"),
         AttachmentError("task=converse.reply: the provider rejected the picture"),
         ProviderUnavailableError("api: 401 unauthorized"),
     ],
@@ -506,7 +504,7 @@ def test_api_readiness_does_not_gate_the_local_backup() -> None:
     """
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local")
-    answer = _run(_router(api, local, _view(strictness=100, api_ready=False)))
+    answer = _run(_router(api, local, _view(strictness=99, api_ready=False)))
     assert answer.provenance.adapter == "local", "the local engine answers with no API at all"
 
     unready_api = Leg("api")
@@ -523,7 +521,7 @@ def test_the_backup_attempt_ends_inside_the_owners_bound() -> None:
     clock = Clock()
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local")
-    router = _router(api, local, _view(strictness=100, seconds=30.0), clock=clock)
+    router = _router(api, local, _view(strictness=99, seconds=30.0), clock=clock)
     _run(router)
     expiry = api.seen[0].deadline
     assert expiry is not None
@@ -537,15 +535,15 @@ def test_an_earlier_caller_deadline_never_lengthens_the_attempt() -> None:
     """Whichever bound is sooner wins: the caller's own deadline is respected, never extended."""
     api = Leg("api")
     local = Leg("local")
-    sooner = NOW + timedelta(seconds=5)
-    router = _router(api, local, _view(strictness=100, seconds=30.0))
+    sooner = NOW + timedelta(seconds=10)
+    router = _router(api, local, _view(strictness=99, seconds=30.0))
     _run(router, _ask(deadline=sooner))
     assert api.seen[0].deadline is not None
     assert api.seen[0].deadline <= sooner
 
     later = NOW + timedelta(seconds=120)
     api_leg = Leg("api")
-    _run(_router(api_leg, local, _view(strictness=100, seconds=30.0)), _ask(deadline=later))
+    _run(_router(api_leg, local, _view(strictness=99, seconds=30.0)), _ask(deadline=later))
     assert api_leg.seen[0].deadline is not None
     assert api_leg.seen[0].deadline <= NOW + timedelta(seconds=FIRST_SLICE_SECONDS)
 
@@ -553,7 +551,7 @@ def test_an_earlier_caller_deadline_never_lengthens_the_attempt() -> None:
 def test_no_time_left_fails_explicitly_without_calling_anyone() -> None:
     """A reply with no time left says so; it never starts an attempt it cannot finish."""
     api, local = Leg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=100, seconds=30.0))
+    router = _router(api, local, _view(strictness=99, seconds=30.0))
     with pytest.raises(BudgetExhaustedError, match="no time"):
         _run(router, _ask(deadline=NOW - timedelta(seconds=1)))
     assert not api.seen
@@ -584,7 +582,7 @@ def test_a_cancelled_reply_starts_no_second_call_and_is_not_remembered() -> None
 
     async def scenario() -> tuple[Hangs, Leg, str | None]:
         api, local = Hangs("api"), Leg("local")
-        router = _router(api, local, _view(strictness=100, seconds=30.0), clock=Clock())
+        router = _router(api, local, _view(strictness=99, seconds=30.0), clock=Clock())
         reply = asyncio.create_task(router.ask(_ask()))
         await asyncio.wait_for(api.waiting.wait(), 1.0)
         reply.cancel()
@@ -604,12 +602,13 @@ def test_a_cancelled_reply_starts_no_second_call_and_is_not_remembered() -> None
 @pytest.mark.parametrize(
     ("remaining", "first", "backup"),
     [
-        (30.0, FIRST_SLICE_SECONDS, BACKUP_SLICE_SECONDS),
-        (28.0, 14.0, BACKUP_SLICE_SECONDS),
-        (20.0, 6.0, BACKUP_SLICE_SECONDS),
-        (15.0, 11.0, 2.0),
-        (10.0, 6.0, 2.0),
-        (5.0, 3.0, 0.0),
+        (120.0, 90.0, 115.0),
+        (30.0, 18.75, 25.0),
+        (28.0, 17.25, 23.0),
+        (20.0, 11.25, 15.0),
+        (15.0, 7.5, 10.0),
+        (10.0, 3.0, 5.0),
+        (5.0, 0.0, 0.0),
         (3.0, 0.0, 0.0),
         (0.0, 0.0, 0.0),
     ],
@@ -619,15 +618,16 @@ def test_the_slices_keep_the_reserve(remaining: float, first: float, backup: flo
     assert attempt_seconds(remaining, 1) == pytest.approx(backup)
 
 
-def test_a_thirty_second_bound_leaves_three_seconds_to_finalize() -> None:
-    """15 s + 12 s of attempts keeps 3 s of the owner's 30 s for the checks and the answer."""
-    assert 30.0 - attempt_seconds(30.0, 0) - attempt_seconds(30.0, 1) >= FINALIZE_RESERVE_SECONDS
+def test_a_full_120_second_bound_keeps_five_seconds_to_finalize() -> None:
+    """90 s plus a 25 s backup keeps five seconds for checks and the answer."""
+    first = attempt_seconds(120.0, 0)
+    assert 120.0 - first - attempt_seconds(120.0 - first, 1) >= FINALIZE_RESERVE_SECONDS
 
 
 def test_a_backup_keeps_its_minimum_while_time_is_left() -> None:
-    """With 10 s left the first target gets 6 s and the other keeps 2 s rather than 0."""
-    assert attempt_seconds(10.0, 0) == pytest.approx(6.0)
-    assert attempt_seconds(10.0, 1) == pytest.approx(2.0)
+    """A ten-second bound gives the first leg three seconds and keeps a two-second backup."""
+    assert attempt_seconds(10.0, 0) == pytest.approx(3.0)
+    assert attempt_seconds(7.0, 1) == pytest.approx(2.0)
 
 
 # --- the saved preference is read per ask ---------------------------------------------------
@@ -635,7 +635,7 @@ def test_a_backup_keeps_its_minimum_while_time_is_left() -> None:
 
 def test_changing_the_dial_applies_to_the_next_ask() -> None:
     api, local = Leg("api"), Leg("local")
-    state = {"view": _view(strictness=100)}
+    state = {"view": _view(strictness=99)}
 
     def read() -> RoutingView:
         return state["view"]
@@ -664,25 +664,19 @@ def test_attaching_a_local_engine_takes_effect_without_a_restart() -> None:
 
 
 def test_an_ask_keeps_the_view_it_started_with() -> None:
-    """§20 A04: a preference published mid-ask reaches the next question, not the one in flight.
-
-    ``RoutingView`` is read once when an ask starts, so the dial, the switch budget and the shared
-    bound are frozen for that reply (§8.1). A router that re-read them per leg could grow a second
-    attempt after the owner had already narrowed the setting, and the two legs would no longer
-    agree about the bound they share.
-    """
+    """The switch budget stays frozen; later reads may only revoke local sends (ADR-0047)."""
     reads: list[int] = []
-    views = iter([_view(strictness=0, switches=0), _view(strictness=0, switches=1)])
+    initial, later = _view(strictness=0, switches=0), _view(strictness=0, switches=1)
 
     def read() -> RoutingView:
         reads.append(1)
-        return next(views)
+        return initial if len(reads) == 1 else later
 
     api, local = Leg("api"), Leg("local", error=TransientInferenceError("local is down"))
     router = LocalRouterAgent(api, lambda: local, state=read, clock=Clock())
     with pytest.raises(TransientInferenceError):
         _run(router)
-    assert len(reads) == 1, "the saved preference is read once per ask"
+    assert len(reads) >= 2, "local sends also check whether the owner revoked permission"
     assert not api.seen, "the switch budget frozen at the start is the one that rules this reply"
 
 
@@ -719,7 +713,7 @@ def test_a_turn_with_no_time_left_never_starts_a_leg() -> None:
     assert not local.seen
 
 
-@pytest.mark.parametrize("dial", [0, 100])
+@pytest.mark.parametrize("dial", [0, 99])
 def test_a_slow_first_target_leaves_the_backup_only_the_remainder(dial: int) -> None:
     """B02/B03: one expiry covers both legs, so the backup gets what is left of it.
 
@@ -729,21 +723,21 @@ def test_a_slow_first_target_leaves_the_backup_only_the_remainder(dial: int) -> 
     """
     clock = Clock()
     down = TransientInferenceError("the first target went away")
-    api: Leg = Spends("api", clock=clock, seconds=20.0, error=down) if dial == 100 else Leg("api")
+    api: Leg = Spends("api", clock=clock, seconds=20.0, error=down) if dial == 99 else Leg("api")
     local: Leg = (
         Spends("local", clock=clock, seconds=20.0, error=down) if dial == 0 else Leg("local")
     )
-    first, second = (api, local) if dial == 100 else (local, api)
-    _run(_router(api, local, _view(strictness=dial), clock=clock))
+    first, second = (api, local) if dial == 99 else (local, api)
+    _run(_router(api, local, _view(strictness=dial, seconds=30), clock=clock))
     assert (len(first.seen), len(second.seen)) == (1, 1)
     deadline = second.seen[0].deadline
     assert deadline is not None
-    # 20 s spent, plus the 2 s a remaining 10 s allows: 15 s and 12 s never both fit in 30.
-    assert (deadline - NOW).total_seconds() == pytest.approx(22.0)
+    # The backup can use the five seconds left before finalization, with no fresh deadline.
+    assert (deadline - NOW).total_seconds() == pytest.approx(25.0)
     assert deadline <= NOW + timedelta(seconds=30 - FINALIZE_RESERVE_SECONDS)
 
 
-@pytest.mark.parametrize("dial", [0, 100])
+@pytest.mark.parametrize("dial", [0, 99])
 def test_a_bound_the_first_target_spent_starts_no_second_one(dial: int) -> None:
     """B04: a spent *slice* may switch; a spent *bound* may not send again.
 
@@ -752,14 +746,14 @@ def test_a_bound_the_first_target_spent_starts_no_second_one(dial: int) -> None:
     """
     clock = Clock()
     down = TransientInferenceError("the first target went away")
-    api: Leg = Spends("api", clock=clock, seconds=30.0, error=down) if dial == 100 else Leg("api")
+    api: Leg = Spends("api", clock=clock, seconds=30.0, error=down) if dial == 99 else Leg("api")
     local: Leg = (
         Spends("local", clock=clock, seconds=30.0, error=down) if dial == 0 else Leg("local")
     )
-    first, second = (api, local) if dial == 100 else (local, api)
+    first, second = (api, local) if dial == 99 else (local, api)
     stats = SwitchStats()
     with pytest.raises(TransientInferenceError):
-        _run(_router(api, local, _view(strictness=dial), clock=clock, stats=stats))
+        _run(_router(api, local, _view(strictness=dial, seconds=30), clock=clock, stats=stats))
     assert len(first.seen) == 1
     assert second.seen == [], "the bound is spent, so there is no second send"
     assert stats.snapshot().failed == 1
@@ -780,7 +774,7 @@ def test_a_switch_re_sends_the_frozen_prompt_unchanged() -> None:
     clock = Clock()
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local")
-    router = _router(api, local, _view(strictness=100, seconds=30.0), clock=clock)
+    router = _router(api, local, _view(strictness=99, seconds=30.0), clock=clock)
     frozen = replace(
         _ask(),
         context=(ContextBlock(label="SURFACE_EXTERNAL", content='{"entries": []}'),),
@@ -805,7 +799,7 @@ def test_a_rich_ask_reaches_the_local_leg_unrewritten() -> None:
     """
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local")
-    router = _router(api, local, _view(strictness=100, seconds=30.0), clock=Clock())
+    router = _router(api, local, _view(strictness=99, seconds=30.0), clock=Clock())
     frozen = _rich_ask()
     _run(router, frozen)
 
@@ -825,7 +819,7 @@ def test_a_rich_ask_reaches_the_local_leg_unrewritten() -> None:
 
 def test_an_answer_from_the_first_target_is_counted_without_a_switch() -> None:
     stats = SwitchStats()
-    _run(_router(Leg("api"), Leg("local"), _view(strictness=100), stats=stats))
+    _run(_router(Leg("api"), Leg("local"), _view(strictness=99), stats=stats))
     counts = stats.snapshot()
     assert (counts.asks, counts.first_api, counts.answered_api) == (1, 1, 1)
     assert counts.switched == 0
@@ -886,7 +880,7 @@ def test_a_promoted_answer_is_timed_like_any_other_reply() -> None:
     router = _router(
         api,
         Leg("local"),
-        _view(strictness=100, shadow=True),
+        _view(strictness=99, shadow=True),
         clock=clock,
         stats=stats,
         shadow=Promoted(),
@@ -931,7 +925,7 @@ def test_an_ask_with_routing_off_is_not_counted_at_all() -> None:
 
 
 def test_the_counters_are_optional_so_a_bare_router_still_runs() -> None:
-    answer = _run(_router(Leg("api"), Leg("local"), _view(strictness=100)))
+    answer = _run(_router(Leg("api"), Leg("local"), _view(strictness=99)))
     assert answer.provenance.adapter == "api"
 
 
@@ -958,7 +952,7 @@ def test_a_local_send_is_counted_while_it_is_being_written() -> None:
 def test_an_api_send_is_not_counted_as_a_local_one() -> None:
     """The count answers one question — what is still reading the local model — and only that."""
     sends = LocalSends()
-    _run(_router(Leg("api"), Leg("local"), _view(strictness=100), sends=sends))
+    _run(_router(Leg("api"), Leg("local"), _view(strictness=99), sends=sends))
     assert sends.count == 0
 
 
@@ -1012,7 +1006,7 @@ def test_the_api_is_not_asked_about_a_label_it_may_not_see_even_when_it_goes_fir
     inner = Leg("api")
     api = _uncleared_api(inner)
     local = Leg("local", error=TransientInferenceError("the model is not loaded"))
-    router = _router(api, local, _view(strictness=100))
+    router = _router(api, local, _view(strictness=99))
 
     with pytest.raises(TransientInferenceError):
         _run(router, _ask(sensitivity=frozenset({"health"})))
@@ -1656,7 +1650,7 @@ def test_the_api_first_dial_does_not_fall_back_to_an_engine_that_cannot_read_the
     """R17: the fallback that exists on paper is absent for this ask, not tried and truncated."""
     local, stats = Leg("local"), SwitchStats()
     api = Leg("api", error=TransientInferenceError("down"))
-    router = _router(api, local, _view(strictness=100, window=1024), stats=stats)
+    router = _router(api, local, _view(strictness=99, window=1024), stats=stats)
     with pytest.raises(TransientInferenceError):
         _run(router, _long_ask())
     assert local.seen == []
@@ -1678,7 +1672,7 @@ def test_the_api_first_dial_does_not_ask_a_model_that_cannot_read_the_file() -> 
     """
     local, stats = Leg("local"), SwitchStats()
     api = Leg("api", error=TransientInferenceError("down"))
-    router = _router(api, local, _view(strictness=100, window=8192, media=("text",)), stats=stats)
+    router = _router(api, local, _view(strictness=99, window=8192, media=("text",)), stats=stats)
     with pytest.raises(TransientInferenceError):
         _run(router, _with_file())
     assert local.seen == [], "a text-only model is not sent the question without its file"
@@ -1804,7 +1798,7 @@ def test_a_leg_that_re_sends_is_one_reply_and_no_extra_switch() -> None:
     api = CallPolicyAgent(inner, clock=lambda: NOW, sleep=_no_sleep)
     local = Leg("local")
     stats = SwitchStats()
-    router = _router(api, local, _view(strictness=100), stats=stats)
+    router = _router(api, local, _view(strictness=99), stats=stats)
     answer = _run(router)
     assert answer.provenance.adapter == "api"
     assert (inner.attempts, local.seen) == (2, []), "two physical asks, and local untouched"
@@ -1830,7 +1824,7 @@ def test_a_permanent_failure_is_neither_re_sent_nor_switched() -> None:
     inner.error = PermanentInferenceError("the model is retired")
     api = CallPolicyAgent(inner, clock=lambda: NOW, sleep=_no_sleep)
     local = Leg("local")
-    router = _router(api, local, _view(strictness=100), stats=SwitchStats())
+    router = _router(api, local, _view(strictness=99), stats=SwitchStats())
     with pytest.raises(PermanentInferenceError):
         _run(router)
     assert inner.attempts == 1, "a permanent failure is never re-sent"
@@ -1916,7 +1910,9 @@ def test_the_local_identity_records_a_digest_only_when_this_build_chose_the_byte
 # --- a leg too slow for one slice is not started (B12) ------------------------------------
 
 
-def _slow_spans(seconds: float = 40.0, *, view: RoutingView | None = None) -> LocalSpans:
+def _slow_spans(
+    seconds: float = FIRST_SLICE_SECONDS + 1, *, view: RoutingView | None = None
+) -> LocalSpans:
     """A window that has already seen enough slow local answers to speak about the leg.
 
     Attributed to the engine ``_view`` binds by default, because a span is a measurement of one
@@ -2004,7 +2000,7 @@ def test_a_local_send_is_timed_even_when_it_fails() -> None:
     answer = _run(router)
     assert answer.text == "from api"
     assert len(spans) == 1
-    assert spans.values()[0] > FIRST_SLICE_SECONDS
+    assert spans.values()[0] == pytest.approx(16.0)
     assert spans.over_slice(FIRST_SLICE_SECONDS) is False  # one sample is below the floor
 
 
@@ -2284,7 +2280,7 @@ def test_a_local_failure_is_not_counted_as_an_ask_it_was_not_given() -> None:
 def test_a_skipped_local_leg_is_counted_at_the_api_first_end_too() -> None:
     """The count is not a share of ``switched``: at 100 the API answers first and it still rises."""
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=100, room=8192), stats=stats)
+    router = _router(api, local, _view(strictness=99, room=8192), stats=stats)
     answer = _run(router, _with_text(4 * 262_144))
     assert (answer.provenance.adapter, local.seen) == ("api", [])
     counts = stats.snapshot()

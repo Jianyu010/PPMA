@@ -15,7 +15,7 @@ What this file pins:
 * **The binding the install wrote is the one the ask reaches.** The engine is built by ``build()``
   from the saved settings, not handed to the router, so the route from ``engines.json`` to the
   leg that answers is the one exercised.
-* **One reply, from the API, with one counted call.** With the dial at 100 the API is the target
+* **One reply, from the API, with one counted call.** With the dial at 99 the API is the target
   that answers; no switch happens, and the shadow does not make the reply wait for it.
 * **The shadow measures that same request, and only itself.** The pair is drawn for the frozen
   request, settles to the local model's own words, and its spend lands in the local counters —
@@ -142,11 +142,11 @@ def _installed(
 def _prefer_api_and_sample(
     settings: Path, monkeypatch: pytest.MonkeyPatch, api: _Leg, local: _Leg
 ) -> None:
-    """Save the main slot, the dial at 100 and the shadow switch, then stand in for both legs."""
+    """Save the main slot, the dial at 99 and the shadow switch, then stand in for both legs."""
     manager = EngineManager(path=settings, secrets=MemorySecrets())
     manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model="api-model"))
     manager.set_routing(
-        RoutingUpdate(enabled=True, strictness=100, shadow=ShadowUpdate(enabled=True))
+        RoutingUpdate(enabled=True, strictness=99, shadow=ShadowUpdate(enabled=True))
     )
     monkeypatch.setattr(
         EngineManager,
@@ -235,5 +235,5 @@ def test_install_then_shadow_then_routing_agree_on_one_answer(
     reopened = EngineManager(path=settings, secrets=MemorySecrets()).routing()
     assert reopened.local.model == "qwen3:8b"
     assert reopened.local.deployment_mode == "external"
-    assert (reopened.settings.enabled, reopened.settings.strictness) == (True, 100)
+    assert (reopened.settings.enabled, reopened.settings.strictness) == (True, 99)
     assert reopened.settings.shadow.enabled is True
