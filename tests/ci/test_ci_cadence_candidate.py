@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import socket
 import subprocess
 import sys
@@ -182,9 +181,10 @@ class CandidateSnapshotTests(unittest.TestCase):
         assert receipt["stable_release"] == "NOT_AUTHORIZED"
         assert "id: upload" in candidate
         assert "steps.upload.outcome" in candidate
-        assert "if: ${{ always() }}" in candidate.split(
-            "      - name: Surface missing or invalid candidate evidence", 1
-        )[1]
+        assert (
+            "if: ${{ always() }}"
+            in candidate.split("      - name: Surface missing or invalid candidate evidence", 1)[1]
+        )
         assert "::error::candidate-inputs evidence missing" in candidate
 
     def test_atomic_json_receipt_is_readable_and_never_exposes_model(self) -> None:
