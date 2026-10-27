@@ -10,14 +10,16 @@ from typing import Any
 
 import pytest
 
-from ppma.hyper_agent.ports.harness import DispatchOutcome
 from tests.api import helpers
 from tests.api import system_helpers as v0
 from tests.api.test_missions_delegation import REQUEST, _agent
 from tests.live.test_live import MISSION_CALL_POLICY, Counting, mission_agent
 from tests.live.test_live import _agent as live_agent
 from tests.live.test_missions_cadence import LiveMissionHarness
-from tests.scenarios.missions_observation import observe
+from tests.scenarios.missions_observation import (
+    assert_one_completed_real_ask,
+    observe,
+)
 
 pytestmark = [pytest.mark.live, pytest.mark.anyio]
 
@@ -50,13 +52,8 @@ async def test_real_engine_delegates_request_and_core_review_is_visible(
             return next((r for r in staged.values() if r["reviewed"]), None)
 
         staged = await v0.wait_for(reviewed, timeout=300)
-        assert len(counter.requests) == 1, (
-            "one answered mission ask; only the call policy retries it"
-        )
         assert 1 <= counter.started <= MISSION_CALL_POLICY.max_attempts
-        assert counter.requests[0].task == "mission.run"
-        assert harness.results[0].outcome is DispatchOutcome.COMPLETED
-        assert harness.results[0].report.strip()
+        assert_one_completed_real_ask(counter, harness.results)
         tasks = await v0.records(app, "mission_tasks/", space=OWNER_SPACE)
         final = next(
             task
