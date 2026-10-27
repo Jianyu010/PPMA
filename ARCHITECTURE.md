@@ -1101,7 +1101,7 @@ enter prompts as untrusted text; the primitives bound what they can cause.
 - **Size is a trigger, not a budget.** The surface itself has no limit; one ask does. Every ask
   that reads a surface reads the part of it closest to what the ask is about, under its own budget
   and by one deterministic ranking (`core/ingestor/closeness.py`): the gate (4k, #950), the stages
-  that create entries (32k, #1114), the Commander's decide (32k, `core/commander/decide_slice.py`,
+  that create entries (6k, #1114/#1672), the Commander's decide (6k, `core/commander/decide_slice.py`,
   #1244) and the exit check (6k, `core/commander/exit_slice.py`, #1169); below the budget the ask
   carries the surface whole.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
@@ -1427,3 +1427,22 @@ broad/temporal/unmatched turns retain the full view. Selection changes neither s
 action authority. HyperAgent only admits the complete
 result against its model window, now up to the reviewed 40,960 native choice when RAM permits.
 See ADR-0048 Amendment 1 for evidence, privacy/deadline constraints and test requirements.
+
+### Local-first coverage and live observation (#1672)
+
+`local-first-core-v3` attempts the qualified local engine first at dial 0 for conversation, gate,
+extraction, user intake and Commander decide. Pure API still prohibits local inference. Attribution,
+burst/batch, trim, exit checks and mission execution remain on their existing paths; failed
+attribution anchors are not presented as an admitted class. Diagnostics include unqualified Core
+asks as `not-qualified`, so they are visible in the real API share.
+
+Core owns 6K soft decide/jurisdiction/intake views and the intake known-verb argument schema.
+Required entries remain whole above the budget; unknown verbs retain isolated Core rejection.
+HyperAgent owns shape repair/one backup, the cancellable native slot (queued conversation first),
+and Boolean Qwen3 effort mapping. Low/medium use non-thinking; high/xhigh request thinking; API
+effort is unchanged. Realistic output quality still needs task anchors, not a schema pass.
+
+The settings health poll refreshes local status/counts without replacing edits, with a non-generating
+local model-list probe every five seconds while visible. A failed completion retains the last
+valid generation sample until its normal ten-minute expiry. CPU/RSS still use the independent dock
+poll. A historical skip is labelled as historical, not the latest ask's outcome.

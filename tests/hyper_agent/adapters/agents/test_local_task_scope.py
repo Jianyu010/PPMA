@@ -1,6 +1,7 @@
 """The owner's expanded local scope, API-only end and longer wait (#773, ADR-0048)."""
 
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -30,7 +31,15 @@ from tests.hyper_agent.adapters.agents.test_local_router import (
 )
 
 
-@pytest.mark.parametrize("task", ["ingest.gate", "ingest.extract"])
+@pytest.mark.parametrize(
+    "task",
+    [
+        "ingest.gate",
+        "ingest.extract",
+        "ingest.intake",
+        "command.decide",
+    ],
+)
 def test_qualified_background_asks_can_use_the_local_engine(task: str) -> None:
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
     router = _router(api, local, _view(strictness=0, window=32768), stats=stats)
@@ -181,9 +190,8 @@ def test_background_without_an_explicit_budget_uses_the_deployment_limit() -> No
     "task",
     [
         "command.exit_check",
-        "command.decide",
         "ingest.jurisdiction",
-        "ingest.intake",
+        "ingest.burst_jurisdiction",
         "ingest.trim",
         "mission.run",
     ],
@@ -197,3 +205,39 @@ def test_tasks_without_sufficient_context_quality_evidence_keep_the_original_cha
     )
     assert answer.provenance.adapter == "api"
     assert not local.seen
+
+
+def test_an_unqualified_core_task_is_counted_in_the_real_api_share() -> None:
+    api, local, stats = Leg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, window=40960), stats=stats)
+    answer = _run(router, replace(_ask(), task="ingest.jurisdiction"))
+    assert answer.provenance.adapter == "api"
+    assert not local.seen
+    assert stats.snapshot().asks == 1
+    assert stats.snapshot().answered_api == 1
+    assert stats.snapshot().reasons == {"not-qualified": 1}
+
+
+def test_the_local_background_wait_is_explicit_and_cannot_extend_a_caller_bound() -> None:
+    view = _view(strictness=0, seconds=120, window=40960)
+    view = view.model_copy(
+        update={
+            "settings": view.settings.model_copy(update={"local_background_deadline_seconds": 300})
+        }
+    )
+    api, local = Leg("api"), Leg("local")
+    request = replace(
+        _ask(), task="command.decide", budget=replace(_ask().budget, max_seconds=None)
+    )
+    _run(_router(api, local, view), request)
+    assert local.seen[0].budget.max_seconds == 270
+    assert local.seen[0].deadline is not None
+    assert (local.seen[0].deadline - NOW).total_seconds() == 270
+    limited = replace(request, deadline=NOW + timedelta(seconds=60))
+    _run(_router(api, local, view), limited)
+    assert local.seen[1].deadline is not None
+    assert limited.deadline is not None
+    assert local.seen[1].deadline <= limited.deadline
+    _run(_router(api, local, view), _ask())
+    assert local.seen[2].deadline is not None
+    assert (local.seen[2].deadline - NOW).total_seconds() == 90

@@ -208,6 +208,11 @@ For every entry you create or change, set:
   episode included, `profile` just to keep it: what lasts from it is a pattern, fact or decision.
 
 Apply only verbs that are listed, with their arguments. Give each a short reason.
+For `observe`, `args.record` is the 0-based record index and `args.confidence` is required.
+For an unchanged existing claim, use `reinforce` with its exact entry id, not another `observe`.
+Different people or item identities are separate claims, not contradictions merely because their
+dates coincide. Preserve negation: evidence that someone is unavailable never reinforces a claim
+that they are available. Never invent a verb or substitute a record object for its index.
 
 Decide without deliberating: when two verbs fit, pick the simpler one and move on. Do not
 re-check dates, weekdays or arithmetic, and do not weigh how the answer will be judged. Keep

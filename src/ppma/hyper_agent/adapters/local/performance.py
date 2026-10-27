@@ -70,5 +70,6 @@ class PerformanceObserver:
             if self._generation != owner._generation:
                 return
             owner._active = max(0, owner._active - 1)
-            owner._rate = round(rate, 2) if rate is not None and math.isfinite(rate) else None
-            owner._at = owner._clock() if owner._rate is not None else None
+            if rate is not None and math.isfinite(rate):
+                owner._rate = round(rate, 2)
+                owner._at = owner._clock()

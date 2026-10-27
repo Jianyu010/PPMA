@@ -217,7 +217,8 @@ export function localCard(
   // What routing actually did, not what it is set to do (#773 §16). Absent when no routed reply has
   // happened yet or the counts were not readable: an empty line is better than a row of zeroes.
   const activity = activityItems(diagnostics);
-  if (activity.length > 0) body.push(activityRow(activity));
+  body.push(h("div", { "data-local-observations": "" },
+    activity.length > 0 ? activityRow(activity) : null));
   if (view.api_ready === false) {
     body.push(h("p", { class: "hint", "data-api-missing": "" },
       t("No API engine is configured, so PPMA cannot answer until you save one above.")));
@@ -346,14 +347,34 @@ function summarySwitch(position) {
 }
 
 /** The local model's state in the owner's words: a technical fact, never a verdict on quality. */
-function localStateRow(local, { busy = false, onStart = () => {}, onProbe = () => {} } = {}) {
-  if (!local) return null;
+function localSentence(local) {
   const status = LOCAL_STATUS[local.status] ?? local.status;
   const mode = DEPLOYMENT[local.deployment_mode];
   let sentence;
   if (!mode) sentence = t("No local model yet.");
   else if (local.model) sentence = t("{mode}: {status}, answering as {model}.", { mode, status, model: local.model });
   else sentence = t("{mode}: {status}.", { mode, status });
+  return sentence;
+}
+
+/** Update observations only: the dial, chooser, credentials and unsaved edits stay in place. */
+export function updateLocalObservations(root, view, diagnostics) {
+  const summary = root.querySelector?.("[data-local-summary]");
+  if (summary && view?.local) summary.textContent = localSentence(view.local);
+  const detail = root.querySelector?.("[data-local-detail]");
+  if (detail) {
+    detail.textContent = view?.local?.detail ?? "";
+    detail.hidden = !view?.local?.detail;
+  }
+  const observation = root.querySelector?.("[data-local-observations]");
+  if (observation) {
+    const items = activityItems(diagnostics);
+    fill(observation, items.length ? activityRow(items) : null);
+  }
+}
+
+function localStateRow(local, { busy = false, onStart = () => {}, onProbe = () => {} } = {}) {
+  if (!local) return null;
   // The one state a button can leave: PPMA started this runtime before and could not start it
   // again on the last try (§8.1). An engine the owner runs gets no button, because PPMA never
   // starts it — a click there would change nothing and leave the same sentence on screen.
@@ -370,8 +391,8 @@ function localStateRow(local, { busy = false, onStart = () => {}, onProbe = () =
     "div",
     { class: "field", "data-local-state": "" },
     h("span", { class: "field-label" }, t("Current local model")),
-    h("p", { class: "hint" }, sentence),
-    local.detail ? h("p", { class: "hint", "data-local-detail": "" }, local.detail) : null,
+    h("p", { class: "hint", "data-local-summary": "" }, localSentence(local)),
+    h("p", { class: "hint", "data-local-detail": "", hidden: !local.detail }, local.detail ?? ""),
     restart,
     local.model && local.deployment_mode !== "none" ? h("button", {
       class: "btn", type: "button", disabled: busy, "data-local-probe": "",

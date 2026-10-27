@@ -27,6 +27,7 @@ from ppma.hyper_agent.adapters.agents.local_policy import LocalRoutingDisabled
 from ppma.hyper_agent.adapters.local.catalog import CATALOG, MEMORY_HEADROOM
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
 from ppma.hyper_agent.adapters.local.performance import PerformanceObserver
+from ppma.hyper_agent.adapters.local.slot import LocalInferenceSlot
 from ppma.hyper_agent.ports import Usage
 
 MAX_EVENT_BYTES = 128 * 1024
@@ -100,6 +101,14 @@ def _messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+class LocalTimeoutError(LLMTransientError, TimeoutError):
+    """A native timeout remains recognizable to routing statistics."""
+
+
+class LocalQueueTimeoutError(LocalTimeoutError):
+    """No physical send started before the existing attempt deadline."""
+
+
 class OllamaClient(LLMClient):
     """Use OpenAIAgent's formatting/shape checks with native cancellable transport."""
 
@@ -116,13 +125,13 @@ class OllamaClient(LLMClient):
         observer: PerformanceObserver | None = None,
         allowed: Callable[[], bool] = lambda: True,
         transport: httpx.AsyncBaseTransport | None = None,
-        slot: asyncio.Semaphore | None = None,
+        slot: LocalInferenceSlot | asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(base_url=base_url, model=model)
         self._url = _native_url(base_url)
         self.context_tokens = context_tokens
         self._observer, self._allowed, self._transport = observer, allowed, transport
-        self._slot = slot if slot is not None else asyncio.Semaphore(1)
+        self._slot = slot if slot is not None else LocalInferenceSlot()
 
     async def complete(
         self,
@@ -152,16 +161,23 @@ class OllamaClient(LLMClient):
             body["format"] = "json"
         if enable_thinking is not None:
             # Ollama spells this switch ``think``: it is the same feature on this engine, so an
-            # explicit choice wins over the low-effort heuristic below, and a model without
-            # thinking refuses at the server instead of answering as if it had thought.
+            # explicit choice wins over the graded heuristic below, and a model without thinking
+            # refuses at the server instead of answering as if it had thought.
             body["think"] = enable_thinking
-        elif reasoning_effort == "low" and self._model.startswith("qwen3:"):
-            body["think"] = False
+        elif reasoning_effort in {"low", "medium", "high", "xhigh"} and self._model.startswith(
+            "qwen3:"
+        ):
+            # Qwen3's native switch is Boolean, not the API's graded effort. In particular,
+            # "medium" must not accidentally become its full default thinking mode.
+            body["think"] = reasoning_effort in {"high", "xhigh"}
         final: dict[str, Any] | None = None
         observed = False
         sent = False
         try:
-            async with asyncio.timeout(seconds), self._slot:
+            position = (
+                self._slot.use(task) if isinstance(self._slot, LocalInferenceSlot) else self._slot
+            )
+            async with asyncio.timeout(seconds), position:
                 if not self._allowed():
                     raise LocalRoutingDisabled("local inference is disabled by the owner's mode")
                 if self._observer is not None:
@@ -169,7 +185,12 @@ class OllamaClient(LLMClient):
                     observed = True
                 sent = True
                 final, content = await self._chat(body, seconds)
-        except (httpx.TransportError, TimeoutError, OSError) as exc:
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            kind = LocalTimeoutError if sent else LocalQueueTimeoutError
+            timeout_error = kind(f"local chat task={task} timed out: {type(exc).__name__}")
+            timeout_error.calls = 1 if sent else 0
+            raise timeout_error from None
+        except (httpx.TransportError, OSError) as exc:
             error = LLMTransientError(f"local chat task={task} failed: {type(exc).__name__}")
             error.calls = 1 if sent else 0
             raise error from None

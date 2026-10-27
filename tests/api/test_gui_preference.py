@@ -550,7 +550,7 @@ def test_the_counts_become_sentences_in_order() -> None:
         ["Since PPMA started: {n} went through routing.", {"n": 2}],
         ["The local model was not asked for {n} of them.", {"n": 2}],
         ["{n} switched to the other engine.", {"n": 2}],
-        ["The local model was not asked: the text is longer than one message shows.", {}],
+        ["Last local skip: the text exceeded one message.", {}],
     ]
     # The case no reason list could report: a filter dropped the local leg and the API then failed,
     # so the reason recorded is the failure. The skip is still true and is still counted.
@@ -650,7 +650,7 @@ def test_the_card_shows_what_routing_did_beside_the_dial() -> None:
     assert answer["skipped"] == (
         "What PPMA did Since PPMA started: 2 went through routing. "
         "2 switched to the other engine. "
-        "The local model was not asked: the ask is bigger than the window it reads."
+        "Last local skip: the ask was bigger than its window."
     )
 
 
@@ -672,7 +672,13 @@ def test_every_switch_reason_has_words_and_only_a_failure_is_called_one() -> Non
     assert set(answer["failures"]) | set(answer["filters"]) == set(get_args(SwitchReason))
     # §16's own split — five transport causes, four step-2 filters — and no name in both buckets.
     assert answer["failures"] == ["error", "not-cleared", "out-of-time", "timeout", "unreachable"]
-    assert answer["filters"] == ["no-media", "text-dropped", "too-large", "too-slow"]
+    assert answer["filters"] == [
+        "no-media",
+        "not-qualified",
+        "text-dropped",
+        "too-large",
+        "too-slow",
+    ]
     for name, sentence in answer["sentences"].items():
         assert sentence.endswith("."), name
         # A filter is a decision taken before anything is sent, so only a failure may say so.
@@ -682,7 +688,7 @@ def test_every_switch_reason_has_words_and_only_a_failure_is_called_one() -> Non
     for sentence in answer["sentences"].values():
         assert not any(name in sentence for name in answer["filters"]), sentence
     # Nine reasons, nine sentences: two that read alike would hide one of them behind the other.
-    assert len(set(answer["sentences"].values())) == 9
+    assert len(set(answer["sentences"].values())) == 10
 
 
 def test_the_skipped_local_model_is_explained_in_chinese() -> None:
@@ -690,20 +696,20 @@ def test_the_skipped_local_model_is_explained_in_chinese() -> None:
     zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
     pairs = [
         (
-            "The local model was not asked: the ask is bigger than the window it reads.",
-            "没有交给本地模型：这条问题超过了它能读入的窗口。",  # noqa: RUF001
+            "Last local skip: the ask was bigger than its window.",
+            "上次跳过本地：超出窗口。",  # noqa: RUF001
         ),
         (
-            "The local model was not asked: it does not read this kind of file.",
-            "没有交给本地模型：这种文件它读不了。",  # noqa: RUF001
+            "Last local skip: this file type was unsupported.",
+            "上次跳过本地：不支持的文件。",  # noqa: RUF001
         ),
         (
-            "The local model was not asked: its own answers take longer than one attempt.",
-            "没有交给本地模型：它自己的回答比一次尝试能等的时间还长。",  # noqa: RUF001
+            "Last local skip: observed answers exceeded the attempt budget.",
+            "上次跳过本地：耗时超出限制。",  # noqa: RUF001
         ),
         (
-            "The local model was not asked: the text is longer than one message shows.",
-            "没有交给本地模型：文本比一条消息能显示的更长。",  # noqa: RUF001
+            "Last local skip: the text exceeded one message.",
+            "上次跳过本地：文本过长。",  # noqa: RUF001
         ),
     ]
     for key, value in pairs:

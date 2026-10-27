@@ -27,6 +27,7 @@ from ppma.hyper_agent.adapters.agents.dial import first_target
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans
 from ppma.hyper_agent.adapters.agents.local_policy import (
     BACKGROUND_TASKS,
+    CORE_TASKS,
     LocalRoutingDisabled,
     local_allowed,
     routed_task,
@@ -723,6 +724,9 @@ class LocalRouterAgent:
             return
         if not local_allowed(view) or not local_allowed(self._state()):
             return
+        if not _is_interactive(request.task):
+            sink.note_skip(SHADOW_SKIP_OTHER_TASK)
+            return
         local = self._local()
         request_id = answer.provenance.request_id
         if local is None:
@@ -890,10 +894,10 @@ class LocalRouterAgent:
             try:
                 answer = await api.ask(_bounded(request, began, limit - FINALIZE_RESERVE_SECONDS))
             except _SWITCHABLE as exc:
-                if routed_task(request.task):
+                if request.task.partition("@")[0] in CORE_TASKS:
                     self._record("api", None, reason_for(exc))
                 raise
-            if routed_task(request.task):
+            if request.task.partition("@")[0] in CORE_TASKS:
                 self._record("api", "api", None)
             return answer
         if not routed_task(request.task):
@@ -905,6 +909,28 @@ class LocalRouterAgent:
             # (§18, H04).
             if self._shadow is not None:
                 self._shadow.note_skip(SHADOW_SKIP_OTHER_TASK)
+            if request.task.partition("@")[0] in CORE_TASKS:
+                began = self._clock()
+                first: Target = "local" if view.settings.strictness == 0 else "api"
+                try:
+                    answer = await self._inner.ask(request)
+                except InferenceError:
+                    self._record(
+                        first,
+                        None,
+                        "not-qualified",
+                        not_asked=True,
+                        latency_ms=self._since(began),
+                    )
+                    raise
+                self._record(
+                    first,
+                    "api",
+                    "not-qualified",
+                    not_asked=True,
+                    latency_ms=self._since(began),
+                )
+                return answer
             return await self._inner.ask(request)
         local = self._local()
         api = self._api_peer()
@@ -987,7 +1013,13 @@ class LocalRouterAgent:
         request_budget = (
             view.settings.interactive_deadline_seconds
             if _is_interactive(request.task)
-            else request.budget.max_seconds or self._ask_seconds
+            else request.budget.max_seconds
+            or (
+                view.settings.local_background_deadline_seconds
+                if view.settings.strictness == 0 and request.deadline is None
+                else None
+            )
+            or self._ask_seconds
         )
         if request.budget.max_seconds is not None:
             request_budget = min(request_budget, request.budget.max_seconds)
@@ -1031,7 +1063,19 @@ class LocalRouterAgent:
             try:
                 if target == "local" and not local_allowed(self._state()):
                     raise LocalRoutingDisabled("local inference is disabled by the owner's mode")
-                answer = await self._send(target, agent, _bounded(request, self._clock(), seconds))
+                bounded = _bounded(request, self._clock(), seconds)
+                if (
+                    target == "local"
+                    and not _is_interactive(request.task)
+                    and request.budget.max_seconds is None
+                    and request.deadline is None
+                    and view.settings.local_background_deadline_seconds is not None
+                    and view.settings.strictness == 0
+                ):
+                    # A deployment default selected for local background work must reach the
+                    # physical client too, rather than being silently cut at its old 120s default.
+                    bounded = replace(bounded, budget=replace(bounded.budget, max_seconds=seconds))
+                answer = await self._send(target, agent, bounded)
             except _SWITCHABLE as exc:
                 spent_calls += max(0, int(getattr(exc, "calls", 1)))
                 observed_usage = getattr(exc, "usage", None)

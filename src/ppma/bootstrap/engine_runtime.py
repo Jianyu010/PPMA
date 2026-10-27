@@ -102,6 +102,7 @@ from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
 from ppma.hyper_agent.adapters.local.performance import LocalPerformance
 from ppma.hyper_agent.adapters.local.process_host import PosixProcessHost
+from ppma.hyper_agent.adapters.local.slot import LocalInferenceSlot
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, Effort, TextShape
 from ppma.hyper_agent.ports.local_install import (
     Candidate as InstallCandidate,
@@ -1051,7 +1052,7 @@ class EngineManager:
         # How routing actually answered, for the owner's diagnostics (#773 §16): counts only.
         self.switch_stats = SwitchStats(clock=clock)
         self.local_performance = LocalPerformance(clock=clock)
-        self._local_slot = asyncio.Semaphore(1)
+        self._local_slot = LocalInferenceSlot()
         self._local_request_context: int | None = None
         # The managed install (#773 §8.4): persisted records plus the walk that steps them. The
         # runtime is a port the composition root may supply; the default talks to the Ollama daemon
@@ -1837,6 +1838,10 @@ class EngineManager:
         with self._guard, self._update_lock:
             saved = self._routing.model_dump(mode="json")
             update = change.model_dump(exclude={"shadow"}, exclude_none=True)
+            if "local_background_deadline_seconds" in change.model_fields_set:
+                update["local_background_deadline_seconds"] = (
+                    change.local_background_deadline_seconds
+                )
             if change.shadow is not None:
                 shadow = dict(saved["shadow"])
                 shadow.update(change.shadow.model_dump(exclude_none=True))

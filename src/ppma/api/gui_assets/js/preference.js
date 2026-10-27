@@ -66,10 +66,11 @@ export const FAILURE_WORDS = {
  * not tried and broken — so every sentence here is true as written.
  */
 export const FILTER_WORDS = {
-  "too-large": "The local model was not asked: the ask is bigger than the window it reads.",
-  "no-media": "The local model was not asked: it does not read this kind of file.",
-  "too-slow": "The local model was not asked: its own answers take longer than one attempt.",
-  "text-dropped": "The local model was not asked: the text is longer than one message shows.",
+  "too-large": "Last local skip: the ask was bigger than its window.",
+  "no-media": "Last local skip: this file type was unsupported.",
+  "too-slow": "Last local skip: observed answers exceeded the attempt budget.",
+  "text-dropped": "Last local skip: the text exceeded one message.",
+  "not-qualified": "Last local skip: this task has not passed its quality checks.",
 };
 
 /**

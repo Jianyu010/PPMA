@@ -7,7 +7,7 @@
 import { engines, localInstall, PpmaError, preference, sources } from "./client.js";
 import { fill, h } from "./dom.js";
 import { t } from "./i18n.js";
-import { localCard } from "./local.js";
+import { localCard, updateLocalObservations } from "./local.js";
 import { busyLabel, busyName, spinner, track } from "./pending.js";
 import { installRunning, watchedInstall } from "./preference.js";
 import {
@@ -214,6 +214,7 @@ export function renderModel(root) {
     // Refresh only the status light: never redraw or reset unsaved URL/key input.
     // Stop the timer as soon as the settings sheet is hidden or replaced.
     if (root.isConnected && !root.closest("[hidden]")) {
+      let nextLocalProbe = Date.now() + 5000;
       const tick = async () => {
         if (!root.isConnected || root.closest("[hidden]")) {
           window.clearInterval(pollTimer);
@@ -264,6 +265,25 @@ export function renderModel(root) {
                 state.message?.slot === slot
                 && String(state.message.text ?? "").trim() === String(next.detail).trim()
               );
+            }
+          }
+          try {
+            if (state.routing?.local?.model && Date.now() >= nextLocalProbe) {
+              nextLocalProbe = Date.now() + 5000;
+              // Lists local models only; no prompt, generation, download or service start.
+              await localInstall.probeLocal();
+            }
+            const [routing, diagnostics] = await Promise.all([
+              preference.read(), preference.diagnostics(),
+            ]);
+            state.routing = routing;
+            state.diagnostics = diagnostics;
+            updateLocalObservations(root, routing, diagnostics);
+          } catch {
+            // A local observation failure must not mark a healthy API engine disconnected.
+            if (state.routing?.local) {
+              state.routing = {...state.routing, local: {...state.routing.local, status: "failing"}};
+              updateLocalObservations(root, state.routing, state.diagnostics);
             }
           }
           if (redrawWanted && !typing()) {

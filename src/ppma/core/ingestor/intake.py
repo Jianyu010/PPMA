@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from ppma.core.asking import Asks, Cost, Reduction, now_block
-from ppma.core.ingestor import prompts
+from ppma.core.ingestor import answer_schema, prompts
 from ppma.core.ingestor.answers import IntakeAnswer, JurisdictionAnswer
 from ppma.core.ingestor.extract import Extracted, keep_known
 from ppma.core.ingestor.surfaces import Surfaces
@@ -97,6 +97,7 @@ async def run_intake(
         ),
         prompts.INTAKE_QUESTION,
         IntakeAnswer,
+        schema=answer_schema.schema(IntakeAnswer, verbs.values()),
         context=[
             now_block(now),
             *reduction.part.blocks,

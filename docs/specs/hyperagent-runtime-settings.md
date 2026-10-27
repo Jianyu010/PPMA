@@ -1387,3 +1387,23 @@ the complete view rather than guessing scope.
 This precedes both API/local inference and does not change ingestion, Commander or action rights.
 Native reviewed context choices include 40,960 where catalog and RAM fit allow it. A large user
 turn or necessary source can still exceed a local window; no silent truncation is introduced.
+
+### Local-first Core coverage and background wait (#1672)
+
+ADR-0047 Amendment 2 supersedes the v2 three-task rollout with `local-first-core-v3`: dial 0
+tries local for conversation, gate, extraction, owner intake and Commander decide. Unknown/failed
+task classes remain on their existing path and appear as `not-qualified` in diagnostics; all
+Core asks count toward the observed API share. Missions remain outside the chat router.
+`local_background_deadline_seconds` is an optional positive limit up to 1800 seconds; `null`
+uses the deployment default and an explicit null update resets it. The owner selected 300 for
+local-first background asks that have neither a caller budget nor deadline. Interactive stays
+120 seconds; explicit budgets/deadlines and API-only behavior are preserved. Native queued
+conversation takes the next free slot, without preemption or fresh time.
+
+Core's 6K soft views preserve complete required evidence above budget; intake known-verb
+bindings are part of its JSON contract. Native hybrid Qwen3 maps low/medium to non-thinking
+and high/xhigh to thinking; this is an explicit approximation, tested separately from API
+effort. A failed native completion no longer erases a recent measured speed. The visible
+settings sheet refreshes routing/counts without replacing edits and checks local reachability
+by listing models every five seconds. This costs no inference tokens. Historical skip wording
+and `not-qualified` distinguish capacity/quality scope from a crashed runtime.

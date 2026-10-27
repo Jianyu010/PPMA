@@ -276,7 +276,10 @@ def _ranked(surfaces: Surfaces, wanted: Sequence[Query]) -> list[Entry]:
 
 
 def _split(
-    surfaces: Surfaces, selected: Sequence[Entry], budget: int
+    surfaces: Surfaces,
+    selected: Sequence[Entry],
+    budget: int,
+    required: frozenset[str] = frozenset(),
 ) -> tuple[list[Entry], list[Entry]]:
     """The selected entries by surface, trimmed until the exact measure fits the budget.
 
@@ -290,7 +293,17 @@ def _split(
         )
         if measured <= budget or len(selected) <= 1:
             return external, internal
-        selected = selected[:-1]  # the last selected is the lowest-ranked: drop it first
+        removable = next(
+            (
+                index
+                for index in range(len(selected) - 1, -1, -1)
+                if selected[index].entry_id not in required
+            ),
+            None,
+        )
+        if removable is None:
+            return external, internal
+        selected = [*selected[:removable], *selected[removable + 1 :]]
 
 
 def select(
@@ -330,10 +343,9 @@ def select(
     held = 0
     for entry in first:  # the entries without which the ask is wrong: they come before the share
         cost = _line_tokens(entry, surfaces.open_work)
-        if used + cost <= available:
-            selected.append(entry)
-            taken.add(entry.entry_id)
-            used += cost
+        selected.append(entry)
+        taken.add(entry.entry_id)
+        used += cost
     for entry in shared:  # the entries it should see, within its share of the budget
         cost = _line_tokens(entry, surfaces.open_work)
         if held + cost <= available // _KEPT_SHARE and used + cost <= available:
@@ -357,7 +369,7 @@ def select(
             used += cost
     if not selected and closest:  # every entry is over the budget: keep the closest (review F3)
         selected = [closest[0]]
-    return _split(surfaces, selected, budget)
+    return _split(surfaces, selected, budget, frozenset(firsts))
 
 
 def part(
