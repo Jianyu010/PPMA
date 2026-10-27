@@ -28,6 +28,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core import records
 from ppma.core.core import Core, ResumedDispatch
 from ppma.core.decisions import ActivationDecision, DispatchRequest
@@ -75,6 +76,7 @@ class DispatchRunner:
         state: StateReader | None = None,
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._core = core
         self._state = state
@@ -85,8 +87,10 @@ class DispatchRunner:
         # The approved checkout is staged inside the dispatch, under its own budget, and a
         # checkout that cannot be staged is a FAILED proposal like any other failed run (#1661).
         self._harness = CheckoutHarness(
-            harness, mission_repos or {}, clock=clock, code=mission_code
+            harness, mission_repos or {}, clock=clock, code=mission_code, profiling=profiling
         )
+        self._profiling = profiling
+        self._profiler = profiling.profiler
 
     async def start_dispatch(
         self, space: str, decision: ActivationDecision, dispatch_id: str
@@ -144,20 +148,33 @@ class DispatchRunner:
             instructions=MISSION_FRAMING,
             answer_schema=MISSION_ANSWER_SCHEMA,
         )
-        result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
+        result = await run_dispatch(
+            self._harness,
+            envelope,
+            clock=self._clock,
+            sleep=self._sleep,
+            profiling=self._profiling,
+        )
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
-        review = self._dispatches.submit(
-            LaneItem(
-                trigger=DispatchResultTrigger(
-                    space=space,
-                    dispatch_id=dispatch_id,
-                    decision_id=decision_id,
-                    result=result,
+        # The suppression sits outside the span: a review that failed was logged and recorded by
+        # the lane, but the span must still close as an error rather than as an ok stage whose
+        # only trace of the failure is a log line (F25).
+        # One statement, so the span closes before the suppression: the ordering of ``__exit__``
+        # calls is what makes the stage an error rather than an ok one (F25).
+        with (
+            contextlib.suppress(Exception),
+            self._profiler.span("dispatch.review", component=Component.DISPATCH),
+        ):
+            review = self._dispatches.submit(
+                LaneItem(
+                    trigger=DispatchResultTrigger(
+                        space=space,
+                        dispatch_id=dispatch_id,
+                        decision_id=decision_id,
+                        result=result,
+                    )
                 )
             )
-        )
-        # A failed review was logged and recorded by the lane; the record says what is left.
-        with contextlib.suppress(Exception):
             await review
         if await self._final(space, dispatch_id):
             await asyncio.to_thread(self._sandbox.remove, dispatch_id)

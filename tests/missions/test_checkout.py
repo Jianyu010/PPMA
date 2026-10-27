@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import pytest
 
+from ppma.common.profiling import ProfilingWiring
 from ppma.hyper_agent.ports.harness import (
     Budget,
     DispatchEnvelope,
@@ -26,6 +27,7 @@ from ppma.missions.checkout import (
 )
 from ppma.missions.worker import run_dispatch
 from ppma.runtime.mission_host import MissionHost
+from tests.missions.test_profiling import RecordingProfiler
 
 _NOW = datetime(2026, 10, 27, 6, 0, tzinfo=UTC)
 _WORK = "code://github/owner/repo/issues/1"
@@ -224,6 +226,48 @@ async def test_the_wrapper_stages_the_approved_checkout_before_the_harness(
     assert harness.envelopes, "the harness ran on the prepared workspace"
     assert (workspace / "repo" / "tracked.txt").read_text() == "approved"
     assert not (workspace / "repo" / ".git").exists()
+
+
+@pytest.mark.anyio
+async def test_the_approved_checkout_is_recorded_under_the_harness_stage(
+    repository: Path, tmp_path: Path
+) -> None:
+    """Staging is a Missions stage of its own, timed under the harness span (#1530 §7)."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    profiler = RecordingProfiler()
+    wiring = ProfilingWiring(profiler=profiler)
+    wrapper = CheckoutHarness(
+        _RecordingHarness(), {"owner/repo": repository}, clock=lambda: _NOW, profiling=wiring
+    )
+    with profiler.trace("dispatch.run"):
+        await run_dispatch(wrapper, _envelope(workspace), clock=lambda: _NOW, profiling=wiring)
+
+    assert profiler.span_names == [
+        "missions.harness",
+        "missions.checkout",
+        "missions.artifact_check",
+        "missions.stage",
+    ]
+    harness = profiler.one("missions.harness")
+    staging = profiler.one("missions.checkout")
+    assert staging.parent_span_id == harness.span_id, "staging belongs to the harness stage"
+    assert staging.closed is True
+
+
+@pytest.mark.anyio
+async def test_a_dispatch_with_unapproved_work_records_no_checkout_stage(tmp_path: Path) -> None:
+    profiler = RecordingProfiler()
+    wrapper = CheckoutHarness(
+        _RecordingHarness(),
+        {"owner/repo": tmp_path},
+        clock=lambda: _NOW,
+        profiling=ProfilingWiring(profiler=profiler),
+    )
+    with profiler.trace("dispatch.run"):
+        await wrapper.run(_envelope(tmp_path, "entry:notes"))
+
+    assert "missions.checkout" not in profiler.span_names
 
 
 @pytest.mark.anyio

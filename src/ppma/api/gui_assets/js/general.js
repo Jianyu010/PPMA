@@ -27,6 +27,7 @@ export function renderGeneral(root, { open, notifications }) {
       // Named in both languages, so whoever lands in the wrong one can still find the way back.
       settingsItem("globe", language() === "en" ? "Language · 语言" : `${t("Language")} · Language`, LANGUAGES_SUB, () => open("language")),
       settingsItem("shield", t("Privacy"), t("What apps and engines may see"), () => open("privacy")),
+      settingsItem("spark", t("Performance profiling"), t("PPMA's own steps, off by default"), () => open("profiling")),
       notifications && settingsItem("bell", t("Notifications"), t("Check that PPMA can reach you"), () => open("notifications")),
       settingsItem("info", t("About PPMA"), t("Version, for bug reports"), () => open("about")),
     ),

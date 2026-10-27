@@ -19,6 +19,7 @@ import { renderNotifications, renderNotifyCard } from "./notifications.js";
 import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
 import { renderProactivity } from "./proactivity.js";
+import { renderProfiling } from "./profiling.js";
 import { renderTimezone, reportZone } from "./timezone.js";
 import { renderUsage } from "./usage.js";
 import { renderActivity } from "./pending.js";
@@ -40,6 +41,7 @@ const PAGES = {
   timezone: { title: t("Timezone"), render: renderTimezone, parent: "general" },
   language: { title: t("Language"), render: renderLanguage, parent: "general" },
   privacy: { title: t("Privacy"), render: renderPrivacy, parent: "general" },
+  profiling: { title: t("Performance profiling"), render: renderProfiling, parent: "general" },
   notifications: { title: t("Notifications"), render: renderNotifications, shellOnly: true, parent: "general" },
   about: { title: t("About PPMA"), render: renderAbout, parent: "general" },
 };
