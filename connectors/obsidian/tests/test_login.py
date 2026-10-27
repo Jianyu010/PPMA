@@ -277,7 +277,8 @@ def test_cli_login_off_and_a_launchd_refusal_are_reported(
         raise LoginError("launchctl could not load it (exit 5)")
 
     monkeypatch.setattr(login, "turn_on", refused)
-    monkeypatch.setattr(sys, "argv", ["ppma-obsidian", "--vault", str(vault), "--login", "on"])
+    argv = ["ppma-obsidian", "--data-dir", str(tmp_path / "data"), "--vault", str(vault)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--login", "on"])
     with pytest.raises(SystemExit) as error:
         main()
     assert "exit 5" in str(error.value.code)
