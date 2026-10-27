@@ -84,6 +84,13 @@ from ppma_contracts.envelope import Message
         "cannot determine whether PPMA sent it",
         "I can't tell whether PPMA sent it",
         "Unable to determine",
+        # #1647 review F1: other subjects and spellings of "cannot tell"
+        "I am unable to tell whether PPMA sent it",
+        "I'm unable to determine",
+        "We cannot determine whether PPMA sent it",
+        "It cannot tell",
+        "I cant tell whether PPMA sent it",
+        "I'm not able to say",
     ],
 )
 def test_a_nothing_names_no_presupposition(text: str) -> None:

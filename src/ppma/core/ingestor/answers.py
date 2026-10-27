@@ -25,14 +25,12 @@ _LEADS = (
 )  # fmt: skip
 """Words a "no" may come after: "There's nothing unplaced", "I found nothing", "It was nothing".
 The same leads ``_REASONED`` accepts (#1326 F3)."""
-_UNKNOWN = tuple(
-    f"{lead}{cannot} {verb}"
-    for lead in ("", "i ")
-    for cannot in ("cannot", "can not", "can t", "unable to")
-    for verb in ("determine", "tell", "say")
+_UNKNOWN = re.compile(
+    r"(?:(?:i|we|it)(?: am| m| are| re| is)? )?"
+    r"(?:cannot|can not|can t|cant|unable to|not able to) (?:determine|tell|say)\b"
 )
 """How a model says it does not know, which names nothing: "cannot determine whether PPMA sent
-it" (#1326 F7)."""
+it", "I'm unable to tell" (#1326 F7, #1647 review F1). Matched on normalised words."""
 _FILLER = frozenset(
     {
         "a", "above", "all", "any", "applicable", "applies", "apply", "are", "at", "be", "change",
@@ -73,7 +71,7 @@ def presupposes(text: str) -> bool:
     if not any(char.isalnum() for char in text) or _REASONED.match(text):
         return False
     words = " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
-    if any(words == unknown or words.startswith(f"{unknown} ") for unknown in _UNKNOWN):
+    if _UNKNOWN.match(words):
         return False
     for lead in _LEADS:
         if words.startswith(lead):
