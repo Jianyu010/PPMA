@@ -13,6 +13,7 @@ from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeS
 DECISION = "01J0000000000000000000DC01"
 EVENT = "01J0000000000000000000EV01"
 OTHER_EVENT = "01J0000000000000000000EV02"
+ENTRY = "s1"
 COMMAND = "cmnd0001"
 NOW = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
 
@@ -44,6 +45,7 @@ def _work(**overrides: Any) -> WorkRecord:
         "issued_at": NOW,
         "decision_id": DECISION,
         "event_ids": (EVENT, OTHER_EVENT),
+        "about": (ENTRY,),
     }
     values.update(overrides)
     return WorkRecord(**values)
@@ -58,13 +60,27 @@ async def test_the_outcome_is_offered_under_every_name_its_questions_carry() -> 
         (DECISION, {"command": COMMAND, "status": "executed", "path": "asked"}),
         (EVENT, {"command": COMMAND, "status": "executed", "path": "asked"}),
         (OTHER_EVENT, {"command": COMMAND, "status": "executed", "path": "asked"}),
-    ], "the entry, the issuing decision and each event it woke on can all be joined"
+        (ENTRY, {"command": COMMAND, "status": "executed", "path": "asked"}),
+    ], "the entry, the issuing decision, each event it woke on and each entry it serves"
+
+
+@pytest.mark.anyio
+async def test_the_entry_an_exit_check_asks_about_labels_its_shadow() -> None:
+    """#1770 F15: the exit check correlates by the entry, so the command serving it names it."""
+    join = _Join()
+    await note_outcome(join, _work(about=(ENTRY,)), COMMAND, _payload())
+    assert ENTRY in [name for name, _ in join.calls], "exit-check shadows are labeled too"
 
 
 @pytest.mark.anyio
 async def test_the_names_are_deduplicated() -> None:
     join = _Join()
-    await note_outcome(join, _work(decision_id=COMMAND, event_ids=(COMMAND,)), COMMAND, _payload())
+    await note_outcome(
+        join,
+        _work(decision_id=COMMAND, event_ids=(COMMAND,), about=(COMMAND,)),
+        COMMAND,
+        _payload(),
+    )
     assert [name for name, _ in join.calls] == [COMMAND], "one subject is joined once"
 
 

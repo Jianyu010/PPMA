@@ -912,7 +912,7 @@ a sampled System-1 question is asked again of one configured System-2 purpose of
 under its own daily cap, both answers are recorded under one question id derived from the question's
 content but not from the clock it was asked at, and the command outcome that settles the thing the
 question was about — the event a gate question asks about, the entry an exit check asks about —
-joins it, offered under every name the command answers to), and
+joins it, offered under every name the command answers to — including the entries it serves), and
 a conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
 escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
 The core says *what* it asks (task, schema, structured context); HyperAgent decides *how* to phrase it

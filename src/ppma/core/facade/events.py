@@ -104,10 +104,10 @@ async def note_outcome(
     A shadow question is recorded under the Core's own name for what it is about
     (``AskRequest.correlation``): the event a gate question asks about, the entry an exit check
     asks about. One command outcome answers several of those names at once — its own entry, the
-    decision that issued it and the events that decision woke on — so the outcome is offered
-    under each and the shadow log joins whichever one it was asked under. A name nothing was
-    shadowed under simply answers ``0``; a joiner that fails is logged, because an unjoined
-    label is a smaller loss than a failed outcome.
+    entries it serves, the decision that issued it and the events that decision woke on — so the
+    outcome is offered under each and the shadow log joins whichever one it was asked under. A
+    name nothing was shadowed under simply answers ``0``; a joiner that fails is logged, because
+    an unjoined label is a smaller loss than a failed outcome.
     """
     if join is None:
         return
@@ -125,6 +125,9 @@ def _answered_by(work: WorkRecord | None, command_id: str) -> tuple[str, ...]:
     if work is not None:
         names.append(work.decision_id)
         names.extend(work.event_ids)
+        # The entries the command serves: an exit check asks about its entry, and the outcome that
+        # settles it arrives on a command the Commander issued *about* that entry (#1770 F15).
+        names.extend(work.about)
     return tuple(dict.fromkeys(name for name in names if name))
 
 

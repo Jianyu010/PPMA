@@ -4,7 +4,8 @@
   `AskRequest.correlation`, opaque to HyperAgent and never sent to an engine, lands on the
   `ShadowRecord`, so a re-run of a take keeps the name it had. The Core's `command.outcome` handler
   offers the outcome under every name its command answers to — the command's own entry, the
-  decision that issued it, and the events that decision woke on (`note_outcome`) — and
+  decision that issued it, the events that decision woke on and the entries the command serves
+  (`note_outcome`) — and
   `ShadowLog.attach_outcomes` / `SqliteShadowLog` join every question recorded under one. Joining by
   the decision the command record names alone was not enough: a command is issued by a later
   Commander decision than the ingest decision whose gate question was shadowed, so the event the
