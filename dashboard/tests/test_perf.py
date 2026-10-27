@@ -82,6 +82,13 @@ class ParseArtifactTests(unittest.TestCase):
         self.assertEqual(parsed["metrics"]["model_latency_p95_s"]["status"], "INCOMPLETE")
         self.assertEqual(parsed["observed"]["model_latency_p95_s"], 21.677)
 
+    def test_numbers_without_three_prior_nights_are_not_a_baseline(self):
+        metrics = perf_doc()["metrics"]
+        metrics["model_latency_p95_s"]["samples"] = 1
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc(metrics=metrics))}))
+        self.assertEqual(parsed["status"], "INCOMPLETE")
+        self.assertEqual(parsed["metrics"]["model_latency_p95_s"]["status"], "INCOMPLETE")
+
     def test_a_breach_is_a_regression_whatever_the_label_says(self):
         metrics = perf_doc()["metrics"]
         metrics["tokens_per_ask"]["current"] = 9000.0
@@ -155,6 +162,7 @@ class CollectTests(unittest.TestCase):
                                          "first": "2026-10-25T17:00:00Z", "last": "2026-10-26T17:00:00Z"})
         self.assertEqual([night["status"] for night in out["nights"]], ["STABLE", "MISSING"])
         self.assertEqual(out["latest"]["attempt"], 2)
+        self.assertTrue(out["latest_is_current"])
         self.assertTrue(any("1 次没有性能评估产物" in note for note in out["notes"]))
 
     def test_the_exact_attempt_wins_over_a_newer_number(self):
@@ -169,6 +177,21 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(out["downloads"], [])
         self.assertEqual(out["state"], "MISSING")
         self.assertIsNone(out["latest"])
+        self.assertFalse(out["latest_is_current"])
+        self.assertEqual(out["nights"][0]["reason"], "artifact_missing")
+
+    def test_latest_night_without_evidence_never_inherits_older_stable_verdict(self):
+        out = self.collect([run(2, "2026-10-27T17:00:00Z"),
+                            run(1, "2026-10-26T17:00:00Z")],
+                           {1: [artifact(10, "soak-1-1")], 2: []},
+                           blobs={10: self.blob})
+        self.assertEqual(out["state"], "MISSING")
+        self.assertFalse(out["latest_is_current"])
+        self.assertEqual(out["latest"]["run_id"], 1)
+        self.assertEqual(out["nights"][0]["run_id"], 2)
+        self.assertEqual(out["nights"][0]["reason"], "artifact_missing")
+        self.assertEqual(out["nights"][1]["status"], "STABLE")
+        self.assertIsNone(out["nights"][1]["reason"])
 
     def test_a_corrupt_member_only_costs_its_own_night(self):
         corrupt = self.blob.replace(b'"STABLE"', b'"STABLX"')  # CRC mismatch inside the member
@@ -177,8 +200,9 @@ class CollectTests(unittest.TestCase):
                            blobs={10: corrupt, 20: self.blob})
         self.assertEqual(out["downloads"], [10, 20])
         self.assertTrue(any("1 的性能产物不可读" in note for note in out["notes"]))
-        self.assertEqual(out["state"], "STABLE")
+        self.assertEqual(out["state"], "MISSING")
         self.assertEqual(out["window"]["assessed"], 1)
+        self.assertEqual(out["nights"][0]["reason"], "artifact_unreadable")
 
     def test_expired_or_oversized_artifacts_are_not_downloaded(self):
         out = self.collect([run(1, "2026-10-26T17:00:00Z"), run(2, "2026-10-25T17:00:00Z")], {
@@ -187,6 +211,8 @@ class CollectTests(unittest.TestCase):
         })
         self.assertEqual(out["downloads"], [])
         self.assertEqual(out["state"], "MISSING")
+        self.assertEqual([night["reason"] for night in out["nights"]],
+                         ["artifact_expired", "artifact_oversized"])
         self.assertTrue(any("已过期" in note for note in out["notes"]))
         self.assertTrue(any("超过" in note for note in out["notes"]))
 
@@ -194,6 +220,7 @@ class CollectTests(unittest.TestCase):
         legacy = archive({REPORT: json.dumps(soak_report())})
         out = self.collect([run(1, "2026-10-26T17:00:00Z")], {1: [artifact(10, "soak-1-1")]}, blobs={10: legacy})
         self.assertEqual(out["state"], "MISSING")
+        self.assertEqual(out["nights"][0]["reason"], "pre_watchdog")
         self.assertFalse(any("不可读" in note for note in out["notes"]))
 
     def test_a_broken_artifact_is_reported(self):
@@ -238,6 +265,14 @@ class FrontendWiringTests(unittest.TestCase):
         script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("safe('perf', () => renderPerf(snap.sections.perf))", script)
         self.assertIn("'tests', 'perf', 'coverage'", script)
+
+    def test_dashboard_has_freshness_scope_and_missing_reason_guardrails(self):
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("currentNight?.status || 'MISSING'", script)
+        self.assertIn("currentNight.run_id === latest.run_id", script)
+        self.assertIn("perfScopeKey(rec.scope) === perfScopeKey(scope)", script)
+        self.assertIn("perfReason(night)", script)
+        self.assertIn("Token 是调用量代理", script)
 
 
 if __name__ == "__main__":

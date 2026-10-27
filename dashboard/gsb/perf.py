@@ -133,7 +133,7 @@ def _row(name: str, raw) -> dict:
             if numbers[key] > 1:
                 row.pop(key, None)
                 numbers.pop(key)
-    if raw.get("status") == "INCOMPLETE" or len(numbers) < 3:
+    if raw.get("status") == "INCOMPLETE" or samples < 3 or len(numbers) < 3:
         row["status"] = "INCOMPLETE"
         row["breached"] = False
     else:
@@ -258,20 +258,27 @@ def collect(gh, cfg, runs, rules, default_branch: str, now: datetime, issues=Non
     nights = sorted(nights, key=lambda run: run.get("created_at") or "", reverse=True)[:MAX_NIGHTS]
     repo = cfg.repo
     records, notes = [], []
+    # Stable, non-sensitive reason codes let the board distinguish pre-watchdog
+    # history from broken evidence without exporting API error bodies or logs.
+    missing_reasons: dict[int, str] = {}
     for run in nights:
         base = f"/repos/{repo}/actions/runs/{run['id']}"
         try:
             artifacts = gh.paginate(base + "/artifacts", key="artifacts", max_pages=1)
         except GitHubError as error:
+            missing_reasons[run["id"]] = "artifact_list_error"
             notes.append(f"运行 {run['id']} 的产物列表读取失败（{error.kind}）")
             continue
         artifact = _artifact_for(run, artifacts)
         if artifact is None:
+            missing_reasons[run["id"]] = "artifact_missing"
             continue
         if artifact.get("expired"):
+            missing_reasons[run["id"]] = "artifact_expired"
             notes.append(f"运行 {run['id']} 的性能产物已过期")
             continue
         if (artifact.get("size_in_bytes") or 0) > MAX_ARTIFACT_BYTES:
+            missing_reasons[run["id"]] = "artifact_oversized"
             notes.append(f"运行 {run['id']} 的性能产物超过 {MAX_ARTIFACT_BYTES // 1024 // 1024} MB，未读取")
             continue
         try:
@@ -280,8 +287,10 @@ def collect(gh, cfg, runs, rules, default_branch: str, now: datetime, issues=Non
         except NoAssessment:
             # The night predates the watchdog. That is the normal shape of history,
             # not an error; the summary note already counts unassessed nights.
+            missing_reasons[run["id"]] = "pre_watchdog"
             continue
         except (GitHubError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError) as error:
+            missing_reasons[run["id"]] = "artifact_unreadable"
             kind = getattr(error, "kind", type(error).__name__)
             notes.append(f"运行 {run['id']} 的性能产物不可读（{kind}）")
             continue
@@ -301,7 +310,13 @@ def collect(gh, cfg, runs, rules, default_branch: str, now: datetime, issues=Non
         "created_at": run.get("created_at"), "url": run.get("url"),
         "sha": run.get("sha"), "conclusion": run.get("conclusion"),
         "status": (by_run.get(run["id"]) or {}).get("status", "MISSING"),
+        "reason": missing_reasons.get(run["id"]),
     } for run in nights]
+    newest = nights_view[0] if nights_view else None
+    # The latest *assessed* record is useful historical context, but it must
+    # never impersonate the latest Nightly attempt when that attempt has no proof.
+    latest_is_current = bool(newest and latest and newest["run_id"] == latest["run_id"]
+                             and newest["attempt"] == latest["attempt"])
     if not nights:
         notes.append("最近没有 Nightly 运行，性能没有可判定的夜")
     elif not records:
@@ -310,7 +325,8 @@ def collect(gh, cfg, runs, rules, default_branch: str, now: datetime, issues=Non
         notes.append("近 %d 次 Nightly 中 %d 次没有性能评估产物；缺的夜晚不是通过" % (len(nights), len(nights) - len(records)))
     return {
         "latest": latest,
-        "state": (latest or {}).get("status", "MISSING"),
+        "state": newest["status"] if newest else "MISSING",
+        "latest_is_current": latest_is_current,
         "records": records,
         "nights": nights_view,
         "window": {"nights": len(nights), "assessed": len(records),

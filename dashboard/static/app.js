@@ -1429,13 +1429,26 @@
     MISSING: { text: '无评估', tone: '', mark: '·', hint: '最近没有可读的性能评估产物；无法判定' },
   };
   const PERF_METRIC = {
-    model_latency_p95_s: { label: '模型延迟 P95', format: (v) => `${Number(v).toFixed(1)}s` },
-    tokens_per_ask: { label: '每次提问 token', format: (v) => n(Math.round(v)) },
+    model_latency_p95_s: { label: '物理模型请求 P95', format: (v) => `${Number(v).toFixed(1)}s` },
+    tokens_per_ask: { label: '每次提问 token（成本代理）', format: (v) => n(Math.round(v)) },
     failed_ask_rate: { label: '提问失败率', format: (v) => pct(Number(v) * 100) },
+  };
+  const PERF_MISSING = {
+    artifact_missing: '本次尝试没有匹配的性能产物',
+    pre_watchdog: '历史 Nightly 尚未启用性能评估',
+    artifact_expired: '性能产物超过保留期',
+    artifact_oversized: '性能产物超过读取上限',
+    artifact_unreadable: '性能产物下载或解析失败',
+    artifact_list_error: 'Actions 产物目录读取失败',
   };
   const perfState = (state) => PERF_STATE[state] || PERF_STATE.MISSING;
   const perfValue = (rec, name) => rec?.metrics?.[name]?.current ?? rec?.observed?.[name] ?? null;
   const perfRow = (rec, name) => rec?.metrics?.[name] || {};
+  // A continuous line across different agents/models/caps/timeouts implies a
+  // comparison the watchdog expressly refuses; scope the trend to one config.
+  const perfScopeKey = (scope) => JSON.stringify(['agent', 'model', 'max_calls', 'agent_timeout']
+    .map((key) => scope?.[key] ?? null));
+  const perfReason = (night) => PERF_MISSING[night?.reason] || '没有可读评估；原因待核实';
 
   // One 2px line per indicator, 8px dots, and the newest upper limit as a dashed reference.
   const perfSpark = (records, name) => {
@@ -1459,22 +1472,28 @@
     return `<svg class="perf-spark" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}的夜间趋势">${limitLine}${rows.length > 1 ? `<polyline class="perf-line" points="${points.join(' ')}"></polyline>` : ''}${dots}<text class="perf-tick" x="${left}" y="${h - 4}">${shortDate(first.started_at || first.created_at)}</text><text class="perf-tick" x="${w - right}" y="${h - 4}" text-anchor="end">${shortDate(last.started_at || last.created_at)}</text></svg>`;
   };
 
-  const perfMetricCard = (records, name) => {
+  const perfMetricCard = (records, name, isCurrent) => {
     const { label, format } = PERF_METRIC[name];
     const row = perfRow(records[0], name), value = perfValue(records[0], name);
-    const delta = row.baseline_median ? ((value - row.baseline_median) / row.baseline_median) * 100 : null;
-    const tone = row.breached ? 'bad' : row.status === 'OK' ? 'good' : '';
-    return card(label, `<div class="perf-headline"><span class="perf-value ${tone}">${value != null ? format(value) : '—'}</span>${row.breached ? badge('越界', 'bad') : row.status === 'OK' ? badge('正常', 'good') : badge('基线不全', 'warn')}</div>
+    const delta = value != null && row.baseline_median > 0
+      ? ((value - row.baseline_median) / row.baseline_median) * 100 : null;
+    const tone = !isCurrent ? '' : row.breached ? 'bad' : row.status === 'OK' ? 'good' : '';
+    const sample = name === 'model_latency_p95_s' ? records[0]?.observed?.model_latency_samples
+      : records[0]?.observed?.asks;
+    const ready = Math.min(3, row.samples || 0);
+    return card(label, `<div class="perf-headline"><span class="perf-value ${tone}">${value != null ? format(value) : '—'}</span>${!isCurrent ? badge('历史观测', 'warn') : row.breached ? badge('越界', 'bad') : row.status === 'OK' ? badge('单项正常', 'good') : badge('基线不全', 'warn')}</div>
       ${kv([['基线中位数', row.baseline_median != null ? format(row.baseline_median) : '<span class="muted">还没有可比基线</span>'],
             ['上限', row.limit != null ? format(row.limit) : '—'],
-            ['较基线', delta == null ? '—' : `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%`]])}
-      ${perfSpark(records, name)}`, { sub: `${n(row.samples || 0)} 个基线夜` });
+            ['较基线', delta == null ? '—' : `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%`],
+            ['本夜请求样本', sample == null ? '未采集' : n(sample)]])}
+      <div class="perf-baseline" aria-label="${esc(label)}基线进度 ${ready}/3"><span>可比基线 ${ready}/3 夜</span><progress max="3" value="${ready}"></progress>${ready < 3 ? `<span>还需 ${3 - ready} 个同配置通过夜</span>` : '<span>已满足夜数</span>'}</div>
+      ${perfSpark(records, name)}`, { sub: `${n(records.length)} 个同配置观测夜 · ${row.status === 'OK' ? '指标可比较' : '指标仍在积累基线'}` });
   };
 
   const perfNights = (nights) => `<div class="perf-nights">${nights.slice().reverse().map((night) => {
     const state = perfState(night.status);
     const inner = `<b>${state.mark}</b><span>${shortDate(night.created_at)}</span>`;
-    const label = `${shortDate(night.created_at)} · ${state.text}${night.sha ? ` · ${night.sha.slice(0, 12)}` : ''}：${state.hint}`;
+    const label = `${shortDate(night.created_at)} · ${state.text}${night.sha ? ` · ${night.sha.slice(0, 12)}` : ''}：${night.status === 'MISSING' ? perfReason(night) : state.hint}`;
     return night.url && /^https:\/\//.test(night.url)
       ? `<a class="perf-night ${state.tone}" href="${esc(night.url)}" target="_blank" rel="noopener"${tip(label)}>${inner}</a>`
       : `<span class="perf-night ${state.tone}"${tip(label)}>${inner}</span>`;
@@ -1484,31 +1503,59 @@
     const d = sec?.data;
     let html = sectionState(sec, '夜间性能');
     if (!d) return html;
-    const latest = d.latest, state = perfState(d.state);
     const records = d.records || [], nights = d.nights || [], win = d.window || {};
-    const scope = latest?.scope || {}, breaches = latest?.breaches || [];
+    const currentNight = nights[0];
+    const verdict = currentNight?.status || 'MISSING';
+    const latest = d.latest, state = perfState(verdict);
+    const currentEvidence = Boolean(currentNight && latest &&
+      currentNight.run_id === latest.run_id && currentNight.attempt === latest.attempt);
+    const scope = latest?.scope || {}, breaches = currentEvidence ? latest?.breaches || [] : [];
+    const comparable = latest ? records.filter((rec) => perfScopeKey(rec.scope) === perfScopeKey(scope)) : [];
+    const excluded = records.length - comparable.length;
+    const missing = nights.filter((night) => night.status === 'MISSING');
     html += sectionHead('夜间真实模型性能', '真实模型 soak 的跨夜对比，数据取自 Nightly 的 soak 产物；建议性监控，回归只开/更新 issue，不阻塞 Nightly 与发版（ADR-0021 修正 16）');
     html += tiles([
       { label: '最近判定', value: state.text, tone: state.tone, sub: state.hint },
-      { label: '最近一夜', value: latest ? shortDate(latest.started_at || latest.created_at) : '—', href: latest?.url,
-        sub: latest ? `${shortDateTime(latest.started_at || latest.created_at)}${(latest.attempt || 1) > 1 ? ` · 第 ${latest.attempt} 次尝试` : ''}` : '没有可读的评估产物' },
-      { label: '模型 / 代理', value: scope.model ? esc(scope.model) : '—',
-        sub: [scope.agent && `代理 ${esc(scope.agent)}`, scope.max_calls != null && `上限 ${n(scope.max_calls)} 次调用`, scope.agent_timeout != null && `超时 ${n(scope.agent_timeout)}s`].filter(Boolean).join(' · ') || '—' },
+      { label: '最近一次 Nightly', value: currentNight ? shortDate(currentNight.created_at) : '—', href: currentNight?.url,
+        sub: currentNight ? `${shortDateTime(currentNight.created_at)}${(currentNight.attempt || 1) > 1 ? ` · 第 ${currentNight.attempt} 次尝试` : ''} · ${currentEvidence ? '有性能评估' : perfReason(currentNight)}` : '窗口内没有 Nightly' },
+      { label: '最近有证据的模型', value: scope.model ? esc(scope.model) : '—', tone: latest && !currentEvidence ? 'warn' : '',
+        sub: [latest && !currentEvidence && `历史报告 ${shortDate(latest.started_at || latest.created_at)}`, scope.agent && `代理 ${esc(scope.agent)}`, scope.max_calls != null && `上限 ${n(scope.max_calls)} 次调用`, scope.agent_timeout != null && `超时 ${n(scope.agent_timeout)}s`].filter(Boolean).join(' · ') || '没有可读报告' },
       { label: '已评估夜晚', value: `${n(win.assessed)}<small>/ ${n(win.nights)}</small>`, tone: win.nights && win.assessed === win.nights ? 'good' : win.nights ? 'warn' : '',
         sub: `近 ${n(win.nights)} 次主干 Nightly；基线取最近 3 个同配置的通过夜` },
-      { label: '越界指标', value: n(breaches.length), tone: breaches.length ? 'bad' : latest ? 'good' : '',
-        sub: breaches.length ? breaches.map((key) => PERF_METRIC[key]?.label || key).join(' · ') : latest ? '没有指标超过上限' : '无法判定' },
+      { label: '本夜越界指标', value: currentEvidence ? n(breaches.length) : '—', tone: breaches.length ? 'bad' : currentEvidence && verdict === 'STABLE' ? 'good' : 'warn',
+        sub: breaches.length ? breaches.map((key) => PERF_METRIC[key]?.label || key).join(' · ') : verdict === 'STABLE' ? '全部三项可比且未越界' : '不能以 0 越界推断为性能稳定' },
     ]);
+    const decision = verdict === 'REGRESSION' ? '需调查性能回归（建议性告警）'
+      : verdict === 'STABLE' ? '最近一夜三项指标可比，未见越界'
+        : verdict === 'INCOMPLETE' ? '最近一夜有测量，但尚不足以给出完整结论'
+          : '最近一夜缺少可判定证据';
+    html += `<div class="card perf-decision ${state.tone}"><h3>版本经理判读：${esc(decision)}</h3>
+      <p>本页只评估 Nightly 的真实模型 soak，不代表端到端应用/GUI 验收。${currentNight && !currentEvidence ? `最近一次缺证：${esc(perfReason(currentNight))}。` : ''}
+      ${latest && !currentEvidence ? `最近有证据的报告来自 ${link(latest.url, shortDate(latest.started_at || latest.created_at))}，不得当作最新一夜的结论。` : ''}
+      本监控只开/更新告警 Issue，是否发版仍以正式 CI、Nightly 和版本验收门禁为准。</p>
+      <div class="perf-decision-links">${currentNight?.url ? link(currentNight.url, '核查最新 Nightly') : ''}
+      ${latest?.url ? link(latest.url, '最近评估运行') : ''}
+      ${link(`${STATE.snap.repo_url}/issues/1287`, '跨场景性能与成本证据 #1287')}
+      ${link(`${STATE.snap.repo_url}/issues/1293`, 'GUI E2E 证据 #1293')}</div></div>`;
     if (!latest) {
       html += `<div class="banner warn"><span class="icon">⏳</span><div><div class="title">还没有可读的性能评估</div><div>最近 ${n(win.nights)} 次 Nightly 都没有留下 soak-perf.json；这不等于性能通过。</div></div></div>`;
     } else {
-      html += `<div class="perf-metrics" style="margin-top:12px">${Object.keys(PERF_METRIC).map((name) => perfMetricCard(records, name)).join('')}</div>`;
+      html += sectionHead(currentEvidence ? '最新指标与可比趋势' : '历史观测（非最近一夜）', `仅连接相同代理、模型、调用上限与超时配置的夜晚：${n(comparable.length)} 个观测；隔离其他配置 ${n(excluded)} 夜。指标上限由每夜自己的可比基线计算`);
+      html += `<div class="perf-metrics">${Object.keys(PERF_METRIC).map((name) => perfMetricCard(comparable, name, currentEvidence)).join('')}</div>
+        <p class="muted small perf-footnote">P95 = 物理模型请求耗时，非 GUI/整个任务的 P95；Token 是调用量代理，不是美元成本。趋势点少时只能看观测，不能证明长期改善；不同配置绝不连线。失败率为零也须检查请求样本数。</p>`;
     }
     const alerts = d.alerts || [];
     html += `<div class="grid wide" style="margin-top:12px">
       ${card('最近夜晚', perfNights(nights) + `<div class="perf-legend">${Object.values(PERF_STATE).map((s) => badge(s.text, s.tone)).join('')}</div><div class="muted small" style="margin-top:8px">每格一次 Nightly，从旧到新；没有评估产物的夜晚标为“无评估”，不按通过计算。</div>`, { sub: `近 ${n(nights.length)} 次主干 Nightly` })}
       ${card('性能告警 Issue', alerts.length ? `<ul class="checks">${alerts.map((a) => `<li>${a.state === 'open' ? badge('开放', 'bad') : badge('已关闭', 'good')} ${link(a.url, `#${a.number} ${esc(a.title)}`)} <span class="muted">${ago(a.updated_at)}</span></li>`).join('')}</ul>` : empty('没有性能回归告警；回归时由 Nightly 自动开/更新 issue'), { sub: '恢复后由同一脚本自动关闭' })}
     </div>`;
+    if (missing.length) {
+      html += `<details class="card perf-missing"${!currentEvidence ? ' open' : ''}>
+        <summary>证据缺口：${n(missing.length)} 夜（点开核查原因及运行）</summary>
+        <ul class="checks">${missing.map((night) => `<li>${link(night.url, shortDate(night.created_at))} <span class="muted"><code>${esc((night.sha || '').slice(0, 12))}</code> · 第 ${n(night.attempt || 1)} 次尝试 · ${esc(perfReason(night))}</span></li>`).join('')}</ul>
+        <p class="muted small">“历史未启用”不属于退化证据；产物缺失、过期或读取失败应核对该次 Actions 的 soak job 与 artifact。不会借用前一次 attempt 的结果。</p>
+      </details>`;
+    }
     const metricCell = (rec, name) => {
       const row = perfRow(rec, name), value = perfValue(rec, name), { format } = PERF_METRIC[name];
       if (value == null) return '<span class="muted">—</span>';
@@ -1518,12 +1565,12 @@
     html += `<div class="card">${table('t-perf', [
       { key: 'created_at', label: '夜', render: (r) => `${link(r.url, shortDate(r.started_at || r.created_at))}${(r.attempt || 1) > 1 ? ` <span class="muted">#${r.attempt}</span>` : ''}` },
       { key: 'status', label: '判定', render: (r) => badge(perfState(r.status).text, perfState(r.status).tone), sort: (r) => ['REGRESSION', 'INCOMPLETE', 'STABLE'].indexOf(r.status) },
-      { key: 'model', label: '模型', render: (r) => esc(r.scope?.model || '—') },
+      { key: 'model', label: '模型 / 配置', render: (r) => `${esc(r.scope?.model || '—')}<div class="muted small">${esc(r.scope?.agent || '—')} · cap ${r.scope?.max_calls != null ? n(r.scope.max_calls) : '—'} · timeout ${r.scope?.agent_timeout != null ? `${n(r.scope.agent_timeout)}s` : '默认'}</div>` },
       { key: 'model_latency_p95_s', label: '延迟 P95', num: true, render: (r) => metricCell(r, 'model_latency_p95_s'), sort: (r) => perfValue(r, 'model_latency_p95_s') },
       { key: 'tokens_per_ask', label: '每次提问 token', num: true, render: (r) => metricCell(r, 'tokens_per_ask'), sort: (r) => perfValue(r, 'tokens_per_ask') },
       { key: 'failed_ask_rate', label: '提问失败率', num: true, render: (r) => metricCell(r, 'failed_ask_rate'), sort: (r) => perfValue(r, 'failed_ask_rate') },
       { key: 'history_nights', label: '基线夜', num: true },
-      { key: 'artifact', label: '产物', render: (r) => `<code>${esc(r.artifact || '—')}</code>`, sortable: false },
+      { key: 'artifact', label: '证据', render: (r) => `<code>${esc(r.artifact || '—')}</code><div>${link(r.url, `SHA ${(r.sha || '').slice(0, 10) || '未知'}`)}</div>`, sortable: false },
     ], records, { defaultSort: { key: 'created_at', dir: 'desc' }, emptyText: '还没有可读的性能评估' })}</div>`;
     if ((d.notes || []).length) html += `<div class="card" style="margin-top:12px"><h3>采集说明</h3><ul class="notes">${d.notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul></div>`;
     html += `<p class="muted small" style="margin-top:12px">数据来源 ${esc(d.source || 'Actions 产物')} · 生成于 ${date(d.generated_at)}</p>`;
