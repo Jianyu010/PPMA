@@ -1,8 +1,9 @@
-"""Tests for ``PooledAgent``: per-class concurrency with System-1 headroom (#154)."""
+"""Tests for ``PooledAgent``: per-class concurrency, deadlines and System-1 headroom (#154)."""
 
 import asyncio
 from collections.abc import Callable
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -10,6 +11,7 @@ from ppma.hyper_agent.adapters.agents.pool import CAPACITY, SYSTEM1_HEADROOM, Po
 from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
+    BudgetExhaustedError,
     ModelProvenance,
     OptionsShape,
     ServiceClass,
@@ -20,6 +22,7 @@ from ppma.hyper_agent.ports import (
 )
 
 BOTH_CLASSES = frozenset({ServiceClass.SYSTEM1, ServiceClass.SYSTEM2})
+POOL_NOW = datetime(2026, 10, 27, 12, 0, tzinfo=UTC)
 
 
 def _system1_request(task: str = "ingest.gate") -> AskRequest:
@@ -200,6 +203,53 @@ async def test_a_cancelled_waiter_leaves_the_queue() -> None:
     await asyncio.wait_for(running, timeout=5)
     assert pool.in_flight == {ServiceClass.SYSTEM1: 0, ServiceClass.SYSTEM2: 0}
     await asyncio.wait_for(pool.ask(_system2_request()), timeout=5)
+
+
+@pytest.mark.anyio
+async def test_an_ask_whose_deadline_passed_before_a_slot_fails_without_a_call() -> None:
+    engine = _Watched()
+    pool = PooledAgent(engine, capacity=1, system1_headroom=0, clock=lambda: POOL_NOW)
+    running = asyncio.create_task(pool.ask(_system2_request()))
+    await _until(lambda: engine.running == 1)
+    late = replace(_system1_request(), deadline=POOL_NOW - timedelta(seconds=1))
+    with pytest.raises(BudgetExhaustedError) as refused:
+        await pool.ask(late)
+    assert refused.value.calls == 0, "the pool never reached the engine"
+    assert engine.calls == [ServiceClass.SYSTEM2], "the late ask asked no engine"
+    assert not pool._system1_waiters, "a refused ask leaves no waiter behind"
+    engine.open_wide()
+    await asyncio.wait_for(running, timeout=5)
+
+
+@pytest.mark.anyio
+async def test_a_queued_ask_stops_waiting_at_its_deadline() -> None:
+    engine = _Watched()
+    pool = PooledAgent(engine, capacity=1, system1_headroom=0, clock=lambda: POOL_NOW)
+    running = asyncio.create_task(pool.ask(_system2_request()))
+    await _until(lambda: engine.running == 1)
+    queued = replace(_system1_request(), deadline=POOL_NOW + timedelta(milliseconds=20))
+    with pytest.raises(BudgetExhaustedError) as refused:
+        await asyncio.wait_for(pool.ask(queued), timeout=5)
+    assert refused.value.calls == 0, "nothing was sent for the ask that gave up"
+    assert not pool._system1_waiters, "the timed-out ask leaves no waiter behind"
+    engine.open_wide()
+    await asyncio.wait_for(running, timeout=5)
+
+
+@pytest.mark.anyio
+async def test_an_ask_with_time_left_waits_for_its_slot() -> None:
+    engine = _Watched()
+    pool = PooledAgent(engine, capacity=1, system1_headroom=0, clock=lambda: POOL_NOW)
+    running = asyncio.create_task(pool.ask(_system2_request()))
+    await _until(lambda: engine.running == 1)
+    waiting = asyncio.create_task(
+        pool.ask(replace(_system1_request(), deadline=POOL_NOW + timedelta(seconds=30)))
+    )
+    await asyncio.sleep(0)
+    assert not waiting.done(), "an ask with time left should wait for its slot"
+    engine.open_wide()
+    assert (await asyncio.wait_for(waiting, timeout=5)).text == "done"
+    await asyncio.wait_for(running, timeout=5)
 
 
 def test_the_defaults_never_queue_normal_work() -> None:
