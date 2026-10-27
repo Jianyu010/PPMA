@@ -38,6 +38,12 @@ upstream and unchanged:
   static/style.css       morning card styles, the stored days' proportional blocks and
                          legend, and the lane cadence label
 
+  gsb/collection_health.py  new: evidence-only public snapshot of per-lane coverage,
+                            incremental history, observed API quotas and section status (#1739)
+  gsb/project.py         also exports collection credibility without new API requests (#1739)
+  static/app.js          also renders data confidence on the overview page (#1739)
+  tests/test_collection_health.py  new: partial/unknown/header-redaction regressions (#1739)
+
 README.md replaces the template's own README with PPMA's integration notes.
 board-config.ppma.json, gsb/run_window.py, gsb/daily_history.py,
 gsb/history_sync.py, backfill.py, gsb/morning.py, tests/test_morning.py,

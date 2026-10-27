@@ -1,0 +1,1 @@
+- 2026-10-27 — **Dashboard data credibility (#1739)**: The published read-only board now distinguishes a stale snapshot, a partially read Actions calendar/history, and unobserved GitHub API quota headers; absence of evidence is shown as unknown, not as zero, with no additional collector requests.

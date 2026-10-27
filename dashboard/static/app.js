@@ -552,6 +552,52 @@
     </div>`;
   };
 
+
+  // Snapshot facts, not a green health score: unknown/partial is distinct from zero.
+  function collectionHealth(snap) {
+    const c = snap.collection;
+    if (!c) return card('数据可信度', badge('旧版快照 · 未知', 'warn') + '<p class="muted">该快照尚未提供采集覆盖与 GitHub 配额证据，请等待下一次发布。</p>');
+    const stamp = c.completed_at || c.generated_at;
+    const ageHours = stamp ? (Date.now() - new Date(stamp).getTime()) / 3600000 : NaN;
+    const freshness = !Number.isFinite(ageHours) || ageHours < -0.083 ? ['时间未知或时钟偏差', 'warn']
+      : ageHours > 36 ? ['过期（超过 36 小时）', 'bad'] : ['近期已采集', 'good'];
+    const h = c.history || {}, lanes = c.lane_coverage || {}, sections = c.sections || {};
+    const stateLabel = { complete: '已读至窗口起点', partial: '采集未覆盖全窗', unknown: '未知',
+      unconfigured: '未启用', ok: '可用', error: '失败' };
+    const stateBadge = (state) => badge(stateLabel[state] || '未知',
+      state === 'complete' || state === 'ok' ? 'good' : 'warn');
+    const sync = h.sync || {};
+    const syncText = (kind) => {
+      const reason = sync[kind];
+      return !reason ? '未知' : (reason === 'end' || reason === 'done') ? '本次同步到达预期边界' : '未读完（' + esc(reason) + '）';
+    };
+    const list = Object.entries(lanes).map(([key, v]) =>
+      '<li><code>' + esc(key) + '</code> ' + stateBadge(v?.state)
+      + (v?.state === 'partial' && v.since ? ' · 已读到 ' + esc(date(v.since)) : '') + '</li>').join('');
+    const rates = Object.entries(c.rate || {}).sort(([a], [b]) => a.localeCompare(b)).map(([name, q]) => {
+      const remaining = Number.isInteger(q?.remaining) ? q.remaining : null;
+      const limit = Number.isInteger(q?.limit) ? q.limit : null;
+      const reset = Number.isInteger(q?.reset) && q.reset > 0 ? date(new Date(q.reset * 1000).toISOString()) : '未知';
+      return '<li><code>' + esc(name) + '</code> ' + (remaining == null ? '未知' : n(remaining))
+        + ' / ' + (limit == null ? '未知' : n(limit)) + ' · 重置 ' + esc(reset) + '</li>';
+    }).join('');
+    const sectionRows = Object.entries(sections).filter(([, state]) => state !== 'ok').map(([name, state]) =>
+      '<li><code>' + esc(name) + '</code> ' + stateBadge(state) + '</li>').join('');
+    const backfill = h.backfilled === true ? '全历史回填已完成'
+      : h.backfilled === false ? '未证明全历史回填完成' : '全历史回填状态未知';
+    return '<div class="card" data-collection-health><h3>数据可信度 <span class="sub">只读采集证据；未知不等于 0</span></h3>'
+      + '<dl class="kv"><dt>采集完成</dt><dd>' + esc(stamp ? date(stamp) : '未知') + ' · ' + badge(freshness[0], freshness[1]) + '</dd>'
+      + '<dt>累计历史</dt><dd>' + stateBadge(h.state) + ' · ' + esc(backfill)
+      + ' · 已存日期 ' + esc(h.first_day || '未知') + ' — ' + esc(h.final_through || '未知')
+      + '<details><summary>查看同步边界</summary><ul class="checks"><li>Actions：' + syncText('runs') + '</li><li>PR：' + syncText('prs') + '</li><li>Issue：' + syncText('issues') + '</li></ul></details></dd>'
+      + '<dt>Actions 日历覆盖</dt><dd><details><summary>查看各车道采集边界（' + Object.keys(lanes).length + '）</summary>'
+      + (list ? '<ul class="checks">' + list + '</ul>' : '未知（旧版快照或未读到 Actions）') + '</details></dd>'
+      + '<dt>GitHub API</dt><dd>' + (c.api_calls == null ? '采集调用量未知' : n(c.api_calls) + ' 次采集调用')
+      + '<details><summary>查看 API 余量（最近一次响应）</summary>' + (rates ? '<ul class="checks">' + rates + '</ul>' : '未观测到配额响应；不代表配额充足') + '</details></dd>'
+      + '<dt>部分或失败区块</dt><dd>' + (sectionRows ? '<ul class="checks">' + sectionRows + '</ul>' : '本次导出未报告不完整区块')
+      + '</dd></dl><p class="muted small">配额数据是各资源最后一次响应快照，不是未来请求的保证；历史范围仅代表已存储的证据。</p></div>';
+  }
+
   function renderOverview(snap) {
     const S = snap.sections;
     const iss = S.issues?.data, prs = S.prs?.data, ci = S.ci?.data, tests = S.tests?.data, ops = S.ops?.data;
@@ -614,6 +660,8 @@
     html += morning
       ? (items.length || hints.length ? `<details class="morning-detail"><summary>完整关注列表（${items.length + hints.length}）</summary>${health}</details>` : '')
       : health;
+
+    html = collectionHealth(snap) + html;
 
     // Pipelines: the latest run of each lane and its recent completion rate.
     const laneTile = (key, label, href) => {

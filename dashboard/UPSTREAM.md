@@ -85,3 +85,9 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 
 Everything else is upstream. Prefer fixing a defect upstream and re-vendoring over growing this
 list.
+
+12. `gsb/collection_health.py` (new), `gsb/project.py`, `static/app.js`, and
+    `tests/test_collection_health.py`: #1739 exports an explicitly partial/unknown
+    collection-health snapshot (historical stop reasons and dates, Actions lane windows,
+    and most recently observed GitHub API rate-limit headers). The overview exposes
+    these without treating a missing rate/coverage as healthy or leaking credentials.
