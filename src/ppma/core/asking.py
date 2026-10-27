@@ -120,6 +120,11 @@ _PREFIX_RANK = {
     "GUIDE": 3,
     "SURFACE_EXTERNAL": 4,
     "SURFACE_INTERNAL": 5,
+    # A menu-first decide ask (#1767) carries the same two slots under the labels it reads
+    # instead. The pairs are unambiguous: a decide ask carries a menu and its details, an ingest
+    # ask carries the external and internal surfaces, and no ask carries both pairs.
+    "SURFACE_MENU_EXTERNAL": 4,
+    "SURFACE_DETAILS_EXTERNAL": 5,
     # Volatile event / command / record blocks keep their original relative order.
     "NOW": 99,
 }

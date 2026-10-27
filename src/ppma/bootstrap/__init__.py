@@ -73,6 +73,7 @@ from ppma.bootstrap.wiring import (
     mission_engine_home,
     mission_harness,
     rotation_grace,
+    surface_menu_enabled,
     wire_core,
     worker_settings,
     workers_enabled,
@@ -310,6 +311,7 @@ def _wire(
     plus how model usage is sourced, or the stateless no-op when nothing was configured.
     """
     managed_missions = missions_enabled(os.environ, injected_peer=missions_inbox is not None)
+    menu_reading = surface_menu_enabled(os.environ)
     repositories = approved_repositories(os.environ) if mission_repos is None else mission_repos
     code_missions = mission_code_enabled(os.environ)
     ledger: InMemoryEventLedger | SqliteEventLedger
@@ -375,6 +377,8 @@ def _wire(
         cache_price_ratio=cache_price_ratio(os.environ),
         rotation_grace=rotation_grace(os.environ),
         missions_enabled=managed_missions,
+        # #1767: off unless the owner opted in; off is today's decide ask, slice included.
+        menu_reading=menu_reading,
         files=file_store,
         profiling=profiling,
     )

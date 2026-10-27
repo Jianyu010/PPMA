@@ -201,7 +201,11 @@ def _plugin(kind: PluginKind, name: str, body: dict[str, Any], by: str) -> Delta
 
 
 def commander(
-    state: InMemoryStateStore, agent: FakeAgent, *, mission_seconds: int = 600
+    state: InMemoryStateStore,
+    agent: FakeAgent,
+    *,
+    mission_seconds: int = 600,
+    menu_reading: bool = False,
 ) -> Commander:
     return Commander(
         state,
@@ -211,6 +215,7 @@ def commander(
         ids=ids("plan"),
         expiry=ExpiryPolicy(),
         mission_seconds=mission_seconds,
+        menu_reading=menu_reading,
     )
 
 

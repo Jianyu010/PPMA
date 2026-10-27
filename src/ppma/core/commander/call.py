@@ -11,6 +11,7 @@ import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Protocol
 
 from pydantic import ValidationError
 
@@ -232,6 +233,44 @@ class SurfacePart:
         return self.render(allowed)
 
 
+class SurfaceRead(Protocol):
+    """What a decide ask reads as its surface: the whole surface, a part of it, or a menu (#1767).
+
+    ``SurfacePart`` renders the external surface or one slice of it (#1244); ``reading.Reading``
+    renders a bounded menu plus the entries it expanded. Both carry the four things a decide ask
+    needs — the blocks to splice, the labels to stamp, whether the model must be told it sees a
+    part, and the entries the blocks cover — so the ask, its stamp and its one retry with less are
+    written once (``asking.Reducible``). Declared read-only, as ``Reducible`` is, so a frozen
+    dataclass is a valid implementation.
+    """
+
+    @property
+    def blocks(self) -> tuple[ContextBlock, ...]:
+        """The blocks the ask carries now, where the decide context places them."""
+        ...
+
+    @property
+    def labels(self) -> frozenset[str]:
+        """The labels ``blocks`` add to the ask's stamp."""
+        ...
+
+    @property
+    def sliced(self) -> bool:
+        """Whether the blocks are one part of a larger surface (#1114, #1244)."""
+        ...
+
+    @property
+    def shown(self) -> frozenset[str]:
+        """The entries ``blocks`` carry, by id: what the ask's stamp covers."""
+        ...
+
+    def less(
+        self, allowed: frozenset[str]
+    ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
+        """The blocks from the permitted entries, and what it left out."""
+        ...
+
+
 def _surface_blocks(
     space_view: SpaceView, *, now: datetime, layouts: SurfaceLayouts | None
 ) -> tuple[ContextBlock, ...]:
@@ -325,14 +364,15 @@ def decide_blocks(
     now: datetime,
     fast: bool = False,
     layouts: SurfaceLayouts | None = None,
-    part: SurfacePart | None = None,
+    part: SurfaceRead | None = None,
 ) -> tuple[ContextBlock, ...]:
     """The ``command.decide`` context in the prompts doc's order.
 
     ``fast`` renders the early wake's restricted ``TOOLS`` block (#405 §4): the ask offers only
     what the Core would let the early wake issue. ``layouts``, when wired, renders the surface
     through the stable, append-only layout (#677). ``part`` is the surface as
-    :func:`surface_part` rendered it, so a retried ask can swap those blocks (#447).
+    :func:`surface_part` rendered it, or as ``reading.reading`` rendered a menu reading (#1767),
+    so a retried ask can swap exactly those blocks (#447).
     """
     surface = (
         part.blocks if part is not None else _surface_blocks(space_view, now=now, layouts=layouts)
