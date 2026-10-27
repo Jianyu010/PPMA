@@ -12,6 +12,7 @@ from ppma.core.reply_language import (
     HANS,
     HANT,
     Selection,
+    copy_instruction,
     instruction,
     needs_recent,
     select,
@@ -508,3 +509,25 @@ def test_the_instruction_says_why_for_each_reason() -> None:
     told = instruction(Selection(ENGLISH, "default"))
     assert "shows no clear language" in told
     assert "English" in told
+
+
+def test_the_command_instruction_names_the_user_read_texts_and_the_boundaries() -> None:
+    """#1024: the Commander writes the ``ui.*`` texts in the conversation's language — asks'
+    options too — and never translates what is not text the user reads. A ``ui.notify``'s body
+    *is* a command argument and is translated, so the boundary cannot name the command
+    arguments (#1024 review F2)."""
+    told = copy_instruction(Selection(HANS, "turn"))
+    assert "Simplified Chinese" in told
+    for text in ("`ui.notify`", "`ui.ask`", "options", "body", "resource titles"):
+        assert text in told
+    assert "whatever language the rest of this request" in told
+    assert "not text the user reads" in told
+    assert "JSON property names" in told
+    assert "never translate it" in told
+    assert "command arguments" not in told
+
+
+def test_the_command_instruction_says_why_for_each_reason() -> None:
+    assert "asked you to answer" in copy_instruction(Selection(ENGLISH, "explicit"))
+    assert "The user's turn is written in" in copy_instruction(Selection(HANT, "turn"))
+    assert "earlier turns" in copy_instruction(Selection(HANT, "recent"))

@@ -22,7 +22,7 @@ import asyncio
 import contextlib
 import logging
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -36,6 +36,7 @@ from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
 from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, Harness
+from ppma.missions.checkout import CheckoutHarness
 from ppma.missions.sandbox import Sandbox
 from ppma.missions.worker import run_dispatch
 from ppma.runtime.lanes import LaneItem, Lanes
@@ -71,14 +72,20 @@ class DispatchRunner:
         clock: Callable[[], datetime] = _utcnow,
         sleep: Sleeper = default_sleep,
         state: StateReader | None = None,
+        mission_repos: Mapping[str, Path] | None = None,
+        mission_code: bool = False,
     ) -> None:
         self._core = core
         self._state = state
-        self._harness = harness
         self._sandbox = sandbox
         self._dispatches = lanes["dispatches"]
         self._clock = clock
         self._sleep = sleep
+        # The approved checkout is staged inside the dispatch, under its own budget, and a
+        # checkout that cannot be staged is a FAILED proposal like any other failed run (#1661).
+        self._harness = CheckoutHarness(
+            harness, mission_repos or {}, clock=clock, code=mission_code
+        )
 
     async def start_dispatch(
         self, space: str, decision: ActivationDecision, dispatch_id: str
@@ -132,6 +139,7 @@ class DispatchRunner:
             transcript=await self._transcript(space, dispatch, dispatch_id),
             preferred_engine=dispatch.preferred_engine,
             preferred_trust_generation=dispatch.preferred_trust_generation,
+            work=dispatch.work,
         )
         result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)

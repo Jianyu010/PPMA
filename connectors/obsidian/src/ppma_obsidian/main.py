@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import json
 import logging
+import os
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,9 +18,12 @@ from fastapi import APIRouter, Depends, FastAPI
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime, app_data_dir
+from ppma_bridge.sdk.confirmations import Confirmer
+from ppma_bridge.sdk.dialogs import Asker, default_asker
 from ppma_bridge.sdk.pairing import NativePairing
 
 from ppma_obsidian import __version__
+from ppma_obsidian.confirm import Describer
 from ppma_obsidian.connector import Connector
 from ppma_obsidian.manifest import APP, manifest
 from ppma_obsidian.scanner import DEFAULT_MAX_FILES, DEFAULT_MAX_NOTE_BYTES, ScanError, Scanner
@@ -68,10 +73,20 @@ def build(
     *,
     poll_seconds: float = DEFAULT_POLL,
     allow_writes: bool = False,
+    asker: Asker | None = None,
 ) -> FastAPI:
-    """Build the loopback pairing app and its durable SDK runtime."""
+    """Build the loopback pairing app and its durable SDK runtime.
+
+    With ``allow_writes`` a write PPMA was not sure enough to run on its own waits for the owner,
+    so the app also needs ``asker``: the SDK's confirmation loop shows each one through it (#1607).
+    """
+    if allow_writes and asker is None:
+        raise ValueError("writes need an asker: an asked write would otherwise wait unseen")
     data_dir.mkdir(parents=True, exist_ok=True)
-    active_manifest = manifest(allow_writes=allow_writes)
+    active_manifest = manifest(
+        allow_writes=allow_writes,
+        vaults=[(scanner.vault_id, scanner.root.name) for scanner in scanners],
+    )
     placeholder = ContractClient(
         "http://127.0.0.1:8765",
         "unpaired",
@@ -82,14 +97,16 @@ def build(
     )
     runtime = AppRuntime(active_manifest, placeholder, data_dir / "app.db")
     connector = Connector(runtime, scanners, poll_seconds=poll_seconds)
-    if allow_writes:
+    confirmer: Confirmer | None = None
+    if allow_writes and asker is not None:  # writes without an asker were refused above
         # An interrupted write leaves a hidden temp in the owner's vault; clear this
         # connector's own leftovers before accepting new ones (#1521 F7).
         for scanner in scanners:
             removed = scanner.sweep_temporary_files()
             if removed:
                 logger.info("removed %d leftover Obsidian write temp file(s)", removed)
-        register_tools(runtime, connector)
+        writer = register_tools(runtime, connector)
+        confirmer = Confirmer(runtime, asker, describe=Describer(writer))
     pairing = NativePairing(
         runtime, active_manifest, data_dir / "app.db", address, kind="connector"
     )
@@ -97,15 +114,17 @@ def build(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         advert = asyncio.create_task(pairing.run(), name="obsidian-pairing")
-        worker: asyncio.Task[None] | None = None
+        workers: list[asyncio.Task[None]] = []
         try:
             await asyncio.wait_for(pairing.ready.wait(), timeout=10)
-            worker = asyncio.create_task(connector.run(), name="obsidian-scan")
+            workers.append(asyncio.create_task(connector.run(), name="obsidian-scan"))
+            if confirmer is not None:
+                workers.append(asyncio.create_task(confirmer.run(), name="obsidian-confirm"))
             yield
         finally:
-            if worker is not None:
+            for worker in workers:
                 worker.cancel()
-                await asyncio.gather(worker, return_exceptions=True)
+            await asyncio.gather(*workers, return_exceptions=True)
             advert.cancel()
             await asyncio.gather(advert, return_exceptions=True)
             runtime.close()
@@ -134,7 +153,58 @@ def build(
     app.include_router(status_router)
     app.state.pairing = pairing
     app.state.connector = connector
+    app.state.confirmer = confirmer
     return app
+
+
+def login_command(args: argparse.Namespace) -> None:
+    """``--login on|off|refresh``: run the selected vaults at every login on macOS.
+
+    ``on`` saves exactly this command (vaults, limits and flags) as a LaunchAgent and starts it;
+    ``refresh`` restarts the saved command on new code, or this one when vaults are given again;
+    ``off`` stops the connector and removes the agent. The data directory and the link stay.
+    """
+    from ppma_bridge.sdk.login import LoginError
+
+    from ppma_obsidian import login
+
+    try:
+        if args.login == "off":
+            removed = login.turn_off()
+            print("Stopped; it no longer starts at login." if removed else "It was not on.")
+            return
+        if args.login == "refresh" and not args.vault:
+            agent = login.saved()
+            if agent is None:
+                print("Not set to start at login; nothing to refresh.")
+                return
+        else:
+            _scanners(args)  # every vault must exist, and differ, before anything is written
+            if args.poll <= 0:
+                raise ValueError("--poll must be positive")
+            agent = login.agent(
+                Path(sys.executable),
+                vaults=[Path(os.path.abspath(vault.expanduser())) for vault in args.vault],
+                port=args.port,
+                data_dir=Path(os.path.abspath(args.data_dir.expanduser())),
+                poll=args.poll,
+                max_files=args.max_files,
+                max_note_bytes=args.max_note_bytes,
+                excludes=args.exclude,
+                include_excerpts=args.include_excerpts,
+                allow_writes=args.allow_writes,
+                no_dialogs=args.no_dialogs,
+                log=login.LOG.expanduser(),
+            )
+        login.turn_on(agent)
+    except LoginError as error:
+        sys.exit(f"Could not set the connector to start at login: {error}")
+    vaults = sum(1 for argument in agent.arguments if argument == "--vault")
+    writes = "writes enabled" if "--allow-writes" in agent.arguments else "read-only"
+    print(
+        f"Started; it watches {vaults} vault(s) ({writes}) at every login. "
+        f"Stop with --login off. Log: {agent.log}"
+    )
 
 
 def main() -> None:
@@ -170,13 +240,29 @@ def main() -> None:
         help="explicitly expose bounded create/update tools; default is read-only",
     )
     parser.add_argument(
+        "--no-dialogs",
+        action="store_true",
+        help="never show a question window; an asked write then waits until it expires",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="count eligible Markdown files only; do not start, emit events, or contact a network",
     )
+    parser.add_argument(
+        "--login",
+        choices=["on", "off", "refresh"],
+        help="on: run this exact command at every login (macOS LaunchAgent); off: stop; "
+        "refresh: restart the saved command if on",
+    )
     args = parser.parse_args()
+    if args.login and args.check:
+        parser.error("--login and --check do not go together")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
+        if args.login:
+            login_command(args)
+            return
         scanners = _scanners(args)
         if args.check:
             print(
@@ -202,6 +288,7 @@ def main() -> None:
                 address,
                 poll_seconds=args.poll,
                 allow_writes=args.allow_writes,
+                asker=default_asker(no_dialogs=args.no_dialogs) if args.allow_writes else None,
             ),
             host="127.0.0.1",
             port=args.port,

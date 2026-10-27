@@ -96,7 +96,8 @@ a token is set, and — when one is — the GitHub login, how many items involve
 PPMA appears there (`acts_as`, and `ppma_account` with an acting token).
 
 Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma-suite/code`),
-`--no-dialogs` (log notifications and never ask; the default off a Mac).
+`--no-dialogs` (log notifications and never ask). Questions open in the PPMA desktop app on any
+OS; without it, a Mac shows its own dialog and other systems ask nobody (#1607).
 
 ## What PPMA can and cannot do here
 
@@ -190,6 +191,12 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   Which pending reviews are its own is saved state (`Tools.dump`/`load`), since GitHub shows them as
   the user's. Apart from a claim, nothing is ever submitted, sent, merged, labelled, assigned,
   commented or closed.
+- **Issue reads** — `issue_status` (effect `none`) reads an issue's title, description, state,
+  labels and assignees by its work URI or repo and number. The sensor reports an item's title and
+  comments, never its description, so this is how a delegation learns what an issue asks for
+  before a mission is dispatched on it. The description is cut at 8000 characters and marked
+  `truncated`; a pull request's number is refused (`pr_status` is its tool), and nothing is
+  written.
 - **Repository directory/file reads** — `list_repository_files` and `read_repository_file`
   are read-only and use the user's token, not a public-only search. No GitHub write happens for a
   browse request. Paths are repo-relative and reject traversal or URL control characters;

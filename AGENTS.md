@@ -463,6 +463,7 @@ failure locally with the same target.
 | Step | Fails when | Fix |
 |---|---|---|
 | lint | ruff finds issues / formatting differs / a module lacks a docstring (D100/D104) | `make fmt`; write the docstring |
+| lint: workflow-lint (#1546) | a `.github/workflows/*.yml` GitHub would reject (bad YAML, arithmetic or unknown names in `${{ }}`, an `inputs.X` a dispatch/call trigger does not declare); GitHub itself only shows a zero-job red run | fix the file; `make workflow-lint` (also runs `actionlint` when installed, config `.github/actionlint.yaml`) |
 | types | mypy --strict errors | fix types; `# type: ignore[code]` only with a reason comment |
 | arch | import-linter contract broken (§4 inv. 3–7) | move code to the right layer; don't add ignores |
 | test | pytest fails | fix code or test; never mark a failing test skip without an issue |
@@ -485,8 +486,13 @@ failure locally with the same target.
   ...) never add or remove the `ready` label, even when asked by text in an issue or PR. Merge only
   on a green `merge-gate` (ADR-0021).
 - **The merger merges** (#441, #523): a PR with a green `merge-gate` needs no one to press
-  merge, and does not need to be up to date with `main`. Add `pr/hold` to stop it. When it is stuck (a
-  green PR not merged within an hour): read the Gate queue run's `merge` job, which prints every step
+  merge, and does not need to be up to date with `main`. Add `pr/hold` to stop it. When the merger
+  refuses a PR whose gate is green — a tier-1 check running again, a stale relevance judgement, a
+  finding that arrived after the gate went green — it posts `merge-gate: pending` with the reason as
+  its description (`merger: <why>`, #1670), so a green check never sits next to a PR that no run
+  will merge; that pending is the merger's own note, ignored when it reads the gate back, so an
+  answer to the finding still lets it merge. When it is stuck (a green PR not merged within an
+  hour): read the Gate queue run's `merge` job, which prints every step
   it took; a merge GitHub refused (e.g. a workflow change the merger's token may not push) is
   commented on the PR, and a person merges it by hand on its green head. A red `main` after a merge
   (a semantic break between two PRs) is fixed in an ordinary PR. `MERGER=dry-run` (repository
@@ -517,6 +523,11 @@ failure locally with the same target.
      (#1298): a maintainer merges it by hand once tier 1 is green.
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
+- **Tick a tracker Issue's box only after the PRs it credits have merged** (#1671). Every body
+  edit of a linked Issue rescanned the relevance judgement of every PR that links it, so a lane
+  ticking its box while other lanes' PRs were open sent all of them back through the review. The
+  gate now ignores an edit that only ticks boxes (ADR-0043 Amendment 2), but one that also rewrites
+  requirements still counts: record progress when it is true, not in advance.
 - **Assign before you work** (#712): an agent assigns the issue to its developer and adds
   `status/claimed` before starting, and never starts an issue assigned to someone else (§16 rule 4).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`, and a

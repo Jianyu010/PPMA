@@ -15,6 +15,9 @@
 #   - newly installed: `ppma-<name> --login on` (macOS) starts it now and at every login; a
 #     connector that cannot start yet (code with no repositories) says what to run;
 #   - upgraded: `ppma-<name> --login refresh` restarts it on the new code if it starts at login.
+# A connector whose pyproject says `login = "saved"` (obsidian) starts at login only on the command
+# the owner saved with `--login on`, so a first install says how and an upgrade refreshes it;
+# `login = "manual"` (anki) has no login item at all and is only told how to run.
 # A connector's data and its link live in its own data directory, outside the tool environment,
 # so an upgrade keeps them. A failing connector warns and never fails the PPMA install.
 #
@@ -55,14 +58,35 @@ install_one() {
     --with "$WHEELS"/ppma_contracts-*.whl --with "$WHEELS"/ppma_bridge-*.whl \
     "$out"/*.whl || return 1
   rm -rf "$out"
-  if grep -Eq '^login *= *"manual"' "$dir/pyproject.toml"; then login_mode=manual; else login_mode=auto; fi
-  if [ "$PLATFORM" != darwin ] || [ "$login_mode" = manual ]; then
+  login_mode="$(sed -n 's/^login *= *"\([a-z]*\)".*/\1/p' "$dir/pyproject.toml" | head -n 1)"
+  [ -n "$login_mode" ] || login_mode=auto
+  if [ "$PLATFORM" != darwin ]; then
     if [ "$name" = obsidian ]; then
       echo "    Run it with: ppma-obsidian --vault PATH (add --allow-writes only when wanted)"
     elif [ "$name" = anki ]; then
       echo "    Run it with: ppma-anki --deck NAME --check (add --allow-writes only when wanted)"
     else
       echo "    Run it with: ppma-$name (starting at login is built for macOS only)"
+    fi
+    return 0
+  fi
+  if [ "$login_mode" = manual ]; then
+    if [ "$name" = anki ]; then
+      echo "    Run it with: ppma-anki --deck NAME --check (add --allow-writes only when wanted)"
+    else
+      echo "    Run it with: ppma-$name"
+    fi
+    return 0
+  fi
+  if [ "$login_mode" = saved ]; then
+    # Its start needs the owner's explicit choices (Obsidian: the vaults), so a first install only
+    # says how; once turned on with --login on, an upgrade restarts the command the owner saved.
+    if [ "$2" = 1 ]; then
+      "$BIN/ppma-$name" --login refresh || warn "could not restart the $name connector"
+    elif [ "$name" = obsidian ]; then
+      echo "    Run it with: ppma-obsidian --vault PATH --login on (add --allow-writes only when wanted)"
+    else
+      echo "    Run it with: ppma-$name ... --login on"
     fi
     return 0
   fi

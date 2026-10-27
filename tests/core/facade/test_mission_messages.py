@@ -1250,6 +1250,100 @@ def test_retiring_a_route_still_works_after_its_grant_expired() -> None:
     _run(scenario())
 
 
+def _retirable_route(
+    *, owner_epoch: int = 0, state: RouteState = RouteState.INSTALLED
+) -> MissionRoute:
+    """One committed route of this task, still delivering unless ``state`` says otherwise."""
+    return MissionRoute(
+        route_id="route-1",
+        task_id=TASK_ID,
+        scope_id=SCOPE_ID,
+        owner_epoch=owner_epoch,
+        route_revision=0,
+        matcher=_matcher(),
+        reason="watch calendar",
+        state=state,
+        start_sequence=1,
+        installed_at=AT,
+        retired_at=AT if state is RouteState.RETIRED else None,
+        retired_cause="owner revoke" if state is RouteState.RETIRED else None,
+        created_at=AT,
+    )
+
+
+def _retire(reason: str = "no longer needed", *, owner_epoch: int = 0) -> MissionToCore:
+    """One retire request for this task's only route, stamped with ``owner_epoch``."""
+    return _message(
+        RouteRequestPayload(
+            scope_id=SCOPE_ID,
+            operation=RouteOperation.RETIRE,
+            route_id="route-1",
+            reason=reason,
+        ),
+        owner_epoch=owner_epoch,
+    )
+
+
+def test_an_old_epoch_cannot_retire_the_route_its_successor_relies_on() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(owner_epoch=1, task_revision=1), _scope(), _retirable_route()
+        )
+        message = _retire()
+        await harness.handle(message)
+
+        # The task is owned by epoch 1, so a retire stamped with the epoch it left would end the
+        # subscription the current owner still relies on (§10.1, ADR-0044 §6.1, #1152).
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "stale_owner"
+        route = await harness.stored(keys.route_key("route-1"))
+        assert route["state"] == RouteState.INSTALLED.value
+        assert route["retired_cause"] is None
+
+    _run(scenario())
+
+
+def test_the_current_owner_may_retire_a_route_committed_in_an_older_epoch() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        # The route was committed under epoch 0 and the owner has since reattached at epoch 1:
+        # inheriting the task's routes is the point of reattaching, so the fence is the sender's
+        # epoch rather than the route's own commit epoch (§10.1, #1152).
+        await harness.seed(
+            await harness.task(owner_epoch=1, task_revision=1), _scope(), _retirable_route()
+        )
+        await harness.handle(_retire(owner_epoch=1))
+        route = await harness.stored(keys.route_key("route-1"))
+        assert route["state"] == RouteState.RETIRED.value
+        assert route["retired_cause"] == "no longer needed"
+
+    _run(scenario())
+
+
+def test_a_second_retire_does_not_rewrite_why_a_route_went_away() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(), _scope(), _retirable_route(state=RouteState.RETIRED)
+        )
+        message = _retire("cleanup")
+        await harness.handle(message)
+
+        # The cause records what ended the subscription, so a later retire may not replace
+        # "owner revoke" with its own reason and hide why delivery stopped (#1152).
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "invalid_message"
+        route = await harness.stored(keys.route_key("route-1"))
+        assert route["state"] == RouteState.RETIRED.value
+        assert route["retired_cause"] == "owner revoke"
+
+    _run(scenario())
+
+
 # ------------------------------------------------------------------ control results
 
 
@@ -1456,6 +1550,239 @@ def test_a_revoke_naming_its_attempt_is_confirmed_by_that_attempt() -> None:
         assert task["lifecycle"] == TaskLifecycle.REVOKED.value
         control = await harness.stored(keys.control_key(CONTROL_ID))
         assert control["state"] == ControlState.STOPPED.value
+
+    _run(scenario())
+
+
+def test_a_result_stamped_with_the_epoch_the_owner_moved_to_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(owner_epoch=1, task_revision=1),
+            await harness.attempt(owner_epoch=0),
+            _control(current_epoch=1, target_epoch=0, target_attempts=(ATTEMPT_ID,)),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(ATTEMPT_ID),),
+            ),
+            owner_epoch=1,
+            task_revision=1,
+        )
+        await harness.handle(message)
+
+        # The control fenced epoch 0. A result stamped with epoch 1 describes whatever runs after
+        # the revoke, not the attempt the revoke stopped, so it may not confirm that stop: a
+        # result echoes the fenced epoch and never the one the owner moved on to (§6.1, #1152).
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "stale_owner"
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["stop_confirmed_at"] is None
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["state"] == ControlState.COMMITTED.value
+
+    _run(scenario())
+
+
+def test_a_second_result_cannot_rewrite_a_control_that_already_resolved() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            await harness.attempt(attempt_id=SECOND_ATTEMPT_ID),
+            _control(),
+        )
+        await harness.handle(
+            _message(
+                ControlResultPayload(
+                    control_message_id=CONTROL_MESSAGE_ID,
+                    result=ControlResultValue.STOPPED,
+                    attempts=(_disposition(ATTEMPT_ID),),
+                )
+            )
+        )
+        resolved = await harness.stored(keys.control_key(CONTROL_ID))
+        assert resolved["state"] == ControlState.STOPPED.value
+
+        # A control answers once. A later result naming an attempt the control never targeted
+        # would otherwise resolve it again, regress the state it reached and replace the
+        # dispositions it resolved on, leaving the record claiming an answer the task never
+        # gave: the stop belongs on that attempt, not on a control that is done (§6.1, #1152).
+        second = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(SECOND_ATTEMPT_ID),),
+            )
+        )
+        await harness.handle(second)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), second.message_id))
+        assert recorded["error"]["code"] == "invalid_message"
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["state"] == ControlState.STOPPED.value
+        assert [item["attempt_id"] for item in control["dispositions"]] == [ATTEMPT_ID]
+        other = await harness.stored(keys.attempt_key(SECOND_ATTEMPT_ID))
+        assert other["stop_confirmed_at"] is None
+        assert other["reconcile_result"] is None
+
+    _run(scenario())
+
+
+def test_a_control_left_unknown_for_missing_evidence_still_settles_on_a_proven_stop() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            await harness.attempt(attempt_id=SECOND_ATTEMPT_ID),
+            _control(target_attempts=(ATTEMPT_ID, SECOND_ATTEMPT_ID)),
+        )
+        # A revoke that proves one target and leaves the other unknown is not a stop: the control
+        # is left open so the missing evidence can still arrive (§6.1, #1152).
+        await harness.handle(
+            _message(
+                ControlResultPayload(
+                    control_message_id=CONTROL_MESSAGE_ID,
+                    result=ControlResultValue.STOPPED,
+                    attempts=(
+                        _disposition(ATTEMPT_ID),
+                        _disposition(SECOND_ATTEMPT_ID, result=ControlResultValue.UNKNOWN),
+                    ),
+                )
+            )
+        )
+        left_open = await harness.stored(keys.control_key(CONTROL_ID))
+        assert left_open["state"] == ControlState.UNKNOWN.value
+        still_running = await harness.stored(keys.task_key(TASK_ID))
+        assert still_running["lifecycle"] == TaskLifecycle.RUNNING.value
+
+        # The evidence that was missing arrives, so the open control may settle: refusing it
+        # would leave a task unknown forever with its locks held (§6.4).
+        await harness.handle(
+            _message(
+                ControlResultPayload(
+                    control_message_id=CONTROL_MESSAGE_ID,
+                    result=ControlResultValue.STOPPED,
+                    attempts=(_disposition(ATTEMPT_ID), _disposition(SECOND_ATTEMPT_ID)),
+                )
+            )
+        )
+        settled = await harness.stored(keys.control_key(CONTROL_ID))
+        assert settled["state"] == ControlState.STOPPED.value
+        revoked = await harness.stored(keys.task_key(TASK_ID))
+        assert revoked["lifecycle"] == TaskLifecycle.REVOKED.value
+
+    _run(scenario())
+
+
+def test_a_pause_acknowledged_as_applied_is_still_settled_by_the_stop() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(lifecycle=TaskLifecycle.PAUSING),
+            await harness.attempt(),
+            _control(operation=ControlOperation.PAUSE, attempt_id=ATTEMPT_ID),
+            _lock(TASK_ID),
+        )
+        await harness.handle(
+            _message(
+                ControlResultPayload(
+                    control_message_id=CONTROL_MESSAGE_ID, result=ControlResultValue.APPLIED
+                ),
+                attempt_id=ATTEMPT_ID,
+                dispatch_id=DISPATCH_ID,
+            )
+        )
+        acknowledged = await harness.stored(keys.control_key(CONTROL_ID))
+        assert acknowledged["state"] == ControlState.APPLIED.value
+
+        # ``applied`` is an acknowledgement, not an outcome: it leaves the control unresolvable
+        # so the real stop can still arrive and settle it (F1).
+        await harness.handle(
+            _message(
+                ControlResultPayload(
+                    control_message_id=CONTROL_MESSAGE_ID,
+                    result=ControlResultValue.STOPPED,
+                    attempts=(_disposition(ATTEMPT_ID),),
+                )
+            )
+        )
+        settled = await harness.stored(keys.control_key(CONTROL_ID))
+        assert settled["state"] == ControlState.STOPPED.value
+        paused = await harness.stored(keys.task_key(TASK_ID))
+        assert paused["lifecycle"] == TaskLifecycle.PAUSED.value
+
+    _run(scenario())
+
+
+def test_a_weaker_result_cannot_drop_what_an_unknown_control_already_proved() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(lifecycle=TaskLifecycle.PAUSING),
+            await harness.attempt(),
+            await harness.attempt(attempt_id=SECOND_ATTEMPT_ID),
+            _control(
+                operation=ControlOperation.REVOKE,
+                target_attempts=(ATTEMPT_ID, SECOND_ATTEMPT_ID),
+                state=ControlState.UNKNOWN,
+                dispositions=(_disposition(ATTEMPT_ID), _disposition(SECOND_ATTEMPT_ID)),
+            ),
+        )
+        # The control is open for the evidence it lacks. A retry that reports only one target
+        # would drop the other from the record while its attempt still reads stopped (F2).
+        await harness.handle(
+            _message(
+                ControlResultPayload(
+                    control_message_id=CONTROL_MESSAGE_ID,
+                    result=ControlResultValue.STOPPED,
+                    attempts=(_disposition(ATTEMPT_ID),),
+                )
+            )
+        )
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert [item["attempt_id"] for item in control["dispositions"]] == [
+            ATTEMPT_ID,
+            SECOND_ATTEMPT_ID,
+        ]
+        other = await harness.stored(keys.attempt_key(SECOND_ATTEMPT_ID))
+        assert other["reconcile_result"] is None
+
+    _run(scenario())
+
+
+def test_a_stale_control_cannot_confirm_the_stop_of_a_newer_execution() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        # A task-wide sweep names no attempt, so nothing but the epoch can say which execution
+        # its dispositions are allowed to end: here the task moved to epoch 1 and the control
+        # still fences epoch 0 (F3).
+        await harness.seed(
+            await harness.task(lifecycle=TaskLifecycle.PAUSING, owner_epoch=1),
+            await harness.attempt(owner_epoch=1),
+            _control(operation=ControlOperation.PAUSE, target_epoch=0),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(ATTEMPT_ID),),
+            )
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "stale_owner"
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["stop_confirmed_at"] is None
 
     _run(scenario())
 

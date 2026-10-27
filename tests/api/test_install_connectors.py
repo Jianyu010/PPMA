@@ -15,6 +15,8 @@ SCRIPT = REPO / "scripts" / "install-connectors.sh"
 STANDALONE = (
     '[project]\nname = "ppma-connector-{name}"\n\n[tool.ppma-connector]\nkind = "standalone"\n'
 )
+SAVED = STANDALONE + 'login = "saved"\n'  # starts at login on the owner's saved command (#1686)
+MANUAL = STANDALONE + 'login = "manual"\n'  # no login item at all
 HOSTED = '[project]\nname = "ppma-{name}"\n\n[project.entry-points."ppma.connectors"]\n'
 
 UV = """#!/bin/sh
@@ -43,7 +45,14 @@ def _run(
     tmp_path: Path, *, requested: str = "", tools: str = "", platform: str = "darwin"
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     src = tmp_path / "src"
-    for name, body in [("eventkit", STANDALONE), ("code", STANDALONE), ("gcal", HOSTED)]:
+    tree = [
+        ("eventkit", STANDALONE),
+        ("code", STANDALONE),
+        ("obsidian", SAVED),
+        ("anki", MANUAL),
+        ("gcal", HOSTED),
+    ]
+    for name, body in tree:
         (src / "connectors" / name).mkdir(parents=True)
         (src / "connectors" / name / "pyproject.toml").write_text(body.format(name=name))
     stubs = tmp_path / "stubs"
@@ -51,7 +60,7 @@ def _run(
     stubs.mkdir()
     tool_bin.mkdir()
     _exe(stubs / "uv", UV)
-    for name in ("eventkit", "code"):
+    for name in ("eventkit", "code", "obsidian", "anki"):
         _exe(tool_bin / f"ppma-{name}", CONNECTOR)
     listing = tmp_path / "tools.txt"
     listing.write_text(tools)
@@ -84,7 +93,7 @@ def test_nothing_asked_and_nothing_installed_only_offers(tmp_path: Path) -> None
     result, calls = _run(tmp_path)
     assert result.returncode == 0, result.stderr
     assert not [c for c in calls if c.startswith(("uv build", "uv tool install", "ppma-"))]
-    assert "Connectors you can add: code eventkit" in result.stdout
+    assert "Connectors you can add: anki code eventkit obsidian" in result.stdout
 
 
 def test_an_asked_connector_is_its_own_tool_and_starts_at_login(tmp_path: Path) -> None:
@@ -107,6 +116,27 @@ def test_an_installed_connector_upgrades_and_restarts_with_ppma(tmp_path: Path) 
     assert "Upgrading the code connector" in result.stdout
 
 
+def test_a_saved_login_connector_is_installed_and_told_how_to_turn_on(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, requested="obsidian")
+    assert result.returncode == 0, result.stderr
+    assert len([c for c in calls if c.startswith("uv tool install")]) == 1
+    assert not [c for c in calls if c.startswith("ppma-")]  # its vaults are the owner's choice
+    assert "ppma-obsidian --vault PATH --login on" in result.stdout
+
+
+def test_installed_saved_login_and_manual_connectors_upgrade_differently(tmp_path: Path) -> None:
+    tools = (
+        "ppma\n- ppma\nppma-connector-obsidian v0.2.0\n- ppma-obsidian\n"
+        "ppma-connector-anki v0.1.0\n- ppma-anki\n"
+    )
+    result, calls = _run(tmp_path, tools=tools)
+    assert result.returncode == 0, result.stderr
+    assert "ppma-obsidian --login refresh" in calls  # the owner's saved command, on new code
+    assert not [c for c in calls if c.startswith("ppma-anki")]  # no login item to refresh
+    assert "Upgrading the obsidian connector" in result.stdout
+    assert "Run it with: ppma-anki" in result.stdout
+
+
 def test_a_bridge_hosted_or_unknown_name_is_never_installed_here(tmp_path: Path) -> None:
     result, calls = _run(tmp_path, requested="gcal nope")
     assert result.returncode == 0
@@ -127,7 +157,8 @@ def test_the_installer_hands_standalone_connectors_to_the_helper() -> None:
     text = (REPO / "scripts" / "install.sh").read_text()
     assert 'sh "$SRC/scripts/install-connectors.sh" "$SRC" "$WORK/wheels"' in text
     assert "--login off" in text  # --uninstall stops each connector before removing its tool
-    for name in ("eventkit", "code"):
+    assert "obsidian | anki) ;;" not in text  # Obsidian's login item is turned off too
+    for name in ("eventkit", "code", "obsidian"):
         pyproject = (REPO / "connectors" / name / "pyproject.toml").read_text()
         assert 'kind = "standalone"' in pyproject
         assert "ppma.connectors" not in pyproject

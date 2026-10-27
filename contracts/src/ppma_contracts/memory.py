@@ -11,10 +11,15 @@ from typing import Self
 
 from pydantic import Field, model_validator
 
-from ppma_contracts.base import ContractModel, NonEmptyStr, Probability, UtcDatetime
+from ppma_contracts.base import (
+    ContractModel,
+    NonEmptyStr,
+    Probability,
+    UtcDatetime,
+    enum_fallback,
+)
 
 logger = logging.getLogger(__name__)
-_ORIGIN_VALUE = re.compile(r"[a-z][a-z_]*")
 
 
 class StatementOrigin(StrEnum):
@@ -33,13 +38,10 @@ class StatementOrigin(StrEnum):
         """ADR-0024 fallback: an origin this reader does not know is read as ``inferred``,
         PPMA's adopted belief, never the user's or an app's own assertion (#1480).
 
-        Only a well-formed value (lowercase letters and ``_``) falls back, and it is logged; a
+        Only a well-formed value (``ENUM_VALUE_PATTERN``) falls back, warned once per value; a
         wrong-case, empty or non-string value still fails validation, as for ``ToolEffect``.
         """
-        if not isinstance(value, str) or _ORIGIN_VALUE.fullmatch(value) is None:
-            return None
-        logger.warning("unknown statement origin %r read as 'inferred'", value)
-        return cls.INFERRED
+        return enum_fallback(value, cls.INFERRED, logger)
 
 
 class Statement(ContractModel):

@@ -378,8 +378,9 @@ class Release:
         """The commits ``sha`` adds to ``tag_sha`` (``None`` when it adds nothing).
 
         Paged: an unpaged comparison lists at most 250 commits, fewer than two weeks of ``main``.
-        The pages are checked against the compare's ``ahead_by``; a truncated list raises instead
-        of yielding a short ``devN`` (#1269 F2).
+        The pages are checked against the compare's ``ahead_by``, and must list ``sha`` itself; a
+        truncated list, or one without its head, raises instead of yielding a short ``devN``
+        (#1269 F2, #1339).
         """
         if tag_sha is None:
             return []
@@ -393,6 +394,8 @@ class Release:
             raise IncompleteComparison(
                 f"the compare listed {len(commits)} commits but reported {ahead_by} ahead"
             )
+        if not any(c.get("sha") == sha for c in commits):
+            raise IncompleteComparison(f"the compare does not list its head {sha[:12]}")
         return commits
 
     def open_release_pull(self) -> dict[str, Any] | None:

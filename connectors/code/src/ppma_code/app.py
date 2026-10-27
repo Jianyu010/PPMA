@@ -24,27 +24,19 @@ from typing import Any
 from ppma_bridge.sdk import (
     AppRuntime,
     Clock,
-    Confirmation,
     ImportItem,
     Refused,
     SystemClock,
     ToolCall,
-    accept,
-    reject,
 )
+from ppma_bridge.sdk.confirmations import Confirmer
 from ppma_bridge.sdk.dialogs import (
-    ALLOW,
-    DONT_ALLOW,
-    LATER,
     Asker,
-    NoAnswer,
-    Snooze,
-    confirm_question,
     severity_kind,
 )
 
 from ppma_code.changes import Change
-from ppma_code.manifest import APP, MANIFEST
+from ppma_code.manifest import APP
 from ppma_code.sensor import Sensor
 from ppma_code.settle import Settler
 from ppma_code.tools import Tools
@@ -58,8 +50,6 @@ FIRST_KEY = "first"
 SETTLE_KEY = "settle"
 DIALOG_POLL = 2.0
 """Seconds between checks for a new pending confirmation."""
-MAX_DIALOG_TIMEOUT = 3600.0
-"""A confirmation dialog waits at most an hour, whatever the command's deadline says."""
 
 
 def _read(conn: Any, key: str) -> str | None:
@@ -97,8 +87,7 @@ class CodeApp:
         self.poll_seconds = poll_seconds
         self.settler = settler
         """Holds live changes per item until it is quiet (#1147); ``None`` reports each at once."""
-        self._shown: set[str] = set()
-        self._later = Snooze()
+        self.confirmer = Confirmer(runtime, asker, now=self.clock.now)
         self._generation = 0
         """Bumped by every repository edit; a poll that overlapped one is dropped and redone."""
         self._pending_reset = False
@@ -109,6 +98,7 @@ class CodeApp:
         runtime.tool(f"{APP}.draft_review_comment")(self.draft_review_comment)
         runtime.tool(f"{APP}.discard_draft_review")(self.discard_draft_review)
         runtime.tool(f"{APP}.pr_status")(self.pr_status)
+        runtime.tool(f"{APP}.issue_status")(self.issue_status)
         runtime.tool(f"{APP}.search_repositories")(self.search_repositories)
         runtime.tool(f"{APP}.list_repository_files")(self.list_repository_files)
         runtime.tool(f"{APP}.read_repository_file")(self.read_repository_file)
@@ -212,6 +202,9 @@ class CodeApp:
         return await self._run_tool(call)
 
     async def pr_status(self, call: ToolCall) -> Any:
+        return await self._run_tool(call)
+
+    async def issue_status(self, call: ToolCall) -> Any:
         return await self._run_tool(call)
 
     async def search_repositories(self, call: ToolCall) -> Any:
@@ -356,73 +349,8 @@ class CodeApp:
         return await self.confirm_pending()
 
     async def confirm_pending(self) -> int:
-        """Show each asked command not on screen yet; return how many dialogs were shown.
-
-        Only a decision (Allow or Don't allow) settles a command. A dialog closed without a
-        choice, timed out, not showable or failing in any other way leaves it asked, and it is
-        shown again on a later pass until the SDK expires it; *Ask me later* waits ten minutes
-        first. Ids no longer pending are forgotten.
-        """
-        pending = self.runtime.pending_confirmations()
-        ids = {item.command_id for item in pending}
-        self._shown &= ids
-        self._later.keep(ids)
-        now = self.clock.now().timestamp()
-        shown = 0
-        for item in pending:
-            if item.command_id in self._shown or not self._later.due(item.command_id, now):
-                continue
-            self._shown.add(item.command_id)
-            shown += 1
-            try:
-                answer = await self._ask(item)
-            except KeyError:
-                # It expired (or was answered elsewhere) while the dialog was open.
-                logger.info("Confirmation %s was no longer pending.", item.command_id)
-                continue
-            except Exception:
-                logger.exception("Asking about %s failed; asking again later.", item.command_id)
-                answer = None
-            if answer == LATER:
-                self._later.later(item.command_id, self.clock.now().timestamp())
-            if answer not in (ALLOW, DONT_ALLOW):
-                self._shown.discard(item.command_id)
-        return shown
-
-    async def _ask(self, pending: Confirmation) -> str | None:
-        """Show one confirmation; the decision once the runtime has it, else what was answered."""
-        tool = MANIFEST.tool(pending.tool)
-        question = confirm_question(
-            tool.description if tool is not None else pending.tool,
-            pending.args,
-            rationale=pending.rationale,
-            decision_id=pending.decision_id,
-            space=pending.space,
-        )
-        try:
-            answer = await self.asker.choose(
-                question.heading,
-                question.prompt,
-                question.choices,
-                self._seconds_left(pending.expires_at),
-                kind="decision",
-                why=question.why,
-                app=APP,
-            )
-        except NoAnswer:
-            # Timed out (a dialog waits at most an hour) or no dialogs here: nobody answered.
-            return None
-        if answer == ALLOW:
-            await self.runtime.confirm(pending.command_id, accept)
-        elif answer == DONT_ALLOW:
-            await self.runtime.confirm(pending.command_id, reject)
-        return answer  # closed without a choice: silence is not a refusal
-
-    def _seconds_left(self, expires_at: datetime | None) -> float:
-        if expires_at is None:
-            return MAX_DIALOG_TIMEOUT
-        remaining = (expires_at - self.clock.now()).total_seconds()
-        return min(MAX_DIALOG_TIMEOUT, max(1.0, remaining))
+        """Show each asked command not on screen yet; return how many were shown (#1607)."""
+        return await self.confirmer.confirm_pending()
 
     async def dialogs_loop(self, pairing: Any) -> None:
         """Check for pending confirmations every couple of seconds until cancelled."""

@@ -34,6 +34,10 @@
 // the window reports the typing through `ask`'s activity callback. A window also closes at the
 // question's `expires_at` (the item carries it), even while the feed cannot be read at all.
 //
+// PPMA's reply to the owner's own request (#919): the request box's `answer` item is announced
+// too, but only while the PPMA window is not focused (`focused()`; a focused window shows it) and
+// only while it is new (ANSWER_FRESH_MS): a reply restored after a restart is no arrival.
+//
 // Plain node: no Electron here, so it is tested by tests/api/test_desktop_inbox.py. main.js
 // passes the function that reads the feed and the one that shows a notification. The shell's own
 // words are in its language (#1042); an item's title, body and options are as PPMA wrote them.
@@ -51,6 +55,7 @@ const POLL_MS = 5000; // the page's own fallback poll (ppma-app.md §3.3)
 const MAX_SEEN = 1000; // ids of items no longer listed kept per space (every listed one is kept)
 const MAX_ANNOUNCED = 3; // more new items at once (PPMA was busy while the app was closed) get one summary
 const LATER_MS = 10 * 60 * 1000; // *Ask me later* opens the window again after this
+const ANSWER_FRESH_MS = 10 * 60 * 1000; // an older reply is not announced when first seen (#919)
 const IDLE_MS = Number(process.env.PPMA_ASK_IDLE_MS) > 0 ? Number(process.env.PPMA_ASK_IDLE_MS) : 3 * 60 * 1000; // an untouched window closes after this (#1043)
 
 /** The feed's order (`core/feed.py`): created_at, then id. */
@@ -60,11 +65,21 @@ const byFeedOrder = (a, b) => {
   return x[0] === y[0] ? (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0) : x[0] < y[0] ? -1 : 1;
 };
 
-/** Is this item something to tell the person about: an open question, or a delivered notice? */
+/**
+ * Is this item something to tell the person about: an open question, a delivered notice, or
+ * PPMA's reply to the owner's request (#919; the watcher still checks focus and age)?
+ */
 function announceable(item) {
   if (item.interruption === "held") return false;
   if (item.kind === "question") return item.status === "pending";
-  return (item.kind === "notification" || item.kind === "brief") && item.status === "delivered";
+  return (item.kind === "notification" || item.kind === "brief" || item.kind === "answer") && item.status === "delivered";
+}
+
+/** Is a reply worth a banner now: the window is not focused and the reply is new (#919)? */
+function replyNews(item, focused, at) {
+  if (focused) return false;
+  const when = Date.parse(String(item.created_at ?? ""));
+  return Number.isFinite(when) && at - when <= ANSWER_FRESH_MS;
 }
 
 /** Is the feed still holding this question open, whatever the budget says about announcing it? */
@@ -101,6 +116,9 @@ const clip = (value, max) => (typeof value === "string" ? value.slice(0, max) : 
 /** The notification for one item; `itemId` is what a click opens. */
 function noticeFor(item) {
   const question = item.kind === "question";
+  if (item.kind === "answer") {
+    return { title: t("PPMA replied to your request"), body: clip(item.body, 4000), kind: "update", itemId: item.id };
+  }
   return {
     title: clip(item.title, 300).trim() || (question ? t("PPMA has a question") : t("PPMA update")),
     subtitle: question ? t("Answer in PPMA") : undefined,
@@ -192,7 +210,8 @@ function writeSeen(file, marks) {
  * there); the idle clock restarts at each call and holds while there is a draft; `answer(
  * space, id, {answer, option_index})` gives the feed its answer; `dismiss(space, id)` dismisses
  * the question (the person closed its window on purpose: ×, Escape or the OS close button,
- * #1043). Without `ask`, no window opens.
+ * #1043). Without `ask`, no window opens. `focused()` is true while the PPMA window has focus:
+ * a reply to the owner's request is then not announced (#919).
  * Returns {tick(), stop()}; `tick` is one look at every space (the timer calls it too).
  */
 function watchInbox({
@@ -202,6 +221,7 @@ function watchInbox({
   ask = null,
   answer = async () => false,
   dismiss = async () => false,
+  focused = () => false,
   now = Date.now,
   spaces = ["me"],
   seen = DEFAULT_SEEN,
@@ -317,7 +337,15 @@ function watchInbox({
       }
       if (stopped || !Array.isArray(items)) continue;
       const { fresh, seen: ids } = freshItems(items, marks[space] ?? null);
+      let inFocus = false;
+      try {
+        inFocus = Boolean(focused());
+      } catch {
+        /* no window to ask: not focused */
+      }
+      const at = now();
       const shown = fresh.filter((item) => {
+        if (item.kind === "answer" && !replyNews(item, inFocus, at)) return false; // seen, not shown
         try {
           return claim(item.id);
         } catch {
@@ -368,6 +396,7 @@ function watchInbox({
 }
 
 module.exports = {
+  ANSWER_FRESH_MS,
   DEFAULT_SEEN,
   IDLE_MS,
   LATER_MS,

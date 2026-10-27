@@ -29,7 +29,8 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _timeout_seconds(envelope: DispatchEnvelope, now: datetime) -> float:
+def remaining_seconds(envelope: DispatchEnvelope, now: datetime) -> float:
+    """The dispatch's remaining wall clock: its budget, shortened by a nearer deadline."""
     seconds = float(envelope.budget.max_wall_seconds)
     if envelope.deadline is not None:
         seconds = min(seconds, (envelope.deadline - now).total_seconds())
@@ -126,7 +127,7 @@ async def run_dispatch(
     cannot be resolved (a symlink loop or an ``OSError``) yield a ``FAILED`` proposal.
     """
     now = clock()
-    timeout = _timeout_seconds(envelope, now)
+    timeout = remaining_seconds(envelope, now)
     if timeout <= 0:
         return _failure(
             harness.name,

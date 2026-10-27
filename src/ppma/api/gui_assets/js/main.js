@@ -275,9 +275,15 @@ async function boot() {
       settle();
     },
   });
-  // A click on a desktop notification of a feed item (#629): the shell sends its id.
+  // A click on a desktop notification of a feed item (#629): the shell sends its id. A card above
+  // the feed (#919, blocks.js) comes as `blocks:<card>`: the page shows that card.
   const openItem = (id) => {
     if (!sheet.hidden) closeSheet();
+    if (id.startsWith("blocks:")) {
+      const card = blocksRoot.querySelector(`[data-blocks="${CSS.escape(id.slice(7))}"]`) ?? blocksRoot;
+      card.scrollIntoView({ block: "center" });
+      return;
+    }
     feedView.focus(id);
   };
   shell?.onOpenItem?.(openItem);

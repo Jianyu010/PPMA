@@ -289,8 +289,8 @@ releases. This amendment says how, and what each step replaces.
   because an update drops `ready`; it is told to update instead. (b) A branch update or a merge made
   with the workflow's `GITHUB_TOKEN` starts no workflows, so an updated branch would never be judged
   again. Updating therefore needs a token the owner provides (`PPMA_MERGE_TOKEN`, a fine-grained
-  token on this repository with read and write on contents, pull requests, issues, actions and
-  workflows, and read on commit statuses); without it the merger merges with the workflow token and
+  token on this repository with read and write on contents, pull requests, issues, actions,
+  workflows and commit statuses); without it the merger merges with the workflow token and
   comments once per head on behind PRs. A merge with the workflow token also starts no push workflow
   on `main`, so after such a merge the merger dispatches the contracts release itself (a merge with
   the merge token starts the release's own push trigger). (c) GitHub starts no `pull_request`
@@ -579,6 +579,33 @@ their severity classification.
 **Verification.** Regression tests cover clean-but-unanswered suggestions, multiple IDs,
 inline resolution or eligible reply, review-body-only comments, forged replies, stale comments,
 malformed ledgers, and the sweep's transition from pending to success.
+
+### Amendment 7 as built (2026-10-27, #1670)
+
+Points 2 and 3 make the merger, not the gate, the last judge of each head: a check that starts
+running again, a relevance judgement that has gone stale, or a finding that arrived after the gate
+went green are all facts only the merger reads. Refusing such a PR left a green `merge-gate` on a
+PR that no run would merge, and the reason lived only in the Gate queue run's log. As built, a
+refusal of a head whose gate reads green posts `merge-gate: pending` with the reason as the
+description (`merger: <why>`, so it is visibly the merger's note), once per distinct reason rather
+than once per sweep. The merger skips its own `merger: ` statuses when it reads the gate back:
+only a gate run can restore the gate, and reading the note as the verdict would deadlock a PR that
+an answer to the finding has made mergeable again. The statuses *history* is read for that reason:
+the combined status keeps only the latest status per context, where the note replaces the gate's
+success, so neither the merger nor the gate's own sweep (whose `gate_description` skips the note
+the same way) would ever see the verdict again. A refusal that leaves the head itself unusable
+(the PR closed, a new push) posts nothing, because the gate no longer applies to it.
+
+The note is written only where it explains something. It goes on an open PR into `main` at the
+commit the run planned for — re-read at the write, since one run visits several PRs — and only
+while the gate still reads `success`: once a revoke or a relevance failure has posted its own
+verdict, that verdict and its reason are newer and must not be covered by the merger's note. A
+status read or write that fails costs the note and nothing else; it is informational, so it must
+not skip the run's remaining merges. The write needs `statuses: write` — the merge job's
+permission, and a permission `PPMA_MERGE_TOKEN` must also carry. Because only a gate run can
+restore the gate, the automatic route's "the verdict is already posted" check reads the newest
+status too: while the note is the newest, the verdict is posted again, so a refusal that has
+cleared does not leave a stale `pending` with a reason that is no longer true.
 
 ## Amendment 8 (Accepted 2026-10-22, #943): the sweep is dispatched by the runner's host
 
