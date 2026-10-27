@@ -11,14 +11,16 @@
   calls the new idempotent `Feed.setLinked`. A failed read keeps the last messages plus one short
   line instead of falling back to preview samples, a first read that fails says it is loading
   rather than confirming an empty Feed, a malformed or duplicated frame is refused, and an answer
-  a newer frame has overtaken is dropped. `tests/api/test_feed_stable_updates.py` counts DOM
-  writes: twenty-seven cases covering the F01–F16 matrix — including a dropped stream that polls
+  a newer frame has overtaken is dropped. A card's *Why?* button now says whether its panel is
+  open, an artifact button gives its label back once a download ends, and a disposed Feed neither
+  reads nor writes. `tests/api/test_feed_stable_updates.py` counts DOM
+  writes: thirty cases covering the F01–F16 matrix — including a dropped stream that polls
   and reconnects with the same list, the 30 s send and 90 s confirmation waits expiring while
   identical frames keep arriving, a card that leaves the Feed taking its controls with it, and a
   dismissed notice whose neighbours keep their nodes while a stale `delivered` frame cannot bring
-  it back — twenty-five of which fail on the previous build, where one unchanged list cost 232
+  it back — twenty-eight of which fail on the previous build, where one unchanged list cost 232
   writes. In Chromium a sixty-five-second window of background reads, one new message and a typed
-  answer went from 360 mutations and 0 of 20 cards keeping their node to 9 mutation records — the
-  new message entering, its class, and the harness's own *Why?* and answer-input writes — with 21
-  of 21 cards keeping their node at 1440×900 (7 records, 21 of 21, at 390×844), no card animating
-  and no overflow at either width.
+  answer went from 360 mutations and 0 of 20 cards keeping their node to 2 mutation records — the
+  new message entering and its class — with 20 of 20 cards keeping their node (21 of 21 counting
+  that message) at both 1440×900 and 390×844, the new message the only card that animated, and no
+  overflow at either width.

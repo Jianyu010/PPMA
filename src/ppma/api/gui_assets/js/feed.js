@@ -488,6 +488,9 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
         } finally {
           button.disabled = false;
           button.removeAttribute("aria-busy");
+          // The artifacts slot is keyed by its links alone, so `render()` reuses this very
+          // button: the busy label must be undone here or it outlives the download (#1528).
+          button.textContent = t("Download {name}", { name });
           render();
         }
       } }, t("Download {name}", { name }))));
@@ -605,7 +608,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
         h("p", { class: "card-answer" }, icon("check", 14), ...tx("You answered: {answer}", { answer: item.answer.answer }))));
     }
     if (expired) slots.push(slot("expired", sig([true]), () => h("p", { class: "card-answer muted" }, t("This question expired."))));
-    slots.push(slot("foot", sig([Boolean(item.decision_id), longBody, detailsOpen, pending, Boolean(current), item.kind, item.status, submitting.has(item.id)]), () =>
+    slots.push(slot("foot", sig([Boolean(item.decision_id), longBody, detailsOpen, openWhy.has(item.id), pending, Boolean(current), item.kind, item.status, submitting.has(item.id)]), () =>
       h(
         "div",
         { class: "card-foot" },
@@ -998,6 +1001,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
    * dropped, so an old answer never rewrites what arrived after it (#1528 §8.6).
    */
   const refresh = async () => {
+    if (disposed) return;
     const mine = ++refreshes;
     const seen = frames;
     try {
@@ -1018,6 +1022,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
   };
 
   const focus = (id) => {
+    if (disposed) return;
     wanted = id;
     render();
     refresh();

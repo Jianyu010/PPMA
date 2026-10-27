@@ -137,7 +137,7 @@ globalThis.cancelAnimationFrame = window.cancelAnimationFrame;
 
 // What PPMA answers: the list the next read sees, and the stream a test pushes frames into.
 const scenario = { items: [], apps: [], failList: false, failStream: false, listGate: null,
-  reducedMotion: false };
+  reducedMotion: false, failArtifact: false };
 const stream = { controller: null };
 globalThis.why = null;
 globalThis.fetch = async (url, init = {}) => {
@@ -157,6 +157,11 @@ globalThis.fetch = async (url, init = {}) => {
     return Response.json(globalThis.why ?? { rationale: "Because you said so.", basis: [] });
   }
   if (url.startsWith("/_local/feed/")) return new Response(null, { status: 204 });
+  // A task artifact is fetched by absolute URL (`downloadArtifact`), never by `/_local/feed`.
+  if (String(url).includes("/_local/artifacts/")) {
+    if (scenario.failArtifact) return Response.json({ detail: "gone" }, { status: 500 });
+    return new Response(new Blob(["pdf"]), { status: 200 });
+  }
   throw Error("Unexpected " + url);
 };
 
@@ -1040,6 +1045,100 @@ def test_dismissing_a_delivered_notice_keeps_its_neighbours_and_stays_gone() -> 
       assert.equal(articleOf(root, "n1"), undefined, "a stale frame did not revive it");
       assert.equal(articleOf(root, "n2"), second, "and the neighbour is still the same node");
       assert.equal(articles(root).length, 1, "no card was re-created");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_the_reasons_button_says_whether_its_panel_is_open() -> None:
+    """Review F1: the Why button's aria-expanded tracks the panel it toggles."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice]);
+      const card = articleOf(root, "n1");
+      const closed = byText(card, "button", "Why?");
+      assert.ok(closed, "the card offers its reasons: " + card.textContent);
+      assert.equal(closed.attrs["aria-expanded"], "false", "closed to begin with");
+      closed.click();
+      await settle();
+      const opened = byText(card, "button", "Why?");
+      assert.equal(opened.attrs["aria-expanded"], "true", "the button says the panel is open");
+      assert.ok(card.textContent.includes("Because you said so."), "and the reasons arrived");
+      opened.click();
+      await settle();
+      const again = byText(card, "button", "Why?");
+      assert.equal(again.attrs["aria-expanded"], "false", "and says so again once closed");
+      assert.ok(!card.textContent.includes("Because you said so."), "the panel went away");
+      assert.equal(articleOf(root, "n1"), card, "the card itself was never re-created");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_disposed_feed_reads_nothing_even_when_asked_to_focus() -> None:
+    """Review F2: `focus()` on a disposed Feed must not reach the network either."""
+    run(
+        r"""
+      let reads = 0;
+      const request = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        if (url === "/_local/feed") reads += 1;
+        return request(url, init);
+      };
+      const { root, app } = await start([items.notice]);
+      await settle();
+      assert.ok(reads >= 1, "the first read happened");
+      app.dispose();
+      const before = reads;
+      probe.reset();
+      app.redraw();
+      app.setLinked(4);
+      app.focus("n1");                           // what opening a card does
+      await push([items.other]);
+      await heartbeat();
+      await pause(30);                           // a read already in flight would land here
+      assert.equal(reads, before, "a disposed Feed read " + (reads - before) + " more times");
+      assert.equal(probe.writes, 0, "and wrote nothing: " + probe.summary);
+      assert.equal(articleOf(root, "n2"), undefined);
+      console.log("ok");
+    """
+    )
+
+
+def test_a_download_button_gives_its_label_back() -> None:
+    """Review F3: the busy label of an artifact button is undone, on success and on failure."""
+    run(
+        r"""
+      // The download schedules a 60 s object-URL revoke; drop it so this case can exit.
+      const later = globalThis.setTimeout;
+      globalThis.setTimeout = (fn, ms, ...rest) => later(fn, ms >= 60000 ? 0 : ms, ...rest);
+      globalThis.location = { origin: "http://127.0.0.1:8765", search: "" };
+      let revoked = 0;
+      URL.revokeObjectURL = () => { revoked += 1; };
+      const path = "/_local/artifacts/task1/" + "a".repeat(64);
+      const report = { ...items.notice, id: "a1", title: "Your report",
+        body: "Here it is: [report.pdf](" + path + ")." };
+      const { root, app } = await start([report]);
+      const card = articleOf(root, "a1");
+      const button = byText(card, "button", "Download report.pdf");
+      assert.ok(button, "the artifact link became a button: " + card.textContent);
+      assert.equal(button.attrs["aria-busy"], undefined, "not busy to begin with");
+      button.click();
+      assert.equal(button.textContent, "Downloading…", "the busy label shows while it runs");
+      await settle();
+      assert.equal(button.textContent, "Download report.pdf", "and comes back when it is done");
+      assert.equal(button.disabled, false, "the button works again");
+      assert.equal(button.attrs["aria-busy"], undefined, "and no longer says busy");
+      await pause(10);                           // the release is a timer, not a microtask
+      assert.equal(revoked, 1, "the object URL was released");
+      scenario.failArtifact = true;
+      button.click();
+      await settle();
+      assert.equal(byText(card, "button", "Download report.pdf"), button, "the same button");
+      assert.equal(button.textContent, "Download report.pdf", "a failure restores it too");
+      assert.ok(card.textContent.includes("gone"), "and says why: " + card.textContent);
       app.dispose();
       console.log("ok");
     """
