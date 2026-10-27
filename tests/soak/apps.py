@@ -51,14 +51,24 @@ def answer_for(args: Mapping[str, Any]) -> dict[str, Any]:
     return {"answer": "Yes, go ahead with what you suggest."}
 
 
-def outcome_for(command: Message, app: str) -> Message:
-    """The fixed-rule ``command.outcome`` a stand-in app sends for ``command``."""
+OUTCOMES = ("executed", "rejected", "failed")
+"""How a stand-in may answer every command (a scenario case's ``setup.apps[].outcome``, spec
+§5.2); the soak's own stand-ins always execute."""
+
+
+def outcome_for(command: Message, app: str, status: str = "executed") -> Message:
+    """The fixed-rule ``command.outcome`` a stand-in app sends for ``command``.
+
+    ``status`` other than ``executed`` answers with that status and a fixed ``detail``, never with
+    a result, so a case can see how PPMA handles a refusing or failing app."""
+    if status not in OUTCOMES:
+        raise ValueError(f"a stand-in answers {OUTCOMES}, not {status!r}")
     asked = command.type == "ui.ask"
-    payload: dict[str, Any] = {
-        "status": "executed",
-        "path": "asked" if asked else "auto",
-        "result": answer_for(command.payload) if asked else {"ok": True},
-    }
+    payload: dict[str, Any] = {"status": status, "path": "asked" if asked else "auto"}
+    if status == "executed":
+        payload["result"] = answer_for(command.payload) if asked else {"ok": True}
+    else:
+        payload["detail"] = f"the stand-in {status} it"
     return Message(
         id=outcome_id(command.id),
         kind=Kind.EVENT,
@@ -87,6 +97,8 @@ class StandInApp:
     """One app's stream reader and outcome sender. ``problems`` collects what went wrong."""
 
     name: str
+    outcome: str = "executed"
+    """The status of every outcome it sends (``OUTCOMES``)."""
     commands: list[Message] = field(default_factory=list)
     events: list[Message] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
@@ -120,13 +132,18 @@ class StandInApp:
         self.commands.append(message)
         self.in_flight += 1
         try:
-            response = await post(app, outcome_for(message, self.name))
+            response = await post(app, outcome_for(message, self.name, self.outcome))
             if response.status != 202:
                 self.problems.append(
                     f"{self.name}: outcome for {message.id} answered {response.status}"
                 )
         finally:
             self.in_flight -= 1
+
+
+INBOX_MODES = ("first_option", "dismiss", "silent")
+"""How the stand-in user treats an open question (a scenario case's ``setup.inbox_user``, spec
+§5.2): answer it by ``answer_for``, dismiss it, or never touch it. The soak answers."""
 
 
 @dataclass
@@ -140,6 +157,8 @@ class InboxUser:
     problem is recorded once, however often it recurs."""
 
     name: str = "inbox"
+    mode: str = "first_option"
+    """One of ``INBOX_MODES``."""
     answers: dict[str, dict[str, Any]] = field(default_factory=dict)
     """Each answered question's answer, by command id, in the order answered."""
     problems: list[str] = field(default_factory=list)
@@ -170,6 +189,8 @@ class InboxUser:
             self.problems.append(line)
 
     async def _sweep(self, app: Any) -> None:
+        if self.mode == "silent":
+            return
         response = await helpers.request(app, "GET", "/_local/feed", headers=helpers.AUTH)
         if response.status != 200:
             self._problem(f"{self.name}: /_local/feed answered {response.status}")
@@ -180,11 +201,12 @@ class InboxUser:
             command_id = str(item["id"])
             if command_id in self.answers:
                 continue  # answered; the feed lists it as pending until the outcome is in
-            answer = answer_for({"options": item.get("options")})
+            dismiss = self.mode == "dismiss"
+            answer = {} if dismiss else answer_for({"options": item.get("options")})
             answered = await helpers.request(
                 app,
                 "POST",
-                f"/_local/feed/{command_id}/answer",
+                f"/_local/feed/{command_id}/{'dismiss' if dismiss else 'answer'}",
                 headers=HEADERS,
                 body=helpers.json_body(answer),
                 start_timeout=None,  # bounded by the sweep's own timeout

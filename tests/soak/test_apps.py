@@ -155,3 +155,49 @@ async def test_a_sweep_that_hangs_is_given_up(monkeypatch: pytest.MonkeyPatch) -
     await user.sweep(None)
     assert user.problems == ["inbox: a feed sweep did not finish in 0.05s"]
     assert user.in_flight == 0
+
+
+@pytest.mark.parametrize("status", ["rejected", "failed"])
+def test_a_refusing_stand_in_answers_with_its_status_and_no_result(status: str) -> None:
+    """A scenario case's ``setup.apps[].outcome`` (spec §5.2); the soak always executes."""
+    command = _event().model_copy(
+        update={"kind": Kind.COMMAND, "type": "diet.log", "target": "diet"}
+    )
+    assert outcome_for(command, "diet", status).payload == {
+        "status": status,
+        "path": "auto",
+        "detail": f"the stand-in {status} it",
+    }
+    with pytest.raises(ValueError, match="not 'modified'"):
+        outcome_for(command, "diet", "modified")
+
+
+@pytest.mark.anyio
+async def test_a_silent_user_never_touches_the_feed(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def request(*args: Any, **kwargs: Any) -> helpers.Response:
+        raise AssertionError("a silent user read the feed")
+
+    monkeypatch.setattr(helpers, "request", request)
+    user = InboxUser(mode="silent")
+    await user.sweep(None)
+    assert user.answers == {}
+    assert user.problems == []
+
+
+@pytest.mark.anyio
+async def test_a_dismissing_user_dismisses_each_question_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths: list[str] = []
+
+    async def request(app: Any, method: str, path: str, **kwargs: Any) -> helpers.Response:
+        if method == "GET":
+            return helpers.Response(200, [], json.dumps([QUESTION]).encode())
+        paths.append(path)
+        return helpers.Response(202, [], b"{}")
+
+    monkeypatch.setattr(helpers, "request", request)
+    user = InboxUser(mode="dismiss")
+    await user.sweep(None)
+    await user.sweep(None)
+    assert paths == [f"/_local/feed/{QUESTION['id']}/dismiss"]

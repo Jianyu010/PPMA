@@ -2,7 +2,7 @@ id: clear-command
 title: A direct request produces a provenance-bearing decision
 tier: weekly
 status: probation
-implementation: documented
+implementation: automated
 differs_by: state
 platforms: [linux, macos, windows]
 backends: [openai-compat]
@@ -14,3 +14,4 @@ steps:
 predicates:
   - ledger: {kind: decision, count: ">=1"}
 source_tests: [tests/api/test_core_rules.py, tests/api/test_decision_provenance.py]
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

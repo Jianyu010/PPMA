@@ -19,6 +19,12 @@ phase whose stall lasts twice that is given up. Any failure of the driver itself
 never opens, a diagnostic route that errors) becomes a ``problems`` line and the night is still
 reported. Everything it saw is returned as an ``Observation``; ``checks`` and ``metrics`` judge it,
 the driver does not.
+
+The scenario runner's live entrypoint (``tests/scenarios/live_entrypoint.py``, spec §7.2) plays a
+case's own steps on the same ``Night``: its stand-ins, inbox user and manifests come from the
+case's ``setup`` (``apps``, ``manifests``, ``user``), and it drives ``session``, ``post``,
+``upload`` and ``settle`` itself instead of ``_play``, so the settle barrier, the stall watch and
+the error capture are this module's, never a copy.
 """
 
 import asyncio
@@ -28,12 +34,14 @@ import math
 import re
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from ppma_contracts.envelope import Message
+from ppma_contracts.manifest import AppManifest
 from tests.api import helpers
 from tests.soak import scenario
 from tests.soak.apps import HEADERS, InboxUser, StandInApp, post
@@ -175,14 +183,25 @@ class Night:
     """One soak night on one app; see the module docstring."""
 
     def __init__(
-        self, app: Any, *, stall_seconds: float, phase_timeout: float, drain_timeout: float
+        self,
+        app: Any,
+        *,
+        stall_seconds: float,
+        phase_timeout: float,
+        drain_timeout: float,
+        apps: Mapping[str, StandInApp] | None = None,
+        user: InboxUser | None = None,
+        manifests: Sequence[AppManifest] = scenario.MANIFESTS,
     ) -> None:
         self._app = app
         self._stall = stall_seconds
         self._phase_timeout = phase_timeout
         self._drain_timeout = drain_timeout
-        self.apps = {name: StandInApp(name) for name in scenario.APPS}
-        self.user = InboxUser()
+        self.apps = (
+            dict(apps) if apps is not None else {name: StandInApp(name) for name in scenario.APPS}
+        )
+        self.user = user if user is not None else InboxUser()
+        self._manifests = tuple(manifests)
         self.seen = Observation()
 
     async def _deliver(self) -> None:
@@ -190,6 +209,26 @@ class Night:
         await self.user.sweep(self._app)
         while self.user.in_flight or any(s.in_flight for s in self.apps.values()):
             await asyncio.sleep(0.02)
+
+    def _quiet(self, now_status: Mapping[str, Any]) -> bool:
+        """Idle, or waiting only on inbox questions a ``silent`` user will never answer.
+
+        Such a question stays open until it expires, so for that user it is where PPMA rests."""
+        if now_status.get("state") == "idle":
+            return True
+        waiting = now_status.get("waiting_for")
+        return (
+            self.user.mode == "silent"
+            and now_status.get("state") == "waiting"
+            and isinstance(waiting, list)
+            and bool(waiting)
+            and all(
+                isinstance(item, dict)
+                and item.get("target") == self.user.name
+                and item.get("type") == "ui.ask"
+                for item in waiting
+            )
+        )
 
     async def settle(self, phase: str) -> None:
         """Settle until PPMA is idle and the ledger stops growing; record stalls."""
@@ -216,8 +255,7 @@ class Night:
             now_status = await status(self._app)
             head = (await _get(self._app, f"/_local/ledger?space={scenario.SPACE}&limit=1"))["head"]
             marks = (head, now_status.get("head"), now_status.get("state"))
-            idle = now_status.get("state") == "idle"
-            if idle and marks == last_marks:
+            if self._quiet(now_status) and marks == last_marks:
                 return
             now = loop.time()
             if marks != last_marks:
@@ -249,11 +287,16 @@ class Night:
             await asyncio.sleep(POLL_S)
 
     async def _post(self, phase: str, *messages: Any) -> None:
+        await self.post(phase, *messages)
+
+    async def post(self, phase: str, *messages: Message) -> bool:
+        """Post one batch; a non-202 is a ``problems`` line and ``False``."""
         response = await post(self._app, *messages)
         if response.status != 202:
             self.seen.problems.append(
                 f"{phase}: POST /messages answered {response.status}: {response.body[:200]!r}"
             )
+        return response.status == 202
 
     async def _bounded(
         self, phase: str, path: str, body: Any, bound: float
@@ -267,7 +310,11 @@ class Night:
 
     async def _import_history(self, phase: str) -> None:
         """Upload the prepared history files through the PPMA app's import route."""
-        body, content_type = multipart(scenario.HISTORY_FILES)
+        await self.upload(phase, scenario.HISTORY_FILES)
+
+    async def upload(self, phase: str, files: tuple[tuple[str, str, bytes], ...]) -> bool:
+        """Upload ``files`` through ``POST /_local/imports``; a failure is a ``problems`` line."""
+        body, content_type = multipart(files)
         try:
             response = await asyncio.wait_for(
                 helpers.request(
@@ -282,11 +329,12 @@ class Night:
             )
         except TimeoutError:
             self.seen.problems.append(f"{phase}: POST /_local/imports did not answer")
-            return
+            return False
         if response.status != 202:
             self.seen.problems.append(
                 f"{phase}: POST /_local/imports answered {response.status}: {response.body[:200]!r}"
             )
+        return response.status == 202
 
     async def _phase(self, name: str, *steps: Any) -> None:
         started = time.monotonic()
@@ -298,10 +346,15 @@ class Night:
 
     async def run(self) -> Observation:
         """Play the scenario; see the module docstring. A driver failure is a ``problems`` line."""
+        return await self.session(self._play)
+
+    async def session(self, play: Callable[[], Awaitable[None]]) -> Observation:
+        """Run ``play`` with every stand-in and the inbox user reading, then read the ledger and
+        the status. A driver failure is a ``problems`` line; the observation is still returned."""
         readers = [asyncio.create_task(stand_in.run(self._app)) for stand_in in self.apps.values()]
         readers.append(asyncio.create_task(self.user.run(self._app)))
         try:
-            await self._play()
+            await play()
         except Exception as exc:  # the night is still reported, with the failure in it
             logger.warning("soak: the driver stopped: %r", exc)
             self.seen.problems.append(f"driver stopped: {exc!r}")
@@ -330,7 +383,7 @@ class Night:
     async def _clear_all(self) -> None:
         """The night's data is synthetic: the owner clears every label for every stand-in, so
         flow policy (ADR-0033) holds nothing and the night measures the rest."""
-        for manifest in scenario.MANIFESTS:
+        for manifest in self._manifests:
             for label in SENSITIVE_LABELS:
                 response = await helpers.request(
                     self._app,
@@ -346,12 +399,25 @@ class Night:
 
     async def _play(self) -> None:
         """The phases: stand-ins up, manifests, the history import, the operations."""
+        await self.prepare()
+        await self._phase(REQUIRED_PHASES[0], self._import_history(REQUIRED_PHASES[0]))
+        if await self._capped():
+            self.seen.problems.append("operations skipped: the night's call cap was hit")
+            return
+        operations = scenario.operations(datetime.now(UTC))
+        await self._phase(
+            REQUIRED_PHASES[1],
+            asyncio.gather(*(self._post("operations", message) for message in operations)),
+        )
+
+    async def prepare(self) -> None:
+        """Wait for every stand-in's stream, register the manifests and clear every label."""
         for stand_in in self.apps.values():
             try:
                 await asyncio.wait_for(stand_in.connected.wait(), timeout=10)
             except TimeoutError:
                 self.seen.problems.append(f"{stand_in.name}: /stream did not open in 10s")
-        for manifest in scenario.MANIFESTS:
+        for manifest in self._manifests:
             response = await helpers.request(
                 self._app,
                 "PUT",
@@ -362,15 +428,6 @@ class Night:
             if response.status != 200:
                 self.seen.problems.append(f"manifest {manifest.app}: {response.status}")
         await self._clear_all()
-        await self._phase(REQUIRED_PHASES[0], self._import_history(REQUIRED_PHASES[0]))
-        if await self._capped():
-            self.seen.problems.append("operations skipped: the night's call cap was hit")
-            return
-        operations = scenario.operations(datetime.now(UTC))
-        await self._phase(
-            REQUIRED_PHASES[1],
-            asyncio.gather(*(self._post("operations", message) for message in operations)),
-        )
 
 
 async def play(
@@ -384,8 +441,13 @@ async def play(
     night = Night(
         app, stall_seconds=stall_seconds, phase_timeout=phase_timeout, drain_timeout=drain_timeout
     )
+    return await observed(night.run)
+
+
+async def observed(run: Callable[[], Awaitable[Observation]]) -> Observation:
+    """``run()``'s observation with every ERROR log line and completed ask's wall time added."""
     with _capture_errors() as errors, _capture_model_latency() as latencies:
-        seen = await night.run()
+        seen = await run()
     seen.errors = list(errors.lines)
     seen.ask_wall_seconds = list(latencies.samples)
     return seen

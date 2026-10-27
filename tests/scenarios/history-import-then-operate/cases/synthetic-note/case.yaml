@@ -2,7 +2,7 @@ id: synthetic-note
 title: Import synthetic note and continue work
 tier: nightly
 status: probation
-implementation: documented
+implementation: automated
 differs_by: state
 platforms: [linux, macos, windows]
 backends: [openai-compat]
@@ -16,3 +16,4 @@ steps:
 predicates:
   - ledger: {kind: decision, count: ">=1"}
 source_tests: [tests/soak/test_night.py, tests/api/test_imports.py]
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

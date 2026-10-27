@@ -80,12 +80,30 @@ case with `hard invariant failed: <name>` even when every declared step and pred
 the run stops further paid attempts. An attempt without that evidence stays `NOT_VERIFIED` —
 never scored as an empty pass — and the run-level `d9_invariants` is `VERIFIED` only when every
 planned attempt ran and every one was `VERIFIED`, so a hard failure can never leave the run
-looking D9-clean. `link_entrypoint.py` (#1785, `linking-native-app/native-sender`) writes that
-evidence: it links `tests.native_app` into a fresh PPMA by `POST /_local/apps`, sends the App's own
-note through the link, and reads the engine's call count from `/_local/status`'s `inference.cap`
-(no readable count, or no evidence: the receipt omits `calls_used` and the attempt stays BLOCKED).
+looking D9-clean. Two entrypoints write that evidence. `live_entrypoint.py` (below) does so for
+the declarative live-row cases. `link_entrypoint.py` (#1785, `linking-native-app/native-sender`)
+links `tests.native_app` into a fresh PPMA by `POST /_local/apps`, sends the App's own note
+through the link, and reads the engine's call count from `/_local/status`'s `inference.cap` (no
+readable count, or no evidence: the receipt omits `calls_used` and the attempt stays BLOCKED).
 The other entrypoints write no D9 evidence yet; no run authorizes a rollback checkpoint, Weekly
 PASS or stable release.
+
+## The generic live entrypoint (#1785)
+
+`live_entrypoint.py::run_case` runs a declarative case on a live row (`openai-compat`; the fake
+row runs the fake agent). It builds the default path on a fresh data directory with the row's
+agent and the case's `budget.calls` as the engine's call cap, plays `request`
+(`POST /_local/requests`), `event` (from a `setup.apps` stand-in), `import` (the case's checked-in
+fixtures, `POST /_local/imports`) and `wait: settled`, and evaluates `ledger` and `feed`
+predicates (spec §8.2). Stand-ins, the inbox user (`first_option`, `dismiss`, `silent`) and the
+settle barrier with its stall watch are the soak's (`tests/soak/apps.py`, `driver.Night`), shared,
+not copied. `budget.minutes` bounds the steps, keeping `RESERVE_SECONDS` for the evidence: each
+attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.json` and
+`apps.json`. An unsupported step, predicate or setup key, a row it cannot build, or an attempt
+whose four required files are missing returns `{"blocked": reason}`, which the runner records as
+`BLOCKED`; a refused or over-budget call fails the hard invariants. Offline tests:
+`test_live_entrypoint.py`; its one `@pytest.mark.live` smoke runs `core-confidence/clear-command`
+by hand.
 
 ## Weekly execution adapter (#1284; report-only)
 
