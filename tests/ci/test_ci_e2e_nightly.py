@@ -47,9 +47,11 @@ def test_unsupported_and_unavailable_routes_fail_closed() -> None:
 
 
 def test_stale_missing_or_unrequired_acceptance_cannot_execute() -> None:
+    state: object
     for state in ("VERIFIED_PASSED", "IMPLEMENTATION_REMAINING", "forged", []):
         rows = [{**ROWS[0], "state": state}]
         assert _ready(rows) == "false"
+    bad: object
     for bad in (None, "short", "B" * 64, [], 5):
         rows = [{**ROWS[0], "fingerprint": bad}]
         assert _ready(rows) == "false"
