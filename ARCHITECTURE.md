@@ -38,8 +38,27 @@ Python Protocol implemented by a module and registered in `bootstrap`.
 
 ![PPMA system map](docs/architecture/system-map.svg)
 
-The picture is component level only. Outside parties point at PPMA as a whole; where they sit
+The first panel is component level only. Outside parties point at PPMA as a whole; where they sit
 hints at the component or port closest to them.
+
+The second panel follows one trigger into a running mission (#1030, ADR-0044). Three things the
+component map cannot show are drawn there:
+
+- **The subscription rule source is the commit.** Core commits a mission's routes the way it
+  commits filters, and both arrive on one committed channel, so nothing acts on a rule the Core
+  does not have. They are not applied at the ingress: the doorbell records the fact and wakes
+  route scanning, and the IntakeFilter screens the event afterwards, so the panel's "Runtime
+  ingress" only records and routes.
+- **A subscribed event is copied, not diverted.** It enters the Missions mailbox and still
+  continues to the IntakeFilter and the Core: memory stays complete and the Commander does not
+  react to the same event twice.
+- **The task record stays in Core.** The committed `MissionTask` owns lifecycle, epoch, revision,
+  scopes and binding, and the Core's Worker holds the work checkpoint and transcript, so there is
+  no second source of truth. Missions' `task_manager` runs that record's transitions and only
+  caches committed state; running the mission is the executor's job — the Missions worker
+  (`missions/worker.py`) calling HyperAgent. The two boxes the plan called "proxy" are named for
+  their jobs: Missions mailbox and Core facade. The lifecycle `task_manager` transitions belongs
+  to the `MissionTask`, not to Missions.
 
 ### 2.1 The four directions
 
