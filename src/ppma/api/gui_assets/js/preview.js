@@ -128,9 +128,13 @@ const SHARES = {
 
 const links = [];
 
+/** The app id a candidate links as: everything after its `kind:` prefix, not the prefix itself.
+ *  Address links are `address:https://…`, so splitting on every colon would keep only "https". */
+const appIdOf = (candidateId) => candidateId.slice(candidateId.indexOf(":") + 1);
+
 function linkFrom(candidate, status = "connected", detail = null) {
   return {
-    app_id: candidate.candidate_id.split(":")[1],
+    app_id: appIdOf(candidate.candidate_id),
     name: candidate.name,
     kind: candidate.kind,
     shares: SHARES[candidate.candidate_id] ?? [],
@@ -155,7 +159,7 @@ export const apps = {
   available: async () =>
     clone(
       CANDIDATES.filter(
-        (c) => !links.some((l) => l.app_id === c.candidate_id.split(":")[1]) && connectorAdded(c),
+        (c) => !links.some((l) => l.app_id === appIdOf(c.candidate_id)) && connectorAdded(c),
       ),
     ),
   link: async (request) => {

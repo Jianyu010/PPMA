@@ -525,3 +525,61 @@ def test_the_hand_over_state_does_not_reach_the_opened_app(tmp_path: Path) -> No
     leak = tmp_path / "leak.txt"
     assert leak.exists(), result.stderr  # the child ran
     assert leak.read_text(encoding="utf-8") == "|\n"
+
+
+def test_uninstall_keeps_desktop_json(tmp_path: Path) -> None:
+    """--uninstall promises to keep settings, and desktop.json holds the port, auth and app ones."""
+    config = tmp_path / ".config" / "ppma"
+    config.mkdir(parents=True)
+    settings = config / "desktop.json"
+    settings.write_text('{"port": 8765, "auth": "strict"}\n', encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("osascript", "pkill", "uv"):  # quitting the app is never real here
+        _stub(bin_dir, name, "exit 0\n")
+    result = subprocess.run(
+        ["sh", str(INSTALL), "--uninstall"],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert settings.read_text(encoding="utf-8") == '{"port": 8765, "auth": "strict"}\n'
+
+
+def test_the_installer_says_how_to_reach_ppma_from_a_new_terminal(tmp_path: Path) -> None:
+    """uv is installed without editing shell startup files, so a fresh shell may not find ppma.
+
+    #344 F2: the hint reads the PATH the shell started with. Step 2 adds uv's bin directory — where
+    ppma usually lands — to `$PATH`, so a hint that asked `$PATH` would never fire.
+    """
+    text = INSTALL.read_text(encoding="utf-8")
+    assert text.index('PATH_AT_START="$PATH"') < text.index("if ! command -v uv")
+    block = re.search(r'case ":\$PATH_AT_START:" in\n.*?\nesac\n', text, re.S)
+    assert block is not None
+    script = 'warn() { printf "warn: %s\\n" "$1" >&2; }\n' + block.group(0)
+
+    def hint(path_at_start: str, bindir: Path) -> str:
+        done = subprocess.run(
+            ["sh", "-s"],
+            input=script,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "PATH_AT_START": path_at_start,
+                "PPMA_BIN": str(bindir / "ppma"),
+            },
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stderr
+
+    bindir = tmp_path / ".local" / "bin"
+    fresh = hint("/usr/bin:/bin", bindir)  # what uv's installer leaves a new terminal with
+    assert "To run 'ppma' from a new terminal" in fresh
+    assert "uv tool update-shell" in fresh
+    assert hint(f"{bindir}:/usr/bin:/bin", bindir) == ""  # already on PATH: nothing to say
