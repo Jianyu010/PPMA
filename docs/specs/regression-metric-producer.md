@@ -28,6 +28,21 @@ reach the output, and it runs the publisher's own `extract()` before writing: a
 successful exit means the publisher accepts the file. It cannot prove a genuine
 runner ran or that the provider reported the tokens.
 
+The producer publishes `run.json` **atomically and create-only**: it writes a
+private, randomly named sibling `.run.json.*.tmp`, flushes and fsyncs the
+complete JSON, then uses a same-filesystem hard link to create the final name
+only if it does not exist. It never renames over an existing output. A
+SIGKILL, power interruption or uncaught exception during serialization cannot
+expose a truncated `run.json`; a retry can create a fresh temporary file and
+publish normally. A kill before the link can leave a hidden temporary file;
+this is **not** evidence and must never be uploaded. Quarantine/remove such
+stale files only after checking no producer is still running. A filesystem
+without atomic hard-link support returns BLOCKED rather than falling back to
+an unsafe overwrite or partial direct write. Offline tests cover an actual
+killed child, a retry with an orphan temporary file, a racing writer and
+interrupted serialization. This is not proof of a genuine runner or durable
+storage across a whole-machine power loss.
+
 ## Publisher
 
 From a trusted main Nightly job *after* a real scenario runner has written a
