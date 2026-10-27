@@ -886,6 +886,14 @@ more answer field:
 {"artifacts": [{"path": "relative/path", "description": "..."}]}
 ```
 
+**The Core owns this text and both shapes (#763, ADR-0028 decision 4).** The framing above
+lives in `core/mission_control/framing.py` as `MISSION_FRAMING`, and the answer shape beside it as
+`MISSION_ANSWER_SCHEMA` (the shared `ports.mission.MissionAnswer` model). The runtime puts both on
+every `DispatchEnvelope`; a harness renders the framing verbatim and advertises the shape, parsing
+the answer with the same shared model the shape comes from, and adds only what its own capability
+needs — the workspace paragraph and the `artifacts` field above. A mission with no framing fails
+closed rather than having a harness write task text.
+
 ## 9. Re-ask after a schema failure
 
 Appended to the same request once (spec §15):

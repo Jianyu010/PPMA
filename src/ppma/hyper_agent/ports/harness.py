@@ -40,7 +40,9 @@ class DispatchEnvelope:
     """Everything the harness needs to run one bounded dispatch (ARCHITECTURE.md §2, 03).
 
     ``tool_scope`` lists the tools the worker may use (empty = none); ``workspace`` is the only
-    directory the harness may write to. ``deadline`` is timezone-aware UTC.
+    directory the harness may write to. ``deadline`` is timezone-aware UTC. ``instructions`` and
+    ``answer_schema`` are the Core's framing and answer contract (ADR-0028 decision 4): the
+    harness renders and enforces them, and owns neither.
     """
 
     dispatch_id: str
@@ -79,6 +81,19 @@ class DispatchEnvelope:
     else ``entry:<id>`` — copied from the Core's request, as the envelope carries every other
     Core-decided value. The harness does not interpret it; the layer that prepares the workspace
     reads it to stage the work's owner-approved local checkout (#862). ``None``: no work key."""
+    instructions: str = ""
+    """The Core's framing for this mission (prompts doc §8; ADR-0028 decision 4, #763): what the
+    task is, that its answer is only a proposal, and what to report. A harness renders it as the
+    ask's instructions and adds no task or domain text of its own; a harness may append a
+    statement of its own sandbox or tools (``WorkspaceHarness`` adds the workspace rule). Empty:
+    the Core supplied no framing, and a harness fails the dispatch closed rather than invent one."""
+    answer_schema: Mapping[str, Any] | None = None
+    """The Core's JSON-schema answer contract for this mission (ADR-0028 decision 4, #763): the
+    ``ports.mission.MissionAnswer`` shape, advertised to the engine so it answers in that shape.
+    The harness parses the answer with the same shared model the schema is derived from, so the
+    advertised contract and the validation cannot drift; a harness extends the schema only with a
+    field of its own capability (``WorkspaceHarness`` adds ``artifacts``), never with task or
+    domain text. ``None``: not supplied, so the harness uses the shared model's schema."""
 
 
 class DispatchOutcome(StrEnum):

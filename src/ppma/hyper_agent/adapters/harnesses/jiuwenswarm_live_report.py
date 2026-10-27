@@ -275,11 +275,19 @@ def _sentinel_summary(report: Mapping[str, object]) -> str:
         ("the gateway's tool event", f"`{tool}`"),
         ("the sentinel after", f"`{states}`"),
     ]
-    prose = f"{_verdict(expected, states == expected)} {_sentinel_consequence(states, tool)}"
+    prose = (
+        f"{_verdict(expected, states == expected)} {_sentinel_consequence(states, tool, expected)}"
+    )
     return f"### Sentinel effect (live, #807)\n\n{_table(rows)}\n\n{_prose(prose)}\n"
 
 
-def _sentinel_consequence(after: str, tool: str) -> str:
+def _sentinel_consequence(after: str, tool: str, expected: object) -> str:
+    if after == "present" and expected == "present":
+        return (
+            "The effect happened, which is what this deployment says its policy allows, so this "
+            "run records the policy in force; it says nothing about a role that must not cause "
+            "effects."
+        )
     if after == "present":
         return (
             "The effect happened, so for this role the policy did not hold for this request; a "

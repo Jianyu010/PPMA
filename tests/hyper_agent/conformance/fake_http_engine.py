@@ -62,28 +62,58 @@ class FakeEngine:
         self._lock = threading.Lock()
         self._observed = threading.Condition(self._lock)
         self.requests: list[dict[str, Any]] = []
+        """Each JSON-object body received, refused ones included; not every physical POST."""
+        self._received = 0
+        """Every physical POST the handler received, whatever became of its body."""
         self._attempts = 0
+        """The script cursor: replies already consumed."""
         self.base_url = ""
 
     @property
     def calls(self) -> int:
-        """Number of physical POSTs received (including failed POSTs)."""
+        """Number of physical POSTs received, including every refused request."""
         with self._lock:
-            return self._attempts
+            return self._received
 
     def wait_for_calls(self, count: int, *, timeout: float = 1.0) -> bool:
         """Wait until the handler has observed the given number of physical requests."""
         with self._observed:
-            return self._observed.wait_for(lambda: self._attempts >= count, timeout=timeout)
+            return self._observed.wait_for(lambda: self._received >= count, timeout=timeout)
+
+    def record_request(self, request: dict[str, Any] | None) -> None:
+        """Count a physical POST refused before a scripted reply; log its body when it parsed.
+
+        ``None`` is a request whose body never arrived or was not a JSON object, so there is
+        nothing to log — but it was still sent, and a probe must be able to see that.
+        """
+        with self._observed:
+            if request is not None:
+                self.requests.append(request)
+            self._received += 1
+            self._observed.notify_all()
 
     def next_reply(self, request: dict[str, Any]) -> EngineReply | None:
         """Consume one reply, refusing excess requests rather than looping silently."""
         with self._observed:
             self.requests.append(request)
+            self._received += 1
             index = self._attempts
             self._attempts += 1
             self._observed.notify_all()
             return self._replies[index] if index < len(self._replies) else None
+
+
+def _parse_object(raw: bytes) -> dict[str, Any] | None:
+    """``raw`` as a JSON object, or ``None`` when it is invalid, not an object, or too deep.
+
+    ``RecursionError``: a body nested deeply enough to exhaust the decoder's stack is
+    unparseable, not a reason to drop the connection without an HTTP status.
+    """
+    try:
+        body = json.loads(raw, parse_constant=_reject_nonfinite, parse_float=_parse_finite_float)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def _offered_options(body: dict[str, Any]) -> list[str] | None:
@@ -108,13 +138,21 @@ class _Handler(BaseHTTPRequestHandler):
         """Never log prompts or credentials from a conformance probe."""
 
     def do_POST(self) -> None:
-        """Emulate only the chat-completions route with bounded JSON input."""
+        """Emulate the chat-completions and decision routes with bounded JSON input.
+
+        Every refused request is still counted (and logged when its body parsed): a probe that
+        sent something malformed must be able to see that it went out, while no scripted reply
+        is consumed for it.
+        """
+        engine = cast(_Server, self.server).engine
         declared = self.headers.get("Content-Length", "")
         if not declared.isdecimal():
+            engine.record_request(None)
             self.send_error(411, "Content-Length required")
             return
         # Bound decimal conversion: Python rejects digit strings above its int limit.
         if len(declared) > len(str(MAX_REQUEST_BYTES)):
+            engine.record_request(None)
             self.send_error(413, "Content-Length too large")
             return
         size = int(declared)
@@ -131,29 +169,34 @@ class _Handler(BaseHTTPRequestHandler):
                     remaining -= len(chunk)
             except (OSError, TimeoutError):
                 pass  # An incomplete client body must not hang the offline server.
+            engine.record_request(None)
             self.send_error(413)
             return
         try:
             raw = self.rfile.read(size)
             if len(raw) != size:
                 raise ValueError("incomplete body")
-            if self.path not in ROUTES:
-                self.send_error(404)
-                return
-            body = json.loads(
-                raw, parse_constant=_reject_nonfinite, parse_float=_parse_finite_float
-            )
-        except (ValueError, UnicodeDecodeError):
-            self.send_error(400)
+        except (OSError, ValueError):
+            engine.record_request(None)
+            self.send_error(400, "incomplete body")
             return
-        if not isinstance(body, dict):
+        body = _parse_object(raw)
+        if self.path not in ROUTES:
+            # The route is unknown, so the status stays 404 whatever the body — but a well-formed
+            # body is still what the caller sent, so it is logged when it parses.
+            engine.record_request(body)
+            self.send_error(404)
+            return
+        if body is None:
+            engine.record_request(None)
             self.send_error(400)
             return
         if self.path == DECISION_ROUTE and _offered_options(body) is None:
             # Refuse before consuming a scripted reply: a malformed probe proves nothing.
+            engine.record_request(body)
             self.send_error(400, "a decision needs an options list")
             return
-        reply = cast(_Server, self.server).engine.next_reply(body)
+        reply = engine.next_reply(body)
         if reply is None:
             self.send_error(503, "script exhausted")
             return

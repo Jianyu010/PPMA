@@ -9,6 +9,7 @@ from typing import Any, cast
 import pytest
 
 from ppma.core.decisions import DispatchRequest
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.core.triggers import DispatchResultTrigger
 from ppma.hyper_agent.ports.harness import (
     Budget,
@@ -96,6 +97,9 @@ async def test_the_difficulty_reaches_the_dispatch_envelope(tmp_path: Path) -> N
     assert envelope.completion_criteria == ("a verdict",)
     assert envelope.stop_conditions == ("the sensor is unreachable",)
     assert envelope.goal == "G"
+    # #763: the Core's framing and answer shape reach the harness too, not an adapter's.
+    assert envelope.instructions == MISSION_FRAMING
+    assert envelope.answer_schema == MISSION_ANSWER_SCHEMA
     assert [status for _, status, _ in core.statuses] == ["running", "reviewing"]
     assert lane.items, "the result was submitted for review"
 

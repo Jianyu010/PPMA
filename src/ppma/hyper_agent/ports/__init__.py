@@ -6,8 +6,9 @@ implementations in ``ppma.hyper_agent.adapters``. Core code depends on these por
 vendor SDK.
 
 Modules: ``types`` (shared value types), ``ask`` (the agent port), ``harness`` (the
-agent-harness port), ``errors`` (failure classification), ``tasks`` (the ask task registry),
-``trust`` (engine trust levels and request labels, ADR-0033).
+agent-harness port), ``mission`` (the shared mission answer shape), ``errors`` (failure
+classification), ``tasks`` (the ask task registry), ``trust`` (engine trust levels and request
+labels, ADR-0033).
 """
 
 from ppma.hyper_agent.ports.ask import (
@@ -47,6 +48,14 @@ from ppma.hyper_agent.ports.harness import (
     DispatchResult,
     Harness,
 )
+from ppma.hyper_agent.ports.mission import (
+    MissionAnswer,
+    ProducedFile,
+    Proposed,
+    ProposedCommand,
+    ProposedPlan,
+    WorkspaceMissionAnswer,
+)
 from ppma.hyper_agent.ports.tasks import MEDIA_CLASSES, Task, check_route_key
 from ppma.hyper_agent.ports.trust import (
     SENSITIVE,
@@ -82,10 +91,15 @@ __all__ = [
     "HistoryMessage",
     "InferenceError",
     "JsonShape",
+    "MissionAnswer",
     "ModelProvenance",
     "NotClearedError",
     "OptionsShape",
     "PermanentInferenceError",
+    "ProducedFile",
+    "Proposed",
+    "ProposedCommand",
+    "ProposedPlan",
     "Role",
     "Task",
     "TextShape",
@@ -94,6 +108,7 @@ __all__ = [
     "TrustLevel",
     "UnverifiableBudgetError",
     "Usage",
+    "WorkspaceMissionAnswer",
     "check_route_key",
     "is_transient",
     "request_labels",

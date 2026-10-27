@@ -11,26 +11,22 @@ envelope's ``tool_scope`` (app commands) is shown as ``EFFECTS`` to propose, nev
 
 ``MissionHarness`` is the shared part (the request, the answer parsing, the result); a subclass
 names the agent for an envelope. ``WorkspaceHarness`` (``workspace``) is the other one: a fresh
-tool-using agent per dispatch, confined to the workspace (#164). Every result carries the
-request's rendered body as ``sent_input`` (``None`` when it is not exactly the body the agent
-was given, #1009): the text the Core keeps on a Worker. A message-based agent sends it as the
-request's last user message, so the next mission's request extends this one verbatim; an agent
-that takes one prompt saw it as that prompt's body, so the Worker still keeps what it was asked.
+tool-using agent per dispatch, confined to the workspace (#164). Neither writes the mission's
+framing or its answer shape: the Core supplies both on the envelope (ADR-0028 decision 4, #763),
+and the harness renders them for its engine. Every result carries the request's rendered body as
+``sent_input`` (``None`` when it is not exactly the body the agent was given, #1009): the text
+the Core keeps on a Worker. A message-based agent sends it as the request's last user message, so
+the next mission's request extends this one verbatim; an agent that takes one prompt saw it as
+that prompt's body, so the Worker still keeps what it was asked.
 """
 
+import copy
 import json
 from collections.abc import Callable
 from datetime import datetime
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Any, ClassVar
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    ValidationError,
-    WithJsonSchema,
-    field_validator,
-)
+from pydantic import ValidationError
 
 from ppma.hyper_agent.adapters.agents._render import render_body, shape_text
 from ppma.hyper_agent.ports import (
@@ -38,6 +34,7 @@ from ppma.hyper_agent.ports import (
     DispatchEnvelope,
     DispatchOutcome,
     DispatchResult,
+    MissionAnswer,
     ModelProvenance,
     Usage,
 )
@@ -56,98 +53,11 @@ from ppma.hyper_agent.ports.errors import (
 )
 from ppma.hyper_agent.ports.tasks import Task
 
-FRAMING = (
-    "You are carrying out one task for PPMA. Work only toward the goal, with the context given "
-    "and the tools allowed. You cannot change PPMA's memory or act on apps directly: anything "
-    "you want done is a proposal PPMA will review.\n\n"
-    "Report what you found and did, the evidence for it, and any commands or plan you propose. "
-    "The app commands under EFFECTS are not functions you can call: to have one run, propose "
-    "it under `proposed.commands` (`target` the app id, `type` the command name) and PPMA "
-    "decides. Put what the goal asks you to produce (a brief, a draft, an answer) in "
-    "`report` or in the proposed command's `args`.\n\n"
-    'Answer `"completed"` when you produced what the goal asks for, even if delivering it '
-    'needs a proposed command; `"failed"` only when you could not produce it.\n\n'
-    "For the next task on this same work, write `report_for_worker`: what you did and found, in "
-    "at most 200 words, never raw tool output; and `handoff_note`: the facts and next steps it "
-    "will need, in at most 200 words. Set `handoff_applied` to `true` if the earlier work you "
-    "were given (a handoff note or earlier messages on this work) applied to this task, `false` "
-    "if it did not, and `null` if you were given none. PPMA reviews all three.\n\n"
-    "Answer only with JSON in the requested shape."
-)
-"""The mission framing (prompts doc §8); the Core's preamble is not needed for a mission."""
-
-
-class ProposedCommand(BaseModel):
-    """A command the mission proposes; PPMA's Commander decides whether it issues."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    target: str
-    type: str
-    args: dict[str, Any] = Field(default_factory=dict)
-    reason: str = ""
-
-
-class ProposedPlan(BaseModel):
-    """A plan the mission proposes (steps in the Commander's step format)."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    ends: str | None = None
-    steps: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class Proposed(BaseModel):
-    """What the mission proposes PPMA should do."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    commands: list[ProposedCommand] = Field(default_factory=list)
-    plan: ProposedPlan | None = None
-
-
-_LOOSE_FLAG = {
-    "anyOf": [{"type": "boolean"}, {"type": "null"}, {"type": "string"}],
-    "description": "true, false or null",
-}
-"""``handoff_applied``'s advertised schema: a judged flag the model may write as text (#914 F1)."""
-
-
-class MissionAnswer(BaseModel):
-    """The answer shape of ``mission.run`` (prompts doc §8)."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    outcome: Literal["completed", "failed", "stopped"]
-    report: str = ""
-    evidence: list[str] = Field(default_factory=list)
-    proposed: Proposed = Field(default_factory=Proposed)
-    report_for_worker: str | None = None
-    handoff_note: str | None = None
-    handoff_applied: Annotated[bool | None, WithJsonSchema(_LOOSE_FLAG)] = None
-
-    # The Worker fields never fail an answer: an unreadable value reads as not given (#914 F1).
-    # The schema the agent checks against takes a string for the flag too ("null", "unknown").
-    @field_validator("report_for_worker", "handoff_note", mode="before")
-    @classmethod
-    def _text_or_none(cls, value: Any) -> str | None:
-        return value if isinstance(value, str) else None
-
-    @field_validator("handoff_applied", mode="before")
-    @classmethod
-    def _flag_or_none(cls, value: Any) -> bool | None:
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, str):
-            return {"true": True, "false": False}.get(value.strip().lower())
-        return None
-
 
 class MissionHarness:
     """Runs one dispatch as one ``mission.run`` ask of the agent ``_agent_for`` names."""
 
     answer_shape: ClassVar[type[MissionAnswer]] = MissionAnswer
-    framing: ClassVar[str] = FRAMING
 
     def __init__(self, *, clock: Callable[[], datetime]) -> None:
         self._clock = clock
@@ -164,10 +74,35 @@ class MissionHarness:
         """The files the answer names; a harness with no workspace tools produces none."""
         return ()
 
+    def _instructions(self, envelope: DispatchEnvelope) -> str:
+        """The instructions this harness renders: the Core's framing, plus its own capability."""
+        return envelope.instructions
+
+    def _schema(self, envelope: DispatchEnvelope) -> dict[str, Any]:
+        """The answer schema this harness advertises: a fresh copy the harness may extend.
+
+        The Core's when the envelope carries one (ADR-0028 decision 4); otherwise the shared
+        answer model's, which is the same contract for a caller that built the envelope itself.
+        The copy is deep: a harness or engine adapter that adds or rewrites a field must not
+        reach into the Core's module-level schema, which every later envelope also carries
+        (#763 review F1).
+        """
+        if envelope.answer_schema is not None:
+            return copy.deepcopy(dict(envelope.answer_schema))
+        return self.answer_shape.model_json_schema()
+
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         """Ask for the mission report; preserve typed budget versus model failure outcomes."""
         if envelope.budget.max_wall_seconds <= 0:
             return self._failed(envelope, DispatchOutcome.TIMED_OUT, "dispatch budget is spent")
+        if not envelope.instructions.strip():
+            # The Core owns the framing (ADR-0028 decision 4); inventing one here is the
+            # adapter-owned task text that change removed, so a mission without it fails.
+            return self._failed(
+                envelope,
+                DispatchOutcome.FAILED,
+                "the mission envelope carries no instructions (ADR-0028 decision 4)",
+            )
         request = self._request(envelope)
         sent = _sent_input(request)
         try:
@@ -258,8 +193,8 @@ class MissionHarness:
                     "DEADLINE", json.dumps(envelope.deadline.isoformat()), sensitivity=labels
                 )
             )
-        shape = JsonShape(schema=self.answer_shape.model_json_schema())
-        instructions = self.framing
+        shape = JsonShape(schema=self._schema(envelope))
+        instructions = self._instructions(envelope)
         if envelope.transcript:
             if effects is not None:
                 instructions = f"{instructions}\n\n### {effects.label}\n{effects.content}"
