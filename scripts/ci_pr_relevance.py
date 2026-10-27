@@ -55,6 +55,9 @@ DEPENDENCY_REF = re.compile(r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>\d+)")
 MAX_DEPTH = 5
 MAX_NODES = 32
 MECHANICAL_LABEL_PREFIXES = ("status/", "source/", "agent/", "gate/", "pr/")
+# A task-list box: its state is the only part of the line a tick changes (#1671).
+CHECKBOX = re.compile(r"(?m)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+)\[(?: |x|X)\]")
+MAX_EDITS = 100
 
 
 class Reader(Protocol):
@@ -230,14 +233,16 @@ def _dependencies(body: str, repo: str) -> tuple[set[int], bool]:
     return refs, foreign
 
 
-def _last_edited(gh: Reader, number: int, history: MergeHistory | None) -> str:
-    """GraphQL's Issue.lastEditedAt detects body edits omitted by REST timeline events."""
-    if history is not None and number in history.issue_edits:
-        return history.issue_edits[number]
+def _graphql_issue(gh: Reader, number: int, selection: str) -> dict[str, Any]:
+    """The repository's Issue ``number`` read with the GraphQL ``selection``, or raise.
+
+    Only evidence is read here. A GraphQL error, a missing Issue or a missing field is no
+    evidence, never a pass.
+    """
     owner, name = gh.repo.split("/", 1)
     query = (
         "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,"
-        "name:$name){issue(number:$number){lastEditedAt}}}"
+        "name:$name){issue(number:$number){" + selection + "}}}"
     )
     data = (
         gh.call(
@@ -248,14 +253,79 @@ def _last_edited(gh: Reader, number: int, history: MergeHistory | None) -> str:
         or {}
     )
     if data.get("errors"):
-        raise ValueError("GraphQL Issue edit read failed")
+        raise ValueError("GraphQL Issue read failed")
     issue = ((data.get("data") or {}).get("repository") or {}).get("issue")
-    if not isinstance(issue, dict) or "lastEditedAt" not in issue:
+    if not isinstance(issue, dict):
+        raise ValueError("GraphQL Issue evidence missing")
+    return issue
+
+
+def _last_edited(gh: Reader, number: int, history: MergeHistory | None) -> str:
+    """GraphQL's Issue.lastEditedAt detects body edits omitted by REST timeline events."""
+    if history is not None and number in history.issue_edits:
+        return history.issue_edits[number]
+    issue = _graphql_issue(gh, number, "lastEditedAt")
+    if "lastEditedAt" not in issue:
         raise ValueError("GraphQL Issue edit evidence missing")
     edited = str(issue.get("lastEditedAt") or "")
     if history is not None:
         history.issue_edits[number] = edited
     return edited
+
+
+def _edit_snapshots(gh: Reader, number: int, history: MergeHistory | None) -> list[dict[str, Any]]:
+    """The Issue's last ``MAX_EDITS`` body edits, newest first; each ``diff`` is the body after it.
+
+    GraphQL keeps the whole body after every edit, which is the only way to tell a ticked box
+    from an edited requirement: REST's timeline carries no Issue body edits at all (#1671).
+    """
+    if history is not None and number in history.issue_bodies:
+        return history.issue_bodies[number]
+    selected = f"userContentEdits(first:{MAX_EDITS}){{nodes{{editedAt deletedAt diff}}}}"
+    edits = _graphql_issue(gh, number, selected).get("userContentEdits")
+    if not isinstance(edits, dict) or not isinstance(edits.get("nodes"), list):
+        raise ValueError("GraphQL Issue edit snapshots missing")
+    nodes = edits["nodes"]
+    if not all(
+        isinstance(n, dict) and n.get("editedAt") and isinstance(n.get("diff"), str) for n in nodes
+    ):
+        raise ValueError("GraphQL Issue edit snapshots malformed")
+    snapshots = sorted(nodes, key=lambda n: str(n["editedAt"]), reverse=True)
+    if history is not None:
+        history.issue_bodies[number] = snapshots
+    return snapshots
+
+
+def _unticked(body: str) -> str:
+    """The body with every task-list box unticked, so a tick compares equal to no tick (#1671)."""
+    return CHECKBOX.sub(r"\1[ ]", body)
+
+
+def _checkbox_only(gh: Reader, number: int, since: str, history: MergeHistory | None) -> bool:
+    """Whether every Issue body edit after ``since`` ticked a box and changed nothing else.
+
+    A tracker Issue is edited whenever a lane ticks one of its boxes, and each such edit sent
+    every PR that links it back through the relevance review (#1671). The body the review saw is
+    the newest snapshot at or before ``since``, compared here with the body now. Any gap — no
+    snapshot at ``since``, a deleted edit, an unreadable body — is not checkbox-only, so the
+    caller keeps its refusal (fail closed).
+    """
+    snapshots = _edit_snapshots(gh, number, history)
+    if not snapshots:
+        return False
+    current = snapshots[0]
+    baseline = next((e for e in snapshots if str(e["editedAt"]) <= since), None)
+    if baseline is None or str(current["editedAt"]) <= since:
+        return False  # nothing proves the body at ``since``; ``lastEditedAt`` alone is not enough
+    for edit in snapshots:
+        if str(edit["editedAt"]) <= str(baseline["editedAt"]):
+            break
+        # A deleted edit leaves no snapshot of the body it produced.
+        if edit.get("deletedAt"):
+            return False
+    if baseline.get("deletedAt"):
+        return False
+    return _unticked(str(baseline["diff"])) == _unticked(str(current["diff"]))
 
 
 class MergeHistory:
@@ -270,6 +340,7 @@ class MergeHistory:
         self.done = False
         self.requests = 0
         self.issue_edits: dict[int, str] = {}
+        self.issue_bodies: dict[int, list[dict[str, Any]]] = {}
 
     def count_after(self, after: str) -> int:
         while True:
@@ -360,11 +431,13 @@ def _staleness(gh: Reader, pull: dict[str, Any], since: str, history: MergeHisto
         if updated > since:
             try:
                 edited = _last_edited(gh, number, history)
+                # A ticked box on a tracker Issue is progress, not a changed requirement.
+                ticking = edited > since and _checkbox_only(gh, number, since, history)
             except (urllib.error.HTTPError, KeyError, ValueError, TypeError) as exc:
                 return (
                     f"linked Issue #{number} body-edit evidence unavailable ({type(exc).__name__})"
                 )
-            if edited > since:
+            if edited > since and not ticking:
                 return f"linked Issue #{number} requirements edited since the last relevance review"
         deps, foreign = _dependencies(str(issue.get("body") or ""), gh.repo)
         if foreign:
