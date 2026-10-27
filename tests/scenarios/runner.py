@@ -86,6 +86,20 @@ def _d9_attempt(
     return receipt, failure
 
 
+def _nightly_retry_is_allowed(tier: str, observation: dict[str, Any]) -> bool:
+    """Spec §7.2: only a predicate-only failure earns the one nightly retry.
+
+    A hard invariant, declared step, timeout, cleanup or missing-evidence failure is never
+    retried: a second sample cannot launder a broken privacy/auth/causality assertion, and an
+    attempt whose evidence was never verified must not be re-run into a PASS.
+    """
+    return (
+        tier == "nightly"
+        and observation.get("state") == "FAIL"
+        and observation.get("reason") == "declared predicate failed"
+    )
+
+
 def _case_result(
     root: Path,
     scenario: Scenario,
@@ -272,16 +286,111 @@ def _case_result(
         return result
     if "calls_used" not in result:
         return result
-    if (
-        not all(receipt["steps"])
-        or not all(receipt["predicates"])
-        or not receipt["hard_invariants"]
-    ):
-        result["state"], result["reason"] = "FAIL", "declared hard assertion failed"
+    # Keep the failure kinds apart: only a predicate-only failure may earn the nightly retry
+    # (spec §7.2), and a step or declared hard assertion must never look retryable.
+    if not all(receipt["steps"]):
+        result["state"], result["reason"] = "FAIL", "declared step failed"
+    elif not receipt["hard_invariants"]:
+        result["state"], result["reason"] = "FAIL", "declared hard invariant failed"
+    elif not all(receipt["predicates"]):
+        result["state"], result["reason"] = "FAIL", "declared predicate failed"
     else:
         result["state"] = "OBSERVED_PASS"
         result["reason"] = "local assertions only; trusted Weekly proof not established"
     return result
+
+
+def _record_attempt(
+    *,
+    root: Path,
+    out: Path,
+    report: dict[str, Any],
+    evidence_root: Path,
+    scenario: Scenario,
+    case: Case,
+    digest: str,
+    agent: str,
+    model: str,
+    backend: str,
+    platform: str,
+    repeat: int,
+    retry: int,
+) -> dict[str, Any]:
+    """Run one attempt, persist its observation, and return it.
+
+    ``retry`` is 0 for the planned attempt and 1 only for the single nightly predicate retry
+    (§7.2); both are recorded so a retry can never hide the failure it answered.
+    """
+    # Persist the last completed observations *before* a paid child starts.
+    # SIGKILL cannot run finally; a surviving receipt must say that the
+    # current attempt and its physical call usage remain unverified.
+    report["inflight_attempt"] = {
+        "scenario_id": scenario.id,
+        "case_id": case.id,
+        "case_sha256": digest,
+        "repeat": repeat,
+        "retry": retry,
+    }
+    report["observed_calls_complete"] = False
+    report["attempts_skipped"] = max(0, report["planned_attempts"] - len(report["cases"]) - 1)
+    report["reason"] = "attempt in progress; physical call usage unverified"
+    _write_report(out, report)
+    # An attempt is an independent observation, not a retry of another
+    # attempt's artifact directory. mkdir(exist_ok=False) also refuses
+    # stale evidence from a repeated invocation of the same run root.
+    artifact_root = evidence_root / f"attempt-{len(report['cases']) + 1:04d}"
+    blocked = {
+        "scenario_id": scenario.id,
+        "case_id": case.id,
+        "case_sha256": digest,
+        "implementation": case.implementation,
+        "state": "BLOCKED",
+    }
+    observation: dict[str, Any]
+    try:
+        artifact_root.mkdir(exist_ok=False)
+    except FileExistsError:
+        observation = {
+            **blocked,
+            "reason": "existing attempt artifacts; stale evidence refused",
+        }
+    else:
+        try:
+            observation = _case_result(
+                root,
+                scenario,
+                case,
+                digest,
+                agent=agent,
+                model=model,
+                backend=backend,
+                platform=platform,
+                evidence_dir=artifact_root,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            # A worker may have spent real calls before an OS error.
+            # Preserve earlier receipts and mark this cost as unknown.
+            observation = {
+                **blocked,
+                "reason": "attempt interrupted; physical call count unknown",
+            }
+    observation["evidence_path"] = artifact_root.relative_to(out).as_posix()
+    # _case_result measures the child lifecycle in the parent.
+    # No child spawned / interrupted wait => no invented duration.
+    observation["repeat"] = repeat
+    observation["retry"] = retry
+    report["cases"].append(observation)
+    used = observation.get("calls_used")
+    if type(used) is int and used >= 0:
+        report["observed_calls_used"] += used
+    report["observed_calls_complete"] = all(
+        type(item.get("calls_used")) is int and item["calls_used"] >= 0 for item in report["cases"]
+    )
+    report.pop("inflight_attempt", None)
+    report["attempts_skipped"] = max(0, report["planned_attempts"] - len(report["cases"]))
+    report["reason"] = "attempt observed; promotion evidence still unverified"
+    _write_report(out, report)
+    return observation
 
 
 def _write_report(out: Path, report: dict[str, Any]) -> None:
@@ -335,6 +444,9 @@ def run(
         # The count is only a lower bound if a worker failed without a receipt.
         "observed_calls_complete": True,
         "attempts_skipped": 0,
+        # A nightly predicate-only failure is retried once (spec §7.2); both attempts stay
+        # visible, so a retry cannot conceal the failure it answered.
+        "retried_attempts": 0,
         "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
@@ -386,9 +498,14 @@ def run(
             and (gui or case.setup.get("ui") != "web")
         ]
         repeats = report["repeats_per_case"]
+        # Nightly reserves its one predicate retry per case (spec §7.2); the checked-in nightly
+        # budget already counts twice each case. Reserving it here keeps the hard cap honest.
+        retry_reserve = 1 if tier == "nightly" else 0
         # Reserve every repeat before starting any child or spending model calls.
         budget = (
-            0 if backend == "fake" else sum(case.budget.calls * repeats for _, case, _ in selected)
+            0
+            if backend == "fake"
+            else sum(case.budget.calls * (repeats + retry_reserve) for _, case, _ in selected)
         )
         report["selected_cases"] = len(selected)
         report["planned_attempts"] = len(selected) * repeats
@@ -435,90 +552,60 @@ def run(
         report["evidence_layout"] = EVIDENCE_LAYOUT
         report["evidence_root"] = evidence_root.relative_to(out).as_posix()
         _write_report(out, report)
+        # One recorded decision per planned (case, repeat) slot. A nightly retry replaces the
+        # slot's decision but stays in ``cases`` as its own auditable attempt (§7.2).
+        decisions: list[dict[str, Any]] = []
         for scenario, case, digest in selected:
             for repeat in range(1, repeats + 1):
-                # Persist the last completed observations *before* a paid child starts.
-                # SIGKILL cannot run finally; a surviving receipt must say that the
-                # current attempt and its physical call usage remain unverified.
-                report["inflight_attempt"] = {
-                    "scenario_id": scenario.id,
-                    "case_id": case.id,
-                    "case_sha256": digest,
-                    "repeat": repeat,
-                }
-                report["observed_calls_complete"] = False
-                report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"]) - 1
-                report["reason"] = "attempt in progress; physical call usage unverified"
-                _write_report(out, report)
-                # An attempt is an independent observation, not a retry of another
-                # attempt's artifact directory. mkdir(exist_ok=False) also refuses
-                # stale evidence from a repeated invocation of the same run root.
-                artifact_root = evidence_root / f"attempt-{len(report['cases']) + 1:04d}"
-                blocked = {
-                    "scenario_id": scenario.id,
-                    "case_id": case.id,
-                    "case_sha256": digest,
-                    "implementation": case.implementation,
-                    "state": "BLOCKED",
-                }
-                observation: dict[str, Any]
-                try:
-                    artifact_root.mkdir(exist_ok=False)
-                except FileExistsError:
-                    observation = {
-                        **blocked,
-                        "reason": "existing attempt artifacts; stale evidence refused",
-                    }
-                else:
-                    try:
-                        observation = _case_result(
-                            root,
-                            scenario,
-                            case,
-                            digest,
-                            agent=agent,
-                            model=model,
-                            backend=backend,
-                            platform=platform,
-                            evidence_dir=artifact_root,
-                        )
-                    except (OSError, ValueError, subprocess.SubprocessError):
-                        # A worker may have spent real calls before an OS error.
-                        # Preserve earlier receipts and mark this cost as unknown.
-                        observation = {
-                            **blocked,
-                            "reason": "attempt interrupted; physical call count unknown",
-                        }
-                observation["evidence_path"] = artifact_root.relative_to(out).as_posix()
-                # _case_result measures the child lifecycle in the parent.
-                # No child spawned / interrupted wait => no invented duration.
-                observation["repeat"] = repeat
-                report["cases"].append(observation)
-                used = observation.get("calls_used")
-                if type(used) is int and used >= 0:
-                    report["observed_calls_used"] += used
-                report["observed_calls_complete"] = all(
-                    type(item.get("calls_used")) is int and item["calls_used"] >= 0
-                    for item in report["cases"]
+                observation = _record_attempt(
+                    root=root,
+                    out=out,
+                    report=report,
+                    evidence_root=evidence_root,
+                    scenario=scenario,
+                    case=case,
+                    digest=digest,
+                    agent=agent,
+                    model=model,
+                    backend=backend,
+                    platform=platform,
+                    repeat=repeat,
+                    retry=0,
                 )
-                report.pop("inflight_attempt", None)
-                report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"])
-                report["reason"] = "attempt observed; promotion evidence still unverified"
-                _write_report(out, report)
-                # A hard failure or missing evidence must stop further paid work.
-                # Do not vote away an unverified hard assertion.
+                if _nightly_retry_is_allowed(tier, observation):
+                    # The second attempt decides, but the failed first one is never erased.
+                    observation = _record_attempt(
+                        root=root,
+                        out=out,
+                        report=report,
+                        evidence_root=evidence_root,
+                        scenario=scenario,
+                        case=case,
+                        digest=digest,
+                        agent=agent,
+                        model=model,
+                        backend=backend,
+                        platform=platform,
+                        repeat=repeat,
+                        retry=1,
+                    )
+                decisions.append(observation)
+                # Any other failure, and a retry that still failed, must stop further paid
+                # work. A hard failure is never voted away.
                 if observation["state"] != "OBSERVED_PASS":
                     break
             if report["cases"][-1]["state"] != "OBSERVED_PASS":
                 break
         observations = report["cases"]
-        # VERIFIED only when every planned attempt ran, carried the spec §7.3 evidence and had
-        # every invariant really checked; a skipped or missing observation is never read as
-        # passed (#1508 F2).
+        report["retried_attempts"] = sum(1 for item in observations if item.get("retry"))
+        # VERIFIED only when every planned slot ran at least one attempt, every recorded
+        # attempt carried the spec §7.3 evidence and had every invariant really checked; a
+        # skipped or missing observation is never read as passed (#1508 F2). A retry adds
+        # attempts, so the bound is ">= planned" rather than equality.
         report["d9_invariants"] = (
             "VERIFIED"
             if observations
-            and len(observations) == report["planned_attempts"]
+            and len(observations) >= report["planned_attempts"]
             and all(
                 isinstance(item.get("d9_invariants"), dict)
                 and item["d9_invariants"].get("state") == "VERIFIED"
@@ -526,8 +613,8 @@ def run(
             )
             else "NOT_VERIFIED"
         )
-        if len(observations) == report["planned_attempts"] and all(
-            item["state"] == "OBSERVED_PASS" for item in observations
+        if len(decisions) == report["planned_attempts"] and all(
+            item["state"] == "OBSERVED_PASS" for item in decisions
         ):
             # Exit success means the scenario execution stage completed, not
             # that the report grants Weekly checkpoint or release authorization.
