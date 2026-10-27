@@ -22,6 +22,9 @@ from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeS
 from ppma_obsidian.connector import CAUSE_TABLE, Connector
 from ppma_obsidian.scanner import NoteRecord, Scanner
 
+UNSHOWN = ""
+"""Recorded for an asked update whose note could not be shown: an Allow then writes nothing."""
+
 REVIEWED_LIMIT = 256
 """How many reviewed-but-unanswered updates the writer remembers (oldest forgotten first)."""
 
@@ -307,6 +310,11 @@ class VaultWriter:
             if current != note.content_hash:
                 raise Refused("The note changed after PPMA observed it; wait for the next scan.")
             reviewed = self._reviewed.pop(command_id, None)
+            if reviewed == UNSHOWN:
+                # The question could not show the note, so no Allow covers what is there now.
+                raise Refused(
+                    "The note could not be shown to you when you were asked; nothing was written."
+                )
             if reviewed is not None and current != reviewed:
                 # The scan caught up with an edit made while the question was open: the owner
                 # allowed a change to text that is no longer there (#1607).

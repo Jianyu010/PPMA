@@ -4,7 +4,9 @@ The SDK's confirmation loop shows every write PPMA was not sure enough to run on
 generic question would list ``note_id`` and the whole new body; this one names the note's path
 and vault, and for an update shows a bounded diff against what is on disk now. The text the owner
 reviewed is remembered: if the note changes before they press *Allow*, the update is refused
-rather than replacing an edit nobody saw (``VaultWriter.update``).
+rather than replacing an edit nobody saw (``VaultWriter.update``). An update whose note cannot be
+read when it is asked fails closed: the question says so and offers no *Allow*, and an Allow that
+still arrives writes nothing (#1651 F1).
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import hashlib
 from ppma_bridge.sdk import Confirmation, Refused
 from ppma_bridge.sdk.dialogs import ALLOW, DONT_ALLOW, Choice, Confirm, Why
 
-from ppma_obsidian.tools import CreateNote, UpdateNote, VaultWriter, read_bounded
+from ppma_obsidian.tools import UNSHOWN, CreateNote, UpdateNote, VaultWriter, read_bounded
 
 PREVIEW_CHARS = 4000
 """The most of a diff or a new note's text a question shows; the rest is summarised."""
@@ -41,9 +43,15 @@ class Describer:
         self.writer = writer
 
     def __call__(self, item: Confirmation) -> Confirm | None:
-        try:
-            if item.tool == "obsidian.update_note":
+        if item.tool == "obsidian.update_note":
+            try:
                 return self._update(item, UpdateNote.model_validate(item.args))
+            except Exception:
+                # Never the generic question for a replacement: it would show the new text but
+                # not the note it replaces, and an Allow would cover whatever is there by then.
+                self.writer.reviewed(item.command_id, UNSHOWN)
+                return self._unshown(item)
+        try:
             if item.tool == "obsidian.create_note":
                 return self._create(item, CreateNote.model_validate(item.args))
         except (Refused, OSError, ValueError):
@@ -51,6 +59,18 @@ class Describer:
             # PPMA asked for, and the outcome says why it could not be done.
             return None
         return None
+
+    def _unshown(self, item: Confirmation) -> Confirm:
+        return Confirm(
+            heading="PPMA wants to: replace a note it cannot show you right now",
+            prompt=(
+                "The note could not be read just now (it may not be scanned yet, or it is too "
+                "large). Nothing is written without your seeing it: choose Don't allow, or close "
+                "this and PPMA asks again with the note shown."
+            ),
+            choices=(_NO,),
+            why=_why(item),
+        )
 
     def _update(self, item: Confirmation, args: UpdateNote) -> Confirm:
         scanner, note = self.writer.observed(args.vault_id, args.note_id)
