@@ -57,6 +57,7 @@ from ppma.core.decisions import (
     DispatchRequest,
 )
 from ppma.core.facade.commits import Commit, decision, decision_kind
+from ppma.core.facade.turns import recent_turns
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import core_actor
@@ -76,6 +77,7 @@ from ppma.core.records import (
     OWNER_SPACE,
     SYSTEM_SPACE,
 )
+from ppma.core.reply_language import ENGLISH, copy_instruction, select
 from ppma.core.skeleton.nodes import Node, entry_node
 from ppma.core.surface import holding
 from ppma.core.surface.entry import EventSource, Hold
@@ -419,6 +421,7 @@ class Wake:
                     if entry is not None:
                         original_events.append(entry.message)
             receipt_text = "\n".join(receipt.model_dump_json() for receipt in already.values())
+            language = await self._write_language(space, events)
             proposal = (
                 await self._commander.wake(
                     space,
@@ -427,6 +430,7 @@ class Wake:
                     fast=phase == FAST,
                     events=original_events,
                     receipt_text=receipt_text,
+                    language=language,
                     # The 30-second budget is wake-relative, so it needs a wake record to measure
                     # from. A phase forced to FAST by a pending ingestion whose wake records have
                     # all been consumed (the work-record refs alone carry it) has none: the ask runs
@@ -543,6 +547,33 @@ class Wake:
             ):
                 found[message.id] = reply
         return found
+
+    async def _write_language(self, space: str, events: Sequence[str]) -> str:
+        """The framing bullet that makes the wake's ``ui.*`` texts follow the conversation's
+        language (#1024), or empty when they already do.
+
+        An English conversation carries no bullet — the framing is written in English, so the
+        ask is unchanged and keeps its prompt-cache prefix — unless the user *asked* for
+        English, which is worth saying when the conversation itself is in Chinese. The waking
+        request's own turn decides when the wake has one; an app event follows the conversation's
+        last clear turn (``facade.turns``: the same read the converse reply already makes),
+        so a notice in an ongoing Chinese conversation is not suddenly English. A read that
+        fails leaves the wake English rather than failing it.
+        """
+        if self._ledger is None:
+            return ""
+        turns = await recent_turns(self._ledger, space)
+        if not turns:
+            return ""
+        waking = set(events)
+        chosen = next(
+            (index for index in range(len(turns) - 1, -1, -1) if turns[index][0] in waking),
+            len(turns) - 1,
+        )
+        selection = select(turns[chosen][1], recent=[text for _, text in turns[:chosen]])
+        if selection.language == ENGLISH and selection.reason != "explicit":
+            return ""
+        return f"- {copy_instruction(selection)}\n"
 
     async def _reply_to(self, space: str, request_id: str, *, after: int) -> str | None:
         """The converse reply correlated with ``request_id``, recorded after seq ``after``."""

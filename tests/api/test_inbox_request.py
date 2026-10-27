@@ -735,3 +735,74 @@ async def test_an_ambiguous_turn_falls_back_to_the_last_clear_turn(tmp_path: Pat
         assert "The user's turn is written in" in first.instructions
         assert "earlier turns" in second.instructions
         assert "Simplified Chinese" in second.instructions
+
+
+# ------------------------------------------------ what the Commander writes (#1024)
+
+
+@pytest.mark.anyio
+async def test_a_chinese_request_asks_the_commander_for_chinese_texts(tmp_path: Path) -> None:
+    """#1024: what the user reads from a wake — every ``ui.notify`` and ``ui.ask`` text, a
+    brief's title, body and resource titles — follows the conversation's language, while the
+    JSON, the tool names, the ids and the command arguments are never translated."""
+    agent = _language_agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        assert (await _ask(app, helpers.json_body({"text": "明天提醒我交作业。"}))).status == 202
+
+        async def decided() -> list[AskRequest]:
+            return v0.requests_for(agent, DECIDE)
+
+        (decide,) = await v0.wait_for(decided)
+        assert "Write what the user reads" in decide.instructions
+        assert "Simplified Chinese" in decide.instructions
+        assert "never translate them" in decide.instructions
+        assert "`ui.notify`" in decide.instructions
+
+
+@pytest.mark.anyio
+async def test_an_english_request_leaves_the_commander_framing_unchanged(
+    tmp_path: Path,
+) -> None:
+    """#1024: the framing is English already, so an English conversation carries no language
+    bullet — the ask keeps exactly the prompt it always did (and its cacheable prefix)."""
+    agent = _language_agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        response = await _ask(app, helpers.json_body({"text": "Add a focus block tomorrow"}))
+        assert response.status == 202, response.body
+
+        async def decided() -> list[AskRequest]:
+            return v0.requests_for(agent, DECIDE)
+
+        (decide,) = await v0.wait_for(decided)
+        assert "never translate them" not in decide.instructions
+
+
+@pytest.mark.anyio
+async def test_an_app_event_follows_the_conversations_language(tmp_path: Path) -> None:
+    """#1024: a wake with no user text of its own is not suddenly English — it follows the
+    conversation's last clear turn, the same read the reply's fallback makes."""
+    agent = _language_agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        assert (await _ask(app, helpers.json_body({"text": "我平时运动多吗？"}))).status == 202  # noqa: RUF001
+
+        async def decided() -> list[AskRequest]:
+            return v0.requests_for(agent, DECIDE)
+
+        await v0.wait_for(decided)
+        await v0.register(app, v0.manifest("notes"))
+        await v0.post(
+            app,
+            v0.event(
+                "notes.add_block",
+                app="notes",
+                payload={"title": "Focus", "start": "2026-10-28T09:00:00Z"},
+                space=LOCAL_SPACE,
+            ),
+            space=LOCAL_SPACE,
+        )
+
+        async def again() -> list[AskRequest]:
+            return v0.requests_for(agent, DECIDE)[1:]
+
+        (event_wake,) = await v0.wait_for(again)
+        assert "Simplified Chinese" in event_wake.instructions

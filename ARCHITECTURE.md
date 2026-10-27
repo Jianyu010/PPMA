@@ -486,6 +486,13 @@ modules and their record shapes; its §12 lists where the code deviates from the
   is held too), one line of the decide framing, and the most asks in a row. A user request is
   answered at every level; the exit check runs at every level. Owner routes:
   `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
+- **The write language** (`core/reply_language.py`, `core/facade/turns.py`, #931, #1024) ─ the
+  language the user reads PPMA's own words in: the converse reply follows its turn and, since
+  #1024, the Commander's `ui.*` texts follow the conversation. Both select over the same bounded
+  ledger read (`facade/turns.py`: a `user.request` or a converse turn's user message), so they
+  never disagree; the decide framing gains one language bullet only when the conversation is not
+  English, so an English wake keeps the prompt it always had. Command arguments, ids and JSON
+  property names are never translated.
 - **Workers** (`core/workers/`, ADR-0041, #910; on by default since #918, `PPMA_WORKERS=off`
   turns them off and missions run fresh)
   ─ a checkpoint of mission work per exact work ID (an app's work URI, or `entry:<id>`): a
