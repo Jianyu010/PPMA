@@ -1493,3 +1493,38 @@ def test_f35_an_activation_on_a_file_that_did_not_load_is_refused(tmp_path: Path
             ),
         )
     assert save_document(tmp_path) == before, "the refused switch leaves the file exactly as it was"
+
+
+# -- F39 --------------------------------------------------------------------------------
+
+
+def test_f39_a_create_replay_answers_the_revisions_it_was_asked_for(tmp_path: Path) -> None:
+    """One key asking for another slot revision is another request, not a stale replay."""
+    instance = manager(tmp_path, MemorySecrets(), Recorder())
+    view = instance.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://one.test/v1",
+            model="model-a",
+            api_key="key-1",
+        ),
+    )
+    key = "f" * 32
+
+    def ask(slot_revision: int) -> Any:
+        return instance.create_profile(
+            create(
+                "Copy",
+                credential=SlotCredential(
+                    kind="slot", slot="main", expected_slot_revision=slot_revision
+                ),
+            ),
+            idempotency_key=key,
+        )
+
+    first = ask(view.settings_revision)
+    again = ask(view.settings_revision)
+    assert again.id == first.id, "the same request still replays its own result"
+    with pytest.raises(ProfileConflict):
+        ask(view.settings_revision + 1)

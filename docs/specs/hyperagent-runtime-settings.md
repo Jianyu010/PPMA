@@ -198,7 +198,12 @@ rather than a snapshot taken at the first attempt, and a rollback that cannot re
 logs a warning instead of surfacing a recovery flag in the GUI. A switch copies the connection's
 key into the slot's own account before it publishes, so a hard kill inside that window can leave
 the slot's previous typed key replaced while the file still names the old URL; the connection's own
-key is never touched, and the owner recovers by typing the key again or switching again.
+key is never touched, and the owner recovers by typing the key again or switching again. A saved
+connection's write reads the native vault inside the same critical section that decides whether the
+write may happen at all — the expected revision, the slot it copies from and the idempotency
+fingerprint must all describe one snapshot — so a vault that is slow to answer delays the settings
+and health views until it does. The read is one native call that raises rather than waits once the
+backend refuses, so the delay is bounded by the prompt the operating system puts on screen.
 
 ## Local API
 

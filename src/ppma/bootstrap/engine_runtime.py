@@ -2256,14 +2256,24 @@ class EngineManager:
         """What a credential *is*, never what it holds: the replay digest is written to disk.
 
         A typed key is compared with the stored one by :meth:`_replay_create`, so leaving it out
-        of the digest still tells two differently-keyed requests apart (#1464 F7).
+        of the digest still tells two differently-keyed requests apart (#1464 F7). A copied key
+        names the revision it was read at, so one idempotency key asking for another revision is
+        another request rather than a replay of the first answer (#1464 F39).
         """
         if isinstance(credential, ProvidedCredential):
             return {"kind": "provided"}
         if isinstance(credential, SlotCredential):
-            return {"kind": "slot", "slot": credential.slot}
+            return {
+                "kind": "slot",
+                "slot": credential.slot,
+                "expected_slot_revision": credential.expected_slot_revision,
+            }
         if isinstance(credential, ProfileCredential):
-            return {"kind": "profile", "profile_id": credential.profile_id}
+            return {
+                "kind": "profile",
+                "profile_id": credential.profile_id,
+                "expected_profile_revision": credential.expected_profile_revision,
+            }
         return {"kind": "none"}
 
     @staticmethod
