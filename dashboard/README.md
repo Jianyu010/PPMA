@@ -134,6 +134,27 @@ the night's soak artifact. `gsb/perf.py` is the only collector that opens that a
 The section is enveloped like the others: a failure here is `sections.perf.status = "error"` and
 the rest of the board still renders.
 
+## OpenCode review rounds
+
+The PR page's **OpenCode 评审轮次** block (`gsb/review_rounds.py`) asks how expensive a merged PR
+was to get through review: the average and P95 number of OpenCode rounds per PR, and which PRs
+needed the most.
+
+- **A round** — one OpenCode review of one head commit, identified by the
+  `<!-- opencode-review:sha=<head> -->` marker in the review body. Pushing a fix makes the reviewer
+  look again and is a second round; re-running the workflow on the same commit is not, so a flaky
+  re-run cannot inflate the count. Reviews without the marker (human reviews, other bots) are
+  ignored.
+- **打回** — a round whose verdict line is `⛔`. A PR can take several rounds without a rejection
+  (each push gets a fresh clean review), which is why both numbers are shown.
+- **Sample** — merged PRs of the last 30 days, capped at 40. Statistics are taken over PRs that
+  were actually reviewed: a PR merged without an OpenCode review did not take zero rounds, it has
+  no round count, and the panel says how many were excluded.
+- **Percentiles** — nearest-rank, the same definition the soak P95 uses, so P95 of 40 PRs is the
+  38th value; the tile says what it means instead of implying a smooth distribution.
+- **Cost** — a single GraphQL search (one request). If GraphQL is unavailable the collector falls
+  back to a REST search plus at most 8 per-PR review reads and says so in its notes.
+
 ## From an Actions run
 
 `Dashboard` runs daily at 03:17 UTC and on `workflow_dispatch`. Download the `ppma-dashboard`
