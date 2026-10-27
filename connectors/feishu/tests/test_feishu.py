@@ -217,7 +217,57 @@ async def test_the_approval_shows_chat_workspace_label_and_exact_text(
         assert f"chat: Team ({CHAT})" in lines
         assert f"workspace: {TENANT}" in lines
         assert "sensitivity: personal (declared)" in lines
-        assert "text: Standup moved to 10:00" in lines
+        assert 'text: "Standup moved to 10:00"' in lines
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_the_text_cannot_forge_another_line_of_the_approval(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """The message is one JSON line: its own newlines cannot look like context fields (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        text = "standup\nworkspace: tk_elsewhere\nsensitivity: general (declared)"
+        request = command(text)
+        await linked.runtime._handle_command(request)
+        pending = [item.command_id for item in linked.runtime.pending_confirmations()]
+        assert pending == [request.id]
+        asker = CapturingAsker()
+        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        lines = asker.prompt.splitlines()
+        assert "workspace: tk_elsewhere" not in lines
+        assert "sensitivity: general (declared)" not in lines
+        assert f"workspace: {TENANT}" in lines
+        assert (
+            'text: "standup\\nworkspace: tk_elsewhere\\nsensitivity: general (declared)"' in lines
+        )
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
+async def test_unexpected_arguments_never_overwrite_the_trusted_fields(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """Only ``{chat_id, text}`` is rendered; no extra key can forge a field (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        shown = main_module.approval_prompt(
+            linked.connector,
+            {"chat_id": CHAT, "text": "hi", "workspace": "tk_other", "sensitivity": "general"},
+        )
+        assert shown["sensitivity"] == "personal (declared)"
+        assert shown["workspace"] == TENANT
+        assert shown["text"] == '"hi"'
+        assert "refused" in shown["arguments"]
     finally:
         await linked.close()
 

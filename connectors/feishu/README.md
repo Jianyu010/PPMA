@@ -65,7 +65,8 @@ start it yourself.
 pinned threshold can lower that (docs/contract.md §6, PPMA#1033). The question is shown in the
 PPMA desktop app (with macOS dialogs as the fallback there) and names the chat and its id, the
 workspace the connector is bound to, the `personal` label this connector declares for everything
-it reads, and the **exact text**; it also carries the command's deadline. *Don't allow*, letting it
+it reads, and the **exact text** as a JSON string literal (so its own newlines cannot pose as
+fields of the question); it also carries the command's deadline. *Don't allow*, letting it
 expire, or a command that is no longer pending sends nothing. No send ever runs without that
 per-action answer.
 

@@ -149,11 +149,13 @@ def _one_line(value: object) -> str:
 def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[str, Any]:
     """What the owner sees before allowing a send: chat, workspace, label and exact text.
 
-    The command's own args are exactly ``{chat_id, text}``. This adds the context the person
-    needs to judge it, without changing what the app will execute: the chat's provider name and
-    id, the workspace the connector is bound to, and the ``personal`` label the manifest declares
-    for everything this connector reads. PPMA has already cleared the command for this target
-    under its flow policy before the app sees it.
+    The command's own args should be exactly ``{chat_id, text}``. This adds the context the
+    person needs to judge it, without changing what the app will execute: the chat's provider
+    name and id, the workspace the connector is bound to, and the ``personal`` label the
+    manifest declares for everything this connector reads. Nothing in the command is echoed as
+    a field: the text is one JSON string literal, and an unexpected argument is only reported.
+    PPMA has already cleared the command for this target under its flow policy before the app
+    sees it.
     """
     chat_id = args.get("chat_id")
     with connector.runtime.transaction() as conn:
@@ -170,12 +172,18 @@ def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[st
         (event for event in manifest().emits if event.type == "feishu.message_received"), None
     )
     label = declared.sensitivity.value if declared and declared.sensitivity else "unlabelled"
+    text = args.get("text", "")
     shown: dict[str, Any] = {
         "chat": destination,
         "workspace": _one_line(tenant) if tenant else "not observed yet",
         "sensitivity": f"{label} (declared)",
+        # A JSON string literal keeps every character of the message — newlines included — on
+        # one line, so the text itself cannot forge any of the fields above.
+        "text": json.dumps(text if isinstance(text, str) else str(text)),
     }
-    shown.update({key: value for key, value in args.items() if key != "chat_id"})
+    if set(args) - {"chat_id", "text"}:
+        # The send schema forbids extra fields; say so rather than echo or hide them.
+        shown["arguments"] = "unexpected fields: this command will be refused, not sent"
     return shown
 
 
