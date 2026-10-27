@@ -20,6 +20,7 @@ from ppma.hyper_agent.ports.settings import (
     EngineUpdate,
     EngineView,
     Kind,
+    SettingsConflict,
     Slot,
     TrustUpdate,
 )
@@ -139,6 +140,10 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         try:
             return manager.update(slot, payload)
+        except SettingsConflict as exc:
+            # A stale ``expected_revision`` is a conflict, not a malformed field: the caller must
+            # re-read the slot instead of fixing its request (#1464 P07).
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         except (OSError, RuntimeError):

@@ -590,6 +590,9 @@ export function renderModel(root) {
       // Read when the save form opens, not when this card was drawn: the owner may have typed.
       draft: () => ({
         dirty: isDirty(slot),
+        // The backend picker's own choice, so the row can offer to save a slot that is only
+        // drafted as API and has never been saved (#1464 F2).
+        kind: form[slot].kind ?? view.kind,
         base_url: form[slot].base_url ?? "",
         model: form[slot].model ?? "",
         api_key: form[slot].api_key ?? "",

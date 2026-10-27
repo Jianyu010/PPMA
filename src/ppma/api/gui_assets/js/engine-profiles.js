@@ -31,6 +31,38 @@ function sameUrl(left, right) {
   return String(left ?? "").trim() === String(right ?? "").trim();
 }
 
+// A plain-HTTP endpoint is an explicit choice on the slot's own form too (#1464 F8): over it the
+// key travels unencrypted, so a connection is never saved with one until the owner says yes.
+const isHttpUrl = (value) =>
+  typeof value === "string" && value.trim().toLowerCase().startsWith("http://");
+
+const HTTP_CONSENT = "Allow a remote HTTP endpoint (API key is sent without encryption)";
+
+/**
+ * The consent an `http://` URL needs. The box comes back with the label so the URL field can keep
+ * it in step in place: a redraw would take the caret with it.
+ */
+function httpConsent(values, attribute, owner) {
+  const box = h("input", {
+    type: "checkbox",
+    [attribute]: owner,
+    checked: isHttpUrl(values.base_url) && Boolean(values.allow_insecure_http),
+    disabled: !isHttpUrl(values.base_url),
+    onchange: (event) => { values.allow_insecure_http = event.target.checked; },
+  });
+  const label = h("label", { class: "check" }, box, h("span", {}, t(HTTP_CONSENT)));
+  return { box, label };
+}
+
+/** Consent belongs to one URL: a URL that stops being plain HTTP withdraws it. */
+function followUrl(values, box) {
+  if (!box) return;
+  const http = isHttpUrl(values.base_url);
+  if (!http) values.allow_insecure_http = false;
+  box.disabled = !http;
+  box.checked = http && Boolean(values.allow_insecure_http);
+}
+
 // Everything this panel knows, kept outside the DOM so a redraw of the settings sheet (a health
 // poll, another slot's save) never loses a half-typed name or an open panel.
 const state = {
@@ -166,6 +198,7 @@ function paint(element, props) {
     }, busyLabel(busy === `use-${slot}`, t("Use this connection"), t("Switching…"))),
   );
 
+  const isApiDraft = view.kind === "openai" || props.draft?.().kind === "openai";
   const actions = h("div", { class: "row profiles-actions" },
     h("button", {
       class: "btn", type: "button",
@@ -183,8 +216,10 @@ function paint(element, props) {
     h("button", {
       class: "btn", type: "button",
       "data-profile-save": slot,
-      disabled: busy !== null || view.kind !== "openai",
-      title: view.kind === "openai" ? null : t("Choose the API backend first."),
+      // A slot the owner has only drafted as API has no saved view yet, and saving a connection
+      // must still be possible before the slot itself is saved (#1464 F2).
+      disabled: busy !== null || !isApiDraft,
+      title: isApiDraft ? null : t("Choose the API backend first."),
       onclick: () => {
         state.panel[slot] = state.panel[slot] === "save" ? null : "save";
         state.form[slot] = state.form[slot] ?? formFor(slot, props);
@@ -270,10 +305,11 @@ function formFor(slot, props) {
   const typed = String(draft.api_key ?? "");
   return {
     name: "",
-    base_url: draft.dirty ? draft.base_url ?? "" : view.base_url ?? "",
-    model: draft.dirty ? draft.model ?? "" : view.model ?? "",
-    allow_insecure_http: Boolean(
-      draft.dirty ? draft.allow_insecure_http : view.allow_insecure_http),
+    // Per field, never all-or-nothing: a draft that touched only the key must not blank the
+    // URL and model the owner can already see (#1464 F6).
+    base_url: draft.base_url || view.base_url || "",
+    model: draft.model || view.model || "",
+    allow_insecure_http: Boolean(draft.allow_insecure_http ?? view.allow_insecure_http),
     key: typed,
     credential: typed ? "provided" : view.has_api_key ? "slot" : "none",
   };
@@ -283,6 +319,7 @@ function saveForm(slot, props) {
   const values = state.form[slot] ?? (state.form[slot] = formFor(slot, props));
   const busy = state.busy === `save-${slot}`;
   const typed = values.credential === "provided";
+  const consent = httpConsent(values, "data-profile-http", slot);
 
   const credential = h("label", { class: "field" },
     h("span", { class: "field-label" }, t("Credential")),
@@ -329,9 +366,13 @@ function saveForm(slot, props) {
         class: "input", type: "url", value: values.base_url,
         placeholder: "https://api.example.com/v1",
         "data-profile-base-url": slot,
-        oninput: (event) => { values.base_url = event.target.value; },
+        oninput: (event) => {
+          values.base_url = event.target.value;
+          followUrl(values, consent.box);
+        },
       }),
     ),
+    consent.label,
     h("label", { class: "field" },
       h("span", { class: "field-label" }, t("Model")),
       h("input", {
@@ -398,7 +439,8 @@ async function create(slot, props) {
       name: values.name,
       base_url: values.base_url,
       model: values.model,
-      allow_insecure_http: Boolean(values.allow_insecure_http),
+      // Consent is only meaningful for a plain-HTTP URL; the server refuses the pair otherwise.
+      allow_insecure_http: isHttpUrl(values.base_url) && Boolean(values.allow_insecure_http),
       credential,
     }, actionKey());
     const name = values.name.trim();
@@ -609,6 +651,7 @@ function updateForm(entry, slot, props) {
   // A key is bound to the URL it was saved for (#936), so keeping it only works while the URL stays.
   const keepsKey = sameUrl(values.base_url, entry.base_url);
   const typed = values.credential === "provided";
+  const consent = httpConsent(values, "data-profile-update-http", entry.id);
   return h("div", { class: "profiles-inline", "data-profile-update": entry.id },
     h("p", { class: "hint" },
       t("Saves a new revision of this connection. A slot already running it keeps its copy until you use it again.")),
@@ -617,9 +660,13 @@ function updateForm(entry, slot, props) {
       h("input", {
         class: "input", type: "url", value: values.base_url,
         "data-profile-update-base-url": entry.id,
-        oninput: (event) => { values.base_url = event.target.value; },
+        oninput: (event) => {
+          values.base_url = event.target.value;
+          followUrl(values, consent.box);
+        },
       }),
     ),
+    consent.label,
     h("label", { class: "field" },
       h("span", { class: "field-label" }, t("Model")),
       h("input", {
@@ -692,7 +739,8 @@ async function update(entry, slot) {
       name: values.name,
       base_url: values.base_url,
       model: values.model,
-      allow_insecure_http: Boolean(values.allow_insecure_http),
+      // Consent is only meaningful for a plain-HTTP URL; the server refuses the pair otherwise.
+      allow_insecure_http: isHttpUrl(values.base_url) && Boolean(values.allow_insecure_http),
       credential,
       expected_revision: entry.revision,
     });

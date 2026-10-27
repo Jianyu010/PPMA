@@ -609,8 +609,10 @@ def test_p13_an_unknown_schema_is_read_only_and_written_back_verbatim(tmp_path: 
 # -- P14 --------------------------------------------------------------------------------
 
 
-def _client(tmp_path: Path) -> tuple[TestClient, EngineManager]:
-    instance = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+def _client(
+    tmp_path: Path, secrets: MemorySecrets | None = None
+) -> tuple[TestClient, EngineManager]:
+    instance = EngineManager(path=tmp_path / "engines.json", secrets=secrets or MemorySecrets())
     app = create_app(
         runtime=_Runtime(),  # type: ignore[arg-type]
         views=_Views(),  # type: ignore[arg-type]
@@ -797,3 +799,160 @@ def test_p18_a_pending_cleanup_entry_is_retried(tmp_path: Path) -> None:
 
 def _at() -> str:
     return datetime.now(UTC).isoformat()
+
+
+# -- Review follow-ups: F1, F3, F4, F5, F7 ----------------------------------------------
+
+
+def test_f01_a_vault_refusal_is_a_503_on_every_route_never_a_500(tmp_path: Path) -> None:
+    """The keychain answers a locked vault with ``RuntimeError``; no route may leak it as a 500."""
+    secrets = MemorySecrets()
+    client, instance = _client(tmp_path, secrets)
+    headers = {"X-PPMA-Setup-Token": instance.setup_token}
+    created = client.post("/_local/engine-profiles", json=create("A").model_dump(), headers=headers)
+    assert created.status_code == 201, created.text
+    profile_id = created.json()["id"]
+    secrets.failing = True  # the vault locks after the save
+    attempts = {
+        "list": client.get("/_local/engine-profiles", headers=headers),
+        "create": client.post(
+            "/_local/engine-profiles",
+            json=create(
+                "B",
+                credential={
+                    "kind": "profile",
+                    "profile_id": profile_id,
+                    "expected_profile_revision": 1,
+                },
+            ).model_dump(),
+            headers=headers,
+        ),
+        "update": client.put(
+            f"/_local/engine-profiles/{profile_id}",
+            json={
+                "base_url": "https://one.test/v1",
+                "model": "model-a",
+                "credential": {
+                    "kind": "profile",
+                    "profile_id": profile_id,
+                    "expected_profile_revision": 1,
+                },
+                "expected_revision": 1,
+            },
+            headers=headers,
+        ),
+        "rename": client.patch(
+            f"/_local/engine-profiles/{profile_id}",
+            json={"name": "B", "expected_revision": 1},
+            headers=headers,
+        ),
+        "activate": client.post(
+            "/_local/engines/main/activate-profile",
+            json={
+                "profile_id": profile_id,
+                "expected_profile_revision": 1,
+                "expected_slot_revision": 0,
+            },
+            headers=headers,
+        ),
+        "delete": client.delete(
+            f"/_local/engine-profiles/{profile_id}?expected_revision=1", headers=headers
+        ),
+    }
+    for name, response in attempts.items():
+        assert response.status_code != 500, f"{name} leaked the vault failure: {response.text}"
+        assert "key-1" not in response.text
+    # Reading never needs the vault, so the page still lists what it knows.
+    assert attempts["list"].status_code == 200
+    for name in ("create", "update", "activate"):
+        assert attempts[name].status_code == 503, name
+        assert "unavailable" in attempts[name].json()["detail"], name
+    assert attempts["delete"].status_code == 202, "the metadata is gone; the key waits for a retry"
+    secrets.failing = False
+    assert client.get("/_local/engines", headers=headers).json()[0]["profile_id"] is None
+
+
+def test_f03_a_stale_slot_revision_is_a_conflict_not_a_malformed_field(tmp_path: Path) -> None:
+    """The GUI sends the revision it read; a newer one means reload, not "fix your request"."""
+    client, instance = _client(tmp_path)
+    headers = {"X-PPMA-Setup-Token": instance.setup_token}
+    body = {"kind": "openai", "base_url": "https://one.test/v1", "model": "model-a"}
+    stale = client.put(
+        "/_local/engines/main", json=body | {"expected_revision": 99}, headers=headers
+    )
+    assert stale.status_code == 409, stale.text
+    assert "reload" in stale.json()["detail"]
+    current = client.get("/_local/engines", headers=headers).json()[0]["settings_revision"]
+    accepted = client.put(
+        "/_local/engines/main", json=body | {"expected_revision": current}, headers=headers
+    )
+    assert accepted.status_code == 200, accepted.text
+
+
+def test_f04_a_newer_saved_connection_region_is_never_erased_by_this_build(
+    tmp_path: Path,
+) -> None:
+    """A journaled reference this build cannot see may be a newer build's live key: keep it."""
+    path = tmp_path / "engines.json"
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A"))
+    ref = _ref(instance, saved.id) or ""
+    raw = json.loads(path.read_text())
+    # A newer build's region: same item, a schema_version this build refuses to interpret.
+    raw["connection_profiles"]["schema_version"] = 2
+    path.write_text(json.dumps(raw))
+    journal = CredentialJournal(CredentialJournal.path_for(path))
+    journal.record(JournalEntry(ref=ref, state="cleanup", base_url="https://one.test/v1", at=_at()))
+    restarted = manager(tmp_path, secrets)
+    assert ref in secrets.data, "an unreadable region must not turn a live key into garbage"
+    assert [entry.ref for entry in journal.entries()] == [ref], "the pending cleanup stays pending"
+    assert restarted.profiles().problems
+
+
+def test_f05_an_unreadable_timestamp_skips_one_item_instead_of_failing_the_read(
+    tmp_path: Path,
+) -> None:
+    """A hand-edited time is one reported problem; the page still lists what it can read."""
+    path = tmp_path / "engines.json"
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    instance.create_profile(create("A"))
+    raw = json.loads(path.read_text())
+    raw["connection_profiles"]["items"][0]["created_at"] = "yesterday-ish"
+    path.write_text(json.dumps(raw))
+    restarted = manager(tmp_path, secrets)
+    listed = restarted.profiles()
+    assert listed.items == []
+    assert listed.problems, "the skipped item is reported, not silently dropped"
+    assert len(restarted.views()) == 2, "reading the slots still works"
+
+
+def _digest(directory: Path, key: str) -> str:
+    """The replay digest one create of a fixed connection persisted for its key."""
+    instance = manager(directory, MemorySecrets())
+    instance.create_profile(create("A", credential=provided(key)), idempotency_key="same-key")
+    raw = json.loads((directory / "engines.json").read_text())
+    return str(raw["connection_profiles"]["idempotency"][0]["fingerprint"])
+
+
+def test_f07_the_replay_digest_never_derives_from_the_key(tmp_path: Path) -> None:
+    """The digest is written to disk, so it must describe the request and never the secret."""
+    assert _digest(tmp_path / "one", "key-1") == _digest(tmp_path / "two", "key-2")
+
+
+def test_f07_an_idempotency_key_reused_with_another_key_is_a_conflict(tmp_path: Path) -> None:
+    """Two differently-keyed requests still tell apart once the digest ignores the key."""
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    first = instance.create_profile(create("A"), idempotency_key="same-key")
+    replayed = instance.create_profile(create("A"), idempotency_key="same-key")
+    assert replayed.id == first.id, "the same request replays its own result"
+    with pytest.raises(ProfileConflict):
+        instance.create_profile(
+            create("A", credential=provided("key-2")), idempotency_key="same-key"
+        )
+    assert stored(secrets, _ref(instance, first.id) or "") == "key-1", "the first key stands"
+    text = (tmp_path / "engines.json").read_text()
+    for leaked in ("key-1", "key-2"):
+        assert leaked not in text

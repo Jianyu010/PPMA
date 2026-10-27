@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ppma.hyper_agent.ports.engine_profiles import MAX_PROFILE_NAME, MAX_PROFILES, AccountStore
 from ppma_contracts.ids import new_ulid
@@ -109,6 +109,17 @@ class ProfileRecord(BaseModel):
     credential_ref: str | None = None
     created_at: str
     updated_at: str
+
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def _readable(cls, value: str) -> str:
+        """Refuse an unreadable timestamp here, so one bad item is skipped, not the whole list.
+
+        ``view_fields`` parses these; validating at load turns a hand-edited or truncated value
+        into a reported problem instead of a 500 on every read (#1464 F5).
+        """
+        datetime.fromisoformat(value)
+        return value
 
     def view_fields(self) -> dict[str, Any]:
         """The fields a :class:`ProfileView` shares with the record (never the reference)."""

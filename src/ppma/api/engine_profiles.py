@@ -30,6 +30,13 @@ from ppma.hyper_agent.ports.settings import EngineView, Slot
 MAX_IDEMPOTENCY_KEY = 200
 """Longest accepted ``Idempotency-Key``; longer is a fixed 422, never a truncated key."""
 
+FAILURES = (ProfileNotFound, ProfileConflict, ProfileUnavailable, ValueError, OSError, RuntimeError)
+"""What every route hands to :func:`_failed`; one tuple so no route can quietly miss a case.
+
+``RuntimeError`` is the vault's own refusal (a locked or disallowed keychain answers it, not
+``OSError``), and activation writes the slot's credential as well as reading it.
+"""
+
 
 def _idempotency_key(value: str | None) -> str | None:
     """The client's random key, or ``None``; a blank or over-long one is refused, not trimmed."""
@@ -94,7 +101,7 @@ def router_for(profiles: EngineProfiles, *, setup_token: str) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         try:
             return profiles.create_profile(payload, _idempotency_key(idempotency_key))
-        except (ProfileNotFound, ProfileConflict, ProfileUnavailable, ValueError, OSError) as exc:
+        except FAILURES as exc:
             raise _failed(exc) from None
 
     @router.put("/_local/engine-profiles/{profile_id}", response_model=ProfileView)
@@ -103,7 +110,7 @@ def router_for(profiles: EngineProfiles, *, setup_token: str) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         try:
             return profiles.update_profile(profile_id, payload)
-        except (ProfileNotFound, ProfileConflict, ProfileUnavailable, ValueError, OSError) as exc:
+        except FAILURES as exc:
             raise _failed(exc) from None
 
     @router.patch("/_local/engine-profiles/{profile_id}", response_model=ProfileView)
@@ -112,7 +119,7 @@ def router_for(profiles: EngineProfiles, *, setup_token: str) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         try:
             return profiles.rename_profile(profile_id, payload)
-        except (ProfileNotFound, ProfileConflict, ProfileUnavailable, ValueError, OSError) as exc:
+        except FAILURES as exc:
             raise _failed(exc) from None
 
     @router.post("/_local/engines/{slot}/activate-profile", response_model=EngineView)
@@ -126,7 +133,7 @@ def router_for(profiles: EngineProfiles, *, setup_token: str) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         try:
             return profiles.activate_profile(slot, payload, _idempotency_key(idempotency_key))
-        except (ProfileNotFound, ProfileConflict, ProfileUnavailable, ValueError, OSError) as exc:
+        except FAILURES as exc:
             raise _failed(exc) from None
 
     @router.delete(
@@ -140,7 +147,7 @@ def router_for(profiles: EngineProfiles, *, setup_token: str) -> APIRouter:
         headers = {"Cache-Control": "no-store"}
         try:
             outcome: ProfileDeletion = profiles.delete_profile(profile_id, expected_revision)
-        except (ProfileNotFound, ProfileConflict, ProfileUnavailable, ValueError, OSError) as exc:
+        except FAILURES as exc:
             raise _failed(exc) from None
         if outcome.status == "pending_cleanup":
             # The metadata is gone and only the vault entry is left: say so rather than

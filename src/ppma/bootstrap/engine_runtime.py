@@ -104,6 +104,7 @@ from ppma.hyper_agent.ports.engine_profiles import (
     ProfileActivation,
     ProfileConflict,
     ProfileCreate,
+    ProfileCredential,
     ProfileDeletion,
     ProfileList,
     ProfileNotFound,
@@ -1059,7 +1060,13 @@ class EngineManager:
         Only references this install already knew are touched: a journal entry naming one is
         either published (the file names it, so it is kept) or ours to erase. No other
         service's password is scanned or deleted.
+
+        A region this build does not understand is left entirely alone: its items are unreadable
+        here, so every journaled reference would look unpublished and be erased although a newer
+        build already owns it (#1464 F4).
         """
+        if not book.supported:
+            return False
         changed = False
         for identity, tombstone in list(book.tombstones.items()):
             if tombstone.credential_ref:
@@ -1650,7 +1657,7 @@ class EngineManager:
                         "base_url": base_url,
                         "model": model,
                         "allow_insecure_http": change.allow_insecure_http,
-                        "credential": change.credential.model_dump(),
+                        "credential": self._credential_shape(change.credential),
                     }
                 )
                 # Replay first: the first call already took this name (#1464 §7).
@@ -2081,6 +2088,21 @@ class EngineManager:
     ) -> None:
         """Publish the saved-connection region with every other region intact."""
         self._persist(self._config, self._dispatch, book=book, active=active, revisions=revisions)
+
+    @staticmethod
+    def _credential_shape(credential: CredentialSource) -> dict[str, Any]:
+        """What a credential *is*, never what it holds: the replay digest is written to disk.
+
+        A typed key is compared with the stored one by :meth:`_replay_create`, so leaving it out
+        of the digest still tells two differently-keyed requests apart (#1464 F7).
+        """
+        if isinstance(credential, ProvidedCredential):
+            return {"kind": "provided"}
+        if isinstance(credential, SlotCredential):
+            return {"kind": "slot", "slot": credential.slot}
+        if isinstance(credential, ProfileCredential):
+            return {"kind": "profile", "profile_id": credential.profile_id}
+        return {"kind": "none"}
 
     @staticmethod
     def _fingerprint(fields: dict[str, Any]) -> str:

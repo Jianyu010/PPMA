@@ -678,3 +678,139 @@ def test_a_read_that_fails_says_so_once_and_retries_on_request() -> None:
         "offers": ["", "01J0A"],
         "reads": 2,
     }, "retry reads the list again instead of reusing the failed answer"
+
+
+def _run(
+    body: str,
+    *,
+    views: list[dict[str, Any]] | None = None,
+    items: list[dict[str, Any]] | None = None,
+    created: dict[str, Any] | None = None,
+    create_status: int = 201,
+    create_body: Any = None,
+) -> dict[str, Any]:
+    """Run a snippet against the harness, with one empty profile list unless a test fills it."""
+    listing = {
+        "revision": 1,
+        "items": items or [],
+        "active": {"main": None, "system1": None},
+        "pending_cleanup": [],
+        "problems": [],
+    }
+    script = (
+        HARNESS.replace("__VIEWS__", json.dumps(views if views is not None else [engine_view()]))
+        .replace("__LIST__", json.dumps(listing))
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", str(create_status))
+        .replace("__CREATE_BODY__", json.dumps(create_body))
+        .replace("__CREATED__", json.dumps(created or saved("01J0A", "Work API")))
+        .replace("__ACTIVATE_ID__", json.dumps("01J0A"))
+        + body
+    )
+    return run_script(script)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f02_saving_a_connection_is_offered_as_soon_as_the_api_backend_is_drafted() -> None:
+    """A slot the owner has only drafted as API has no saved view yet; saving must still work."""
+    data = _run(
+        r"""
+      // A CLI slot has nothing to save yet, so the row is not offered at all.
+      find('[data-engine-update="main"]').events.click[0]();
+      await wait();
+      const before = find('[data-profile-save="main"]');
+      const kind = root.find(n => n.attrs.id === 'main-kind');
+      kind.value = 'openai';
+      kind.events.change[0]({target: kind});
+      await wait();
+      const save = find('[data-profile-save="main"]');
+      console.log(JSON.stringify({
+        before: Boolean(before),
+        offered: Boolean(save),
+        disabled: save ? save.disabled : null,
+        title: save ? save.attrs.title ?? null : null,
+      }));
+    """,
+        views=[engine_view(kind="claude-code", base_url=None, model=None)],
+    )
+    assert data["before"] is False, "a CLI slot has no connection to save"
+    assert data["offered"] is True
+    assert data["disabled"] is False, "a drafted API slot can save a connection before it is saved"
+    assert data["title"] is None
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f06_the_save_form_fills_each_field_the_draft_left_alone() -> None:
+    """A draft that touched only the key must not blank the URL and model on the save form."""
+    data = _run(
+        r"""
+      // The editor is where a draft begins; touching only the key is the case that broke.
+      find('[data-engine-update="main"]').events.click[0]();
+      await wait();
+      const key = find('[data-engine-key="main"]');
+      key.value = 'sk-typed';
+      key.events.input[0]({target: key});
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      console.log(JSON.stringify({
+        base_url: find('[data-profile-base-url="main"]').value,
+        model: find('[data-profile-model="main"]').value,
+        key: find('[data-profile-key="main"]')?.value ?? null,
+      }));
+    """,
+    )
+    assert data["base_url"] == "https://api.example.com/v1"
+    assert data["model"] == "model-a"
+    assert data["key"] == "sk-typed"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f08_a_plain_http_connection_needs_consent_and_https_needs_none() -> None:
+    """Over http:// the key travels unencrypted: the save form asks, and only then sends yes."""
+    https = _run(
+        r"""
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const box = find('[data-profile-http="main"]');
+      console.log(JSON.stringify({
+        present: Boolean(box), disabled: box ? box.disabled : null, checked: box?.checked ?? null,
+      }));
+    """,
+    )
+    assert https["present"] is True, "the consent is where the URL is chosen"
+    assert https["disabled"] is True, "an https URL needs no consent"
+    assert https["checked"] is False
+
+    data = _run(
+        r"""
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const url = find('[data-profile-base-url="main"]');
+      url.value = 'http://127.0.0.1:8080/v1';
+      url.events.input[0]({target: url});
+      const box = find('[data-profile-http="main"]');
+      const before = box.disabled;
+      box.checked = true;
+      box.events.change[0]({target: box});
+      // A key for this URL: the slot's own key is bound to another endpoint (#936).
+      const choice = find('[data-profile-credential="main"]');
+      choice.value = 'provided';
+      choice.events.change[0]({target: choice});
+      await wait();
+      const key = find('[data-profile-key="main"]');
+      key.value = 'sk-local';
+      key.events.input[0]({target: key});
+      const name = find('[data-profile-name="main"]');
+      name.value = 'Local API';
+      name.events.input[0]({target: name});
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();
+      const create = posts('/_local/engine-profiles')[0];
+      console.log(JSON.stringify({
+        before, sent: create.body.allow_insecure_http, body: create.body,
+      }));
+    """,
+    )
+    assert data["before"] is False, "the box wakes up once the URL is plain HTTP"
+    assert data["sent"] is True, "the consent the owner gave is what the server is told"
+    assert data["body"]["credential"] == {"kind": "provided", "api_key": "sk-local"}
