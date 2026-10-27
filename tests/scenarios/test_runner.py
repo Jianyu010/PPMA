@@ -585,6 +585,38 @@ def test_run_claim_requires_every_planned_attempt_even_when_one_verified(
     assert report["d9_invariants"] == "NOT_VERIFIED"
 
 
+def test_a_single_attempt_hard_failure_cannot_leave_the_run_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One planned attempt is still not a pass: FAILED is never counted as VERIFIED."""
+    monkeypatch.setattr(invariants, "REPORT_ONLY", _window(date(2026, 1, 2)))
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer(log="key sk-proj-" + "c" * 32 + "\n"))
+    case = _executable_case()
+    case.tier = "nightly"
+    scenario = SimpleNamespace(id="synthetic-family", status="active")
+    monkeypatch.setattr(runner, "load_reservoir", lambda root: [(scenario, [(case, "a" * 64)])])
+    out = tmp_path / "receipt"
+    assert (
+        runner.run(
+            root=tmp_path,
+            tier="nightly",
+            agent="openai",
+            model="synthetic-model",
+            backend="openai-compat",
+            platform="linux",
+            max_calls=30,
+            out=out,
+            sha="b" * 40,
+        )
+        == 2
+    )
+    report = json.loads((out / "scenario-execution.json").read_text())
+    assert report["planned_attempts"] == 1
+    assert report["cases"][0]["state"] == "FAIL"
+    assert report["cases"][0]["d9_invariants"]["state"] == "FAILED"
+    assert report["d9_invariants"] == "NOT_VERIFIED"
+
+
 def _failing_assertion_writer() -> Any:
     """Complete D9 evidence, but the child's declared predicate fails."""
 
@@ -630,7 +662,8 @@ def test_hard_d9_failure_fails_an_otherwise_passing_attempt(
     assert result["state"] == "FAIL"
     assert result["reason"] == "hard invariant failed: no_secrets"
     d9 = result["d9_invariants"]
-    assert d9["state"] == "VERIFIED"
+    assert d9["state"] == "FAILED"
+    assert d9["failed"] == "no_secrets"
     leak = next(item for item in d9["results"] if item["verdict"] == "FAIL")
     assert leak["report_only"] is False
     assert "OpenAI-style key" in (leak["reason"] or "")

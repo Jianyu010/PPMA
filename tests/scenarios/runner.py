@@ -67,14 +67,19 @@ def _d9_attempt(
         failure = invariants.case_fails(results)
     except invariants.MissingEvidence as exc:
         return {"state": "NOT_VERIFIED", "missing": list(exc.missing)}, None
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        # Parseable but wrong-shaped evidence: record it, never abort the cadence run.
+    except Exception:  # any malformed evidence must fail closed, not abort the run
+        # Parseable but wrong-shaped evidence (or an invariant that trips on it) is recorded,
+        # never raised into the cadence run; the reason stays generic so no value is copied.
         return {"state": "NOT_VERIFIED", "reason": "unreadable attempt evidence"}, None
     # ``default`` is the twelve; a declared extra is only checkable when it is one of them. An
     # unverifiable declaration makes the attempt NOT_VERIFIED rather than silently narrower.
     extra = sorted(set(names) - {"default"} - set(invariants.INVARIANTS))
     receipt: dict[str, Any] = {"results": [result.render() for result in results]}
-    if extra:
+    if failure is not None:
+        # Checked and failed is not verified: a run-level VERIFIED may never cover a leak.
+        receipt["state"] = "FAILED"
+        receipt["failed"] = failure.name
+    elif extra:
         receipt.update(state="NOT_VERIFIED", unverified=extra)
     else:
         receipt["state"] = "VERIFIED"
@@ -259,13 +264,15 @@ def _case_result(
         result["reason"] = "incomplete or over-budget executable evidence"
     else:
         result["calls_used"] = receipt["calls_used"]
-    if "calls_used" not in result:
-        return result
     if hard_failure is not None:
         # A D9 failure past its report-only window is not a vote: it fails this attempt even
-        # when every declared step and predicate passed.
+        # when every declared step and predicate passed. Checked before the receipt-shape
+        # return, so a broken receipt cannot mask a broken invariant.
         result["state"], result["reason"] = "FAIL", f"hard invariant failed: {hard_failure.name}"
-    elif (
+        return result
+    if "calls_used" not in result:
+        return result
+    if (
         not all(receipt["steps"])
         or not all(receipt["predicates"])
         or not receipt["hard_invariants"]
