@@ -205,11 +205,13 @@ def _parse_row(raw: Any, seen: set[str]) -> tuple[Row | None, str]:
         return None, "matrix row id is not a stable lower-case slug"
     if row_id in seen:
         return None, f"duplicate matrix row id {row_id}"
+    # Every membership test is guarded by a string check: a hand-edited list or mapping must be a
+    # refusal, never a `TypeError` that swallows the report (#1288 F2).
     platform = raw.get("platform")
-    if platform not in PLATFORMS:
+    if not isinstance(platform, str) or platform not in PLATFORMS:
         return None, f"{row_id}: unknown platform"
     backend = raw.get("backend")
-    if backend not in BACKENDS:
+    if not isinstance(backend, str) or backend not in BACKENDS:
         return None, f"{row_id}: unknown backend"
     required = raw.get("required")
     native_display = raw.get("native_display")
@@ -224,7 +226,7 @@ def _parse_row(raw: Any, seen: set[str]) -> tuple[Row | None, str]:
     if not isinstance(executor, Mapping) or set(executor) != {"session"}:
         return None, f"{row_id}: executor needs exactly session"
     session = executor.get("session")
-    if session not in SESSIONS:
+    if not isinstance(session, str) or session not in SESSIONS:
         return None, f"{row_id}: executor session is unknown"
     if native_display and session != "interactive-desktop":
         return None, f"{row_id}: a native desktop claim requires an interactive desktop session"
@@ -245,18 +247,18 @@ def _parse_row(raw: Any, seen: set[str]) -> tuple[Row | None, str]:
     if not isinstance(evidence, Mapping):
         return None, f"{row_id}: evidence is not a mapping"
     kind = evidence.get("kind")
-    if kind not in EVIDENCE_KINDS:
+    if not isinstance(kind, str) or kind not in EVIDENCE_KINDS:
         return None, f"{row_id}: unknown evidence kind"
     route = case = case_hash = None
     if kind == "e2e-receipt":
         if set(evidence) != {"kind", "route"}:
             return None, f"{row_id}: an E2E row names exactly one route"
         route = evidence.get("route")
-        if route not in ROUTE_PLATFORM:
+        if not isinstance(route, str) or route not in ROUTE_PLATFORM:
             return None, f"{row_id}: unknown or unbound E2E route"
-        if ROUTE_PLATFORM[str(route)] != platform:
+        if ROUTE_PLATFORM[route] != platform:
             return None, f"{row_id}: route {route} runs on another platform"
-        if ROUTE_SESSION[str(route)] != session:
+        if ROUTE_SESSION[route] != session:
             return None, f"{row_id}: route {route} cannot prove a {session} row"
     else:
         if set(evidence) != {"kind", "case", "case_hash"}:
@@ -273,15 +275,15 @@ def _parse_row(raw: Any, seen: set[str]) -> tuple[Row | None, str]:
     return (
         Row(
             id=row_id,
-            platform=str(platform),
-            backend=str(backend),
+            platform=platform,
+            backend=backend,
             required=required,
             native_display=native_display,
-            evidence_kind=str(kind),
-            session=str(session),
+            evidence_kind=kind,
+            session=session,
             timeout_seconds=timeout,
             max_calls=max_calls,
-            route=None if route is None else str(route),
+            route=route,
             case=None if case is None else str(case),
             case_hash=None if case_hash is None else str(case_hash),
             agent=None if agent is None else str(agent),
@@ -495,10 +497,17 @@ def evaluate(
     results = tuple(
         _judge_row(row, receipts_list, signoffs_list, candidate_sha, frozen_at) for row in rows
     )
-    claimed = {item.get("route") for item in receipts_list if item.get("route") is not None}
-    claimed |= {item.get("case") for item in signoffs_list if item.get("case") is not None}
+    # Only bounded identifiers from clean documents may reach the report: a hostile or unhashable
+    # value is dropped rather than echoed, and an unhashable one would crash the run (#1288 F3, F5).
+    claimed = {
+        value
+        for item in (*receipts_list, *signoffs_list)
+        if not contains_secret(item)
+        for value in (item.get("route"), item.get("case"))
+        if isinstance(value, str) and _text(value, limit=60) is not None
+    }
     known = {row.route for row in rows if row.route} | {row.case for row in rows if row.case}
-    unmatched = tuple(sorted(str(item) for item in claimed if item not in known))
+    unmatched = tuple(sorted(value for value in claimed if value not in known))
     required = [result for result in results if result.required]
     if not required:
         return Report(
@@ -547,12 +556,11 @@ def _load_yaml(path: Path) -> Any:
         return None
 
 
-def _evidence_files(directory: Path | None, suffixes: Sequence[str]) -> list[Path]:
+def _evidence_files(directory: Path | None, suffix: str) -> list[Path]:
+    """Every evidence file below ``directory``: spec §7.3 nests sign-offs by scenario and case."""
     if directory is None or not directory.is_dir():
         return []
-    return sorted(
-        path for path in directory.iterdir() if path.is_file() and path.suffix in suffixes
-    )
+    return sorted(path for path in directory.rglob(f"*{suffix}") if path.is_file())
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -573,8 +581,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         report = evaluate(
             manifest=_load_json(args.manifest),
-            receipts=[_load_json(path) for path in _evidence_files(args.receipts, (".json",))],
-            signoffs=[_load_yaml(path) for path in _evidence_files(args.signoffs, (".yaml",))],
+            receipts=[_load_json(path) for path in _evidence_files(args.receipts, ".json")],
+            signoffs=[_load_yaml(path) for path in _evidence_files(args.signoffs, ".yaml")],
             candidate_sha=args.candidate,
             frozen_at=frozen_at,
         )

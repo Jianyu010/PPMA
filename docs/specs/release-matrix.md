@@ -14,7 +14,8 @@ python3 scripts/ci_release_matrix.py --manifest docs/specs/release-matrix-v1.jso
 python3 -m pytest -q tests/ci/test_ci_release_matrix.py
 ```
 
-`--receipts` reads `*.json` #988 receipts, `--signoffs` reads `*.yaml` spec §6 sign-offs. The
+`--receipts` reads `*.json` #988 receipts and `--signoffs` reads `*.yaml` spec §6 sign-offs, both
+at any depth below the named directory, because §7.3 nests them under scenario and case. The
 exit code is always 0: the verdict lives in the JSON body and in the final
 `<STATE>: <reason> (report-only; no release is authorized)` line. Nothing reads this report yet,
 and no exit code, artifact or status is a release permission.

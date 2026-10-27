@@ -9,4 +9,5 @@
   `STALE` for the same row, and evidence that looks like a credential blocks the row without being
   echoed. The verdict is the worst required row; optional macOS rows are reported only (D10), and
   every report says `release_allowed: false` with the policy still `proposed`, so nothing here tags,
-  merges or releases. 28 offline tests cover the manifest refusals and the aggregation negatives.
+  merges or releases. 30 offline tests cover the manifest refusals, the aggregation negatives and
+  the nested §7.3 evidence layout.

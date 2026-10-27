@@ -223,6 +223,15 @@ class ManifestTests(unittest.TestCase):
             "live row needs an agent": matrix(e2e_row(), manual_row(agent=None)),
             "live row needs a model": matrix(e2e_row(), manual_row(model=None)),
             "unknown evidence kind": matrix(e2e_row(evidence={"kind": "screenshot"}), manual_row()),
+            # A hand-edited manifest may put a list or object where a string belongs; each of these
+            # was a `TypeError` crash before the string guards (#1288 F2).
+            "platform is a list": matrix(e2e_row(platform=["linux"]), manual_row()),
+            "backend is a mapping": matrix(e2e_row(backend={}), manual_row()),
+            "session is a list": matrix(e2e_row(), manual_row(executor={"session": []})),
+            "evidence kind is a list": matrix(e2e_row(evidence={"kind": []}), manual_row()),
+            "route is a list": matrix(
+                e2e_row(evidence={"kind": "e2e-receipt", "route": []}), manual_row()
+            ),
             "e2e row names extra keys": matrix(
                 e2e_row(evidence={"kind": "e2e-receipt", "route": "offline-check", "case": CASE}),
                 manual_row(),
@@ -417,6 +426,25 @@ class EvidenceTests(unittest.TestCase):
         assert statuses(report)["linux-offline-check"] == "NOT_RUN"
         assert report.unmatched == ("synthetic-soak",)
 
+    def test_unhashable_evidence_values_do_not_crash_the_run(self) -> None:
+        report = judge(
+            matrix(e2e_row(), manual_row()),
+            receipts=[receipt(route=[]), receipt(route={}), receipt(route="x" * 500)],
+            signoffs=[signoff(case=[]), signoff(case={})],
+        )
+        assert report.unmatched == ()
+        assert statuses(report)["linux-offline-check"] == "NOT_RUN"
+
+    def test_a_secret_in_unmatched_evidence_is_never_echoed(self) -> None:
+        secret = "sk-" + "a" * 32
+        report = judge(
+            matrix(e2e_row(), manual_row()),
+            receipts=[receipt(route="synthetic-soak", reason=secret)],
+            signoffs=[signoff()],
+        )
+        assert report.unmatched == ()
+        assert secret not in json.dumps(report.payload())
+
     def test_a_not_run_receipt_stays_not_run(self) -> None:
         report = judge(
             matrix(e2e_row(), manual_row()),
@@ -474,18 +502,19 @@ class CommandLineTests(unittest.TestCase):
             code = main(list(args))
         return code, output.getvalue()
 
-    def test_the_cli_writes_a_report_only_pass(self) -> None:
+    def test_the_cli_writes_a_report_only_pass_from_the_nested_layout(self) -> None:
+        """Spec §7.3 nests sign-offs by scenario/case: a flat-only reader would find nothing."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "manifest.json").write_text(
                 json.dumps(matrix(e2e_row(), manual_row())), encoding="utf-8"
             )
-            receipts = root / "receipts"
-            receipts.mkdir()
+            receipts = root / "receipts" / "offline-check"
+            receipts.mkdir(parents=True)
             (receipts / "offline.json").write_text(json.dumps(receipt()), encoding="utf-8")
-            signoffs = root / "signoffs"
-            signoffs.mkdir()
-            (signoffs / "windows.yaml").write_text(
+            signoffs = root / "signoffs" / "core-confidence" / "semester-long-trace"
+            signoffs.mkdir(parents=True)
+            (signoffs / "windows-openai-compat.yaml").write_text(
                 "case: core-confidence/semester-long-trace\n"
                 f"case_hash: {DIGEST}\n"
                 f"candidate_sha: {SHA}\n"
@@ -508,9 +537,9 @@ class CommandLineTests(unittest.TestCase):
                 "--candidate",
                 SHA,
                 "--receipts",
-                str(receipts),
+                str(root / "receipts"),
                 "--signoffs",
-                str(signoffs),
+                str(root / "signoffs"),
                 "--frozen-at",
                 "2026-11-01T00:00:00Z",
                 "--out",
