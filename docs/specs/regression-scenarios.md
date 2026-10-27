@@ -874,7 +874,7 @@ and its `merge-gate` are unchanged (Amendment 4); the cadence policy itself is A
 | nightly | an LLM narrative finding | an advisory issue only | never vetoes a tag, checkpoint or release (Amendment 10) |
 | weekly | PASS: the live and fake-profile jobs green and ≥1 counted case passes, the rate is reported with a warning below 2/3 (D4) | the immutable checkpoint tag `weekly-YYYY-MM-DD` | does not authorize a stable release or a nightly tag |
 | weekly | a probation case whose own attempt passed on this run's exact SHA and current `case_hash`, whatever the checkpoint's verdict (PASS, FAIL, BLOCKED or NOT_RUN; never STALE) | its promotion PR (one per run, listing every promoted case; §10) | a promotion PR is not a checkpoint: the run's own rows still decide the tag |
-| weekly | FAIL (including 0 counted passes), BLOCKED or NOT_RUN | no checkpoint (a current run's promotion PR is still allowed, above) | keep the previous checkpoint; triage the failed vote (D6); a rerun is a new run on the same SHA, never a relabelled PASS |
+| weekly | FAIL (including 0 counted passes), BLOCKED or NOT_RUN | no checkpoint (a current run's promotion PR is still allowed, above) | keep the previous checkpoint; triage the failed vote (D6); a new dispatch is a new run on the same SHA — a green one may create the checkpoint the red run never created — and nothing is ever a relabelled PASS (§15.1) |
 | weekly | STALE | nothing — not even a promotion PR | stale evidence names another SHA, `case_hash`, platform, backend, agent or model, so it proves neither the checkpoint nor the case |
 | biweekly | PASS on every required automated row (§9, §15; ≥2/3 per row, D4) **and** every required manual sign-off current on the same SHA (D1, D10) | that week's `weekly-YYYY-MM-DD` checkpoint, and Friday's release PR cutting `X.(Y+1).0`; the PR merges behind `merge-gate` and `ppma-vX.(Y+1).0` follows its head (Amendment 4) | — |
 | biweekly | any required row FAIL, or a failing manual sign-off | nothing | skip the release, or fix on a new SHA that is proved again; never promote an unverified checkpoint |
@@ -935,17 +935,21 @@ A cadence run is identified by its cadence, its exact SHA, `run_id` and `run_att
 as `STALE` evidence stays as §13.1 defines it; a different run on the same SHA is not stale
 evidence, it is a different run, and the rules below say what it may add.
 
-- **A redelivered event repeats, never adds**: a redelivered `workflow_run` or a rerun of an
-  existing run re-reads that run's own evidence and adds no tag or checkpoint. Arriving twice can
-  never turn a red night green, and a rerun after a PASS never moves or renames the tag it created.
+- **A redelivered event is a no-op**: a duplicate delivery of the same `run_id` and `run_attempt`
+  re-posts that attempt's verdict and adds nothing. It can never turn a red night green, and it
+  never moves, renames or deletes a tag.
+- **A rerun is the same run again**: a rerun of an existing run (a new `run_attempt` of the same
+  `run_id`) re-reads every attempt of that run, each job's newest, so "Re-run failed jobs" on a
+  soak, live or tag job keeps the other jobs' proof and lets the newest attempt decide
+  (`scripts/ci_nightly_tag.py`, #1316). A run that is green as a whole may then create the one tag
+  or checkpoint the run's proof allows; a rerun never creates a second one and never moves,
+  renames or deletes the one that exists.
 - **A new dispatch is a new run**: a manual dispatch of the same cadence on the same SHA gets its
   own `run_id` and executes again. When it is green it may create the tag or checkpoint the earlier
   red run never created, and it never relabels that earlier run. This is the fix-forward path on
   the same SHA.
-- **Each job's newest attempt is read**: the nightly tag job reads every attempt of its run, each
-  job's newest, so "Re-run failed jobs" on the tag job alone keeps the first attempt's soak and
-  live proof (`scripts/ci_nightly_tag.py`, #1316). A run whose state or attempt changed while its
-  artifacts were being verified is BLOCKED, not PASS.
+- **A run that changed mid-verification is BLOCKED**: an attempt whose state or artifacts changed
+  while they were being verified proves nothing, whatever a later read says.
 - **Tags and checkpoints are create-only**: the nightly tag and the weekly `weekly-YYYY-MM-DD`
   rollback tag are created once (`POST /git/refs`) and never moved or deleted. A later red attempt
   of a run whose tag already exists cannot revoke it — creating a checkpoint is never a `PATCH` or
@@ -962,8 +966,8 @@ evidence, it is a different run, and the rules below say what it may add.
   authorizes nothing by itself (`scripts/ci_cadence_pointer.py`).
 - **Fix forward, never relabel**: a red nightly or weekly is fixed by a later green run on the same
   SHA or on a new SHA. An older PASS never replaces a newer FAIL, a red run's evidence is never
-  edited into a green one, and the previous checkpoint and tags stay in place until a green run
-  supersedes them. A failed vote is triaged (D6), not recast.
+  edited into a green one, and an existing checkpoint or tag is never rewritten — the later green
+  run creates the next one. A failed vote is triaged (D6), not recast.
 - **No bypass**: a cadence workflow never runs PR code, never holds a live secret in a PR context,
   and never writes a gate status. Promotion stays the release PR and its `merge-gate` (#527,
   Amendment 4); no cadence lane merges, tags a stable release or selects a candidate on its own.
