@@ -49,7 +49,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingView,
     ShadowSettings,
 )
-from ppma.hyper_agent.ports.shadow import ShadowPair
+from ppma.hyper_agent.ports.shadow_pair import ShadowPair
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 NOW = datetime(2026, 10, 24, 10, 0, tzinfo=UTC)

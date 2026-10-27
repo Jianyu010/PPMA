@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ppma.hyper_agent.ports.ask import AskAnswer, JsonShape, OptionsShape
-from ppma.hyper_agent.ports.shadow import (
+from ppma.hyper_agent.ports.shadow_pair import (
     DIFFERS,
     EQUIVALENT,
     REASON_AMBIGUOUS_CHOICE,

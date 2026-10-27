@@ -105,6 +105,9 @@ async def check(
             ExitAnswer,
             context=blocks,
             budget=prompts.EXIT_BUDGET,
+            # The entry this question is about: the outcome that settles it joins its shadow by
+            # the entry's own id, which is the work id a command outcome names (#160, #1770 F11).
+            correlation=entry_id,
         )
     except TransientInferenceError:
         raise

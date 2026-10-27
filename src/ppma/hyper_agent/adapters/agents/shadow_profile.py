@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from ppma.hyper_agent.adapters.agents.shadow_pairs import UNSTATED_ENGINE
 from ppma.hyper_agent.ports.ask import JsonShape, OptionsShape
-from ppma.hyper_agent.ports.shadow import DIFFERS, EQUIVALENT, ShadowPair, ShadowRecord
+from ppma.hyper_agent.ports.shadow_pair import DIFFERS, EQUIVALENT, ShadowPair, ShadowRecord
 
 Z_95 = 1.96
 """Two-sided 95%, the interval §18.3 asks for; it is a fixed constant, not a tunable."""

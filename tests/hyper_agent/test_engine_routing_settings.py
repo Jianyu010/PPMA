@@ -72,7 +72,7 @@ from ppma.hyper_agent.ports.settings import (
     ShadowUpdate,
     TrustUpdate,
 )
-from ppma.hyper_agent.ports.shadow import ShadowPair
+from ppma.hyper_agent.ports.shadow_pair import ShadowPair
 from ppma.hyper_agent.ports.trust import SENSITIVE
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.runtime.local_benchmark import plan

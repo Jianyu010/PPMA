@@ -53,7 +53,7 @@ from datetime import UTC, datetime, timedelta
 from ppma.hyper_agent.adapters.agents.replay import ask_request_key
 from ppma.hyper_agent.adapters.agents.shadow_compare import compare
 from ppma.hyper_agent.ports.ask import Agent, AskRequest
-from ppma.hyper_agent.ports.shadow import (
+from ppma.hyper_agent.ports.shadow_pair import (
     DIFFERS,
     EQUIVALENT,
     UNCOMPARABLE,

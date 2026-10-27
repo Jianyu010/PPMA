@@ -56,7 +56,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingUpdate,
     ShadowUpdate,
 )
-from ppma.hyper_agent.ports.shadow import ShadowRecord
+from ppma.hyper_agent.ports.shadow_pair import ShadowRecord
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from tests.hyper_agent.test_engine_routing_settings import (
     _FakeRuntime,

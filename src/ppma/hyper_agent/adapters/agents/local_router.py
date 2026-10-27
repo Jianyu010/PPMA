@@ -45,7 +45,7 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.settings import RouteTarget, RoutingView, SwitchReason
-from ppma.hyper_agent.ports.shadow import EngineIdentity, ShadowPair, ShadowSink
+from ppma.hyper_agent.ports.shadow_pair import EngineIdentity, ShadowPair, ShadowSink
 from ppma.hyper_agent.ports.tasks import Task
 from ppma.hyper_agent.ports.types import Usage
 

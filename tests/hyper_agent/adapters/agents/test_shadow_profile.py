@@ -46,7 +46,7 @@ from ppma.hyper_agent.adapters.agents.shadow_profile import (
     wilson_lower,
 )
 from ppma.hyper_agent.ports.ask import AskBudget, AskRequest, JsonShape, OptionsShape, TextShape
-from ppma.hyper_agent.ports.shadow import (
+from ppma.hyper_agent.ports.shadow_pair import (
     DIFFERS,
     EQUIVALENT,
     REASON_NEEDS_RUBRIC,

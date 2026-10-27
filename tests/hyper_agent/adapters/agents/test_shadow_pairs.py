@@ -50,7 +50,7 @@ from ppma.hyper_agent.ports.ask import (
     OptionsShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.shadow import (
+from ppma.hyper_agent.ports.shadow_pair import (
     DIFFERS,
     EQUIVALENT,
     REASON_NEEDS_RUBRIC,

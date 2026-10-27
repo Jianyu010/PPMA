@@ -49,7 +49,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable, Sequence
 
-from ppma.hyper_agent.ports.shadow import EngineIdentity
+from ppma.hyper_agent.ports.shadow_pair import EngineIdentity
 
 SPAN_WINDOW = 32
 """How many recent local sends one process remembers; older ones fall out of the window."""

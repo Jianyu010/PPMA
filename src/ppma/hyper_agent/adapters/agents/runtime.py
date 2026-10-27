@@ -233,6 +233,24 @@ class RuntimeAgent:
             validated[key] = tuple(entries)
         self._chains = validated
 
+    def purpose_agent(self, purpose: Purpose) -> Agent:
+        """One configured purpose's engine as a plain agent, outside the Core's task routing.
+
+        The shadow edge (#160) asks a purpose directly: the same question that went to a System-1
+        engine is asked of the S2 purpose the owner named, whatever the task would otherwise route
+        to. Health, the cap and the call policy are the same ones every purpose ask goes through.
+        """
+        return _PurposeEngine(self, purpose)
+
+    def has_purpose(self, purpose: Purpose) -> bool:
+        """Whether ``purpose`` has its own route; an unset one asks the default slot instead.
+
+        Callers that build an engine *around* a purpose (#160's shadow edge) need this before
+        ``purpose_agent``: ``_ask_purpose`` refuses an unset purpose, which the ordinary task
+        routing never reaches because it falls back to the main slot (#1770 F2).
+        """
+        return purpose in self._purpose_routes
+
     def purpose_stats(self, purpose: Purpose) -> dict[str, int | float | None]:
         measure = self._measurements[purpose]
         return {

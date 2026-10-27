@@ -33,7 +33,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingView,
     ShadowSettings,
 )
-from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowRecord
+from ppma.hyper_agent.ports.shadow_pair import ShadowPair, ShadowRecord
 from ppma.hyper_agent.ports.types import Usage
 from tests.hyper_agent.adapters.agents.test_local_router import (
     NOW,

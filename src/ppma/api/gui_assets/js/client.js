@@ -123,7 +123,7 @@ async function detailOf(response) {
   }
 }
 
-function headersFor(body) {
+function headersFor(body, idempotencyKey) {
   const headers = { Accept: "application/json" };
   if (setupToken) {
     headers[SETUP_HEADER] = setupToken;
@@ -131,15 +131,18 @@ function headersFor(body) {
   }
   // FormData sets its own multipart Content-Type (with the boundary).
   if (body !== undefined && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
+  // Creating a saved connection is retried on a dropped reply, so the same key must
+  // reach the server twice and mean "the same request" (#1464).
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   return headers;
 }
 
-async function call(method, path, body, { signal } = {}) {
+async function call(method, path, body, { signal, idempotencyKey, bodyless = [] } = {}) {
   let response;
   try {
     response = await fetch(path, {
       method,
-      headers: headersFor(body),
+      headers: headersFor(body, idempotencyKey),
       body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
       cache: "no-store",
       signal,
@@ -164,7 +167,10 @@ async function call(method, path, body, { signal } = {}) {
     throw new PpmaError(401, t("PPMA needs to reconnect. Restart the desktop app and try again."));
   }
   if (!response.ok) throw new PpmaError(response.status, await detailOf(response));
-  return response.status === 204 ? null : response.json();
+  if (response.status === 204) return null;
+  // A delete whose credential cleanup the OS vault refused answers 202 with no body (#1464).
+  if (bodyless.includes(response.status)) return { status: response.status };
+  return response.json();
 }
 
 /**
@@ -418,6 +424,103 @@ export const localInstall = {
       throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
     }
     return call("DELETE", "/_local/routing/local/model");
+  },
+};
+
+// ------------------------------------------------- saved connections (HyperAgent, #1464)
+//
+// ProfileView      { id, revision, name, kind, base_url, model, allow_insecure_http,
+//                    created_at, updated_at, credential_state: "present"|"absent"|"unavailable",
+//                    credential_checked_at, used_by }   — never a key or a credential reference
+// ActiveProfileView { slot, id, name, revision, outdated }
+// ProfileList      { revision, items, active, pending_cleanup, problems }
+// CredentialSource { kind: "provided", api_key } | { kind: "slot", slot, expected_slot_revision }
+//                  | { kind: "profile", profile_id, expected_profile_revision } | { kind: "none" }
+//
+// Saving is never using: only `activate` switches a slot, and only the server says which
+// connection that slot is running (`EngineView.profile_*`), never the selector.
+
+function savedConnections() {
+  if (sources.engines.mode !== "live") {
+    throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
+  }
+}
+
+function randomKey() {
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// The key of a request that is still being retried, by action and by what it would send: a lost
+// reply must replay, while an edited form is a different request and gets a key of its own
+// (#1464 F10).
+const actionKeys = new Map();
+
+/**
+ * The idempotency key for `action` with `body`: unchanged while that same request is retried, new
+ * once the request changed. Call it beside the body it describes.
+ *
+ * `stamp` names the request when the body cannot: the save form's body carries the owner's typed
+ * key, and this map outlives the form, so the key itself must never be what is remembered here
+ * (#1464 F25).
+ */
+export function actionKey(action, body, stamp = JSON.stringify(body ?? null)) {
+  const known = action ? actionKeys.get(action) : null;
+  if (known && known.stamp === stamp) return known.key;
+  const key = randomKey();
+  if (action) actionKeys.set(action, { key, stamp });
+  return key;
+}
+
+/** Forget an action's key once the server answered: the next one is a new request. */
+export function finishAction(action) {
+  actionKeys.delete(action);
+}
+
+export const profiles = {
+  /** Live only: a stand-in list could show a connection nobody can actually save. */
+  list: async (signal) => {
+    savedConnections();
+    return call("GET", "/_local/engine-profiles", undefined, { signal });
+  },
+  /** Save a new named connection; `change` never becomes the running one. */
+  create: async (change, key) => {
+    savedConnections();
+    return call("POST", "/_local/engine-profiles", change, { idempotencyKey: key }).then(enginesChanged);
+  },
+  update: async (id, change) => {
+    savedConnections();
+    return call("PUT", `/_local/engine-profiles/${encodeURIComponent(id)}`, change).then(enginesChanged);
+  },
+  rename: async (id, name, expectedRevision) => {
+    savedConnections();
+    return call("PATCH", `/_local/engine-profiles/${encodeURIComponent(id)}`, {
+      name, expected_revision: expectedRevision,
+    }).then(enginesChanged);
+  },
+  /** Delete a saved connection; a 202 means only the vault cleanup is still pending. */
+  remove: async (id, expectedRevision) => {
+    savedConnections();
+    return call(
+      "DELETE",
+      `/_local/engine-profiles/${encodeURIComponent(id)}?expected_revision=${expectedRevision}`,
+      undefined,
+      { bodyless: [202] },
+    ).then(enginesChanged);
+  },
+  /** Switch one slot to a saved connection: the only call that changes what runs. */
+  activate: async (slot, id, profileRevision, slotRevision, key) => {
+    savedConnections();
+    return call("POST", `/_local/engines/${slot}/activate-profile`, {
+      profile_id: id,
+      expected_profile_revision: profileRevision,
+      expected_slot_revision: slotRevision,
+    }, { idempotencyKey: key }).then(enginesChanged);
   },
 };
 

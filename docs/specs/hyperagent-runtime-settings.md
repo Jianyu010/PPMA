@@ -98,6 +98,143 @@ on the default; forgetting the slot's model forgets every pin (a plain Disconnec
 engine the request may not reach hands it to main, which applies its own check; a refusal sends
 nothing, so it never marks an engine as failing.
 
+## Saved connections: named API profiles (#1464)
+
+A slot may keep more than one OpenAI-compatible endpoint as a **named connection**: a name, a base
+URL, a model and its own key. Connections belong to the install, not to a slot; either slot can run
+any of them. A name is 1–64 characters after trimming, cannot be empty and is unique per install
+under NFC + casefold. The URL and the model keep the rules above, including the explicit
+insecure-HTTP consent for a remote plain-HTTP endpoint. Only OpenAI-compatible backends are saved,
+and the save form pre-fills from a draft only while that draft is itself an OpenAI-compatible one:
+a slot the owner has switched to another backend still offers what it has saved, never that
+backend's endpoint or model under a name that would run it as an API connection. The same rule
+covers the remote-HTTP consent: a draft that says nothing about plain HTTP takes the answer the slot
+saved rather than reading the missing field as a refusal, so saving a second time can neither drop a
+consent the owner gave nor invent one they withdrew.
+
+Saving is never using. Creating or revising a connection only adds or changes a named copy: the
+slot keeps running what it ran, and its `EngineView` does not change. Only
+`POST /_local/engines/{slot}/activate-profile` switches a slot: it reads that connection's
+credential, builds the engine offline and republishes it through the same serialized write path a
+save takes, so the slot runs the connection's URL, model and key and its status starts at
+`untested`. The slot's own keychain entry receives a copy of the connection's key bound to that URL
+(#936), and that copy is what later probes, draft tests and health checks hand out; the connection
+keeps its own. Activation bumps `settings_revision` like a save, so a form filled before the switch
+cannot reuse an expected revision or copy a key to a URL it was not read for. It also republishes
+the per-purpose routes the way a save does: a slot that was disconnected kept its saved route for
+the reconnect while the runtime stopped following it, so the switch — the other way back into a
+slot — puts the route in force again rather than leaving the Advanced panel naming a route nothing
+follows.
+
+`GET /_local/engine-profiles` returns the connections plus, per slot, the one it runs and whether
+that one changed after the slot started it. `EngineView` carries the same three facts
+(`profile_id`, `profile_name`, `profile_outdated`), so a settings read alone says what a slot runs.
+The slot's own view is also the answer for "nothing saved": a view that names no connection means
+the slot runs hand-typed settings, and the registry's per-slot marker — read with the sheet and
+after this page's own actions — is not consulted for it, because another window saving the slot's
+settings by hand clears that marker on the server while this page still holds the old one. A poll
+that sees the slot's connection change re-reads the list, so the marker is corrected too, and a
+re-read asked for while one is already in flight is owed rather than dropped.
+A selection in the GUI is a draft: it never saves, never activates and never reaches the keychain,
+and "current" always comes from the server, never from the selection. The row is redrawn from the
+view the page holds at that moment, because the status poll republishes a slot's view without
+redrawing the settings sheet: a row left holding the view it was drawn with would send a slot
+revision the server has already moved past. A repaint the page starts on its own also leaves the row
+alone while the owner is in one of its controls — a dropdown it would close, a caret it would move —
+though a focused button does not stop it, or a row would stop following its slot after any click.
+Such a repaint is delayed, never dropped: the row stays owed and the next poll that runs with the
+owner's focus outside it paints it, so a dropdown left alone for a moment cannot leave the row
+stale forever. The same holds for the re-read of the whole list that an outside change triggers: it
+paints every row but the one holding the owner's focus, and keeps that one owed, so a list refresh
+cannot close a dropdown the way a view repaint cannot. A typed key lives only in the open form — the idempotency key a retried save
+reuses is stamped by the count of the owner's key edits, never by the key's characters — and
+cancelling the form ends that request, so the same words in a new form are a new save.
+
+Every write carries `expected_revision` — the connection's for an update, a rename or an
+activation, plus `expected_slot_revision` for an activation — and a 409 names what moved, so the
+page reloads instead of overwriting. An open form sends the revision it was opened on, not the
+revision of the entry it is rendered from, so a list reload while it stands (another window's
+change) turns its save into a 409 rather than an overwrite of the newer connection. Because that
+message tells the owner to reload, the page does it for them: a 409 re-reads the list and repaints
+the row, and an open form keeps what was typed and takes the revision that is now current, so the
+retry it invites is a retry that can succeed. A form takes every field it does not let the owner
+edit from the same reload — the update form has no name field, so its rebase takes the name now
+current rather than sending the one it was opened with, which would undo another window's rename.
+
+`DELETE /_local/engine-profiles/{id}` removes one connection and its key. A connection a slot is
+running is refused with 409 and the slots that use it: it has to be switched or disconnected first,
+never disconnected on the owner's behalf. When the vault refuses the erasure, the deletion answers
+202 and the record stays `pending_cleanup` until the key is gone. A rename is a versioned write
+too — its form sends the revision it was opened on, exactly as the update form does, so it cannot
+carry an older name over another window's rename — but a name is not an endpoint: a slot that was
+current for the connection follows the rename, while a marker already behind an update the owner
+has not applied stays behind, so a rename can never clear `profile_outdated` on its own.
+
+Credentials live in the same native keychain, one entry per connection, never in `engines.json`, a
+log or browser storage. The GUI only learns `present`, `absent` or `unavailable` — never characters,
+never a prefix or a suffix. `present` needs a timestamped write or read of that entry;
+a reference with no such observation reads `unavailable`, which is also what an unreadable vault or
+another machine's install looks like. An update is copy-on-write: the new key is written before the
+new revision is published, and a failed key write leaves the old revision runnable. A key is only
+copied from a connection whose saved URL matches the URL being written, and the page compares the
+form the server stores: both sides are trimmed and lose their trailing slashes, so the same endpoint
+typed with one is accepted instead of refused. Copying a slot's current
+connection reads the slot's own entry exactly as the slot does, so a plain pre-#936 entry the load
+has not rewritten yet is that slot's key for the file's URL and is copied, not refused as saved for
+another URL.
+
+A vault write is journaled before it happens, so a crash between the write and the publish leaves a
+reference the next start can find: an entry whose reference the published connections no longer name
+is erased, and one they name is settled. A reference an entry this build could not read still names
+counts as named — the item is kept in the file, so its key is kept too. A journal that cannot be
+read is not an empty journal: that start erases nothing it cannot account for, and a save that
+cannot record its entry refuses before touching the vault rather than leaving a key no recovery
+could find. A journal that parses into a shape this build does not know is refused the same way,
+never read as empty and rewritten from that view, and one entry inside an otherwise readable
+journal that this build cannot parse is skipped by recovery and carried through every later write
+unchanged: it is neither acted on nor dropped.
+
+`engines.json` gains `connection_profiles`, `active_profiles` and `slot_revisions` beside `slots`,
+`dispatch`, `remembered`, `pins`, `dispatch_pins` and `dispatch_models`. Every save path writes them
+back, so a save from an older page or another section never drops a saved connection. A
+`schema_version` this build does not know is kept verbatim: the region is preserved, profile writes
+are refused with 503, and ordinary settings saves still work. A malformed entry is skipped and
+reported in the list's `problems` rather than deleted, and so is one this build cannot hold — a
+repeated id, or an entry past the cap — kept verbatim for the same reason. A slot's marker
+naming a preserved entry survives the next save and still reports what the slot runs, so a
+connection this build cannot parse is never silently turned into "not saved". Connections are read
+before the regions that can fail, so one malformed section elsewhere never reads as "no saved
+connections" and never lets the next write publish that emptiness: the failed section is put back
+verbatim, so its table survives the save that repairs an unrelated one. A readable object whose
+`version` this build does not know names its regions too, and an ordinary save publishes
+`connection_profiles`, `active_profiles` and `slot_revisions` back exactly as the file had them — the
+same rule `chains` already follows — rather than replacing them with this build's empty ones. A root
+that is not a JSON object — invalid JSON, an array, a string — names nothing: it fails before the
+connections are read, and every write from then on is refused with 503, a saved-connection write, a
+slot, trust, dispatch or purpose save alike, because each of them composes the whole document from
+what was read and would publish an empty region over the one it could not see. An absent file is the
+opposite case and never refuses: it holds no connection to lose.
+Idempotency keys are bounded: the 50 most recent non-secret mutations are remembered, so a retried
+create or activation replays its result instead of duplicating it. A record belongs to a key and an
+operation together, so a client that reuses one key for a create and then for a switch keeps both
+answers instead of the second evicting the first. What a key names includes the
+revisions that request asked for: the same key with another expected revision is another request
+and answers 409, never a stale replay of the first answer. The write creates the file's directory
+when it does not exist yet — a fresh install whose owner token comes from `PPMA_OWNER_TOKEN` writes
+no setup-token file first — and publishes atomically at mode 0600.
+
+Known limits, recorded rather than hidden: replays answer with the slot's current `EngineView`
+rather than a snapshot taken at the first attempt, and a rollback that cannot restore a credential
+logs a warning instead of surfacing a recovery flag in the GUI. A switch copies the connection's
+key into the slot's own account before it publishes, so a hard kill inside that window can leave
+the slot's previous typed key replaced while the file still names the old URL; the connection's own
+key is never touched, and the owner recovers by typing the key again or switching again. A saved
+connection's write reads the native vault inside the same critical section that decides whether the
+write may happen at all — the expected revision, the slot it copies from and the idempotency
+fingerprint must all describe one snapshot — so a vault that is slow to answer delays the settings
+and health views until it does. The read is one native call that raises rather than waits once the
+backend refuses, so the delay is bounded by the prompt the operating system puts on screen.
+
 ## Local API
 
 | Method | Path | Purpose |
@@ -124,6 +261,12 @@ nothing, so it never marks an engine as failing.
 | POST | `/_local/routing/local/install/{job_id}/resume` | Continue a paused install (#773) |
 | POST | `/_local/routing/local/install/{job_id}/attach` | Make a finished install the local engine and switch routing on, in one save (#773 §8.5) |
 | DELETE | `/_local/routing/local/model` | Delete the model PPMA downloaded and prove it was PPMA's; leaves API settings and foreign models alone (#773 §8.2) |
+| GET | `/_local/engine-profiles` | Saved named API connections, and which one each slot runs (#1464) |
+| POST | `/_local/engine-profiles` | Save settings under a name: a new connection, never a switch |
+| PUT | `/_local/engine-profiles/{id}` | Save a new revision of one connection |
+| PATCH | `/_local/engine-profiles/{id}` | Rename one connection |
+| DELETE | `/_local/engine-profiles/{id}` | Delete one and its key; 409 while a slot runs it |
+| POST | `/_local/engines/{slot}/activate-profile` | Make a slot run a saved connection |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
 and matching browser Origin. They are outside the versioned North Contract.

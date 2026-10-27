@@ -82,6 +82,13 @@ class ParseArtifactTests(unittest.TestCase):
         self.assertEqual(parsed["metrics"]["model_latency_p95_s"]["status"], "INCOMPLETE")
         self.assertEqual(parsed["observed"]["model_latency_p95_s"], 21.677)
 
+    def test_numbers_without_three_prior_nights_are_not_a_baseline(self):
+        metrics = perf_doc()["metrics"]
+        metrics["model_latency_p95_s"]["samples"] = 1
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc(metrics=metrics))}))
+        self.assertEqual(parsed["status"], "INCOMPLETE")
+        self.assertEqual(parsed["metrics"]["model_latency_p95_s"]["status"], "INCOMPLETE")
+
     def test_a_breach_is_a_regression_whatever_the_label_says(self):
         metrics = perf_doc()["metrics"]
         metrics["tokens_per_ask"]["current"] = 9000.0
@@ -106,6 +113,14 @@ class ParseArtifactTests(unittest.TestCase):
         for name in ("model_latency_p95_s", "failed_ask_rate"):
             self.assertEqual(parsed["metrics"][name]["status"], "INCOMPLETE")
             self.assertNotIn("current", parsed["metrics"][name])
+
+    def test_a_non_object_metrics_section_degrades_to_incomplete(self):
+        """A shape-drifted artifact costs its measurements, not the whole perf tab (#1738 F5)."""
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(
+            {**perf_doc(), "metrics": [1, 2]})}))
+        self.assertEqual(parsed["status"], "INCOMPLETE")
+        self.assertEqual(parsed["breaches"], [])
+        self.assertTrue(all(row["status"] == "INCOMPLETE" for row in parsed["metrics"].values()))
 
     def test_missing_or_broken_artifacts_are_errors(self):
         for blob in (b"not a zip", archive({"soak-report.json": "{}"}),
@@ -155,6 +170,7 @@ class CollectTests(unittest.TestCase):
                                          "first": "2026-10-25T17:00:00Z", "last": "2026-10-26T17:00:00Z"})
         self.assertEqual([night["status"] for night in out["nights"]], ["STABLE", "MISSING"])
         self.assertEqual(out["latest"]["attempt"], 2)
+        self.assertTrue(out["latest_is_current"])
         self.assertTrue(any("1 次没有性能评估产物" in note for note in out["notes"]))
 
     def test_the_exact_attempt_wins_over_a_newer_number(self):
@@ -169,6 +185,45 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(out["downloads"], [])
         self.assertEqual(out["state"], "MISSING")
         self.assertIsNone(out["latest"])
+        self.assertFalse(out["latest_is_current"])
+        self.assertEqual(out["nights"][0]["reason"], "artifact_missing")
+
+    def test_latest_night_without_evidence_never_inherits_older_stable_verdict(self):
+        out = self.collect([run(2, "2026-10-27T17:00:00Z"),
+                            run(1, "2026-10-26T17:00:00Z")],
+                           {1: [artifact(10, "soak-1-1")], 2: []},
+                           blobs={10: self.blob})
+        self.assertEqual(out["state"], "MISSING")
+        self.assertFalse(out["latest_is_current"])
+        self.assertEqual(out["latest"]["run_id"], 1)
+        self.assertEqual(out["nights"][0]["run_id"], 2)
+        self.assertEqual(out["nights"][0]["reason"], "artifact_missing")
+        self.assertEqual(out["nights"][1]["status"], "STABLE")
+        self.assertIsNone(out["nights"][1]["reason"])
+
+    def test_run_order_not_soak_start_time_decides_the_current_assessment(self):
+        # A queued older night can start its soak after a newer run finished; the newer
+        # run must still be the current assessment (review #1738 F2).
+        late = archive({"soak-perf.json": json.dumps(perf_doc()),
+                        REPORT: json.dumps({**soak_report(), "run": {
+                            "started_at": "2026-10-28T01:00:00Z",
+                            "finished_at": "2026-10-28T01:40:00Z"}})})
+        out = self.collect([run(2, "2026-10-27T17:00:00Z"), run(1, "2026-10-26T17:00:00Z")],
+                           {1: [artifact(10, "soak-1-1")], 2: [artifact(20, "soak-2-1")]},
+                           blobs={10: late, 20: self.blob})
+        self.assertEqual(out["latest"]["run_id"], 2)
+        self.assertTrue(out["latest_is_current"])
+        self.assertEqual([record["run_id"] for record in out["records"]], [2, 1])
+
+    def test_two_runs_created_in_the_same_second_pick_the_same_newest_night(self):
+        # GitHub timestamps are second-resolution: ties must break by run id in both
+        # `nights` and `records`, or the newest night looks unassessed (#1738 F6).
+        out = self.collect([run(1, "2026-10-27T17:00:00Z"), run(2, "2026-10-27T17:00:00Z")],
+                           {1: [artifact(10, "soak-1-1")], 2: [artifact(20, "soak-2-1")]},
+                           blobs={10: self.blob, 20: self.blob})
+        self.assertEqual(out["nights"][0]["run_id"], 2)
+        self.assertEqual(out["latest"]["run_id"], 2)
+        self.assertTrue(out["latest_is_current"])
 
     def test_a_corrupt_member_only_costs_its_own_night(self):
         corrupt = self.blob.replace(b'"STABLE"', b'"STABLX"')  # CRC mismatch inside the member
@@ -177,8 +232,9 @@ class CollectTests(unittest.TestCase):
                            blobs={10: corrupt, 20: self.blob})
         self.assertEqual(out["downloads"], [10, 20])
         self.assertTrue(any("1 的性能产物不可读" in note for note in out["notes"]))
-        self.assertEqual(out["state"], "STABLE")
+        self.assertEqual(out["state"], "MISSING")
         self.assertEqual(out["window"]["assessed"], 1)
+        self.assertEqual(out["nights"][0]["reason"], "artifact_unreadable")
 
     def test_expired_or_oversized_artifacts_are_not_downloaded(self):
         out = self.collect([run(1, "2026-10-26T17:00:00Z"), run(2, "2026-10-25T17:00:00Z")], {
@@ -187,6 +243,8 @@ class CollectTests(unittest.TestCase):
         })
         self.assertEqual(out["downloads"], [])
         self.assertEqual(out["state"], "MISSING")
+        self.assertEqual([night["reason"] for night in out["nights"]],
+                         ["artifact_expired", "artifact_oversized"])
         self.assertTrue(any("已过期" in note for note in out["notes"]))
         self.assertTrue(any("超过" in note for note in out["notes"]))
 
@@ -194,6 +252,7 @@ class CollectTests(unittest.TestCase):
         legacy = archive({REPORT: json.dumps(soak_report())})
         out = self.collect([run(1, "2026-10-26T17:00:00Z")], {1: [artifact(10, "soak-1-1")]}, blobs={10: legacy})
         self.assertEqual(out["state"], "MISSING")
+        self.assertEqual(out["nights"][0]["reason"], "pre_watchdog")
         self.assertFalse(any("不可读" in note for note in out["notes"]))
 
     def test_a_broken_artifact_is_reported(self):
@@ -238,6 +297,47 @@ class FrontendWiringTests(unittest.TestCase):
         script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("safe('perf', () => renderPerf(snap.sections.perf))", script)
         self.assertIn("'tests', 'perf', 'coverage'", script)
+
+    def test_dashboard_has_freshness_scope_and_missing_reason_guardrails(self):
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("currentNight?.status || 'MISSING'", script)
+        self.assertIn("currentNight.run_id === latest.run_id", script)
+        self.assertIn("perfScopeKey(rec.scope) === perfScopeKey(scope)", script)
+        self.assertIn("perfReason(night)", script)
+        self.assertIn("Token 是调用量代理", script)
+
+    def test_overview_counts_the_unassessed_nights_and_keeps_history_visible(self):
+        """`state` is the newest attempt's status, so the overview must say which nights are missing.
+
+        #1738 review F1: the alert used the whole window as "no artifact", and the last assessed
+        night's breach disappeared from the attention list.
+        """
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("perfGaps", script)
+        self.assertIn("次没有性能评估产物（最新一次也没有）", script)
+        self.assertIn("属于历史观测", script)
+        self.assertIn("历史观测 · ", script)
+        self.assertIn("MISSING: ['无评估'", script)
+
+    def test_baseline_progress_needs_a_comparable_metric_not_only_three_nights(self):
+        """Three nights with an INCOMPLETE row must not read as a satisfied baseline.
+
+        #1738 review F3: `ready` came from `samples` alone, so '已满足夜数' could sit next to
+        the '基线不全' badge for the same metric.
+        """
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("satisfied = nightsMet && row.status === 'OK'", script)
+        self.assertIn("夜数已够，但本指标仍不可比", script)
+
+    def test_trend_labels_use_the_same_time_key_as_its_order(self):
+        """Records are ordered by the run, so the spark and table must label with it too.
+
+        #1738 review F4: after the F2 fix the points followed `created_at` while the
+        tick labels and tooltips still read `started_at`, so the axis could run backwards.
+        """
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("shortDate(row.rec.created_at || row.rec.started_at)", script)
+        self.assertIn("shortDate(r.created_at || r.started_at)", script)
 
 
 if __name__ == "__main__":

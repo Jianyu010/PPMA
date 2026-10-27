@@ -86,7 +86,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingView,
     ShadowSettings,
 )
-from ppma.hyper_agent.ports.shadow import EngineIdentity, ShadowPair, ShadowRecord, ShadowSink
+from ppma.hyper_agent.ports.shadow_pair import EngineIdentity, ShadowPair, ShadowRecord, ShadowSink
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 

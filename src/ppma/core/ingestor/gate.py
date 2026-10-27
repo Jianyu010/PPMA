@@ -42,13 +42,15 @@ async def run_gate(
     reduction: Reduction,
     categories: Mapping[str, Category],
     filters: Sequence[Mapping[str, object]] = (),
+    correlation: str | None = None,
 ) -> tuple[Gated, Cost]:
     """One ``ingest.gate`` ask; raises what the ask raises (the caller contains it).
 
     ``filters`` are the space's intake filter rows (ADR-0042): one small ``FILTERS`` block, and a
     line of framing about it, only when there are any. ``reduction`` is the ask's slice
     (``gate_slice.part``) and its fixed labels, so a refused ask is retried once with less
-    (#447).
+    (#447). ``correlation`` names the event this question is about, so the command outcome that
+    event later settles joins this question's shadow by the same name (#160).
     """
     context = [
         now_block(now),
@@ -67,6 +69,7 @@ async def run_gate(
         attachments=attachments,
         budget=prompts.GATE_BUDGET,
         reduction=reduction,
+        correlation=correlation,
     )
     picked: list[Category] = []
     unknown: list[str] = []
