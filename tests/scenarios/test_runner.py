@@ -8,13 +8,14 @@ import os
 import shutil
 import socket
 import subprocess
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
-from tests.scenarios import runner
+from tests.scenarios import invariants, runner
 from tests.scenarios.schema import Scenario
 
 
@@ -147,6 +148,8 @@ def test_all_local_assertions_allow_soak_but_never_promotion(
     assert [item["repeat"] for item in report["cases"]] == [1, 2, 3]
     assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
     assert report["stable_release"] == "NOT_AUTHORIZED"
+    # The helper above supplies no D9 evidence, so the run may not claim verification.
+    assert report["d9_invariants"] == "NOT_VERIFIED"
 
 
 def test_three_repeats_write_to_separate_attempt_artifact_roots(
@@ -457,6 +460,161 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     assert child_env["PYTHONSAFEPATH"] == "1"
     assert not {"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"} & set(child_env)
     assert child_env["PYTHONPATH"] == str(tmp_path.resolve())
+
+
+class _Reaped:
+    """A worker the parent already reaped; no process-group signal may follow."""
+
+    pid = 4321
+
+    def wait(self, timeout: int | None = None) -> int:
+        return 0
+
+    def poll(self) -> int:
+        return 0
+
+
+def _evidence_writer(*, log: str = "") -> Any:
+    """A fake worker that writes the spec §7.3 attempt evidence and its receipt."""
+
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        request = json.loads(Path(args[0][-2]).read_text(encoding="utf-8"))
+        target = Path(request["context"]["artifact_dir"])
+        target.mkdir(parents=True)
+        (target / "ledger.json").write_text("[]", encoding="utf-8")
+        (target / "feed.json").write_text("[]", encoding="utf-8")
+        (target / "status.json").write_text("{}", encoding="utf-8")
+        (target / "log.txt").write_text(log, encoding="utf-8")
+        Path(args[0][-1]).write_text(
+            json.dumps(
+                {
+                    "steps": [True],
+                    "predicates": [True],
+                    "hard_invariants": True,
+                    "calls_used": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return _Reaped()
+
+    return launch
+
+
+def _attempt(tmp_path: Path, case: Any) -> dict[str, Any]:
+    return runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="synthetic-model",
+        backend="openai-compat",
+        platform="linux",
+    )
+
+
+def _window(until: date) -> dict[str, invariants.ReportOnly]:
+    """One report-only window for every invariant, independent of today's real date."""
+    return {name: invariants.ReportOnly(date(2026, 1, 1), until) for name in invariants.INVARIANTS}
+
+
+def test_complete_attempt_evidence_runs_every_d9_invariant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The receipt is checked against the attempt's own evidence, not the child's boolean."""
+    monkeypatch.setattr(invariants, "REPORT_ONLY", _window(date(2099, 1, 1)))
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer())
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "OBSERVED_PASS"
+    d9 = result["d9_invariants"]
+    assert d9["state"] == "VERIFIED"
+    assert [item["verdict"] for item in d9["results"]] == ["PASS"] * len(invariants.INVARIANTS)
+    assert {item["report_only_until"] for item in d9["results"]} == {"2099-01-01"}
+
+
+def test_absent_attempt_evidence_is_never_read_as_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No ledger/feed/status/log means no verification; the report may not claim one."""
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: _write_receipt(args))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "OBSERVED_PASS"
+    d9 = result["d9_invariants"]
+    assert d9["state"] == "NOT_VERIFIED"
+    assert d9["missing"] == list(invariants.REQUIRED_FILES)
+    assert "results" not in d9
+
+
+def test_declared_invariant_the_runner_cannot_check_is_not_verified(tmp_path: Path) -> None:
+    """`default` plus an extra name is only verified when the extra is a D9 invariant."""
+    case = _case(implementation="in-suite")
+    case.hard_invariants = ["default", "settles"]
+    attempt = tmp_path / "attempt"
+    attempt.mkdir()
+    for name in invariants.REQUIRED_FILES:
+        (attempt / name).write_text("{}" if name.endswith(".json") else "", encoding="utf-8")
+    receipt, failure = runner._d9_attempt(case, attempt, secrets=())
+    assert receipt["state"] == "NOT_VERIFIED"
+    assert receipt["unverified"] == ["settles"]
+    assert failure is None
+
+
+def _write_receipt(args: Any) -> _Reaped:
+    Path(args[0][-1]).write_text(
+        json.dumps(
+            {"steps": [True], "predicates": [True], "hard_invariants": True, "calls_used": 1}
+        ),
+        encoding="utf-8",
+    )
+    return _Reaped()
+
+
+def test_hard_d9_failure_fails_an_otherwise_passing_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past its report-only window a leak vetoes the attempt; passing steps cannot outvote it."""
+    monkeypatch.setattr(invariants, "REPORT_ONLY", _window(date(2026, 1, 2)))
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer(log="key sk-proj-" + "a" * 32 + "\n"))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "FAIL"
+    assert result["reason"] == "hard invariant failed: no_secrets"
+    d9 = result["d9_invariants"]
+    assert d9["state"] == "VERIFIED"
+    leak = next(item for item in d9["results"] if item["verdict"] == "FAIL")
+    assert leak["report_only"] is False
+    assert "OpenAI-style key" in (leak["reason"] or "")
+    assert "sk-proj-" not in json.dumps(d9)  # the reason names the shape, never the value
+
+
+def test_report_only_d9_failure_is_recorded_without_failing_the_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside the D9 week a failure is audit evidence, and the case still runs."""
+    monkeypatch.setattr(invariants, "REPORT_ONLY", _window(date(2099, 1, 1)))
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer(log="key sk-proj-" + "b" * 32 + "\n"))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "OBSERVED_PASS"
+    leak = next(item for item in result["d9_invariants"]["results"] if item["verdict"] == "FAIL")
+    assert leak["report_only"] is True
+    assert leak["report_only_until"] == "2099-01-01"
+
+
+def test_report_claims_d9_verification_only_for_verified_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run-level claim follows its attempts: three verified attempts make it true."""
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer())
+    report = _invoke(tmp_path, monkeypatch, [_executable_case()], expected_exit=0)
+    assert report["d9_invariants"] == "VERIFIED"
+    assert [item["d9_invariants"]["state"] for item in report["cases"]] == [
+        "VERIFIED",
+        "VERIFIED",
+        "VERIFIED",
+    ]
+    for item in report["cases"]:
+        attempt = tmp_path / "receipt" / item["evidence_path"]
+        assert (attempt / "synthetic-family" / "synthetic" / "ledger.json").is_file()
 
 
 def test_timeout_cleanup_failure_is_bounded_and_fail_closed(

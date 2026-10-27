@@ -21,6 +21,7 @@ from pathlib import Path
 from time import monotonic_ns
 from typing import Any
 
+from tests.scenarios import invariants
 from tests.scenarios.child_usage import wait_with_child_usage
 from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
 
@@ -44,6 +45,37 @@ def _legacy_case_entries(out: Path) -> list[str]:
     if not cases.is_dir():
         return []
     return sorted(entry.name for entry in cases.iterdir() if entry.name != EVIDENCE_LAYOUT)
+
+
+def _d9_attempt(
+    case: Case, artifact_dir: Path, *, secrets: tuple[str, ...]
+) -> tuple[dict[str, Any], invariants.Result | None]:
+    """Run the D9 invariants over one attempt's evidence, or say why it cannot.
+
+    The attempt directory is the spec §7.3 one the entrypoint writes under the runner's attempt
+    root. Until an entrypoint writes all four files the attempt is ``NOT_VERIFIED``; an empty
+    observation never passes every invariant by default (#1508 F2). A hard failure (past its
+    report-only window) is returned so the caller fails the case: passing steps never outweigh a
+    broken privacy/auth/causality invariant (D9; #1286).
+    """
+    try:
+        seen = invariants.Observation.from_dir(artifact_dir, secrets=secrets)
+    except invariants.MissingEvidence as exc:
+        return {"state": "NOT_VERIFIED", "missing": list(exc.missing)}, None
+    except (OSError, ValueError):
+        return {"state": "NOT_VERIFIED", "reason": "unreadable attempt evidence"}, None
+    declared = getattr(case, "hard_invariants", "default")
+    names = list(declared) if isinstance(declared, list) else ["default"]
+    # ``default`` is the twelve; a declared extra is only checkable when it is one of them. An
+    # unverifiable declaration makes the attempt NOT_VERIFIED rather than silently narrower.
+    extra = sorted(set(names) - {"default"} - set(invariants.INVARIANTS))
+    results = invariants.check(seen, list(invariants.INVARIANTS))
+    receipt: dict[str, Any] = {"results": [result.render() for result in results]}
+    if extra:
+        receipt.update(state="NOT_VERIFIED", unverified=extra)
+    else:
+        receipt["state"] = "VERIFIED"
+    return receipt, invariants.case_fails(results)
 
 
 def _case_result(
@@ -196,6 +228,13 @@ def _case_result(
         except (OSError, UnicodeError, ValueError):
             result["reason"] = "entrypoint evidence missing or malformed"
             return result
+        # The attempt directory lives inside this temporary location when the runner was not
+        # given a persistent one, so the invariants read it before the directory disappears.
+        handed = tuple(
+            value for key in ("PPMA_LLM_API_KEY", "OPENAI_API_KEY") if (value := env.get(key))
+        )
+        d9, hard_failure = _d9_attempt(case, artifact_dir, secrets=handed)
+        result["d9_invariants"] = d9
 
     # These assertions come from checked-in test code, not independently
     # authenticated Actions or physical-model cost accounting. They can only
@@ -219,7 +258,11 @@ def _case_result(
         result["calls_used"] = receipt["calls_used"]
     if "calls_used" not in result:
         return result
-    if (
+    if hard_failure is not None:
+        # A D9 failure past its report-only window is not a vote: it fails this attempt even
+        # when every declared step and predicate passed.
+        result["state"], result["reason"] = "FAIL", f"hard invariant failed: {hard_failure.name}"
+    elif (
         not all(receipt["steps"])
         or not all(receipt["predicates"])
         or not receipt["hard_invariants"]
@@ -454,6 +497,18 @@ def run(
             if report["cases"][-1]["state"] != "OBSERVED_PASS":
                 break
         observations = report["cases"]
+        # VERIFIED only when every attempt carried the spec §7.3 evidence and every invariant
+        # was really checked; a missing observation is never read as passed (#1508 F2).
+        report["d9_invariants"] = (
+            "VERIFIED"
+            if observations
+            and all(
+                isinstance(item.get("d9_invariants"), dict)
+                and item["d9_invariants"].get("state") == "VERIFIED"
+                for item in observations
+            )
+            else "NOT_VERIFIED"
+        )
         if len(observations) == report["planned_attempts"] and all(
             item["state"] == "OBSERVED_PASS" for item in observations
         ):

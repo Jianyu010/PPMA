@@ -501,7 +501,7 @@ calibrated writes none).
 **How report-only works.** `tests/scenarios/invariants.py` keeps one map, `REPORT_ONLY`: each
 invariant's name to its window, a `since` and an inclusive `until`. On or before `until` the
 invariant's verdict is recorded — as `report_only: true` with its `report_only_until`, in the
-`Result.render()` entry `run.json` carries once the runner is wired (#1284) — but a failure does
+`Result.render()` entry the runner copies into `scenario-execution.json` (#1284, #1286) — but a failure does
 not fail the case; past `until` the same entry is hard, with no code change. Removing or renewing
 a window is a PR editing that map, so a window that lapses is visible in review instead of
 silently staying soft. Today all twelve carry `D9_WEEK`: 2026-10-27 to 2026-11-03, the first week
