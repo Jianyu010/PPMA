@@ -8,7 +8,7 @@ vendor SDK.
 Modules: ``types`` (shared value types), ``ask`` (the agent port), ``harness`` (the
 agent-harness port), ``mission`` (the shared mission answer shape), ``errors`` (failure
 classification), ``tasks`` (the ask task registry), ``trust`` (engine trust levels and request
-labels, ADR-0033).
+labels, ADR-0033), ``service`` (which kind of work a request is, #154).
 """
 
 from ppma.hyper_agent.ports.ask import (
@@ -56,6 +56,7 @@ from ppma.hyper_agent.ports.mission import (
     ProposedPlan,
     WorkspaceMissionAnswer,
 )
+from ppma.hyper_agent.ports.service import ServiceClass, service_class
 from ppma.hyper_agent.ports.tasks import MEDIA_CLASSES, Task, check_route_key
 from ppma.hyper_agent.ports.trust import (
     SENSITIVE,
@@ -101,6 +102,7 @@ __all__ = [
     "ProposedCommand",
     "ProposedPlan",
     "Role",
+    "ServiceClass",
     "Task",
     "TextShape",
     "ToolSpec",
@@ -112,4 +114,5 @@ __all__ = [
     "check_route_key",
     "is_transient",
     "request_labels",
+    "service_class",
 ]

@@ -88,6 +88,7 @@ from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, UsageObserver
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
+from ppma.hyper_agent.adapters.agents.pool import PooledAgent
 from ppma.hyper_agent.adapters.agents.replay import (
     ReplayAgent,
     api_request_key,
@@ -926,6 +927,12 @@ def build(
         cap=cap,
         local_savings=manager.switch_stats.savings if manager is not None else None,
     )
+    # The Core's asks share one class-aware pool (#154): a System-2 flood — an extraction or
+    # dispatch burst — cannot take the slots a System-1 decision needs, so triage never waits
+    # behind work that has no deadline to miss. Missions stay on the tally below, unpooled (the
+    # AskHarness at the end of this block, or the roster): their lane already bounds them, and no
+    # mission ask is a closed choice.
+    core_agent = PooledAgent(built_agent)
     missions: Harness | None = None
     if inference == "live":
         # The dispatch roster (#855): one checked-in engine per dispatch, chosen by the
@@ -1003,13 +1010,16 @@ def build(
                 repos=tuple(sorted(repositories)),
                 code=code_missions,
             )
+    if missions is None:
+        # No roster: a mission is one ask over the tally, still outside the Core's pool (#154).
+        missions = AskHarness(built_agent, clock=_utcnow)
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
         sandbox_root,
         store=directory.store if directory is not None else None,
         files=files,
         sleep=sleep,
-        agent=built_agent,
+        agent=core_agent,
         calibrator=calibrator,
         plugins=plugin_files,
         live=live,

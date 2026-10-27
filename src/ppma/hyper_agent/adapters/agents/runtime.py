@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
-from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, Effort, OptionsShape
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, Effort
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
     AttachmentError,
@@ -31,6 +31,7 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
     UnverifiableBudgetError,
 )
+from ppma.hyper_agent.ports.service import ServiceClass, service_class
 from ppma.hyper_agent.ports.settings import PURPOSES, Purpose
 
 _log = logging.getLogger(__name__)
@@ -204,7 +205,7 @@ class RuntimeAgent:
         # change the selected slot between the presence test and its use.
         system1 = self._system1
         main = self._main
-        use_s1 = isinstance(request.shape, OptionsShape) and system1 is not None
+        use_s1 = service_class(request) is ServiceClass.SYSTEM1 and system1 is not None
         slot = "system1" if use_s1 else "main"
         agent = system1 if use_s1 else main
         if agent is None:
