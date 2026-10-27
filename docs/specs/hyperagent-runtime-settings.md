@@ -124,7 +124,9 @@ page reloads instead of overwriting. `DELETE /_local/engine-profiles/{id}` remov
 and its key. A connection a slot is running is refused with 409 and the slots that use it: it has
 to be switched or disconnected first, never disconnected on the owner's behalf. When the vault
 refuses the erasure, the deletion answers 202 and the record stays `pending_cleanup` until the key
-is gone.
+is gone. A rename is a versioned write too, but a name is not an endpoint: a slot that was current
+for the connection follows the rename, while a marker already behind an update the owner has not
+applied stays behind, so a rename can never clear `profile_outdated` on its own.
 
 Credentials live in the same native keychain, one entry per connection, never in `engines.json`, a
 log or browser storage. The GUI only learns `present`, `absent` or `unavailable` — never characters,
@@ -141,7 +143,9 @@ back, so a save from an older page or another section never drops a saved connec
 are refused with 503, and ordinary settings saves still work. A malformed entry is skipped and
 reported in the list's `problems` rather than deleted. Idempotency keys are bounded: the 50 most
 recent non-secret mutations are remembered, so a retried create or activation replays its result
-instead of duplicating it.
+instead of duplicating it. The write creates the file's directory when it does not exist yet — a
+fresh install whose owner token comes from `PPMA_OWNER_TOKEN` writes no setup-token file first — and
+publishes atomically at mode 0600.
 
 Known limits, recorded rather than hidden: replays answer with the slot's current `EngineView`
 rather than a snapshot taken at the first attempt, and a rollback that cannot restore a credential
