@@ -581,3 +581,43 @@ def test_http_text_shape_stopped_blank_twice_is_permanent() -> None:
     assert not is_transient(info.value)
     assert info.value.calls == 2
     assert len(transport.calls) == 2
+
+
+def test_explicit_thinking_false_is_forwarded_and_default_does_not_add_a_field() -> None:
+    """#857: Qwen-style thinking off is a real HTTP parameter, not a UI-only flag."""
+    transport = FakeTransport([_response("off"), _response("default")])
+    agent = _agent(transport)
+    assert asyncio.run(
+        agent.ask(_request(TextShape(), budget=AskBudget(thinking=False)))
+    ).text == "off"
+    assert transport.calls[0][2]["enable_thinking"] is False
+    assert asyncio.run(agent.ask(_request(TextShape()))).text == "default"
+    assert "enable_thinking" not in transport.calls[1][2]
+
+
+def test_budget_field_400_fallback_must_not_remove_explicit_thinking_off() -> None:
+    """#857: a budget-field fallback may never silently re-enable reasoning."""
+    transport = FakeTransport([_http_error(400), _response("ok")])
+    answer = asyncio.run(
+        _agent(transport).ask(
+            _request(TextShape(), budget=AskBudget(max_tokens=100, thinking=False))
+        )
+    )
+    assert answer.text == "ok"
+    assert answer.calls == 2
+    assert len(transport.calls) == 2
+    assert transport.calls[0][2]["enable_thinking"] is False
+    assert transport.calls[1][2]["enable_thinking"] is False
+    assert "max_tokens" not in transport.calls[1][2]
+
+
+def test_unsupported_explicit_thinking_switch_fails_closed() -> None:
+    """#857: unsupported providers must never silently ignore an on/off choice."""
+    transport = FakeTransport([_http_error(400)])
+    with pytest.raises(PermanentInferenceError):
+        asyncio.run(
+            _agent(transport).ask(
+                _request(TextShape(), budget=AskBudget(thinking=False))
+            )
+        )
+    assert len(transport.calls) == 1
