@@ -1363,6 +1363,71 @@ async def test_a_held_expired_task_is_never_started_by_a_re_delivery() -> None:
 
 
 @pytest.mark.anyio
+async def test_an_unreadable_control_does_not_re_arm_its_owed_start() -> None:
+    """#1761 review F7: the operation is read from the intent's message when its record is blind.
+
+    A control record that does not parse must not read as "no operation": the intent still owes a
+    start, and the restart withholds it as it withholds a readable one. A pause it also owed is
+    still re-armed, because that execution may be live and only the intent says so.
+    """
+    task_id = _uid("task-lifetime-blind")
+    paused = _outbox(
+        "message-pause",
+        task_id=task_id,
+        control_id="control-blind-pause",
+        state=OutboxState.SENT,
+        sent_at=NOW - timedelta(seconds=4),
+    ).model_copy(update={"body": {"type": "task.control", "payload": {"operation": "pause"}}})
+    recovery, state, seam = await _harness(
+        _task(
+            task_id,
+            lifecycle=TaskLifecycle.RUNNING,
+            execution=ExecutionCondition.UNKNOWN,
+            binding=_binding("attempt-lifetime-blind", status=ExecutionCondition.UNKNOWN),
+            checkpoint_ref="cp-blind",
+            deadline_at=NOW - timedelta(seconds=1),
+        ),
+        _attempt("attempt-lifetime-blind", task_id, ExecutionCondition.UNKNOWN),
+        _outbox(
+            "message-start",
+            task_id=task_id,
+            control_id="control-blind-start",
+            state=OutboxState.SENT,
+            sent_at=NOW - timedelta(seconds=5),
+        ).model_copy(update={"body": {"type": "task.control", "payload": {"operation": "start"}}}),
+        paused,
+    )
+    for control_id in ("control-blind-start", "control-blind-pause"):
+        await state.commit(
+            SPACE,
+            [
+                StateChange(
+                    key=keys.control_key(control_id),
+                    value={"schema_version": 99, "control_id": control_id, "task_id": task_id},
+                )
+            ],
+            _provenance(),
+        )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == ()
+    assert survey.owed == ("message-pause",)
+    assert f"{task_id}: mission deadline expired but a mission record is unreadable" in survey.held
+
+    await recovery.resume(SPACE)
+    assert seam.commits == 1
+    written = {
+        record.message_id: record.state
+        for record in seam.plans[0].intents
+        if record.kind is OutboxKind.CONTROL
+    }
+    assert written == {
+        "message-start": OutboxState.BLOCKED,
+        "message-pause": OutboxState.PENDING,
+    }
+
+
+@pytest.mark.anyio
 async def test_an_unreadable_record_holds_the_expired_task_it_names() -> None:
     """#1761 review F1: an expiry it cannot prove is no expiry, whatever the deadline says.
 

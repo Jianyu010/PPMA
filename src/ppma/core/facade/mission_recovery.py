@@ -854,12 +854,37 @@ def _rearmed(plan: _Plan, *, now: datetime) -> tuple[MissionAttempt, ...]:
     return tuple(rearmed)
 
 
+def _body_operation(record: MissionOutbox) -> ControlOperation | None:
+    """The operation an owed intent delivers, read from the committed message it carries (§14).
+
+    The body is the dumped ``CoreToMission`` itself, so it still says what the intent will do when
+    the control record it names cannot be read (#1761 review F7).
+    """
+    if record.body.get("type") != "task.control":
+        return None
+    payload = record.body.get("payload")
+    if not isinstance(payload, Mapping):
+        return None
+    operation = payload.get("operation")
+    if not isinstance(operation, str):
+        return None
+    try:
+        return ControlOperation(operation)
+    except ValueError:
+        return None
+
+
 def _late_starts(records: _Records, expired: Collection[str]) -> frozenset[str]:
     """The owed start/resume intents of a task whose lifetime ran out (§17.5, PPMA#171).
 
     Only a start or resume is withheld: a stop or pause still reaches a task whose execution may
-    be live, because the restart must still be able to stop it (§18). An intent that names no
-    control at all — a watch wake, say — is left alone for the same reason: it starts nothing.
+    be live, because the restart must still be able to stop it (§18). An intent that is no control
+    at all — a watch wake, say — is left alone for the same reason: it starts nothing.
+
+    The operation is read from the control record, and from the message the intent carries when
+    that record cannot be read. A control intent whose operation nothing proves is withheld too:
+    an unreadable record is never read as absent, and this one could be the start of a mission
+    past its deadline (#1761 review F7).
     """
     starts = {ControlOperation.START, ControlOperation.RESUME}
     operations = {control.control_id: control.operation for control in records.controls}
@@ -867,9 +892,12 @@ def _late_starts(records: _Records, expired: Collection[str]) -> frozenset[str]:
     for record in records.outbox:
         if record.task_id not in expired or record.state is OutboxState.DONE:
             continue
-        if record.control_id is None:
+        if record.kind is not OutboxKind.CONTROL:
             continue
-        if operations.get(record.control_id) in starts:
+        operation = operations.get(record.control_id) if record.control_id else None
+        if operation is None:
+            operation = _body_operation(record)
+        if operation is None or operation in starts:
             late.append(record.message_id)
     return frozenset(late)
 
