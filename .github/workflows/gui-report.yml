@@ -91,10 +91,9 @@ jobs:
     # The step caps already sum to 76 minutes; the outer cap keeps its 20-minute headroom for
     # validation, receipts and the artifact upload on top of them.
     timeout-minutes: 100
-    # Separate this GUI invocation's uv cache from other jobs/attempts even if
-    # this job later returns to self-hosted. All uv commands share a private cache.
-    env:
-      UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
+    # `runner` is not an allowed context in job-level `env`, and GitHub rejects the whole
+    # workflow file for it (no job at all). The run/attempt-scoped uv cache therefore goes in
+    # each uv step's own `env` below, so the job's uv commands still share one private cache.
     steps:
       - name: Fetch exact main tree via GitHub API
         timeout-minutes: 5
@@ -123,6 +122,8 @@ jobs:
         # Bounded: an unbounded sync waiting on the runner's shared uv cache lock once held the
         # whole 90-minute budget and never reached a browser step (#1293).
         timeout-minutes: 12
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
         shell: bash
         run: |
           set -euo pipefail
@@ -136,6 +137,7 @@ jobs:
         timeout-minutes: 20
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
+          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
         shell: bash
         run: |
           set -euo pipefail
@@ -149,6 +151,7 @@ jobs:
         timeout-minutes: 24
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
+          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
         shell: bash
         run: |
           set -euo pipefail
@@ -167,6 +170,8 @@ jobs:
         id: validate
         # Still validate whichever case produced a report when the other could not be executed.
         if: always()
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
         shell: bash
         run: |
           set -euo pipefail
@@ -188,6 +193,7 @@ jobs:
         env:
           CANDIDATE_SHA: ${{ github.sha }}
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
+          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
         shell: bash
         run: |
           set -euo pipefail
@@ -201,6 +207,7 @@ jobs:
         shell: bash
         env:
           CANDIDATE_SHA: ${{ github.sha }}
+          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           uv run ${PPMA_UV_LOCK:---locked} python - <<'PY'

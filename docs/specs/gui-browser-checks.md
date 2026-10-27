@@ -294,12 +294,14 @@ that calls it.
 Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the CN
 tier-1 self-hosted pool (see "Runner platform" below) and install the locked
 optional `gui` dependency group (Playwright `1.57.0`) and matching Chromium
-**only in this workflow**. The job's `UV_CACHE_DIR` is scoped under
-`runner.temp` by run ID and attempt, shared by this job's `uv sync` and `uv run`
-steps but not with other soak/live/GUI attempts: this avoids the shared-cache
-lock that previously stalled a trusted Nightly for about 55 minutes. The
-12-minute sync step cap remains a fail-closed safety bound, not proof that
-Chromium is provisioned.
+**only in this workflow**. `UV_CACHE_DIR` is set on each `uv` step to
+`runner.temp`-scoped run ID and attempt — job-level `env` may not use the
+`runner` context, and doing so makes GitHub reject the workflow file with no
+job at all — so this job's `uv sync` and `uv run` steps share one private cache
+but other soak/live/GUI attempts do not: this avoids the shared-cache lock that
+previously stalled a trusted Nightly for about 55 minutes. The 12-minute sync
+step cap remains a fail-closed safety bound, not proof that Chromium is
+provisioned.
 The job has a **100-minute** outer cap, including headroom for evidence upload
 and the summary. It executes `web-request-box` and `settings-controls`
 separately, each with isolated English/简体中文 normal and deliberately broken

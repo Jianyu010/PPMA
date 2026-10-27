@@ -204,13 +204,14 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
 def test_gui_uv_cache_is_run_attempt_scoped_and_shared_within_report() -> None:
     """No shared uv cache lock from soak/live, including repeated GUI attempts."""
     job = _workflow(GUI)["jobs"]["report"]
-    assert job["env"]["UV_CACHE_DIR"] == (
-        "${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}"
-    )
-    # Every uv command inherits the same private job-level cache.
-    for step in job["steps"]:
-        if "uv " in step.get("run", ""):
-            assert "UV_CACHE_DIR" not in step.get("env", {})
+    scoped = "${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}"
+    # `runner` is not an allowed context in job-level `env`; GitHub would reject the whole
+    # workflow file and create no job at all, so the cache is set on each uv step instead.
+    assert "UV_CACHE_DIR" not in job.get("env", {})
+    uv_steps = [step for step in job["steps"] if "uv " in step.get("run", "")]
+    assert uv_steps
+    for step in uv_steps:
+        assert step["env"]["UV_CACHE_DIR"] == scoped
 
 
 def test_gui_spec_matches_reusable_nightly_contract() -> None:
