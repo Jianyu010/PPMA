@@ -23,7 +23,8 @@ class Recorder:
 
     def __call__(self, argv: Sequence[str]) -> int:
         self.commands.append(list(argv))
-        return self.statuses.get(argv[1], 0)
+        # launchd answers ``print`` for a label that is not loaded (any more) with 113.
+        return self.statuses.get(argv[1], 113 if argv[1] == "print" else 0)
 
 
 def _agent(tmp_path: Path, **choices: object) -> LoginAgent:
@@ -102,7 +103,14 @@ def test_turn_on_saves_the_command_and_refresh_reads_it_back(tmp_path: Path) -> 
 
 
 def test_turn_off_removes_the_command(tmp_path: Path) -> None:
-    login.turn_on(_agent(tmp_path), run=Recorder(), home=tmp_path, uid=501, platform="darwin")
+    login.turn_on(
+        _agent(tmp_path),
+        run=Recorder(),
+        home=tmp_path,
+        uid=501,
+        platform="darwin",
+        sleep=lambda _: None,
+    )
     run = Recorder()
     assert login.turn_off(run=run, home=tmp_path, uid=501, platform="darwin")
     assert run.commands == [["/bin/launchctl", "bootout", f"gui/501/{login.LABEL}"]]

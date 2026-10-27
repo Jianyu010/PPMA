@@ -1,4 +1,4 @@
-"""The owner's expanded local scope, API-only end and longer wait (#773, ADR-0047)."""
+"""The owner's expanded local scope, API-only end and longer wait (#773, ADR-0048)."""
 
 from dataclasses import replace
 

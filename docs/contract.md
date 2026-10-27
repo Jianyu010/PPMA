@@ -404,7 +404,7 @@ errors are translated to it server-side.
   `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
   `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are
   delivered on `/stream`, never inline.
-- Core selects the read-only conversation view before asking a model (#1649, ADR-0047):
+- Core selects the read-only conversation view before asking a model (#1649, ADR-0048):
   standalone greetings omit memory, recent file artifacts and Mission listings. Clearly targeted
   factual replies may use complete relevant records with explicit partial-view framing; broad,
   temporal or unmatched turns retain the complete memory view. This changes no request/frame
@@ -729,6 +729,15 @@ complete, so a resumed attempt keeps the checkout it was working on and never ad
 A staging failure — no such work tree, an unsafe entry, the bounds — is reviewed as a failed run
 on both the managed and the legacy path; an unusable setting refuses to start.
 
+`PPMA_MISSION_CODE` (`on|off`, default `off`) lets a mission execute in an approved checkout
+(#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git
+identity and a `mission/<dispatch>` branch, and the harness tool scope gains `Bash` for a
+workspace that holds a `.git`. The clone has no remote and no credentials: the mission may run
+commands and commit locally, but cannot push or open a pull request. After the run PPMA collects
+`mission.patch` (the work tree against the clone's base, untracked files included) and
+`mission-commits.txt` as artifacts, so the result stays a proposal the Core reviews. An
+unreadable value refuses to start.
+
 The default server exposes owner-only loopback endpoints (these are not app contract commands):
 `GET /_local/missions?space=me`,
 `POST /_local/missions/{task_id}/control/{operation}?space=me`, and
@@ -786,7 +795,7 @@ clause and rejects presentation completion percentages/first drafts as full comp
 ### Optional local inference observations (#773)
 
 Local task admission, API-only operation, 120-second interactive bounds and native performance
-observations are specified by [ADR-0047](adr/0047-optional-local-model-task-routing.md) and
+observations are specified by [ADR-0048](adr/0048-optional-local-model-task-routing.md) and
 [the runtime settings spec](specs/hyperagent-runtime-settings.md). They use the existing south
 `ask` boundary and owner-only local settings/metrics routes; no published north-contract endpoint,
 message routing or Core commit authority changes.

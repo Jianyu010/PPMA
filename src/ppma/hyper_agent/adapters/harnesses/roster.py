@@ -373,6 +373,7 @@ class RosterHarness:
         wrap: Callable[[Agent], Agent] = lambda agent: agent,
         fallback_engine: FallbackEngine | Callable[[], FallbackEngine] | None = None,
         repos: Sequence[str] = (),
+        code: bool = False,
     ) -> None:
         """``claude`` builds the bare tool-using Claude Code agent of a workspace and model
         (``wiring.mission_agent_for``); ``cli_sandbox`` the mission sandbox of a codex or
@@ -382,7 +383,10 @@ class RosterHarness:
         callable is read before each fallback run, so a configured main engine whose model or
         trust changes at runtime is recorded as the engine it then is. ``repos`` are the
         ``owner/name`` repositories the owner approved for checkout (#862): a mission whose work
-        names one gets its tracked revision staged at ``repo/`` in its workspace."""
+        names one gets its tracked revision staged at ``repo/`` in its workspace. ``code`` (owner
+        opt-in, ``PPMA_MISSION_CODE=on``) stages that checkout as a shallow clone with its own
+        ``.git`` and grants Bash, so the mission can run commands and commit locally; it still
+        holds no credentials and cannot push."""
         self._source = source
         self._fallback = fallback
         if isinstance(fallback_engine, FallbackEngine):
@@ -396,6 +400,7 @@ class RosterHarness:
         self._files = files
         self._wrap = wrap
         self._repos = tuple(repos)
+        self._code = code
 
     @property
     def name(self) -> str:
@@ -428,7 +433,12 @@ class RosterHarness:
                     if isinstance(self._fallback, WorkspaceHarness):
                         ability = (
                             "no checked-in engine qualifies; the fallback can read and edit "
-                            "workspace files (subject to its own clearance), but not run commands"
+                            "workspace files (subject to its own clearance)"
+                        )
+                        ability += (
+                            " and, in an approved repository, run commands and commit locally"
+                            if self._code and self._repos
+                            else ", but not run commands"
                         )
                     elif isinstance(self._fallback, AskHarness):
                         ability = (
@@ -454,7 +464,12 @@ class RosterHarness:
                 elif not picked.workspace or picked.kind in _URL_KINDS:
                     ability = "can research and draft only; no file editing or commands"
                 elif picked.kind == "claude-code":
-                    ability = "can read and edit files; no command execution"
+                    ability = (
+                        "can read and edit files and, in an owner-approved repository, run "
+                        "commands and make local commits; cannot push or open a pull request"
+                        if self._code and self._repos
+                        else "can read and edit files; no command execution"
+                    )
                 else:
                     ability = "can read and edit files and run commands"
                 outcomes.add(ability)
@@ -468,7 +483,14 @@ class RosterHarness:
                 )
             levels.append(f"{difficulty}: {description}")
         checkout = (
-            " A mission whose work names an owner-approved repository starts with that "
+            " A mission whose work names an owner-approved repository starts with a shallow "
+            "clone at `repo/` that has its own `.git` and no remote; it may run commands there "
+            "and make local commits on a `mission/...` branch, and PPMA collects its commits "
+            "and diff as artifacts for review. It holds no credentials, so it cannot push or "
+            "open a pull request. Approved repositories: "
+            f"{', '.join(self._repos)}."
+            if self._repos and self._code
+            else " A mission whose work names an owner-approved repository starts with that "
             "repository's tracked files staged at `repo/`, which it may read and edit; it holds "
             "no credentials, so it cannot commit, push or open a pull request. Approved "
             f"repositories: {', '.join(self._repos)}."

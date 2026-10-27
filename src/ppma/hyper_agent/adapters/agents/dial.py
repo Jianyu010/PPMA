@@ -1,7 +1,7 @@
 """Which engine the middle of the dial asks first, as the handoff writes it (§10, §10.3 point 4).
 
 The two ends of the dial are not this module's business: point 3 fixes ``0`` to start with the
-local model and ``100`` to use only the API (ADR-0047). What
+local model and ``100`` to use only the API (ADR-0048). What
 is left is ``1``-``99``, where point 4 allows the local model to be asked first only when a matching
 profile carries enough evidence *and* the whole foreground path can be priced; otherwise the API
 starts and the shadow keeps collecting. Both conditions are absent in this build (§20 B14, R13), so
@@ -74,7 +74,7 @@ BUDGET_SECONDS = 30.0
 """The original score's latency reference scale, not the 120-second request deadline.
 
 Retaining the scale retains the worked forecast's weights; changing a wait bound does not
-silently recalibrate the cost/latency tradeoff (ADR-0047).
+silently recalibrate the cost/latency tradeoff (ADR-0048).
 """
 
 REASON_LOCAL_CHEAPER = "local_cheaper"

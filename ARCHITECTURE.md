@@ -588,8 +588,9 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   is final (completed, failed, cancelled) the Runtime removes it; a run left in flight keeps it
   for its next attempt, and a start clears leftovers of final or unknown dispatches (#455).
 - **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
-  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash,
-  no web) in its workspace, under `_sandbox.confined`: it cannot read PPMA's config or data dir and
+  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash
+  unless the workspace holds an approved code checkout, see below; no web) in its workspace, under
+  `_sandbox.confined`: it cannot read PPMA's config or data dir and
   writes only to the workspace and the engine's own state. The worker's deadline kills the
   process group, so nothing the agent started outlives the mission. A roster-checked-in codex or
   opencode mission runs the same way, in its CLI's workspace-write mode under the same wall
@@ -605,6 +606,14 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   place only when complete, so a resumed attempt keeps the checkout it was working on and never
   adopts a torn tree. A staging failure becomes a failed result for Core review on both the
   managed and the legacy path.
+- **Code execution in an approved checkout (#1466, `PPMA_MISSION_CODE=on`):** with the owner's
+  opt-in, an approved checkout is instead a shallow clone with its own `.git` and a `mission/...`
+  branch, and the harness's tool scope gains `Bash` (only when the workspace really holds a
+  `.git`, `bootstrap/wiring.py`). The clone carries its own Git identity and no remote, so the
+  agent can run tests and linters and commit locally, but still holds no credentials and cannot
+  push. Its work reaches the Core as PPMA-collected artifacts — `mission.patch` (the whole work
+  tree against the clone's base) and `mission-commits.txt` — collected by `CheckoutHarness` after
+  the run, not named by the agent, so the result remains a proposal (ADR-0029 decision 3, ADR-0047).
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions, the Worker key the dispatch runs on. The Core decides it; the Runtime assembles it.
   Missions get context as data in the envelope and never read memory.
@@ -1342,7 +1351,7 @@ independent of token/status polling. Measurements cover the listener's process t
 work included), not model file size or isolated GPU allocations; unknown/stale gauges stay unknown.
 No new ask port, Core state, model call or durable write is involved.
 
-Local routing details are recorded in [ADR-0047](docs/adr/0047-optional-local-model-task-routing.md):
+Local routing details are recorded in [ADR-0048](docs/adr/0048-optional-local-model-task-routing.md):
 HyperAgent admits conversation, event gating and extraction; exit checks, jurisdiction, intake,
 Commander decisions and mission execution retain their existing chain. Native Ollama uses bounded
 async streaming, a RAM-sized per-request context, and runtime generation counters for tokens/s.
@@ -1385,4 +1394,4 @@ and explicit/linked/oversized relevant sources remain complete. The framing mark
 broad/temporal/unmatched turns retain the full view. Selection changes neither stored memory nor
 action authority. HyperAgent only admits the complete
 result against its model window, now up to the reviewed 40,960 native choice when RAM permits.
-See ADR-0047 Amendment 1 for evidence, privacy/deadline constraints and test requirements.
+See ADR-0048 Amendment 1 for evidence, privacy/deadline constraints and test requirements.

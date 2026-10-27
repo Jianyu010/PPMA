@@ -200,3 +200,6 @@ def test_load_refuses_a_plist_that_is_not_ours_or_is_broken(tmp_path: Path) -> N
     assert load("com.example.app.login", tmp_path) is None
     path.write_bytes(b"not a plist")
     assert load("com.example.app.login", tmp_path) is None
+    # A truncated XML plist raises ExpatError, which is no InvalidFileException (#1700).
+    path.write_bytes(b'<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>x')
+    assert load("com.example.app.login", tmp_path) is None
