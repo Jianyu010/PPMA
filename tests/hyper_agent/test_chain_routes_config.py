@@ -70,7 +70,7 @@ def test_another_setting_keeps_the_configured_chains(tmp_path: Path) -> None:
 
 
 def test_a_write_after_a_failed_chain_load_keeps_the_table_on_disk(tmp_path: Path) -> None:
-    malformed = {"ingest.extract": []}
+    malformed: dict[str, Any] = {"ingest.extract": []}
     path = tmp_path / "engines.json"
     _write(path, malformed)
     manager = EngineManager(path=path, secrets=MemorySecrets())
