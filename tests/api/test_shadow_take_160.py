@@ -15,6 +15,7 @@ import pytest
 
 from ppma.bootstrap.shadow import ShadowRecords
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports.shadow import ShadowRecord
 from ppma.storage.adapters.shadow_log import SqliteShadowLog
 from tests.api import system_helpers as v0
 
@@ -62,6 +63,17 @@ async def _decisions(app: Any, expected: int) -> list[tuple[str, str]]:
     raise AssertionError(f"the take never settled at {expected} decisions: {settled}")
 
 
+async def _labels(store: SqliteShadowLog, *, expected: int) -> tuple[ShadowRecord, ...]:
+    """The labels once the background shadows have written them; they run off the ask path."""
+    labels: tuple[ShadowRecord, ...] = ()
+    for _ in range(250):
+        labels = await ShadowRecords(store).recent(limit=50)
+        if len(labels) >= expected:
+            return labels
+        await asyncio.sleep(0.02)
+    return labels
+
+
 async def _take(root: Path, events: int) -> tuple[list[tuple[str, str]], list[str]]:
     """Post ``events`` events through the API; return the decisions and the event ids."""
     async with v0.v0_backend(root, _agent()) as app:
@@ -91,12 +103,13 @@ async def test_a_take_with_shadow_run_on_records_labels_without_changing_decisio
 
     assert decisions_on == decisions_off, "shadowing never changes what the Core decided"
 
+    expected = int(CAP_USD / PER_ASK_USD)
     store = SqliteShadowLog(tmp_path / "on" / "data" / "ppma.sqlite")
     try:
-        records = await ShadowRecords(store).recent(limit=50)
+        records = await _labels(store, expected=expected)
     finally:
         await store.close()
-    assert records, "a sampled gate question was asked again and recorded"
+    assert len(records) == expected, "the cap pays for exactly this many labels, not fewer"
     for record in records:
         assert record.task == "ingest.gate"
         assert record.correlation in event_ids, "each record is joined to the event it asked about"
@@ -105,7 +118,7 @@ async def test_a_take_with_shadow_run_on_records_labels_without_changing_decisio
         assert record.s2 is not None
         assert record.s2.failure is None, "the shadow answered rather than failing"
         assert record.s2.json == record.s1.json, "the same question was asked of both engines"
-    assert len(records) * PER_ASK_USD <= CAP_USD, "the shadow's own cap bounds what it spends"
+    assert len(records) * PER_ASK_USD <= CAP_USD, "and the shadow never spends past its cap"
 
 
 @pytest.mark.anyio
