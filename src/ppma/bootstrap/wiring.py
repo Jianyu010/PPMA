@@ -94,6 +94,19 @@ Bootstrap adds the data dir (the database and imported files) when there is one 
 MISSION_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
 """The Claude Code tools a mission gets: files in its workspace only. No Bash and no web tools;
 the network stays open only because the engine needs its API."""
+MISSION_CODE_TOOLS = ("Bash",)
+"""The extra tool a mission gets when its workspace holds a code checkout with its own ``.git``.
+
+The tool is granted only for an owner-approved repository staged as a shallow clone
+(``PPMA_MISSION_CODE=on``), never for an arbitrary workspace: the clone has no remote and no
+credentials, so commands and local commits are possible while a push is not."""
+
+
+def mission_tools(workspace: Path) -> tuple[str, ...]:
+    """The file tools, plus Bash when ``workspace`` holds a real Git checkout at ``repo/``."""
+    if (workspace / "repo" / ".git").is_dir():
+        return (*MISSION_TOOLS, *MISSION_CODE_TOOLS)
+    return MISSION_TOOLS
 
 
 def _claude_engine_state(platform: str) -> tuple[Path, ...]:
@@ -342,7 +355,7 @@ def mission_agent_for(
             hidden=hidden,
             files=files,
             cwd=workspace,
-            tools=MISSION_TOOLS,
+            tools=mission_tools(workspace),
             sandbox=mission_sandbox(workspace, reads),
         )
 
