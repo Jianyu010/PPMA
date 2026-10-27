@@ -185,7 +185,8 @@ class MissionOperations:
                 from ppma.core.surface.entry import Entry
 
                 owner = await self.state.get(space, "surface/entries/" + watched.watch.owner_entry)
-                owner_active = owner is not None and Entry.model_validate(owner.value).active
+                entry = Entry.model_validate(owner.value) if owner else None
+                owner_active = entry is not None and entry.active and not entry.is_unplaced
                 if watched.watch.until <= now or not owner_active:
                     return await self._plan(
                         space,
@@ -307,6 +308,9 @@ class MissionOperations:
         if op.expected_epoch is not None and op.expected_epoch != task.owner_epoch:
             raise ValueError("task owner changed")
         if op.kind == "mission.claim":
+            from ppma.core.mission_control.watch_plans import require_live_owner
+
+            await require_live_owner(self.state, space, task)
             if (
                 task.lifecycle is not wire.TaskLifecycle.RUNNING
                 or task.binding is None
@@ -423,8 +427,9 @@ class MissionOperations:
             # Re-validate, since model_copy deliberately skips Pydantic validation.
             watch = type(watch).model_validate(watch.model_dump())
             if op.kind == "mission.extend":
-                from ppma.core.mission_control.watch_plans import reschedule
+                from ppma.core.mission_control.watch_plans import require_live_owner, reschedule
 
+                await require_live_owner(self.state, space, task)
                 if watch.until < original_watch.until:
                     raise ValueError("extend cannot shorten the watch; finish it explicitly")
                 return await reschedule(self.state, space, task, watch, now=now)
@@ -664,6 +669,9 @@ class MissionOperations:
         extra: tuple[MissionWrite, ...],
     ) -> MissionCommit:
         now = self.clock()
+        from ppma.core.mission_control.watch_plans import require_live_owner
+
+        await require_live_owner(self.state, space, task)
         for scope_id in task.scope_ids:
             found = await self.state.get(space, keys.scope_key(scope_id))
             grant = MissionScope.model_validate(found.value) if found else None

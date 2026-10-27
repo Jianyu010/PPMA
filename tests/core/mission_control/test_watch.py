@@ -134,3 +134,97 @@ async def test_watch_changes_refuse_stale_authority_and_unconfirmed_execution() 
     with pytest.raises(ValueError, match="owner changed"):
         await operations.plan_control(SPACE, command.model_copy(update={"expected_epoch": 999}))
     assert not await harness.state.list(SPACE, prefix="mission_outbox/")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["mission.extend", "mission.continue", "mission.claim"])
+async def test_retired_owner_is_refused_before_periodic_revocation(kind: str) -> None:
+    """Owner retirement wins even if the Host's next mechanical drain has not run yet."""
+    from ppma.common.mission_protocol import ExecutionBinding, ExecutionCondition, TaskLifecycle
+    from ppma.core import records
+    from ppma.core.decisions import DispatchRequest
+    from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from ppma.core.surface.entry import Lifecycle
+    from ppma.hyper_agent.ports.harness import Budget
+    from tests.core.commander import helpers
+    from tests.core.facade.test_mission_messages import (
+        ATTEMPT_ID,
+        DISPATCH_ID,
+        SPACE,
+        TASK_ID,
+        Harness,
+    )
+
+    harness = Harness()
+    watch = WatchSpec.model_validate(
+        {
+            "owner_entry": "situation",
+            "until": NOW + timedelta(days=8),
+            "review_at": NOW + timedelta(days=2),
+            "matcher": {"clauses": [{"app": "notes", "event_type": "notes.page_saved"}]},
+        }
+    )
+    task = await harness.task(
+        watch=watch,
+        source_dispatch_id=DISPATCH_ID,
+        lifecycle=TaskLifecycle.RUNNING if kind == "mission.claim" else TaskLifecycle.WAITING,
+        execution=ExecutionCondition.STARTING
+        if kind == "mission.claim"
+        else ExecutionCondition.STOPPED,
+        binding=ExecutionBinding(
+            dispatch_id=DISPATCH_ID,
+            attempt_id=ATTEMPT_ID,
+            status=ExecutionCondition.STARTING,
+            status_sequence=0,
+            start_revision=0,
+        )
+        if kind == "mission.claim"
+        else None,
+    )
+    if kind == "mission.claim":
+        attempt = await harness.attempt(condition=ExecutionCondition.STARTING, status_sequence=0)
+        await harness.seed(task, attempt)
+    else:
+        await harness.seed(task)
+    owner = helpers.entry("situation").model_copy(update={"lifecycle": Lifecycle(state="retired")})
+    request = DispatchRequest(
+        title="watch",
+        goal="watch",
+        completion_criteria=(),
+        context=(),
+        budget=Budget(max_wall_seconds=60),
+        watch=watch,
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite("surface/entries/situation", owner.model_dump(mode="json")),
+                MissionWrite(
+                    records.dispatch_key(DISPATCH_ID), records.dispatch_request_fields(request)
+                ),
+            )
+        ),
+        trigger="test.seed",
+    )
+    operations = MissionOperations(
+        harness.committer,
+        harness.state,
+        harness.ledger,
+        ids=lambda: next(harness.ids),
+        clock=lambda: NOW,
+    )
+    operation = MissionOperation(
+        kind=kind,
+        task_id=TASK_ID,
+        expected_revision=0,
+        expected_epoch=0,
+        review_at=watch.review_at,
+        reason="review",
+        dispatch_id=DISPATCH_ID if kind == "mission.claim" else None,
+        attempt_id=ATTEMPT_ID if kind == "mission.claim" else None,
+    )
+    with pytest.raises(ValueError, match="watch owner"):
+        await operations.handle(SPACE, operation)
+    assert not await harness.state.list(SPACE, prefix="mission_outbox/")

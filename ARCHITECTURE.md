@@ -1268,7 +1268,9 @@ fresh bounded attempt, or finish by revoking authorization. A continuation carri
 attempt's verified stop evidence, never infers it from a missing handle. The existing Host drain
 checks model-selected review times and newly ingested routed inputs and commits deduplicated
 Commander wakes; no domain duration or medical conclusion is coded. Expiry or retirement of the
-owning entry revokes the watch with the existing confirmed-stop rules. One-shot requests keep
+owning entry revokes the watch with the existing confirmed-stop rules. Owner validity is also
+rechecked in the authorizing CAS and execution claim: missing, retired or unplaced owners cannot
+extend or start another cycle while waiting for the periodic drain. One-shot requests keep
 `watch=None`. Mid-run injection and aggregate-budget/restart guarantees remain #279/#171.
 
 ## 11. Invariants (enforced where possible)

@@ -417,3 +417,7 @@ a parallel reasoning path nor a new scheduler. Expiry or owner retirement revoke
 no domain duration, silence-to-success rule or automatic model-owned extension exists. Legacy
 one-shot requests remain unchanged and Missions stays opt-in. Monetary/token capped envelopes
 still cannot resume with unknown aggregate spend; #171 remains responsible for that recovery.
+
+Watch owner validity is rechecked under the authorizing Core CAS and again at the execution
+launch claim. A missing, retired or unplaced owning entry refuses extension and a new attempt
+even before the periodic revocation drain runs. No lifecycle receipt substitutes for this check.

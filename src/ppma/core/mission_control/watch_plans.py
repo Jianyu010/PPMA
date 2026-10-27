@@ -17,7 +17,18 @@ from ppma.core.mission_control.models import (
 )
 from ppma.core.mission_control.plan import MissionCommit, MissionWrite
 from ppma.core.mission_control.watch import WatchSpec
+from ppma.core.surface.entry import Entry
 from ppma.storage.ports.read import StateReader
+
+
+async def require_live_owner(state: StateReader, space: str, task: MissionTask) -> None:
+    """Recheck in the authorizing CAS and launch claim, not just on the periodic drain."""
+    if task.watch is None:
+        return
+    found = await state.get(space, "surface/entries/" + task.watch.owner_entry)
+    owner = Entry.model_validate(found.value) if found else None
+    if owner is None or not owner.active or owner.is_unplaced:
+        raise ValueError("watch owner is unavailable, retired or unplaced")
 
 
 def subscribe(
