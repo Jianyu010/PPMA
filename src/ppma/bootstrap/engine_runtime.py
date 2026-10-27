@@ -82,11 +82,15 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.settings import (
+    PURPOSES,
     DispatchAgentView,
     DispatchCheckIn,
     EngineUpdate,
     EngineView,
     Kind,
+    Purpose,
+    PurposeRouteUpdate,
+    PurposeRouteView,
     RememberedEngine,
     Slot,
     TrustUpdate,
@@ -684,6 +688,7 @@ class EngineManager:
         self._dispatch: dict[str, bool] = {}
         self._dispatch_pins: dict[str, dict[str, Any]] = {}
         self._dispatch_models: dict[str, str] = {}
+        self._purposes: dict[Purpose, dict[str, Any]] = {}
         # Per CLI kind: (ready, detail, monotonic time checked), and opencode's model listing
         # with its time; reused for DISPATCH_PROBE_TTL so a dispatch spawns no probe (#855).
         self._cli_login: dict[str, tuple[bool, str | None, float]] = {}
@@ -890,6 +895,23 @@ class EngineManager:
                 ):
                     raise ValueError("Invalid dispatch model")
                 self._dispatch_models[kind] = model.strip()
+            # An absent advanced-routing key preserves the single-main default (#857).
+            raw_purposes = data.get("purposes", {})
+            if not isinstance(raw_purposes, dict) or any(
+                name not in PURPOSES for name in raw_purposes
+            ):
+                raise ValueError("Invalid advanced purpose routes")
+            for purpose in PURPOSES:
+                raw_route = raw_purposes.get(purpose)
+                if raw_route is None:
+                    continue
+                if not isinstance(raw_route, dict):
+                    raise ValueError("Invalid advanced purpose route")
+                route = PurposeRouteUpdate.model_validate(raw_route)
+                if route.slot is None:
+                    continue
+                self._purposes[purpose] = route.model_dump(exclude_none=True)
+                self.agent.set_purpose(purpose, route.slot, route.effort, route.thinking)
         except (OSError, ValueError, TypeError) as exc:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
@@ -984,6 +1006,7 @@ class EngineManager:
         pins: dict[str, dict[str, dict[str, Any]]] | None = None,
         dispatch_pins: dict[str, dict[str, Any]] | None = None,
         dispatch_models: dict[str, str] | None = None,
+        purposes: dict[Purpose, dict[str, Any]] | None = None,
     ) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         payload = {
@@ -996,6 +1019,7 @@ class EngineManager:
             "dispatch_models": self._dispatch_models
             if dispatch_models is None
             else dispatch_models,
+            "purposes": self._purposes if purposes is None else purposes,
         }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
@@ -1035,6 +1059,50 @@ class EngineManager:
                 for kind, value in self._remembered[slot].items()
             },
         )
+
+    def purposes(self) -> list[PurposeRouteView]:
+        """Advanced routes are opt-in; metrics are process-local and never contain prompts."""
+        with self._guard:
+            return [
+                PurposeRouteView(
+                    purpose=purpose,
+                    slot=cast(Slot | None, self._purposes.get(purpose, {}).get("slot")),
+                    effort=self._purposes.get(purpose, {}).get("effort"),
+                    thinking=self._purposes.get(purpose, {}).get("thinking"),
+                    asks=cast(int, self.agent.purpose_stats(purpose)["asks"]),
+                    calls=cast(int, self.agent.purpose_stats(purpose)["calls"]),
+                    mean_latency_ms=cast(
+                        float | None, self.agent.purpose_stats(purpose)["mean_latency_ms"]
+                    ),
+                    cost_usd=cast(float | None, self.agent.purpose_stats(purpose)["cost_usd"]),
+                )
+                for purpose in PURPOSES
+            ]
+
+    def set_purpose(self, purpose: Purpose, change: PurposeRouteUpdate) -> PurposeRouteView:
+        """Persist an optional route atomically; subsequent asks see it without restart."""
+        if purpose not in PURPOSES:
+            raise ValueError("Unknown model purpose")
+        with self._update_lock:
+            with self._guard:
+                if change.slot is None:
+                    if change.effort is not None or change.thinking is not None:
+                        raise ValueError("A default route cannot override effort or thinking")
+                else:
+                    kind = self._config[change.slot]["kind"]
+                    if kind is None:
+                        raise ValueError("Configure the selected model slot first")
+                    if change.thinking is not None and kind != "openai":
+                        raise ValueError("Thinking on/off requires an OpenAI-compatible model")
+                next_purposes = dict(self._purposes)
+                if change.slot is None:
+                    next_purposes.pop(purpose, None)
+                else:
+                    next_purposes[purpose] = change.model_dump(exclude_none=True)
+                self._persist(self._config, self._dispatch, purposes=next_purposes)
+                self._purposes = next_purposes
+                self.agent.set_purpose(purpose, change.slot, change.effort, change.thinking)
+                return next(row for row in self.purposes() if row.purpose == purpose)
 
     def views(self) -> list[EngineView]:
         with self._guard:
