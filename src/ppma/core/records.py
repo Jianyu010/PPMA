@@ -206,6 +206,7 @@ def dispatch_request_fields(request: DispatchRequest) -> dict[str, Any]:
         "stop_conditions": list(request.stop_conditions),
         "deadline": request.deadline.isoformat() if request.deadline is not None else None,
         "sources": list(request.sources),
+        "answers_to": list(request.answers_to),
         "flow_sources": [source.model_dump() for source in request.flow_sources],
         "sensitivity": (sorted(request.sensitivity) if request.sensitivity is not None else None),
         "difficulty": request.difficulty,
@@ -246,6 +247,7 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
             stop_conditions=tuple(str(c) for c in value.get("stop_conditions", ())),
             deadline=datetime.fromisoformat(deadline) if isinstance(deadline, str) else None,
             sources=tuple(str(s) for s in value.get("sources", ())),
+            answers_to=tuple(str(a) for a in value.get("answers_to", ())),
             flow_sources=flow_sources(value),
             sensitivity=_sensitivity(value.get("sensitivity")),
             difficulty=(

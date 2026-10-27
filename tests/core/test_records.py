@@ -136,6 +136,19 @@ def test_dispatch_request_round_trips_the_work_key_and_old_records_have_none() -
     assert records.dispatch_request_fields(_request("easy"))["work"] is None
 
 
+def test_dispatch_request_round_trips_the_answer_the_mission_follows() -> None:
+    """#111: a restarted dispatch keeps the answer it serves, so its effects stay bound to it."""
+    fields = records.dispatch_request_fields(replace(_request("easy"), answers_to=("ask1", "ask2")))
+    assert fields["answers_to"] == ["ask1", "ask2"]
+    restored = records.dispatch_request(fields)
+    assert restored is not None
+    assert restored.answers_to == ("ask1", "ask2")
+    old = {key: value for key, value in fields.items() if key != "answers_to"}
+    restored = records.dispatch_request(old)
+    assert restored is not None
+    assert restored.answers_to == ()
+
+
 def test_dispatch_request_round_trips_the_preferred_engine_and_old_records_have_none() -> None:
     """#1006: the opaque engine preference survives a restart; a record without it has none."""
     engine = "claude-code:sonnet"
