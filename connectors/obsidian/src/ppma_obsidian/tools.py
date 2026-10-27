@@ -39,7 +39,8 @@ _RESERVED_NAMES = frozenset(
 class CreateNote(ContractModel):
     """Arguments for one exclusive note creation."""
 
-    vault_id: str
+    vault_id: str | None = None
+    """A selected vault's id or label; the only selected vault when omitted (#1691)."""
     path: str
     content: str
 
@@ -47,7 +48,7 @@ class CreateNote(ContractModel):
 class UpdateNote(ContractModel):
     """Arguments for replacing one note the connector already observed."""
 
-    vault_id: str
+    vault_id: str | None = None
     note_id: str
     content: str
 
@@ -93,12 +94,27 @@ class VaultWriter:
         while len(self._reviewed) > REVIEWED_LIMIT:
             del self._reviewed[next(iter(self._reviewed))]  # the oldest; never grows unbounded
 
-    def scanner(self, vault_id: str) -> Scanner:
-        """Return an explicitly selected vault or refuse the command."""
-        scanner = self.connector.scanners.get(vault_id)
-        if scanner is None:
-            raise Refused("The requested Obsidian vault is not selected on this connector.")
-        return scanner
+    def scanner(self, vault: str | None) -> Scanner:
+        """Return the selected vault ``vault`` names, by id or label, or refuse the command.
+
+        The Commander knows a vault only by what the manifest and the events say (#1691): with
+        one vault selected it may name none, and a label is as good as the id when it is unique.
+        """
+        scanners = self.connector.scanners
+        if vault is None:
+            if len(scanners) == 1:
+                return next(iter(scanners.values()))
+            raise Refused("Several Obsidian vaults are selected; name one by vault_id.")
+        scanner = scanners.get(vault)
+        if scanner is not None:
+            return scanner
+        wanted = vault.strip().casefold()
+        by_label = [one for one in scanners.values() if one.root.name.casefold() == wanted]
+        if len(by_label) == 1:
+            return by_label[0]
+        if by_label:
+            raise Refused("That Obsidian vault label names several selected vaults; use vault_id.")
+        raise Refused("The requested Obsidian vault is not selected on this connector.")
 
     @staticmethod
     def relative_path(raw: str) -> PurePosixPath:
@@ -282,16 +298,16 @@ class VaultWriter:
         except (OSError, ValueError) as exc:
             raise Refused(f"The Obsidian note could not be created: {exc}") from exc
         return {
-            "vault_id": args.vault_id,
+            "vault_id": scanner.vault_id,
             "path": path,
             "content_hash": hashlib.sha256(data).hexdigest(),
             **verified,
         }
 
-    def observed(self, vault_id: str, note_id: str) -> tuple[Scanner, NoteRecord]:
+    def observed(self, vault: str | None, note_id: str) -> tuple[Scanner, NoteRecord]:
         """Find one current note by its stable id inside the requested selected vault."""
-        scanner = self.scanner(vault_id)
-        state = self.connector.states[vault_id]
+        scanner = self.scanner(vault)
+        state = self.connector.states[scanner.vault_id]
         note = next((item for item in state.notes.values() if item.note_id == note_id), None)
         if note is None:
             raise Refused("The connector has not observed that Obsidian note.")
@@ -342,7 +358,7 @@ class VaultWriter:
         except (OSError, ValueError) as exc:
             raise Refused(f"The Obsidian note could not be updated: {exc}") from exc
         return {
-            "vault_id": args.vault_id,
+            "vault_id": scanner.vault_id,
             "note_id": args.note_id,
             "path": note.path,
             "content_hash": hashlib.sha256(data).hexdigest(),
@@ -364,7 +380,7 @@ class VaultWriter:
         if actual != expected:
             return None
         return {
-            "vault_id": args.vault_id,
+            "vault_id": scanner.vault_id,
             "path": path,
             "content_hash": hashlib.sha256(actual).hexdigest(),
             "vault_label": scanner.root.name,
@@ -386,7 +402,7 @@ class VaultWriter:
         if actual != expected:
             return None
         return {
-            "vault_id": args.vault_id,
+            "vault_id": scanner.vault_id,
             "note_id": args.note_id,
             "path": note.path,
             "content_hash": hashlib.sha256(actual).hexdigest(),
