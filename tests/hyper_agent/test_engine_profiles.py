@@ -1528,3 +1528,85 @@ def test_f39_a_create_replay_answers_the_revisions_it_was_asked_for(tmp_path: Pa
     assert again.id == first.id, "the same request still replays its own result"
     with pytest.raises(ProfileConflict):
         ask(view.settings_revision + 1)
+
+
+# -- Review round 10: F41, F42 --------------------------------------------------------------
+
+
+def test_f41_a_key_reused_for_another_operation_keeps_the_first_answers(tmp_path: Path) -> None:
+    """One idempotency key names one request, not one key for the whole store (#1464 F41).
+
+    The store keeps records per key *and* operation, so a client that reuses a key for a create
+    and then for an activation still gets each answer replayed instead of losing the first.
+    """
+    instance = manager(tmp_path, MemorySecrets(), Recorder())
+    view = instance.update(
+        "main",
+        EngineUpdate(
+            kind="openai", base_url="https://one.test/v1", model="model-a", api_key="key-1"
+        ),
+    )
+    key = "a" * 32
+    created = instance.create_profile(create("Work"), idempotency_key=key)
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=created.id,
+            expected_profile_revision=created.revision,
+            expected_slot_revision=view.settings_revision,
+        ),
+        idempotency_key=key,
+    )
+    again = instance.create_profile(create("Work"), idempotency_key=key)
+    assert again.id == created.id, "the create still replays its own connection"
+    assert [item.id for item in instance.profiles().items] == [created.id], "nothing was created"
+
+
+def test_f42_a_journal_of_another_shape_is_a_refusal_not_an_empty_journal(
+    tmp_path: Path,
+) -> None:
+    """A journal that parses into an unknown shape is not "nothing pending" (#1464 F42).
+
+    Reading it as empty and then rewriting it from that view would drop every reference it holds,
+    leaving keys no recovery can find. The save is refused and the file is left exactly as it was.
+    """
+    journal = CredentialJournal(CredentialJournal.path_for(tmp_path / "engines.json"))
+    journal.path.parent.mkdir(parents=True, exist_ok=True)
+    journal.path.write_text(json.dumps({"entries": []}), encoding="utf-8")
+    before = journal.path.read_bytes()
+    instance = manager(tmp_path, MemorySecrets())
+    with pytest.raises(ProfileUnavailable):
+        instance.create_profile(create("A"))
+    assert journal.path.read_bytes() == before, "the journal it could not read is never replaced"
+    assert instance.profiles().items == []
+
+
+def test_f42_an_entry_this_build_cannot_parse_is_carried_through_the_next_write(
+    tmp_path: Path,
+) -> None:
+    """An entry that fails validation is not acted on, and never dropped (#1464 F42).
+
+    It may name a key a newer build still has to erase, so every write keeps it verbatim; only the
+    reference being settled is removed.
+    """
+    journal = CredentialJournal(CredentialJournal.path_for(tmp_path / "engines.json"))
+    journal.path.parent.mkdir(parents=True, exist_ok=True)
+    unknowable = {"ref": "profile:01X:credential:01Y", "state": "someday"}
+    journal.path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "pending": [
+                    unknowable,
+                    {"ref": "profile:01A:credential:01B", "state": "writing", "at": _at()},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert [entry.ref for entry in journal.entries()] == ["profile:01A:credential:01B"], (
+        "only the entry this build can validate is acted on"
+    )
+    journal.settle("profile:01A:credential:01B")
+    written = json.loads(journal.path.read_text(encoding="utf-8"))
+    assert written["pending"] == [unknowable], "the entry it cannot read is kept verbatim"

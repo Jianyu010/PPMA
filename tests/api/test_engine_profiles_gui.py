@@ -1542,3 +1542,148 @@ def test_f36_a_rebased_update_keeps_the_name_another_window_set() -> None:
         "and carries the name another window set, not the one it still holds (#1464 F36)"
     )
     assert data["retried"]["model"] == "model-form", "while still saving what the owner typed"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f40_the_same_endpoint_typed_with_a_trailing_slash_keeps_its_key_option() -> None:
+    """The server stores a base URL without trailing slashes, so the guard compares that form.
+
+    Typing the slot's own URL with one extra slash is the same endpoint: the slot's key is still
+    offered, and the save goes through instead of being refused for a key that does fit (#1464
+    F40).
+    """
+    data = run_script(
+        HARNESS.replace("__VIEWS__", json.dumps([engine_view()]))
+        .replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 1,
+                    "items": [],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        )
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", "201")
+        .replace("__CREATE_BODY__", "null")
+        .replace("__CREATED__", json.dumps(saved("01J0A", "Work API")))
+        .replace("__ACTIVATE_ID__", json.dumps("01J0A"))
+        + r"""
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const name = find('[data-profile-name="main"]');
+      name.value = 'Work API';
+      name.events.input[0]({target: name});
+      const url = find('[data-profile-base-url="main"]');
+      url.value = 'https://api.example.com/v1/';
+      url.events.input[0]({target: url});
+      const offer = kind => find('[data-profile-credential="main"]').children
+        .find(o => o.attrs.value === kind);
+      const offered = !offer('slot').disabled;
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();
+      const create = posts('/_local/engine-profiles')[0] ?? null;
+      console.log(JSON.stringify({
+        offered,
+        posts: posts('/_local/engine-profiles').length,
+        body: create?.body ?? null,
+        message: find('[data-profile-message="main"]')?.textContent ?? null,
+      }));
+    """,
+    )
+    assert data["offered"] is True, "the same endpoint with one slash is still the same endpoint"
+    assert data["posts"] == 1, "the save reaches the server"
+    assert data["body"]["base_url"] == "https://api.example.com/v1/"
+    assert data["body"]["credential"] == {
+        "kind": "slot",
+        "slot": "main",
+        "expected_slot_revision": 7,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f43_a_view_with_no_connection_wins_over_a_stale_registry_marker() -> None:
+    """What a slot runs comes from the server, and its own view is the answer for "nothing".
+
+    The registry marker is read at mount and after this page's own actions, so another window
+    saving the slot by hand leaves it naming a connection the slot already left. The row must
+    read the live view instead, not draw the stale name as the slot's current connection (#1464
+    F43).
+    """
+    listed = saved("01J0A", "Daily API")
+    data = run_script(
+        HARNESS.replace("__VIEWS__", json.dumps([engine_view()]))
+        .replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 3,
+                    "items": [listed],
+                    "active": {
+                        "main": {
+                            "slot": "main",
+                            "id": "01J0A",
+                            "name": "Daily API",
+                            "revision": 2,
+                            "outdated": False,
+                        },
+                        "system1": None,
+                    },
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        )
+        .replace("__SLOTS__", "views")
+        .replace("__CREATE_STATUS__", "201")
+        .replace("__CREATE_BODY__", "null")
+        .replace("__CREATED__", json.dumps(listed))
+        .replace("__ACTIVATE_ID__", json.dumps("01J0A"))
+        + r"""
+      const option = find('[data-profile-select="main"]').children
+        .find(o => o.attrs.value === '01J0A');
+      console.log(JSON.stringify({
+        current: find('[data-profile-current="main"]').textContent,
+        option: option.textContent,
+      }));
+    """,
+    )
+    assert data["current"] == "Current connection (not saved)", (
+        "the slot runs hand-typed settings, whatever the registry still says"
+    )
+    assert "(current)" not in data["option"], "the stale marker is not drawn as current"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f43_a_re_read_asked_for_during_a_read_is_owed_not_dropped() -> None:
+    """The list is re-read for a slot change another window made, and that request survives.
+
+    A re-read that arrives while one is in flight asked for an answer newer than the one on its
+    way, so dropping it would leave the registry marker stale exactly when it was being corrected
+    (#1464 F43).
+    """
+    data = run_script(r"""
+      const {setSetupToken, sources} = await import(__CLIENT__);
+      setSetupToken('owner-test-token');
+      sources.engines = {mode: 'live', reason: null};  // the saved-connections API exists
+      let release;
+      const gate = new Promise(r => { release = r; });
+      let lists = 0;
+      globalThis.fetch = async (url) => {
+        if (url !== '/_local/engine-profiles') throw new Error(`unexpected ${url}`);
+        lists += 1;
+        if (lists === 1) await gate;
+        return new Response(JSON.stringify({revision: lists, items: [],
+          active: {main: null, system1: null}, pending_cleanup: [], problems: []}), {status: 200});
+      };
+      const {refreshProfiles} = await import(__PROFILES__);
+      const first = refreshProfiles();
+      refreshProfiles();
+      release();
+      await first;
+      console.log(JSON.stringify({lists}));
+    """)
+    assert data["lists"] == 2, "the second request was kept and answered"

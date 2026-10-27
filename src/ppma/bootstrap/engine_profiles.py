@@ -290,8 +290,18 @@ class ProfileBook:
         )
 
     def remember(self, record: IdempotencyRecord) -> None:
-        """Keep one replayable result, bounded to the newest ``MAX_IDEMPOTENCY`` records."""
-        self.idempotency = [item for item in self.idempotency if item.key != record.key]
+        """Keep one replayable result per request, bounded to ``MAX_IDEMPOTENCY`` records.
+
+        The key alone does not identify a request: a client that reuses one ``Idempotency-Key``
+        for a create and then for an activation would otherwise let the second evict the first,
+        losing an answer a retry of the first still has to be given (#1464 F41). ``replay``
+        reads a key and an operation together, so the store keeps them together too.
+        """
+        self.idempotency = [
+            item
+            for item in self.idempotency
+            if (item.key, item.operation) != (record.key, record.operation)
+        ]
         self.idempotency.append(record)
         self.idempotency = self.idempotency[-MAX_IDEMPOTENCY:]
 
@@ -338,6 +348,16 @@ class JournalUnreadable(OSError):
         super().__init__(f"the credential journal {path} cannot be read")
 
 
+def _ref_of(entry: object) -> str | None:
+    """The reference an entry names, read without parsing it.
+
+    An entry this build cannot validate still has to be matched — so that settling its reference
+    removes it — and carried through every other write unchanged (#1464 F42).
+    """
+    ref = entry.get("ref") if isinstance(entry, dict) else None
+    return ref if isinstance(ref, str) else None
+
+
 class CredentialJournal:
     """The recovery journal for credential writes and deletes, fsynced before each side effect."""
 
@@ -350,12 +370,37 @@ class CredentialJournal:
         return settings_path.with_name(settings_path.name + JOURNAL_SUFFIX)
 
     def entries(self) -> list[JournalEntry]:
-        """Pending entries; a missing journal is empty, an unreadable one is an error.
+        """The pending entries this build can act on; a missing journal is empty.
 
         A read that failed cannot be told from an empty journal, and writing what this call
         did see would drop every reference it could not: the journal is the only record of a
-        key that still has to be erased, so the caller aborts instead (#1464 F22).
+        key that still has to be erased, so the caller aborts instead (#1464 F22). A file that
+        parses into a shape this build does not know is treated the same way — it is not
+        "nothing pending", and overwriting it from that empty view would drop what it holds
+        (#1464 F42). One entry this build cannot parse inside a readable journal is skipped
+        here and carried through the next write unchanged, so it is never acted on and never
+        lost (#1464 F42).
         """
+        parsed: list[JournalEntry] = []
+        for entry in self._pending():
+            try:
+                parsed.append(JournalEntry.model_validate(entry))
+            except (ValidationError, ValueError):
+                continue
+        return parsed
+
+    def record(self, entry: JournalEntry) -> None:
+        """Add one pending entry and fsync it before the keychain is touched."""
+        pending = [item for item in self._pending() if _ref_of(item) != entry.ref]
+        pending.append(entry.model_dump())
+        self._write(pending)
+
+    def settle(self, ref: str) -> None:
+        """Forget one reference once its keychain entry and metadata are consistent."""
+        self._write([item for item in self._pending() if _ref_of(item) != ref])
+
+    def _pending(self) -> list[Any]:
+        """The journal's ``pending`` list as stored; a missing file is empty, else an error."""
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -364,35 +409,18 @@ class CredentialJournal:
             logger.warning("Could not read the credential journal; leaving it untouched")
             raise JournalUnreadable(self.path) from exc
         pending = raw.get("pending") if isinstance(raw, dict) else None
-        entries: list[JournalEntry] = []
-        for entry in pending if isinstance(pending, list) else ():
-            try:
-                entries.append(JournalEntry.model_validate(entry))
-            except (ValidationError, ValueError):
-                continue
-        return entries
+        if not isinstance(pending, list):
+            logger.warning("The credential journal is not in a shape this build can read")
+            raise JournalUnreadable(self.path)
+        return pending
 
-    def record(self, entry: JournalEntry) -> None:
-        """Add one pending entry and fsync it before the keychain is touched."""
-        entries = [item for item in self.entries() if item.ref != entry.ref]
-        entries.append(entry)
-        self._write(entries)
-
-    def settle(self, ref: str) -> None:
-        """Forget one reference once its keychain entry and metadata are consistent."""
-        entries = [item for item in self.entries() if item.ref != ref]
-        self._write(entries)
-
-    def _write(self, entries: list[JournalEntry]) -> None:
-        if not entries:
+    def _write(self, pending: list[Any]) -> None:
+        if not pending:
             with contextlib.suppress(FileNotFoundError):
                 self.path.unlink()
             return
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        write_atomic(
-            self.path,
-            {"version": 1, "pending": [entry.model_dump() for entry in entries]},
-        )
+        write_atomic(self.path, {"version": 1, "pending": pending})
 
 
 def write_atomic(path: Path, payload: dict[str, Any]) -> None:

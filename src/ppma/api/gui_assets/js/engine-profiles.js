@@ -27,8 +27,16 @@ const SLOT_TEXT = { main: t("main agent"), system1: t("System-1 model") };
 const URL_BOUND =
   "A saved key only works for the URL it belongs to. Enter the key for this URL, or set it to no key.";
 
+// The server stores a base URL trimmed and without its trailing slashes, so an endpoint typed
+// with one is the same endpoint, and the guard above must not refuse it (#1464 F40). Nothing else
+// is folded: a scheme or host case difference stays distinct here, because this page compares what
+// the owner and the server wrote rather than parsing a URL.
+function endpoint(value) {
+  return String(value ?? "").trim().replace(/\/+$/, "");
+}
+
 function sameUrl(left, right) {
-  return String(left ?? "").trim() === String(right ?? "").trim();
+  return endpoint(left) === endpoint(right);
 }
 
 // A plain-HTTP endpoint is an explicit choice on the slot's own form too (#1464 F8): over it the
@@ -68,6 +76,7 @@ function followUrl(values, box) {
 const state = {
   list: null, // the last ProfileList, shared by both slots
   loading: false,
+  owed: false, // a forced re-read asked for while one was already in flight
   error: null,
   draft: {}, // slot -> selected profile id, or null
   panel: {}, // slot -> "save" | "manage" | null
@@ -132,7 +141,12 @@ function reason(error) {
 }
 
 async function load(force = false) {
-  if (state.loading) return;
+  if (state.loading) {
+    // A re-read asked for while one is already in flight is owed, not dropped: the answer on its
+    // way was read before whatever asked for this one, so it may be the stale one (#1464 F43).
+    if (force) state.owed = true;
+    return;
+  }
   if (state.list !== null && !force) return;
   state.loading = true;
   try {
@@ -143,6 +157,10 @@ async function load(force = false) {
   } finally {
     state.loading = false;
     paintAll();
+  }
+  if (state.owed) {
+    state.owed = false;
+    await load(true);
   }
 }
 
@@ -196,6 +214,12 @@ function currentMarker(list, slot) {
  * marker. Both carry the connection's revision, so a rename or an update made here — which
  * refreshes the list before the view is redrawn — never leaves the old name in the current line
  * (#1464 F9).
+ *
+ * A view that names no saved connection is the slot saying it runs hand-typed settings, and it
+ * wins: the registry marker is read at mount and after this page's own actions, so another
+ * window saving the slot by hand clears it on the server while this page still holds the old one,
+ * and falling back to it would keep drawing a connection the slot no longer runs (#1464 F43).
+ * The list is re-read whenever the two disagree, so the marker cannot stay stale (#1464 F43).
  */
 function markerFor(view, list, slot) {
   const fromList = currentMarker(list, slot);
@@ -207,7 +231,7 @@ function markerFor(view, list, slot) {
       outdated: Boolean(view.profile_outdated),
     }
     : null;
-  if (!fromView) return fromList;
+  if (!fromView) return null;
   if (!fromList || fromList.id !== fromView.id) return fromView;
   return Number(fromList.revision ?? 0) > Number(fromView.revision ?? 0) ? fromList : fromView;
 }

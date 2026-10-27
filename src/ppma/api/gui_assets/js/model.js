@@ -214,6 +214,13 @@ export function renderModel(root) {
             // The row skips a repaint while the owner types in it, and lines this up with the
             // next tick that can draw.
             if (rowKey(previous) !== rowKey(next)) refreshRow(slot);
+            // A slot that entered or left a saved connection other than through this page — the
+            // other window saved its settings by hand, or activated a connection — moved the
+            // registry's marker too, and the list is read only at mount and after this page's
+            // own actions: re-read it so its marker stops naming the connection the slot left
+            // (#1464 F43). Every step of this page's own actions refreshes it already, so a
+            // disagreement found here is one it did not make.
+            if (previous?.profile_id !== next?.profile_id) void refreshProfiles();
             if (matchesDraft && previous?.status !== next.status && state.message?.slot === slot && !state.message?.probe) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();

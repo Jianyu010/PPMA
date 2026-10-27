@@ -125,6 +125,12 @@ cannot reuse an expected revision or copy a key to a URL it was not read for.
 `GET /_local/engine-profiles` returns the connections plus, per slot, the one it runs and whether
 that one changed after the slot started it. `EngineView` carries the same three facts
 (`profile_id`, `profile_name`, `profile_outdated`), so a settings read alone says what a slot runs.
+The slot's own view is also the answer for "nothing saved": a view that names no connection means
+the slot runs hand-typed settings, and the registry's per-slot marker — read with the sheet and
+after this page's own actions — is not consulted for it, because another window saving the slot's
+settings by hand clears that marker on the server while this page still holds the old one. A poll
+that sees the slot's connection change re-reads the list, so the marker is corrected too, and a
+re-read asked for while one is already in flight is owed rather than dropped.
 A selection in the GUI is a draft: it never saves, never activates and never reaches the keychain,
 and "current" always comes from the server, never from the selection. The row is redrawn from the
 view the page holds at that moment, because the status poll republishes a slot's view without
@@ -164,7 +170,9 @@ never a prefix or a suffix. `present` needs a timestamped write or read of that 
 a reference with no such observation reads `unavailable`, which is also what an unreadable vault or
 another machine's install looks like. An update is copy-on-write: the new key is written before the
 new revision is published, and a failed key write leaves the old revision runnable. A key is only
-copied from a connection whose saved URL matches the URL being written. Copying a slot's current
+copied from a connection whose saved URL matches the URL being written, and the page compares the
+form the server stores: both sides are trimmed and lose their trailing slashes, so the same endpoint
+typed with one is accepted instead of refused. Copying a slot's current
 connection reads the slot's own entry exactly as the slot does, so a plain pre-#936 entry the load
 has not rewritten yet is that slot's key for the file's URL and is copied, not refused as saved for
 another URL.
@@ -175,7 +183,10 @@ is erased, and one they name is settled. A reference an entry this build could n
 counts as named — the item is kept in the file, so its key is kept too. A journal that cannot be
 read is not an empty journal: that start erases nothing it cannot account for, and a save that
 cannot record its entry refuses before touching the vault rather than leaving a key no recovery
-could find.
+could find. A journal that parses into a shape this build does not know is refused the same way,
+never read as empty and rewritten from that view, and one entry inside an otherwise readable
+journal that this build cannot parse is skipped by recovery and carried through every later write
+unchanged: it is neither acted on nor dropped.
 
 `engines.json` gains `connection_profiles`, `active_profiles` and `slot_revisions` beside `slots`,
 `dispatch`, `remembered`, `pins`, `dispatch_pins` and `dispatch_models`. Every save path writes them
@@ -191,7 +202,9 @@ connections" and never lets the next write publish that emptiness; and a file wh
 finish is not written over at all — every saved-connection write, a switch included, is refused
 with 503 until it loads, because each of them composes the whole document from what was read.
 Idempotency keys are bounded: the 50 most recent non-secret mutations are remembered, so a retried
-create or activation replays its result instead of duplicating it. What a key names includes the
+create or activation replays its result instead of duplicating it. A record belongs to a key and an
+operation together, so a client that reuses one key for a create and then for a switch keeps both
+answers instead of the second evicting the first. What a key names includes the
 revisions that request asked for: the same key with another expected revision is another request
 and answers 409, never a stale replay of the first answer. The write creates the file's directory
 when it does not exist yet — a fresh install whose owner token comes from `PPMA_OWNER_TOKEN` writes
