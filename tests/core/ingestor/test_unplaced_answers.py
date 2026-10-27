@@ -67,6 +67,23 @@ from ppma_contracts.envelope import Message
         "This is not applicable",
         "I see nothing",
         "It's nothing — the user's own push",
+        # #1326 F2: what follows a separator stays the reason, even a finding the model wrote
+        # there against the prompt ("never write \"nothing\"")
+        "It's nothing — PPMA never sent the invitation Alex answered",
+        # #1326 F3: the was/are forms of a lead
+        "It was nothing.",
+        "That was none.",
+        "This was not applicable.",
+        "There were none",
+        # #1326 F6: what follows "other than" is read, as after every except-word
+        "none other than the recorded status",
+        "none other than",
+        "none but the recorded status",
+        "nothing else",
+        # #1326 F7: "cannot tell" is a "no" too
+        "cannot determine whether PPMA sent it",
+        "I can't tell whether PPMA sent it",
+        "Unable to determine",
     ],
 )
 def test_a_nothing_names_no_presupposition(text: str) -> None:
@@ -90,6 +107,11 @@ def test_a_nothing_names_no_presupposition(text: str) -> None:
         "nothing was sent to Alex yet he replied",
         # #1313 F7: "none other than" names someone
         "none other than Alex accepted PPMA's invitation",
+        # #1326 F4: after any except-word, what names PPMA is a finding
+        "nothing other than Alex accepted PPMA's invitation",
+        "none but Alex accepted PPMA's invitation",
+        "none except Alex replied to PPMA's question",
+        "nothing besides the booking PPMA confirmed",
     ],
 )
 def test_a_real_presupposition_is_kept(text: str) -> None:
