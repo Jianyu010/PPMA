@@ -395,6 +395,11 @@ errors are translated to it server-side.
   `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
   `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are
   delivered on `/stream`, never inline.
+- Core selects the read-only conversation view before asking a model (#1649, ADR-0047):
+  standalone greetings omit memory, recent file artifacts and Mission listings. Clearly targeted
+  factual replies may use complete relevant records with explicit partial-view framing; broad,
+  temporal or unmatched turns retain the complete memory view. This changes no request/frame
+  shape, stored memory, labels, deadline or action authority.
 
 **Delivery semantics**
 - App → PPMA: at-least-once; PPMA dedupes on `id`.
