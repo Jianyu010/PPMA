@@ -2267,7 +2267,9 @@ def _answer_shown(
     nobody, and "Yes, but not Jordan" withholds Jordan even as it agrees (#111 review F13). The
     refused words are resolved to entries the way the answer's own words are, so a refusal by one
     form withholds the entry the question names by another — "Yes, but not Sam" against a question
-    about "Samantha", "not Jordan" against "jordan@example.com" (#111 review F14).
+    about "Samantha", "not Jordan" against "jordan@example.com" (#111 review F14) — and with the
+    same exact-wins rule, so a refusal of "Sam" does not withhold a "Samantha" it does not name
+    while a "Sam" is active (#111 review F16).
     """
     texts = [ask.answer] if ask.answer else []
     record = work.get(ask.id)
@@ -2295,15 +2297,18 @@ def _answer_shown(
         return shown
     if any(asked.refuses(text) for text in texts):
         return shown
-    withheld = {
-        entry_id
-        for entry_id, claim in words.items()
-        if any(
-            _names_token(raw, folded, claim, names[entry_id])
-            for text in texts
-            for raw, folded in _refused_words(text)
-        )
-    }
+    withheld: set[str] = set()
+    for text in texts:
+        for raw, folded in _refused_words(text):
+            exact = {entry_id for entry_id, claim in words.items() if folded in claim}
+            if exact:
+                withheld.update(exact)
+            elif raw[:1].isupper() and len(folded) >= 3:
+                withheld.update(
+                    entry_id
+                    for entry_id, name in names.items()
+                    if any(word.startswith(folded) for word in name if len(word) > len(folded))
+                )
     shown.update(
         entry_id
         for entry_id, claim in words.items()

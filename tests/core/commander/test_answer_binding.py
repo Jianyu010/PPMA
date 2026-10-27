@@ -739,6 +739,28 @@ def test_a_refusal_by_short_name_withholds_the_person_the_question_names() -> No
     assert SAM in note
 
 
+def test_a_refusal_of_one_name_does_not_withhold_the_one_it_prefixes() -> None:
+    """With both Sam and Samantha active, "not Sam" refuses Sam alone (#111 review F16).
+
+    The question named both, so the answer consents to Samantha — and refusing one name must not
+    reach a differently named person by its prefix, exactly as consent does not.
+    """
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send("samantha@example.com")]),
+            said="Yes, but not Sam",
+            question="Should I invite Sam or Samantha?",
+            contacts=(
+                ("sam", "Sam", SAM),
+                ("samantha", "Samantha", "samantha@example.com"),
+            ),
+        )
+    )
+
+    (issued,) = proposal.commands
+    assert issued.args["to"] == "samantha@example.com"
+
+
 def test_a_coalesced_wake_keeps_the_recipient_its_own_mission_named() -> None:
     """Two missions report on one wake: an effect bound to one of them keeps its recipient (F15).
 
