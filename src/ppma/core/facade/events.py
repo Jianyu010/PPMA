@@ -1034,7 +1034,9 @@ class Events:
             recent=await self._recent_turns(space, turn_id) if needs_recent(request.text) else (),
         )
         artifact_rows = (
-            await self._artifacts.recent(space, request.text) if request.app == INBOX_APP else []
+            await self._artifacts.recent(space, request.text)
+            if request.app == INBOX_APP and not memory.greeting
+            else []
         )
         artifact_context = []
         if artifact_rows:

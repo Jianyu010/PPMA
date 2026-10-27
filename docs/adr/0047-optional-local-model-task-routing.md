@@ -194,7 +194,7 @@ physical-memory headroom, and retain a conservative window for unknown models. D
 fit from model download size. An external daemon is not killed/reconfigured globally, and no
 other model is downloaded or selected without the owner choosing it.
 
-The requested native choices are 32K, 16K, 8K and 4K, capped by reviewed catalog context and an
+The requested native choices are 40K, 32K, 16K, 8K and 4K, capped by reviewed catalog context and an
 80% physical-memory fit using weights, KV geometry, runtime and slot headroom. Unknown models or
 unknown RAM use 4K. This is a fit calculation, not a guarantee against live pressure.
 

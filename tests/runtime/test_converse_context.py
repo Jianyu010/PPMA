@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from ppma.core.artifacts import MissionArtifacts
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.surface.entry import Tier
 from ppma_contracts.converse import ConverseRequest
@@ -12,7 +13,14 @@ from tests.runtime import helpers
 
 
 @pytest.mark.anyio
-async def test_a_greeting_keeps_the_surface_out_of_the_reply_ask(tmp_path: Path) -> None:
+@pytest.mark.parametrize("app", ["notes", "inbox"])
+async def test_a_greeting_keeps_the_surface_out_of_the_reply_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app: str
+) -> None:
+    async def no_artifact_lookup(*_args: object) -> list[dict[str, object]]:
+        raise AssertionError("a standalone greeting read unrelated file artifacts")
+
+    monkeypatch.setattr(MissionArtifacts, "recent", no_artifact_lookup)
     built = helpers.build_runtime(
         tmp_path,
         clock=lambda: NOW,
@@ -27,7 +35,7 @@ async def test_a_greeting_keeps_the_surface_out_of_the_reply_ask(tmp_path: Path)
             for n in range(120)
         ]
         await seed(built.state, SPACE, [entry_delta(item) for item in items])
-        async for _ in built.runtime.converse(SPACE, ConverseRequest(app="notes", text="你好")):
+        async for _ in built.runtime.converse(SPACE, ConverseRequest(app=app, text="你好")):
             pass
         ask = next(r for r in built.agent.requests if r.task == "converse.reply")
         assert sum(len(block.content) for block in ask.context) < 3000

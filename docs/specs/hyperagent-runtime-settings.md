@@ -1126,7 +1126,7 @@ The `local-tasks-v2` policy is default-off; old policies require saving the pres
 Ollama bindings use asynchronous native `/api/chat` with `trust_env=false`, redirects disabled,
 bounded NDJSON bodies/events, and one shared cancellable local slot. They request `num_ctx` per
 call; native `request_context_tokens` is separate from the old installation window/room. A reviewed
-32K/16K/8K/4K selection must fit weights, KV geometry and runtime/slot headroom within 80% of RAM.
+40K/32K/16K/8K/4K selection must fit weights, KV geometry and runtime/slot headroom within 80% of RAM.
 Unknown model/RAM uses 4K. Reserve output budget plus 512 tokens within the requested window;
 background admission needs a known window of at least 8K. Unsupported media or input stays on
 API; an unqualified local-only background ask refuses before egress. HyperAgent never trims Core
