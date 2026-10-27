@@ -69,14 +69,15 @@ def _select(args: argparse.Namespace, *, save: bool) -> list[Scanner]:
             continue
         scanners.setdefault(scanner.vault_id, scanner)
     for root in args.vault:
+        scanner = make(root)  # a missing or non-directory --vault is refused here, as always
+        if scanner.vault_id in scanners:
+            continue  # saved already: not walked again, so a grown vault still starts (F6)
         if save:
             try:
                 scanner = config.add_vault(data_dir, root, make).scanner
             except config.VaultError as exc:
                 raise ValueError(str(exc)) from exc
-        else:
-            scanner = make(root)
-        scanners.setdefault(scanner.vault_id, scanner)
+        scanners[scanner.vault_id] = scanner
     if not scanners:
         raise ValueError(
             "select at least one vault with --vault PATH; once linked, add or remove vaults "

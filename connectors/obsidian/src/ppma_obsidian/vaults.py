@@ -24,7 +24,6 @@ from pydantic import BaseModel, Field
 from ppma_obsidian import config
 from ppma_obsidian.connector import Connector
 from ppma_obsidian.manifest import manifest
-from ppma_obsidian.scanner import vault_id_for
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +54,9 @@ class VaultList:
         self.pairing = pairing
         self.allow_writes = allow_writes
         saved = config.load_vaults(data_dir)
-        known = {vault_id_for(root) for root in saved}
+        known: set[str] = set()
+        for root in saved:
+            known |= config.ids_for(root)
         # A vault selected on this start's command line is saved already (main._select); one a
         # caller built the connector with directly is listed from the running scanners.
         self.vaults = saved + [
@@ -90,10 +91,19 @@ class VaultList:
 
     async def remove(self, path: str) -> list[str]:
         async with self._lock:
+            # A saved vault that does not open is listed but not scanned (main._select): the last
+            # vault that is scanned stays too, or the connector would run as a silent sensor
+            # (#1711 F5).
+            running = set(self.connector.scanners)
+            if running and running <= config.ids_for(Path(path)):
+                raise config.VaultError(config.LAST_VAULT, 409)
             kept, removed = await asyncio.to_thread(config.remove_vault, self.data_dir, Path(path))
             self.vaults = kept
-            if await self.connector.remove_scanner(removed):
-                logger.info("Obsidian vault %s removed from PPMA; no more events from it", removed)
+            stopped = [one for one in removed if await self.connector.remove_scanner(one)]
+            if stopped:
+                logger.info(
+                    "Obsidian vault %s removed from PPMA; no more events from it", stopped[0]
+                )
                 await self._refresh_manifest()
             return self.listed()
 

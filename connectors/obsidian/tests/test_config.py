@@ -52,7 +52,7 @@ def test_add_and_remove_edit_the_saved_list_once_per_canonical_vault(tmp_path: P
         assert (saved.stat().st_mode & 0o777) == 0o600  # owner-readable only
 
     kept, removed = config.remove_vault(data, one)
-    assert (kept, removed) == ([two.resolve()], vault_id_for(one.resolve()))
+    assert (kept, removed) == ([two.resolve()], {vault_id_for(one.resolve())})
     assert config.load_vaults(data) == [two.resolve()]
 
 
@@ -65,12 +65,21 @@ def test_a_vault_is_refused_with_the_reason_before_it_is_saved(tmp_path: Path) -
     file.write_text("x", encoding="utf-8")
     with pytest.raises(config.VaultError, match="must be a directory"):
         config.add_vault(data, file, _make)
-    with pytest.raises(config.VaultError, match="full path"):
-        config.add_vault(data, Path("relative/vault"), _make)
     big = _vault(tmp_path / "big", "a", "b", "c")
     with pytest.raises(config.VaultError, match="exceeds the 2 Markdown-file limit"):
         config.add_vault(data, big, _make)  # refused by the count, before any scan
     assert config.load_vaults(data) == []
+
+
+def test_a_relative_spelling_is_resolved_like_the_scanner_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--vault notes`` and ``--vault .`` worked before the list existed; they still do (F2)."""
+    notes = _vault(tmp_path / "notes", "a")
+    monkeypatch.chdir(tmp_path)
+    added = config.add_vault(tmp_path / "data", Path("notes"), _make)
+    assert added.vaults == [notes.resolve()]
+    assert config.add_vault(tmp_path / "data", Path("./notes"), _make).new is False
 
 
 def test_the_last_vault_and_an_unknown_one_are_not_removed(tmp_path: Path) -> None:
@@ -97,13 +106,20 @@ def test_a_vault_gone_from_disk_is_still_removable_by_its_saved_spelling(tmp_pat
     assert kept == [one.resolve()]
 
 
-def test_an_unreadable_list_counts_as_empty(tmp_path: Path) -> None:
+def test_an_unreadable_or_untyped_list_counts_as_empty(tmp_path: Path) -> None:
+    """The file is read as data (F1): a string is not a list of one vault, and ``/`` is a dir."""
     data = tmp_path / "data"
     data.mkdir()
-    (data / config.CONFIG_NAME).write_text("not json", encoding="utf-8")
+    saved = data / config.CONFIG_NAME
+    saved.write_text("not json", encoding="utf-8")
     assert config.load_vaults(data) == []
-    (data / config.CONFIG_NAME).write_text(json.dumps({"vaults": [1, "", "/v"]}), encoding="utf-8")
+    for untyped in ("/Users/me/Notes", None, 7, {"path": "/v"}):
+        saved.write_text(json.dumps({"vaults": untyped}), encoding="utf-8")
+        assert config.load_vaults(data) == []
+    saved.write_text(json.dumps({"vaults": [1, "", "relative/v", None, "/v"]}), encoding="utf-8")
     assert config.load_vaults(data) == [Path("/v")]
+    saved.write_text(json.dumps(["/v"]), encoding="utf-8")
+    assert config.load_vaults(data) == []
 
 
 # ----------------------------------------------------------------------------------- the CLI
@@ -173,3 +189,9 @@ def test_a_start_adds_the_given_vaults_and_skips_a_saved_one_that_is_gone(
     with pytest.raises(ValueError, match="exceeds the 2 Markdown-file limit"):
         cli._select(args, save=True)
     assert config.load_vaults(data) == [one, gone, two.resolve()]
+
+    # A --vault that is saved already is not walked again: a vault that grew past the cap still
+    # starts, and its scan reports the excess per vault, as a start without --vault would (F6).
+    config.save_vaults(data, [big])
+    (scanner,) = cli._select(args, save=True)
+    assert scanner.root == big.resolve()

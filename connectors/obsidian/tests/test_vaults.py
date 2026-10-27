@@ -5,6 +5,7 @@ manifest names the vaults selected now."""
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -171,6 +172,49 @@ async def test_with_writes_the_manifest_names_the_vaults_selected_now(tmp_path: 
         assert "vault_id" not in pairing.manifests[-1].tools[0].input_schema["required"]
         assert await vaults.add(str(two)) == [str(two.resolve())]  # already selected
         assert len(pairing.manifests) == 2  # nothing changed, nothing re-sent
+
+
+@pytest.mark.anyio
+async def test_the_last_vault_that_opens_stays_even_when_a_gone_one_is_listed(
+    tmp_path: Path,
+) -> None:
+    """Removing the only scanned vault would leave a silent sensor (F5): 409, like the last."""
+    one, gone = _vault(tmp_path / "one", "a"), _vault(tmp_path / "gone", "a")
+    data = tmp_path / "data"
+    config.save_vaults(data, [one, gone])
+    (gone / "a.md").unlink()
+    gone.rmdir()
+    async with _connector(tmp_path, one) as (_, connector):  # as main._select builds it
+        vaults = VaultList(data, connector, _make)
+        assert vaults.listed() == [str(one), str(gone)]  # the gone one is listed, so removable
+        with pytest.raises(config.VaultError, match="Keep at least one") as last:
+            await vaults.remove(str(one))
+        assert last.value.status == 409
+        assert set(connector.scanners) == {_make(one).vault_id}
+        assert await vaults.remove(str(gone)) == [str(one)]
+        with pytest.raises(config.VaultError, match="Keep at least one"):
+            await vaults.remove(str(one))
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="symlinks need privileges on Windows")
+@pytest.mark.anyio
+async def test_a_vault_saved_through_a_symlink_is_removed_by_that_spelling(
+    tmp_path: Path,
+) -> None:
+    """The saved spelling and the scanner's resolved root carry different ids (F4): removing
+    the listed spelling still stops the scanner, and the list shows the vault once."""
+    one, target = _vault(tmp_path / "one", "a"), _vault(tmp_path / "target", "b")
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    data = tmp_path / "data"
+    config.save_vaults(data, [one, link])
+    async with _connector(tmp_path, one, link) as (_, connector):
+        assert _make(link).vault_id == _make(target).vault_id  # the scanner resolved the link
+        vaults = VaultList(data, connector, _make)
+        assert vaults.listed() == [str(one), str(link)]  # not the target a second time
+        assert await vaults.remove(str(link)) == [str(one)]
+        assert set(connector.scanners) == {_make(one).vault_id}
+        assert config.load_vaults(data) == [one]
 
 
 @pytest.mark.anyio
