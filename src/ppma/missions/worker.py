@@ -11,10 +11,13 @@ invariant 4).
 import asyncio
 import logging
 import math
+import threading
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final
 
 from ppma.common.profiling import (
     NO_PROFILING,
@@ -34,6 +37,44 @@ from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions.staging import stage
 
 logger = logging.getLogger(__name__)
+
+ATOM_FAULT_SECONDS: Final = 60.0
+"""How often a failing usage-atom recorder may write a line: the profiler's own bound (§7)."""
+
+ATOM_FAULT_MESSAGE: Final = "profiling: the mission's usage atom could not be recorded"
+
+
+class _FaultLine:
+    """One ordinary-log line per interval, with the ones it skipped counted (#1758 F3).
+
+    The collector bounds its own fault lines the same way, but it is not reachable from here: the
+    ``Profiler`` port carries no fault channel, and Missions may not import Bootstrap. The bound is
+    therefore local, and it is the same 60 s: a recorder that fails on every dispatch must not turn
+    a bounded diagnostic into an unbounded log.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self._seconds = seconds
+        self._lock = threading.Lock()
+        self._last = -math.inf
+        self._suppressed = 0
+
+    def note(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last < self._seconds:
+                self._suppressed += 1
+                return
+            suppressed = self._suppressed
+            self._last = now
+            self._suppressed = 0
+        if suppressed:
+            logger.warning("%s (%d more since the last line)", ATOM_FAULT_MESSAGE, suppressed)
+        else:
+            logger.warning("%s", ATOM_FAULT_MESSAGE)
+
+
+_atom_faults = _FaultLine(ATOM_FAULT_SECONDS)
 
 
 def _utc_now() -> datetime:
@@ -148,7 +189,7 @@ def _observe_usage(profiling: ProfilingWiring, usage: Usage) -> None:
     try:
         _record_usage_atom(profiling, usage)
     except Exception:  # diagnostics must never break the business path
-        logger.warning("profiling: the mission's usage atom could not be recorded")
+        _atom_faults.note()
 
 
 def _record_usage_atom(profiling: ProfilingWiring, usage: Usage) -> None:

@@ -11,6 +11,8 @@ bounded counters — never a prompt, a workspace path, an answer or an exception
 
 import asyncio
 import itertools
+import logging
+import time
 from collections.abc import Awaitable, Callable
 from contextvars import Token
 from dataclasses import dataclass, replace
@@ -37,6 +39,7 @@ from ppma.common.profiling import (
 from ppma.common.trace import PROFILE_CONTEXT, ActiveProfile
 from ppma.hyper_agent.ports.harness import Budget, DispatchEnvelope, DispatchOutcome, DispatchResult
 from ppma.hyper_agent.ports.types import Usage
+from ppma.missions import worker as worker_module
 from ppma.missions.execution import StopDisposition, StopRequest, confirm_stop
 from ppma.missions.executor import MissionExecutor
 from ppma.missions.inbox import MissionProtocolInbox
@@ -614,13 +617,21 @@ def test_a_harness_that_times_out_records_one_unknown_atom(tmp_path: Path) -> No
 
 
 def test_a_profiler_that_fails_while_recording_usage_does_not_fail_the_dispatch(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """F1: the profiler is a passenger — a broken recorder must not become the outcome (§10)."""
 
     class ExplodingProfiler(RecordingProfiler):
         def observe_usage(self, observation: UsageObservation) -> None:
             raise RuntimeError("the collector is gone")
+
+    noted: list[str] = []
+
+    class RecordingFaultLine:
+        def note(self) -> None:
+            noted.append(worker_module.ATOM_FAULT_MESSAGE)
+
+    monkeypatch.setattr(worker_module, "_atom_faults", RecordingFaultLine())
 
     async def run() -> None:
         envelope = _envelope(tmp_path, dispatch_id=DISPATCH)
@@ -643,6 +654,8 @@ def test_a_profiler_that_fails_while_recording_usage_does_not_fail_the_dispatch(
         # The span still closes as the ok stage it was: the recorder failed, not the run.
         assert exploding.one("missions.harness").closed
         assert exploding.one("missions.harness").error is None
+        # F3: the drop goes through the bounded fault line, not straight to the ordinary log.
+        assert noted == [worker_module.ATOM_FAULT_MESSAGE]
 
         # And a timed-out run is still TIMED_OUT, not FAILED by the recorder's exception.
         timing = ExplodingProfiler()
@@ -653,8 +666,37 @@ def test_a_profiler_that_fails_while_recording_usage_does_not_fail_the_dispatch(
                 profiling=_wiring(timing),
             )
         assert timed_out.outcome is DispatchOutcome.TIMED_OUT
+        assert len(noted) == 2  # one per lost atom, and the bound itself is tested below
 
     asyncio.run(run())
+
+
+def test_a_failing_recorder_is_reported_once_a_minute_not_once_per_dispatch(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """F3: a recorder that fails on every dispatch must not add a line to the ordinary log each."""
+
+    line = worker_module._FaultLine(worker_module.ATOM_FAULT_SECONDS)
+
+    def written() -> list[str]:
+        with caplog.at_level(logging.WARNING, logger="ppma.missions.worker"):
+            line.note()
+        return [record.getMessage() for record in caplog.records]
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ppma.missions.worker"):
+        for _ in range(3):
+            line.note()
+    # Three failures inside one interval: one line, the other two counted and not written.
+    assert [record.getMessage() for record in caplog.records] == [worker_module.ATOM_FAULT_MESSAGE]
+
+    # Once the interval is over, the next line says how many it kept back meanwhile — and the
+    # counter restarts, so the call right after it is counted again instead of re-reported.
+    line._last = time.monotonic() - 2 * worker_module.ATOM_FAULT_SECONDS
+    caplog.clear()
+    assert written() == [f"{worker_module.ATOM_FAULT_MESSAGE} (2 more since the last line)"]
+    caplog.clear()
+    assert written() == []
 
 
 def test_without_profiling_behaviour_results_and_exceptions_are_unchanged(
