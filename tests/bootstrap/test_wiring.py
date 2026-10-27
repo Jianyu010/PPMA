@@ -323,6 +323,66 @@ def test_claude_engine_state_keeps_original_posix_temp_path(
     )
 
 
+def test_the_engine_home_is_seeded_from_the_owner_global_config(tmp_path: Path) -> None:
+    """A mission's child gets a home of PPMA's own with a copy of the CLI's global config, so the
+    CLI can save it by a sibling and a rename: bubblewrap cannot bind a file as a prefix (#450)."""
+    import ppma.bootstrap.wiring as wiring
+
+    config = tmp_path / "owner" / ".claude.json"
+    config.parent.mkdir()
+    config.write_text('{"hasCompletedOnboarding": true}', encoding="utf-8")
+    environment = {"CLAUDE_CONFIG_DIR": str(config.parent)}
+    home = tmp_path / "engine-home"
+
+    wiring.seed_engine_home(home, environment)
+    seeded = home / ".claude.json"
+    assert seeded.read_text(encoding="utf-8") == config.read_text(encoding="utf-8")
+
+    # The owner's newer config wins; the seeded copy is not written back over it.
+    config.write_text('{"hasCompletedOnboarding": true, "theme": "dark"}', encoding="utf-8")
+    later = config.stat().st_mtime_ns + 1_000_000
+    os.utime(config, ns=(later, later))
+    wiring.seed_engine_home(home, environment)
+    assert "dark" in seeded.read_text(encoding="utf-8")
+
+    seeded.write_text("mission's own", encoding="utf-8")
+    earlier = config.stat().st_mtime_ns - 1_000_000
+    os.utime(config, ns=(earlier, earlier))
+    wiring.seed_engine_home(home, environment)
+    assert seeded.read_text(encoding="utf-8") == "mission's own"
+
+
+def test_a_mission_sandbox_binds_the_seeded_home_only_on_linux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux binds PPMA's engine home in place of the private home; macOS keeps the prefix rule
+    (Seatbelt has no mounts, and its rule already allows the sibling write) (#450)."""
+    from collections.abc import Sequence
+
+    import ppma.bootstrap.wiring as wiring
+
+    seen: list[dict[str, object]] = []
+
+    def spy(argv: Sequence[str], hidden: Sequence[Path], **kwargs: object) -> tuple[str, ...]:
+        seen.append(kwargs)
+        return tuple(argv)
+
+    monkeypatch.setattr(wiring, "confined", spy)
+    home = tmp_path / ".engine-home"
+
+    wiring.mission_sandbox(tmp_path / "ws", (), engine_home=home, platform="linux")(
+        ("true",), (), environ={"CLAUDE_CONFIG_DIR": str(tmp_path)}
+    )
+    wiring.mission_sandbox(tmp_path / "ws", (), engine_home=home, platform="darwin")(
+        ("true",), (), environ={"CLAUDE_CONFIG_DIR": str(tmp_path)}
+    )
+
+    assert seen[0]["home"] == (Path.home(), home)
+    assert seen[0]["platform"] == "linux"
+    assert seen[1]["home"] is None
+    assert seen[1]["platform"] == "darwin"
+
+
 def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

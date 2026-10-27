@@ -15,6 +15,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -110,9 +111,54 @@ on POSIX, ``/tmp/claude-<uid>``. The Unix temp path comes from a confined
 ``claude -p`` probe (CLI 2.1.296, 2026-10-17); native Windows has no Unix UID.
 The Windows CLI sandbox remains fail-closed until a sandbox backend is supported."""
 
-CLAUDE_ENGINE_FILES = (Path.home() / ".claude.json",)
+CLAUDE_GLOBAL_CONFIG = ".claude.json"
+"""The CLI's global config file in its config dir: ``~/.claude.json``, or
+``$CLAUDE_CONFIG_DIR/.claude.json`` when the owner set that variable."""
+
+CLAUDE_ENGINE_FILES = (Path.home() / CLAUDE_GLOBAL_CONFIG,)
 """Files the ``claude`` CLI saves by a sibling ``.lock``/``.tmp.*`` and a rename (same probe):
-writable as path prefixes (``_sandbox.confined``)."""
+writable as path prefixes on macOS (``_sandbox.confined``); on Linux the home is seeded with a
+copy instead, because a bind mount cannot be renamed onto (``engine_home``, #450)."""
+
+ENGINE_HOME = ".engine-home"
+"""The directory a mission's child gets as its home on Linux (#450), under the sandbox root.
+Its name is not a dispatch id, so ``missions.Sandbox.workspaces`` never lists it."""
+
+
+def claude_global_config(environ: Mapping[str, str]) -> Path:
+    """The ``claude`` CLI's global config file for an environment (its own default or its dir)."""
+    configured = environ.get("CLAUDE_CONFIG_DIR")
+    if configured:
+        return Path(configured) / CLAUDE_GLOBAL_CONFIG
+    return Path.home() / CLAUDE_GLOBAL_CONFIG
+
+
+def seed_engine_home(home: Path, environ: Mapping[str, str]) -> Path:
+    """``home`` seeded with the owner's global ``claude`` config, and returned.
+
+    The CLI saves that file by writing ``.claude.json.tmp.*`` beside it and renaming it over the
+    file. bubblewrap has no path prefix, so binding the file itself leaves a mount point and the
+    rename fails with ``EBUSY``; a home directory bound in its place gives the CLI a writable
+    directory to save into as usual (#450). The owner's newer file is copied over the seeded one;
+    an older one is not, so a mission's own saves survive. The login itself is not copied: it
+    stays in ``~/.claude``, which the sandbox binds writable."""
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    source = claude_global_config(environ)
+    seeded = home / CLAUDE_GLOBAL_CONFIG
+    try:
+        current = not source.is_file() or source.stat().st_mtime_ns <= seeded.stat().st_mtime_ns
+    except OSError:
+        current = False
+    if not current:
+        shutil.copy2(source, seeded)
+    return home
+
+
+def mission_engine_home(workspace_root: Path) -> Path:
+    """The directory a mission's child gets as its home on Linux (#450): under the sandbox root,
+    beside the dispatch workspaces, so the sandbox gains no writable path of its own."""
+    return workspace_root / ENGINE_HOME
+
 
 CLAUDE_ENGINE_READS = (
     Path.home() / ".local" / "bin",
@@ -170,7 +216,9 @@ def probe_shell() -> str:
     return shutil.which("sh") or "/bin/sh"
 
 
-def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
+def check_mission_sandbox(
+    workspace_root: Path, hidden: Sequence[Path], engine_home: Path | None = None
+) -> None:
     """``check_agent_sandbox`` for a mission's sandbox, at startup: the same ``confined``
     arguments a mission gets (``mission_sandbox``), and the probe writes inside the workspace
     root, so a host or a configuration where a mission's sandbox would not run fails now."""
@@ -182,7 +230,9 @@ def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
     # dir's name. Not PPMA's own Python: it lives under the home, which a mission may not read.
     write = (probe_shell(), "-c", 'echo ok > "$1"', "probe", str(probe_file))
     try:
-        probe = mission_sandbox(workspace_root, engine_reads())(write, hidden, environ=os.environ)
+        probe = mission_sandbox(workspace_root, engine_reads(), engine_home=engine_home)(
+            write, hidden, environ=os.environ
+        )
     except SandboxUnavailable as exc:
         raise ValueError(f"--agent claude-code: {exc}") from exc
     try:
@@ -201,13 +251,26 @@ def mission_sandbox(
     *,
     engine_state: Sequence[Path] = CLAUDE_ENGINE_STATE,
     engine_files: Sequence[Path] = CLAUDE_ENGINE_FILES,
+    engine_home: Path | None = None,
+    platform: str = sys.platform,
 ) -> Sandboxer:
     """The ``Sandboxer`` of a mission's agent: ``confined`` to ``workspace`` and the engine's own
-    state, the home closed but ``reads`` (#164). Another CLI engine passes its own state."""
+    state, the home closed but ``reads`` (#164). Another CLI engine passes its own state.
+
+    ``engine_home`` is the directory a mission's child gets as its home on Linux, seeded with the
+    owner's global config: bubblewrap cannot let the CLI save a config file it bound, and a home
+    bound in its place can be saved into (#450). macOS keeps the prefix rule and ignores it."""
 
     def sandbox(
         argv: Sequence[str], hidden: Sequence[Path], *, environ: Mapping[str, str]
     ) -> tuple[str, ...]:
+        seeded = (
+            seed_engine_home(engine_home, environ)
+            if engine_home is not None
+            and platform.startswith("linux")
+            and environ.get(SANDBOX_ENV) != "off"
+            else None
+        )
         return confined(
             argv,
             hidden,
@@ -216,6 +279,8 @@ def mission_sandbox(
             # The rest of the user's files are not the mission's: no ~/.ssh, no Documents.
             private=(Path.home(),),
             readable=reads,
+            home=(Path.home(), seeded) if seeded is not None else None,
+            platform=platform,
             environ=environ,
         )
 
@@ -327,13 +392,14 @@ def mission_agent_for(
     hidden: Sequence[Path],
     reads: Sequence[Path],
     files: FileResolver | None = None,
+    engine_home: Path | None = None,
 ) -> Callable[[Path, str | None], Agent]:
     """The tool-using Claude Code agent of a mission's workspace (#164, #855).
 
     ``agent_for(workspace, model)`` builds the bare agent — file tools, its fixed ``cwd``, the
     mission sandbox — with no trust check and no call policy: ``mission_harness`` and the roster
     harness each add their own, so the engine a dispatch runs on is checked as itself.
-    """
+    ``engine_home`` seeds the child's home on Linux (#450)."""
 
     def agent_for(workspace: Path, model: str | None = None) -> Agent:
         return ClaudeCodeAgent(
@@ -343,7 +409,7 @@ def mission_agent_for(
             files=files,
             cwd=workspace,
             tools=MISSION_TOOLS,
-            sandbox=mission_sandbox(workspace, reads),
+            sandbox=mission_sandbox(workspace, reads, engine_home=engine_home),
         )
 
     return agent_for
@@ -366,8 +432,11 @@ def mission_harness(
     not run fails at startup. ``wrap`` adds what every agent gets (the call tally); ``trust`` is
     the engine's (ADR-0033), else ``claude-code``'s default. The agent factory itself is
     ``mission_agent_for``, shared with the roster harness (#855)."""
-    check_mission_sandbox(workspace_root, hidden)
-    bare = mission_agent_for(clock=clock, hidden=hidden, files=files, reads=engine_reads())
+    engine_home = mission_engine_home(workspace_root)
+    check_mission_sandbox(workspace_root, hidden, engine_home)
+    bare = mission_agent_for(
+        clock=clock, hidden=hidden, files=files, reads=engine_reads(), engine_home=engine_home
+    )
 
     def agent_for(workspace: Path) -> Agent:
         agent = bare(workspace, model)

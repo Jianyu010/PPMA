@@ -66,6 +66,7 @@ from ppma.bootstrap.wiring import (
     is_live,
     load_plugin_dir,
     mission_agent_for,
+    mission_engine_home,
     mission_harness,
     rotation_grace,
     wire_core,
@@ -772,15 +773,20 @@ def build(
         def mission_wrap(agent: Agent) -> Agent:
             return built_agent.over(CallPolicyAgent(agent, clock=_utcnow))
 
+        engine_home = mission_engine_home(sandbox_root)
         roster_claude = mission_agent_for(
-            clock=_utcnow, hidden=hidden, files=files.resolve, reads=engine_reads()
+            clock=_utcnow,
+            hidden=hidden,
+            files=files.resolve,
+            reads=engine_reads(),
+            engine_home=engine_home,
         )
         if manager is not None:
             # Probe the mission sandbox once now, as ``--agent claude-code`` does (#164): on a
             # host where it does not run, every CLI is unavailable for dispatch with the reason,
             # instead of each mission failing late. Not fatal: URL engines need no sandbox.
             try:
-                check_mission_sandbox(sandbox_root, hidden)
+                check_mission_sandbox(sandbox_root, hidden, engine_home)
             except ValueError as exc:
                 logger.warning("dispatch: workspace missions unavailable: %s", exc)
                 manager.set_mission_sandbox_problem("The mission sandbox does not run on this host")

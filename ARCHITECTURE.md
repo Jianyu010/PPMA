@@ -800,7 +800,9 @@ the agent refuses to run while `PPMA_OWNER_TOKEN` is set. Every caller names the
 (`hidden` is required); with no sandbox the agent fails at startup (`build_agent`) unless the
 owner sets `PPMA_AGENT_SANDBOX=off`. Bootstrap also hides the data dir (the database, imported
 files) from every agent child. A mission's tool-using agent runs under the stricter
-`_sandbox.confined`: it may write only to its workspace and the engine's own state (#164); the
+`_sandbox.confined`: it may write only to its workspace and the engine's own state (#164), and on
+Linux its home is a PPMA-owned directory seeded with the CLI's global config, so the CLI can save
+that config the way it does — a sibling and a rename, which a bound file refuses (#450); the
 runner kills an agent's whole process group on a timeout or cancellation.
 
 A closed-option ask is the System-1 shape (a JEV-class model answers it with a calibrated
