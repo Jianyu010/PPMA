@@ -770,3 +770,12 @@ observations are specified by [ADR-0047](adr/0047-optional-local-model-task-rout
 [the runtime settings spec](specs/hyperagent-runtime-settings.md). They use the existing south
 `ask` boundary and owner-only local settings/metrics routes; no published north-contract endpoint,
 message routing or Core commit authority changes.
+
+### Local-first observations (#1672)
+
+The optional local engine can answer qualified intake and Commander asks through the same south
+`ask` boundary; permissions, north messages and Core commit authority do not change. Core retains
+complete required evidence above its soft context budget. Local owner diagnostics now include
+unqualified Core work (`not-qualified`) as API work, and the settings sheet refreshes local
+connectivity/counts in place. Connectivity means that the service and selected model are reachable,
+not that every inference succeeded. API-only still makes no local inference call.

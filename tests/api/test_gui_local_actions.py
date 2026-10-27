@@ -149,3 +149,56 @@ def test_chooser_keeps_current_models_and_rejects_stale_install_evidence() -> No
         "changed": None,
         "draft": "qwen3:8b",
     }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_health_poll_refreshes_local_counts_without_replacing_drafts() -> None:
+    script = rf"""
+      {STUB}
+      const originalQuery = StubNode.prototype.querySelector;
+      StubNode.prototype.querySelector = function(selector) {{
+        const match = selector.match(/^\[([^=\]]+)\]$/);
+        return match ? walk(this).find(n => match[1] in n.attrs) ?? null
+                     : originalQuery.call(this, selector);
+      }};
+      StubNode.prototype.contains = function(node) {{return walk(this).includes(node)}};
+      const timers=new Map(); let seq=0, now=0, localAnswers=1, probes=0;
+      Date.now=()=>now;
+      Object.assign(window, {{location:{{search:""}},
+        setInterval:(fn,ms)=>{{timers.set(++seq,fn);return seq}},
+        clearInterval:id=>timers.delete(id), setTimeout:()=>++seq,clearTimeout:()=>{{}},
+        addEventListener:()=>{{}},removeEventListener:()=>{{}}}});
+      let local={{deployment_mode:"external",model:"qwen3:8b",status:"works"}};
+      globalThis.fetch=async(path, options={{}})=>{{
+        const replies={{
+          "/_local/engines":[{{slot:"main",kind:"openai",status:"works",model:"api"}}],
+          "/_local/engines/health":[{{slot:"main",kind:"openai",status:"works",model:"api"}}],
+          "/_local/engines/dispatch":[],
+          "/_local/routing":{{settings:{{enabled:true,strictness:0}},local,api_ready:true}},
+          "/_local/routing/diagnostics":{{asks:localAnswers,answered_local:localAnswers}},
+          "/_local/routing/local/candidates":null,
+          "/_local/routing/local/install":[],
+          "/_local/routing/local/probe":local,
+        }};
+        if(path.endsWith("/probe")){{probes++; if(options.method!=="POST")throw Error("method");}}
+        if(!(path in replies))throw Error("unexpected "+path);
+        return Response.json(replies[path]);
+      }};
+      const {{setSetupToken}}=await import({json.dumps((ASSET / "client.js").as_uri())});
+      setSetupToken("owner");
+      const {{renderModel}}=await import({json.dumps((ASSET / "model.js").as_uri())});
+      const root=new StubNode("root");root.isConnected=true;
+      renderModel(root); await new Promise(r=>setImmediate(r));
+      const chooser=walk(root).find(n=>"data-local-model-select" in n.attrs);
+      chooser.value="qwen3:4b"; document.activeElement=chooser;
+      localAnswers=3;now=6000;local={{...local,status:"failing"}};
+      await [...timers.values()][0]();
+      console.log(JSON.stringify({{content:text(root),probes,
+        sameChooser:walk(root).includes(chooser),draft:chooser.value}}));
+    """
+    result = _run_node(script)
+    assert "answered 3" in result["content"]
+    assert "Disconnected" in result["content"]
+    assert result["probes"] == 1
+    assert result["sameChooser"]
+    assert result["draft"] == "qwen3:4b"

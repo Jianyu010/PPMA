@@ -149,7 +149,7 @@ class DispatchCheckIn(BaseModel):
     """Explicit CLI mission model; omitted preserves it, null restores tier-based selection."""
 
 
-POLICY_VERSION = "local-tasks-v2"
+POLICY_VERSION = "local-first-core-v3"
 """The routing policy this build implements (#773).
 
 A saved configuration naming another version is not reinterpreted silently: an older feature
@@ -190,6 +190,7 @@ class RoutingSettings(BaseModel):
     policy_version: str = POLICY_VERSION
     strictness: StrictPercentage = 100
     interactive_deadline_seconds: float = Field(default=120.0, gt=0.0, le=120.0)
+    local_background_deadline_seconds: float | None = Field(default=None, gt=0.0, le=1800.0)
     max_target_switches: StrictSwitchCount = 1
     shadow: ShadowSettings = Field(default_factory=ShadowSettings)
 
@@ -219,6 +220,7 @@ class RoutingUpdate(BaseModel):
     enabled: StrictFlag | None = None
     strictness: StrictPercentage | None = None
     interactive_deadline_seconds: float | None = Field(default=None, gt=0.0, le=120.0)
+    local_background_deadline_seconds: float | None = Field(default=None, gt=0.0, le=1800.0)
     max_target_switches: StrictSwitchCount | None = None
     shadow: ShadowUpdate | None = None
 
@@ -367,6 +369,7 @@ SwitchReason = Literal[
     "too-slow",
     "no-media",
     "text-dropped",
+    "not-qualified",
 ]
 """Why the reply did not use the engine that was tried first (#773 §16).
 

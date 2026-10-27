@@ -214,6 +214,7 @@ async def test_queue_timeout_has_no_egress_and_keeps_the_existing_speed() -> Non
     with pytest.raises(LLMTransientError) as caught:
         await client.complete("ingest.extract", [], json_mode=True, timeout=0.001)
     assert caught.value.calls == 0
+    assert isinstance(caught.value, TimeoutError)
     assert metrics.snapshot()["tokens_per_second"] == 20
 
 
@@ -232,3 +233,40 @@ async def test_native_event_limit_is_bounded_and_errors_do_not_leak_content() ->
     with pytest.raises(LLMError, match="byte limit") as caught:
         await client.complete("converse.reply", [], json_mode=False)
     assert "private-reply" not in str(caught.value)
+
+
+def test_a_failed_completion_keeps_the_last_valid_speed_until_expiry() -> None:
+    now = [datetime(2026, 10, 27, tzinfo=UTC)]
+    metrics = LocalPerformance(clock=lambda: now[0])
+    observer = metrics.bind(("ollama", "http://127.0.0.1", "model"))
+    observer.start()
+    observer.finish({"eval_count": 20, "eval_duration": 1_000_000_000})
+    sampled = metrics.snapshot()["speed_sampled_at"]
+    observer.start()
+    observer.finish(None)
+    assert metrics.snapshot()["tokens_per_second"] == 20
+    assert metrics.snapshot()["speed_sampled_at"] == sampled
+    assert metrics.snapshot()["generating"] is False
+    now[0] += timedelta(minutes=11)
+    assert metrics.snapshot()["tokens_per_second"] is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("effort", "think"), [("low", False), ("medium", False), ("high", True)])
+async def test_native_boolean_thinking_is_an_explicit_effort_mapping(
+    effort: str, think: bool
+) -> None:
+    bodies = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=_finished())
+
+    client = OllamaClient(
+        base_url="http://127.0.0.1",
+        model="qwen3:8b",
+        context_tokens=4096,
+        transport=httpx.MockTransport(respond),
+    )
+    await client.complete("command.decide", [], json_mode=True, reasoning_effort=effort)
+    assert bodies[0]["think"] is think

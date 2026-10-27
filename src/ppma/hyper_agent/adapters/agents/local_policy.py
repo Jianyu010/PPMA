@@ -9,9 +9,12 @@ LOCAL_TASKS = frozenset(
         Task.CONVERSE_REPLY.value,
         Task.INGEST_GATE.value,
         Task.INGEST_EXTRACT.value,
+        Task.INGEST_INTAKE.value,
+        Task.COMMAND_DECIDE.value,
     }
 )
 BACKGROUND_TASKS = LOCAL_TASKS - {Task.CONVERSE_REPLY.value}
+CORE_TASKS = frozenset(task.value for task in Task if task is not Task.MISSION_RUN)
 
 
 def local_allowed(view: RoutingView) -> bool:

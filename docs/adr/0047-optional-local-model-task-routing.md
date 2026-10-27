@@ -77,7 +77,7 @@ meaning: preserve its settings for display, require the existing preference-save
 keep it API-only until saved. The owner's explicit 120-second choice is applied to this installation
 through the supported settings API rather than by editing its JSON behind the running server.
 
-The concrete policy version is `local-tasks-v2`: default `enabled=false`, `strictness=100`,
+The concrete policy version is `local-first-core-v3`: default `enabled=false`, `strictness=100`,
 `interactive_deadline_seconds=120`, `max_target_switches=1`, and shadow disabled. In API-only
 mode an absent main peer is an explicit unavailable result, never permission to use local/S1.
 Explicit owner install/test actions are separate from automatic inference: the mode prohibits
@@ -116,13 +116,14 @@ silently start a second router pass or resurrect a discarded answer.
 | `ingest.gate` | High recall, categories and temporal/negation understanding; false noise loses an event | Enable only with room/media checks and monitored evaluation |
 | `ingest.extract` | Faithful structured extraction, identities/dates/negation, no fabricated records | Enable with the existing schema and Core checks |
 | `command.exit_check` | Temporal relevance; a false let-go removes an entry from attention | Remain API: the local feasibility probe failed a pending-item case |
-| `ingest.jurisdiction`, `ingest.intake` | Reconcile new claims with memory, choose legal verbs; can alter accepted state | Next cohort after context/anchor evidence; remain API initially |
-| `command.decide` | Cross-entry constraints, tools, plans, holders and action risk | Remain API initially; a small reply is not evidence of an easy decision |
+| `ingest.intake` | Extract the owner's facts and bind legal verbs | Enabled in v3 with Core argument contracts and synthetic identity/negation anchors |
+| `ingest.jurisdiction`, burst jurisdiction | Reconcile claims with existing state | Remain API: a repeated-claim anchor still created a duplicate observation |
+| `command.decide` | Cross-entry constraints, tools, plans, holders and action risk | Enabled in v3 at owner-selected local-first with required context and dedicated safety/action anchors; not a quality certificate |
 | Batch/burst/trim | Long inputs/outputs; omissions can remove or distort memory | Separate evaluation and original longer budgets; not blanket-enabled |
 | `mission.run` / Harness | Potential tool effects and task state | Excluded |
 
-The first cohort is therefore conversation, gate and extraction, not all `ingest.*`
-or `command.*`. The API-only mode bypasses this entire admission path. Default routing remains off.
+The initial v2 cohort was conversation, gate and extraction. V3 adds owner intake and Commander
+decide; it still does not enable all `ingest.*` or `command.*`. The API-only mode bypasses this entire admission path. Default routing remains off.
 The dial at zero is an explicit local-first trial where technical admission permits; it is not a
 quality certificate. Intermediate positions remain conservative until matching task/model/framing/
 context evidence and a priced foreground path justify local-first. No cold-start score is invented.
@@ -283,8 +284,9 @@ not a count of streaming chunks, and not a separate benchmark run on every refre
 token counts may include reasoning tokens. No complete runtime measurement means unknown, not zero.
 
 The home dock keeps compact numeric rows: Session, Total, Local saved, CPU/RSS, and local speed.
-Local speed describes the latest completed generation, expires after ten minutes, and is invalidated
-on failure or model/binding changes; old-binding callbacks cannot overwrite a new model's sample.
+Local speed describes the latest valid measured generation sample, expires after ten minutes, and is invalidated
+on model/binding changes. Failed/cancelled completions retain a still-fresh valid sample;
+old-binding callbacks cannot overwrite a new model's sample.
 the first observation/unsupported data shows `—`. The existing two-second cached read-only metrics
 endpoint supplies it; refreshing the dock never calls, loads or benchmarks a model. API-only does
 not start local inference for observation. CPU 100% means one core; RSS is service process-tree
@@ -416,3 +418,76 @@ and oversized-record cases; partial-view qualification; unchanged labels/deadlin
 capacity checks; zero local calls at API-only; and full offline regression. Real model probes stay
 outside tests and PR CI. Issue #1649 tracks the conversation token-cost reduction separately from
 the broader #773 rollout.
+
+## Amendment 2 — Meaningful local-first coverage and live state (#1672, 2026-10-27)
+
+The owner clarified that local-first should handle most supported work, not just three small
+stages. An observed session had 15 eligible asks, 7 local answers and 8 API answers (5 native
+transient failures and 3 oversized views). Commander and owner intake together consumed about
+71.1% of that session's raw input/output tokens yet bypassed local routing. Raw token share is
+not a monetary savings percentage or a prediction of later workloads.
+
+V3 admits `converse.reply`, `ingest.gate`, `ingest.extract`, `ingest.intake`, and `command.decide`.
+At dial 0 an eligible local peer is attempted before one API backup. Dial 100 still prohibits
+all local inference, including backup and shadow; disabled/missing-local configurations preserve
+their existing path. Dial 1–99 remains conservative without admitted quality/cost profiles.
+Attribution/burst, batch, trim, exit checks and Missions/Harness execution are not blanket-enabled.
+A frozen repeated-claim attribution anchor still emitted a duplicate observation after the first
+prompt/schema clarification. That failed class stays on the API; it is not counted as qualified
+merely because the JSON parsed. Existing staged quality/profile requirements remain.
+
+Core owns the 6,000 estimated-token soft views for decide and attribution/intake, equally for
+API/local engines. Whole named/linked entries, open work and holders are packed uncapped and
+protected during final exact-size fitting. A required record can exceed the soft budget and
+legitimately require the API; no entry or attachment is truncated/deleted to manufacture a fit.
+Profile entries retain their existing bounded share; partial views are framed as partial.
+The intake ask's existing `JsonShape` now describes known verb argument structure, allowing the
+existing shape repair/API backup to detect missing or mistyped bindings. Unknown applications
+still reach isolated Core drop/report handling so valid neighbors are preserved. No private
+entry-ID enumeration enters fixed schema material; no south/north ask shape or commit authority
+changes. Schema legality is not a factual oracle: a well-formed false proposal can still pass.
+
+The owner separately selected **300 seconds for a local-first background model ask without an
+explicit caller budget/deadline**. `local_background_deadline_seconds` stores that optional
+deployment policy (`null` uses the deployment default). It applies only at dial 0; explicit
+caller limits remain binding, API-only retains its existing deployment limits, and interactive
+arrival-to-answer remains 120 seconds. At 300 seconds the first local leg has 270 seconds,
+with 25 for backup and 5 for finalization; the physical client receives that same bound rather
+than silently imposing its old 120-second default. Waiting still consumes that bound.
+The shared native slot gives waiting conversation the next free position before waiting
+background work, FIFO within each class; it does not preempt an active call or reset a deadline.
+Queued cancellation/API-only changes cannot cause late local egress. Native queue/inference
+timeouts retain timeout classification and physical-send counts.
+
+For the reviewed hybrid Qwen3 native adapter, `low`/`medium` map to `think=false`,
+`high`/`xhigh` to `think=true`, and an absent effort leaves the runtime default. This is an
+explicit Boolean approximation, not a claim that graded API effort and native reasoning are
+equivalent. Core's requested budget/shape and API effort are retained. Official
+[Ollama thinking controls](https://github.com/ollama/ollama/blob/main/docs/capabilities/thinking.mdx)
+are model-dependent; this mapping is restricted to the existing Qwen3 binding family.
+The initial medium/default Commander probe timed out at 90 seconds for an inert wake. The
+selected 8B fast-mode anchors covered no work, facts, held work, asking before acting and an
+external read-only query. They completed in roughly 16–58 seconds; these are small synthetic
+feasibility/safety anchors, not a production quality certificate. A separate synthetic 46-entry
+Core slice -> actual router -> native request admitted 32,642 estimated input tokens in a
+40,960 window and reported 11,951 actual input / 203 output tokens, one local call, no API call,
+and 96.19 seconds with the selected 300-second background policy. This is distinct from the
+failed attribution anchors and from production traffic. No probe commits Core state or runs app
+commands, and no real model runs inside tests or PR CI.
+
+Diagnostics count unqualified Core asks as API work with `not-qualified`, instead of hiding
+them outside the reported API share. Missions keep their own path and are not replayed or
+miscounted as foreground routing. A historical skip is explicitly worded as historical; it
+does not describe the latest successful ask. While settings are visible, local status/counts
+refresh in place and a five-second non-generating model-list check updates reachability.
+The poll never replaces the dial, credentials or a draft model selection. A local observation
+failure does not mark a healthy API disconnected. Failed/cancelled inference keeps the last
+valid native generation speed until the normal ten-minute expiry or binding change. No timing
+is inferred from characters or injected into production counters.
+
+The policy version changes to `local-first-core-v3`. Existing configurations retain their
+values and require the existing supported preference-save migration; this owner's explicit
+local-first and 300-second instructions authorize applying that save during installation.
+Preserve the selected model, API credential, clearances, shadow switch and interactive limit.
+Tests cover the expanded task cohort, API-only, Core isolation/required context, shape repair
+and backup, priority/cancellation, bounds, live refresh/draft preservation and speed expiry.

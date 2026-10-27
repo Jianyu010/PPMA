@@ -234,3 +234,10 @@ def test_items_false_preserves_unspecified_and_schema_items() -> None:
 def test_items_false_propagates_nested_array_path() -> None:
     schema = {"type": "object", "properties": {"events": {"type": "array", "items": False}}}
     assert validate(schema, {"events": [1]}) == ["$.events[0]: unexpected extra item"]
+
+
+def test_negation_can_distinguish_a_known_verb_from_an_unknown_one() -> None:
+    schema = {"type": "string", "not": {"enum": ["observe", "reinforce"]}}
+    assert validate(schema, "unknown") == []
+    assert validate(schema, "observe")
+    assert validate({"not": {"$ref": "#/$defs/missing"}}, "anything")

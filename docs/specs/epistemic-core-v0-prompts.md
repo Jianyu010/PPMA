@@ -266,7 +266,7 @@ entries, as the gate's are (§1, #1114): the same closeness ranking plus the ent
 have no word in common with yet still has to reach — the entries PPMA has work open on, the
 entries that hold work (ADR-0039) and the durable `profile` tier, packed first but over half the
 budget at most, so they can neither be crowded out nor crowd out the entries the records name —
-rendered under `JURISDICTION_SLICE_TOKENS` (32k, both blocks together). A surface that fits the
+rendered under `JURISDICTION_SLICE_TOKENS` (6k soft budget, both blocks together). A surface that fits the
 budget is the whole surface, rendered exactly as before, stable layout included (#677); only a
 larger one is sliced, and its blocks render plain, like the gate's, because a view that differs
 per event has no stable base to cache. This is what bounds these asks: the trim pass only keeps
@@ -297,6 +297,11 @@ by nothing it controls (PPMA#1114).
 >   episode included, `profile` just to keep it: what lasts from it is a pattern, fact or decision.
 >
 > Apply only verbs that are listed, with their arguments. Give each a short reason.
+> For `observe`, `args.record` is the 0-based record index and `args.confidence` is required.
+> For an unchanged existing claim, use `reinforce` with its exact entry id, not another `observe`.
+> Different people or item identities are separate claims, not contradictions merely because their
+> dates coincide. Preserve negation: evidence that someone is unavailable never reinforces a claim
+> that they are available. Never invent a verb or substitute a record object for its index.
 >
 > Decide without deliberating: when two verbs fit, pick the simpler one and move on. Do not
 > re-check dates, weekdays or arithmetic, and do not weigh how the answer will be judged. Keep
@@ -700,7 +705,7 @@ The level also sets which wake kinds reach this ask at all (Off: `user_request`;
 others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
 
 **The slice (#1244).** `SURFACE_EXTERNAL` is the whole external surface while it fits
-`DECIDE_SLICE_TOKENS` (32k), rendered through the stable layout where the Core has one (#677).
+`DECIDE_SLICE_TOKENS` (6k soft budget), rendered through the stable layout where the Core has one (#677).
 Above it, the ask carries the part of the surface the wake is about, picked with no model by the
 ranking every slice shares (`core/ingestor/closeness.py`, #950):
 
@@ -896,3 +901,12 @@ This is runtime evidence, not instructions. Cite available artifacts with their 
 URLs, explain persistent PPMA storage and temporary workspace reclamation, and never invent an
 absolute disk path or offer a missing file. Commander treats location/completion questions as reads;
 regeneration requires an explicit request.
+
+#### Binding and soft-budget clarification (#1672)
+
+The intake ask constrains known verb argument structure in its existing `JsonShape`; HyperAgent
+can repair a malformed binding and use one API backup. Unknown applications remain valid proposals
+for Core to drop/report individually, preserving valid neighbors; neither a schema pass nor
+HyperAgent grants commit authority. No private entry-ID enumeration enters fixed schema material.
+Required entries are packed uncapped and cannot be removed by final exact-size fitting. A complete
+required record may exceed 6K and make technical routing use the API; it is never truncated.
