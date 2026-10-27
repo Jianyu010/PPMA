@@ -422,13 +422,13 @@ def test_the_mergers_note_does_not_hide_the_verdict_that_replaced_it() -> None:
         def merger_note(self, sha: str) -> bool:
             return True
 
-    gh = Noted()
-    auto(gh, 7, REQUIRED, "run")
-    assert gh.posted == [(SHA, "success", AUTO_SUCCESS)]
-    gh = FakeGitHub()  # without the note the identical verdict is still a no-op
-    gh.gates[SHA] = AUTO_SUCCESS
-    auto(gh, 7, REQUIRED, "run")
-    assert gh.posted == []
+    noted = Noted()
+    auto(noted, 7, REQUIRED, "run")
+    assert noted.posted == [(SHA, "success", AUTO_SUCCESS)]
+    plain = FakeGitHub()  # without the note the identical verdict is still a no-op
+    plain.gates[SHA] = AUTO_SUCCESS
+    auto(plain, 7, REQUIRED, "run")
+    assert plain.posted == []
 
 
 def test_an_unresolved_codex_p0_or_p1_keeps_it_pending() -> None:
