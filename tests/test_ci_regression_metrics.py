@@ -851,6 +851,15 @@ class TestScenarioComparison(unittest.TestCase):
             "core-confidence/respond-once": "ADVISORY",
         }
 
+    def test_an_incomplete_scenario_still_shows_a_baselined_case_regression(self) -> None:
+        self._five()
+        report = self._scenario(scenario_run(7, {"brand-new-case": 50, "respond-once": 130}))
+        assert report["state"] == "INCOMPLETE"
+        text = scenario_markdown(report)
+        assert "NO_BASELINE for 1/2 cases" in text
+        assert "| `core-confidence/respond-once` | `input_tokens` |" in text
+        assert "| CRITICAL |" in text
+
     def test_no_history_is_no_baseline_not_a_pass(self) -> None:
         result = self._scenario(scenario_run(7, {"respond-once": 100}))
         assert result["state"] == "NO_BASELINE"

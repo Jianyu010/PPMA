@@ -980,13 +980,18 @@ def scenario_markdown(report: dict[str, Any]) -> str:
         if item["state"] in {"WARN", "CRITICAL", "NOISY"}
     ]
     lines.append("")
-    if report["state"] in {"NO_BASELINE", "INCOMPLETE"}:
+    missing_baseline = report["state"] in {"NO_BASELINE", "INCOMPLETE"}
+    if missing_baseline:
         missing = summary["without_baseline"]
         lines.append(
             f"NO_BASELINE for {missing}/{summary['cases']} cases: fewer than five comparable green "
             "earlier runs, so nothing is judged for them."
         )
-    elif flagged:
+        if flagged:
+            # A case with its own baseline is still judged inside an INCOMPLETE scenario, so its
+            # deltas must be shown; the note above explains only the cases they cannot cover.
+            lines.append("")
+    if flagged:
         lines.extend(
             (
                 "| Case | Metric | Prior median | Candidate median | Signed Δ | Δ% | State |",
@@ -1001,7 +1006,7 @@ def scenario_markdown(report: dict[str, Any]) -> str:
                 f"{item['candidate']['median']:.3f} | {item['delta']:+.3f} | {shown} | "
                 f"{item['state']} |"
             )
-    else:
+    elif not missing_baseline:
         lines.append("No metric breached the advisory bar.")
     unjudged = sorted(
         {
