@@ -73,7 +73,11 @@ pins and its API key, so picking the same backend again with a blank key needs n
 confirmed before it is sent) erases them; `forget` with any other kind is refused. A Disconnect
 that keeps an API backend's key never touches the keychain; a Forget on a keychain that cannot be
 read fails rather than leave the key behind. A failing engine, such as a gateway answering 502,
-used to invite a Disconnect that erased what the owner had typed.
+used to invite a Disconnect that erased what the owner had typed. A Disconnect also keeps the
+slot's dispatch check-in, so a reconnect brings it back checked in (the roster hides a slot with
+no engine); a Forget drops it, and so does saving a CLI backend in the slot (#1350). A pre-#936
+plain key whose bound-form rewrite the keychain refused counts as bound to the URL the next load
+would bind it to, so a same-process reconnect there with a blank key keeps it (#1350).
 
 ## Engine trust per slot (#433, ADR-0033)
 
@@ -874,8 +878,11 @@ login/model access must be tested manually before declaring integration ready.
 When the model sheet is visible, the frontend refreshes status every 1000 ms
 with no overlapping polls, updating only the status light (not input fields).
 It shows **Connected**, **Disconnected**, or **Not configured**. The separate
-Disconnect button was removed; turning off System-1 still clears that optional
-slot. `GET /_local/engines/health` performs at-most-1-Hz bounded, non-generating
+Disconnect button was removed; turning off System-1 disconnects that optional
+slot and keeps its saved settings and key (#1344). While it is off and remembers
+settings, **Forget System-1's saved settings** sends `{kind: null, forget: true}`
+after the same confirmation (#1350). A Forget is sent once: the next Save sends
+no `forget`. `GET /_local/engines/health` performs at-most-1-Hz bounded, non-generating
 probes: OpenAI-compatible `GET /models` checks for the configured model;
 Codex/Claude Code check CLI login status; opencode lists authenticated
 providers. Probe failures do not mutate settings or remove API credentials.

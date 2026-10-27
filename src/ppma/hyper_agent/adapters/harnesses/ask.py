@@ -246,6 +246,12 @@ class MissionHarness:
                     "COMPLETION", json.dumps(list(envelope.completion_criteria)), sensitivity=labels
                 )
             )
+        if envelope.stop_conditions:
+            # Advisory text for the model, never a kill switch: the deadline and the budget
+            # below are the stop controls HyperAgent actually enforces (#763).
+            context.append(
+                ContextBlock("STOP", json.dumps(list(envelope.stop_conditions)), sensitivity=labels)
+            )
         if envelope.deadline is not None:
             context.append(
                 ContextBlock(

@@ -80,6 +80,12 @@ class DispatchAnswer(_Tolerant):
     context: str = ""
     tools: list[str] = Field(default_factory=list)
     about: list[str] = Field(default_factory=list)
+    completion_criteria: list[str] = Field(default_factory=list)
+    """What a finished mission must show (spec §8.6): instructions to the model, never a check
+    the Core runs on its answer."""
+    stop_conditions: list[str] = Field(default_factory=list)
+    """When the mission should stop trying (spec §8.6): advisory text for the model. The
+    deadline and budget are the only stop controls PPMA enforces (#763)."""
     deadline: LenientTime = None
     difficulty: Annotated[
         Literal["easy", "medium", "hard"],

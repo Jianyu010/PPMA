@@ -1084,6 +1084,16 @@ export function renderModel(root) {
         h("p", { class: "message busy-line", "aria-busy": "true" }, spinner(), t("Turning System-1 off…")),
       !state.s1Enabled && state.busy === null && state.message?.slot === "system1" &&
         h("p", { class: `message ${state.message.tone}` }, state.message.text),
+      // Off keeps System-1's saved settings and key (#1344); erasing them is its own
+      // confirmed choice, as for the main agent (#1350).
+      !state.s1Enabled && Object.keys(view.remembered ?? {}).length > 0 &&
+        h("div", { class: "row" },
+          h("button", {
+            class: "btn", type: "button",
+            disabled: state.busy !== null,
+            "data-engine-forget": "system1",
+            onclick: () => forgetSystem1(),
+          }, t("Forget System-1's saved settings"))),
     );
   };
 
@@ -1316,6 +1326,8 @@ export function renderModel(root) {
     return run(slot, "save", () => engines.update(slot, change), (view) => {
       editing[slot] = false;
       editingSaved[slot] = false;
+      // A Forget is done once: the next Save must not erase or ask again (#1350).
+      form[slot].forget = false;
       // Saved: the slot now remembers each backend's settings itself (#904).
       drafts[slot] = {};
       // #779: only a *saved* change of the main Backend starts a new usage session;
@@ -1384,6 +1396,13 @@ export function renderModel(root) {
     });
     state.s1Enabled = Boolean(state.system1?.kind);
     draw();
+  };
+
+  const forgetSystem1 = async () => {
+    if (!window.confirm?.(
+      t("Forget every saved model and its API key? You will have to type them again."))) return;
+    await run("system1", "save", () => engines.update("system1", { kind: null, forget: true }),
+      () => ({ slot: "system1", tone: "ok", text: t("System-1's saved settings are forgotten.") }));
   };
 
   // A saved engine change re-derives the roster (#934): a slot that is no longer an openai

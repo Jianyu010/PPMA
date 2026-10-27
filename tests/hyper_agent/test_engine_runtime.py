@@ -35,7 +35,7 @@ from ppma.hyper_agent.ports.ask import (
     TextShape,
 )
 from ppma.hyper_agent.ports.errors import EngineUnavailableError, ProviderUnavailableError
-from ppma.hyper_agent.ports.settings import EngineUpdate, Kind, Slot
+from ppma.hyper_agent.ports.settings import DispatchCheckIn, EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -2552,3 +2552,77 @@ async def test_logout_replaces_an_explained_failure_and_a_login_recovers(
     monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
     back = (await manager.refresh_health())[0]
     assert (back.status, back.detail) == ("works", None)
+
+
+def test_a_disconnect_keeps_the_slots_dispatch_check_in_and_a_forget_drops_it(
+    tmp_path: Path,
+) -> None:
+    """#1350: reconnecting after a Disconnect brings the slot back checked in."""
+    path = tmp_path / "engines.json"
+    url = "https://a.example/v1"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    manager.update("main", EngineUpdate(kind="openai", base_url=url, model="m", api_key="k"))
+    manager.set_dispatch("main", DispatchCheckIn(checked_in=True))
+    manager.update("main", EngineUpdate(kind=None))
+    # Not configured: the roster hides the slot, but keeps its check-in.
+    assert "main" not in {view.id for view in manager.dispatch_agents()}
+    reopened = EngineManager(path=path, secrets=manager._secrets)
+    reopened.update("main", EngineUpdate(kind="openai", base_url=url, model="m"))
+    roster = {view.id: view for view in reopened.dispatch_agents()}
+    assert roster["main"].checked_in
+    reopened.update("main", EngineUpdate(kind=None, forget=True))
+    reopened.update("main", EngineUpdate(kind="openai", base_url=url, model="m", api_key="k"))
+    roster = {view.id: view for view in reopened.dispatch_agents()}
+    assert not roster["main"].checked_in
+
+
+def test_a_cli_backend_still_drops_the_slots_dispatch_check_in(tmp_path: Path) -> None:
+    """A slot's check-in names its URL engine: switching to a CLI kind drops it (#855)."""
+    url = "https://a.example/v1"
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    manager.update("main", EngineUpdate(kind="openai", base_url=url, model="m", api_key="k"))
+    manager.set_dispatch("main", DispatchCheckIn(checked_in=True))
+    manager.update("main", EngineUpdate(kind="opencode", model="x/y"))
+    manager.update("main", EngineUpdate(kind="openai", base_url=url, model="m"))
+    roster = {view.id: view for view in manager.dispatch_agents()}
+    assert not roster["main"].checked_in
+
+
+def test_a_same_process_reconnect_keeps_a_plain_key_the_load_could_not_rewrite(
+    tmp_path: Path,
+) -> None:
+    """#1350: a refused bound-form rewrite leaves a plain entry; a Disconnect and a
+    reconnect to the same remembered URL with a blank key field must keep it."""
+
+    class RefusingSets(MemorySecrets):
+        """A read-only keychain: reads work, every write is refused."""
+
+        def set(self, slot: str, secret: str) -> None:
+            raise RuntimeError("OS keychain refused the credential")
+
+    url = "https://api.example/v1"
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": "openai", "base_url": url, "model": "m"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    keychain = RefusingSets()
+    keychain.data["main"] = "legacy-plain-key"
+    manager = EngineManager(path=path, secrets=keychain)
+    assert keychain.data["main"] == "legacy-plain-key"
+    manager.update("main", EngineUpdate(kind=None))
+    view = manager.update("main", EngineUpdate(kind="openai", base_url=url, model="m"))
+    assert view.has_api_key
+    assert keychain.data["main"] == "legacy-plain-key"
+    # A reconnect to another URL still never inherits it (#936).
+    manager.update("main", EngineUpdate(kind=None))
+    other = manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://other.example/v1", model="m")
+    )
+    assert not other.has_api_key
+    assert "main" not in keychain.data

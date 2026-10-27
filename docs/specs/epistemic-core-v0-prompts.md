@@ -622,6 +622,8 @@ the last two weeks failed or was rejected), `NOW`.
                "premises": ["entry or open work id"],
                "confidence": 0.0, "reason": "...", "expires_at": "time or null"}],
  "dispatch": {"goal": "...", "context": "...", "tools": ["tool"], "about": ["entry id"],
+              "completion_criteria": ["what the finished mission must show"],
+              "stop_conditions": ["when to stop trying"],
               "deadline": "time", "difficulty": "easy | medium | hard"} ,
  "plans": [{"op": "install | amend | stop", "plan_id": "...", "about": ["entry id"],
             "ends": "time",
@@ -679,6 +681,12 @@ filter with `set_by: user` (pinned, invariant 11). The Core adds its own notice 
 `dispatch` may be `null`; empty lists are fine. Its `difficulty` (default `medium`) is how hard
 the work is for an agent — `easy`: one small well-defined change; `hard`: open-ended, multi-step
 or needs judgment — and picks the engine, model and effort the mission runs with (#855).
+
+A dispatch's `completion_criteria` say what a finished mission must show, and its
+`stop_conditions` when the mission should stop trying. Both are carried to the mission as
+instructions and shown there as `COMPLETION` and `STOP`; they are advisory text for the model,
+never a check the Core runs on the answer and never an enforced cancellation. The deadline and
+the mission budget are the only stop controls PPMA enforces (#763).
 
 Budget (#688): `max_tokens` 6144 and effort `medium` (`DECIDE_BUDGET`), as for jurisdiction; one
 step more effort, since this is where PPMA acts.
@@ -799,6 +807,12 @@ Context: the dispatch's `goal`, its `context` (written by the Commander from the
 surface), `NOW`, the deadline, and `EFFECTS`: the app commands the dispatch names. They are
 never offered as callable `tools`: a mission cannot act on apps (invariant 4), and an agent told
 it had tools it could not call reported a finished brief as failed (#693).
+
+When the dispatch carries them, two more blocks appear: `COMPLETION` (the Commander's
+`completion_criteria`, what a finished mission must show) and `STOP` (its `stop_conditions`,
+when to stop trying). Both are model-facing instructions. `STOP` is advisory only: the request's
+deadline and budget are what HyperAgent enforces, so natural-language stop text is never claimed
+as a kill switch (#763).
 
 > You are carrying out one task for PPMA. Work only toward the goal, with the context given and
 > the tools allowed. You cannot change PPMA's memory or act on apps directly: anything you want

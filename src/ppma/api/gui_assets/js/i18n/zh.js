@@ -496,6 +496,8 @@ export default {
   "Still as before. ": "仍沿用之前的设置。",
   "Stopped": "已停止",
   "System-1 disabled.": "已停用 System-1。",
+  "Forget System-1's saved settings": "忘掉 System-1 已保存的设置",
+  "System-1's saved settings are forgotten.": "已忘掉 System-1 已保存的设置。",
   "System-1 model": "System-1 模型",
   "Take open work": "主动认领",
   "Taking it in": "正在消化",
