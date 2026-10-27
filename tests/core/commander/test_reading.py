@@ -10,6 +10,7 @@ is a pointer with a preview, never evidence of having read the entry (handoff §
 
 import json
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from typing import cast
 
 import pytest
@@ -21,7 +22,7 @@ from ppma.core.commander.wakes import WokeBy
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.retrieval.lookup import lookup_entries
-from ppma.core.retrieval.types import MENU_FORMAT
+from ppma.core.retrieval.types import MENU_FORMAT, entry_version
 from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
 from ppma.core.surface.layout import (
     SURFACE_DETAILS_EXTERNAL,
@@ -147,6 +148,42 @@ def test_a_small_surface_is_a_menu_beside_the_entries_it_expands() -> None:
     assert [item["id"] for item in _details(part)] == ["named"], "only the wake's entry is in full"
     assert part.coverage.menu_versions.keys() == {"named", "other"}
     assert part.coverage.full_versions.keys() == {"named"}
+
+
+def test_one_entry_carries_one_version_across_both_blocks() -> None:
+    # A20: the menu's line and the details' full text are one read of one entry, so the read set
+    # cannot say it saw two versions of it. Coverage is read off the entries each block renders, not
+    # off a mapping handed in beside them, so "menu at v7, details at v8" has no way to be built.
+    item = _plain(entry("named", "A named change"))
+    view = _view([item, _plain(entry("other", "Elsewhere"))])
+
+    part = _read(view, _wake("named"))
+
+    assert part.coverage.menu_versions["named"] == part.coverage.full_versions["named"]
+    assert part.coverage.full_versions["named"] == entry_version(item)
+
+
+def test_a_moved_entry_no_longer_covers_what_the_decision_read() -> None:
+    # A20's other half: a mixed read is detectable only because a read set names the version it
+    # carried. Once the entry moves, the older reading covers nothing of the newer one - which is
+    # what lets a decision on the old text be refused instead of published (A21 is the rerun).
+    item = _plain(entry("named", "A named change"))
+    first = _read(_view([item, _plain(entry("other", "Elsewhere"))]), _wake("named"))
+
+    moved = item.model_copy(
+        update={
+            "claim": item.claim.model_copy(update={"text": "A named change, corrected"}),
+            "times": item.times.model_copy(
+                update={"last_changed": item.times.last_changed + timedelta(seconds=1)}
+            ),
+        }
+    )
+    second = _read(_view([moved, _plain(entry("other", "Elsewhere"))]), _wake("named"))
+
+    old, new = first.coverage.full_versions["named"], second.coverage.full_versions["named"]
+    assert new > old, "the corrected text has a version of its own"
+    assert first.coverage.covers("named", new) is False, "an old reading cannot claim newer text"
+    assert second.coverage.covers("named", new) is True
 
 
 def test_the_header_says_when_the_menu_is_incomplete_with_the_true_total() -> None:

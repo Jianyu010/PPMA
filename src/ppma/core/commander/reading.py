@@ -170,7 +170,6 @@ def reading(space_view: SpaceView, woke_by: WokeBy, *, now: datetime) -> Reading
         visible,
         details=bundle.entries,
         listed=listed,
-        versions=bundle.versions(),
         digests=bundle.render_digests,
         labeller=space_view.labeller,
     )
@@ -336,7 +335,6 @@ def _compose(
     *,
     details: Sequence[Entry],
     listed: Sequence[Entry],
-    versions: Mapping[str, int],
     digests: Mapping[str, str],
     labeller: Labeller,
 ) -> Reading:
@@ -347,6 +345,11 @@ def _compose(
     (#1244 review F5). A reduction re-renders from the permitted entries: it removes the entries it
     may not show from the menu, from the details and from the coverage together, which is what keeps
     a retry's read set honest (handoff §6.1, A17).
+
+    No version is passed in: each block's coverage versions are read off the entries that block
+    renders (A20). A mapping handed in beside the entries could disagree with them - an entry listed
+    at its old version and expanded at its new one - and a decision would then be taken on a surface
+    that never existed together (handoff §6.1).
     """
     shown = frozenset(entry.entry_id for entry in listed) | frozenset(
         entry.entry_id for entry in details
@@ -365,9 +368,7 @@ def _compose(
         kept_details = [entry for entry in details if entry.entry_id in kept]
         kept_listed = [entry for entry in listed if entry.entry_id in kept]
         kept_visible = [entry for entry in visible if by_entry[entry.entry_id] <= allowed]
-        blocks, coverage = _blocks(
-            view, kept_visible, kept_details, kept_listed, versions=versions, digests=digests
-        )
+        blocks, coverage = _blocks(view, kept_visible, kept_details, kept_listed, digests=digests)
         return (
             Reading(
                 blocks=blocks,
@@ -379,7 +380,7 @@ def _compose(
             withheld_of(sorted(shown), by_entry, kept),
         )
 
-    blocks, coverage = _blocks(view, visible, details, listed, versions=versions, digests=digests)
+    blocks, coverage = _blocks(view, visible, details, listed, digests=digests)
     return Reading(blocks, labels, coverage, render, shown=shown)
 
 
@@ -389,14 +390,15 @@ def _blocks(
     details: Sequence[Entry],
     listed: Sequence[Entry],
     *,
-    versions: Mapping[str, int],
     digests: Mapping[str, str],
 ) -> tuple[tuple[ContextBlock, ...], ReadCoverage]:
     """The two blocks and what they actually put in front of the model (handoff §6.1).
 
     Coverage is written from the entries each block carries and nothing else: a menu line is
     recorded as a menu version and never as a full one, so an entry whose preview happens to show
-    everything the ask needed is still not read in full (A09).
+    everything the ask needed is still not read in full (A09). Both maps are read off those entries,
+    so an entry carrying a line here and full text there carries one version in both (A20): the two
+    blocks of one reading can never describe two versions of the same entry.
     """
     return (
         (
@@ -407,7 +409,7 @@ def _blocks(
             space=view.space,
             format_version=MENU_FORMAT,
             menu_versions={entry.entry_id: entry_version(entry) for entry in listed},
-            full_versions={entry.entry_id: versions[entry.entry_id] for entry in details},
+            full_versions={entry.entry_id: entry_version(entry) for entry in details},
             full_render_digests={entry.entry_id: digests[entry.entry_id] for entry in details},
         ),
     )
