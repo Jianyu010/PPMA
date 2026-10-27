@@ -164,6 +164,7 @@ class EpistemicCore:
         fast_events: bool = False,
         default_zone: str = "UTC",
         files: FileReader | None = None,
+        missions_enabled: bool = False,
     ) -> None:
         self._committer = committer
         self._state = state
@@ -201,8 +202,11 @@ class EpistemicCore:
             reads=reads,
             fast=fast_events,
             files=files,
+            missions_enabled=missions_enabled,
         )
-        self._wake = Wake(commit, commander, ids=ids, ledger=ledger)
+        self._wake = Wake(
+            commit, commander, ids=ids, ledger=ledger, missions=self._mission_operations
+        )
         self._flows = Flows(commit, ids=ids)
         self._holding = HoldingPolicies(commit, ids=ids)
         self._write_scopes = WriteScopes(commit, ids=ids)
@@ -987,6 +991,7 @@ class EpistemicCore:
             handled: Handled | None = None
             queued: list[Handled] = []
             released: list[EventTrigger] = []
+            mission_work = False
             rounds = 0
             # A trigger that joined counts as owed work: the holder may run past ``WAKE_ROUNDS``
             # for it, up to twice that, so a record flagged during the last round still runs.
@@ -999,6 +1004,9 @@ class EpistemicCore:
                 if result is not None:
                     queued.extend(result.dispatches())
                     released.extend(result.released)
+                    # Like ``queued``/``released``: a control committed in an earlier round must
+                    # still wake delivery, even when a later round has nothing to send (#1569 F1).
+                    mission_work = mission_work or result.mission_work
                 handled = result or handled
         # The lock is released before the NOOP commit: a trigger that arrives meanwhile takes the
         # lock and runs its own wake instead of joining one that has already ended.
@@ -1010,6 +1018,8 @@ class EpistemicCore:
             # An earlier round's lift is read again from here, not from its queued copy.
             earlier = tuple(replace(item, released=()) for item in earlier)
             handled = replace(handled, queued=earlier)
+        if mission_work:
+            handled = replace(handled, mission_work=True)
         return replace(handled, released=tuple(released)) if released else handled
 
     # ------------------------------------------------------------------ helpers

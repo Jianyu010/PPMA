@@ -494,6 +494,18 @@ changing the chain. No model inference is needed to run the regression.
 
 ## 5. Commander (`command.decide`)
 
+With managed Missions enabled, normal decisions also receive `MISSIONS`: up to 32 recent
+space-local tasks (live first), with `task_id`, bounded `goal`, `lifecycle`, `execution`,
+`task_revision` and `owner_epoch`. The ask includes their original dispatch sensitivity even
+when the external surface is reduced. An empty list means no task is shown, not a request to
+invent one. Answer `missions: [{"op": "pause"|"resume"|"revoke", "task_id": "listed-id"}]`
+to request one lifecycle operation; the Core supplies and rechecks revision/epoch, validates
+through the existing lifecycle producer, and commits the control with the decision. A control
+request is not physical completion. Ambiguous task references require clarification. Model-written
+inbox notices accompanying controls are replaced by a Core result notice after validation.
+Early wakes and disabled Missions expose no lifecycle capability. Grant, update and reconciliation
+are not offered by this increment (#1560).
+
 Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`,
 `ASKED` (when PPMA asked anything lately), `RECENT_FAILURES` (when a command or dispatch of
 the last two weeks failed or was rejected), `NOW`.

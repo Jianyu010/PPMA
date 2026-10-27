@@ -15,6 +15,7 @@ from datetime import datetime
 from ppma.core.asking import Cost
 from ppma.core.commander.filter_ops import FilterOp
 from ppma.core.commander.holding import HoldChange
+from ppma.core.commander.mission_ops import MissionCommand
 from ppma.core.commander.plans import Plan, PlanOp
 from ppma.core.commander.work import WorkRecord
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest, Refusal
@@ -36,6 +37,8 @@ class CommandProposal:
     plans: tuple[PlanOp, ...] = ()
     filters: tuple[FilterOp, ...] = ()
     """Intake filter installs and lifts (ADR-0042): the facade commits them with the decision."""
+    missions: tuple[MissionCommand, ...] = ()
+    mission_notes: tuple[str, ...] = ()
     silence: str | None = None
     basis: tuple[BasisRef, ...] = ()
     cost: Cost = field(default_factory=Cost)
@@ -60,7 +63,13 @@ class CommandProposal:
     @property
     def acts(self) -> bool:
         """True when something is issued, dispatched or planned."""
-        return bool(self.commands or self.dispatch is not None or self.plans or self.filters)
+        return bool(
+            self.commands
+            or self.dispatch is not None
+            or self.plans
+            or self.filters
+            or self.missions
+        )
 
     @property
     def rationale(self) -> str:

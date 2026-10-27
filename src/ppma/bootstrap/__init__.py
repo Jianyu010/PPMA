@@ -342,6 +342,7 @@ def _wire(
         fast_events=fast_events_enabled(os.environ),
         default_zone=default_zone,
         cache_price_ratio=cache_price_ratio(os.environ),
+        missions_enabled=managed_missions,
         files=file_store,
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
