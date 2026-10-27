@@ -114,6 +114,14 @@ class ParseArtifactTests(unittest.TestCase):
             self.assertEqual(parsed["metrics"][name]["status"], "INCOMPLETE")
             self.assertNotIn("current", parsed["metrics"][name])
 
+    def test_a_non_object_metrics_section_degrades_to_incomplete(self):
+        """A shape-drifted artifact costs its measurements, not the whole perf tab (#1738 F5)."""
+        parsed = parse_artifact(archive({"soak-perf.json": json.dumps(
+            {**perf_doc(), "metrics": [1, 2]})}))
+        self.assertEqual(parsed["status"], "INCOMPLETE")
+        self.assertEqual(parsed["breaches"], [])
+        self.assertTrue(all(row["status"] == "INCOMPLETE" for row in parsed["metrics"].values()))
+
     def test_missing_or_broken_artifacts_are_errors(self):
         for blob in (b"not a zip", archive({"soak-report.json": "{}"}),
                      archive({"soak-perf.json": "{"}), archive({"soak-perf.json": "[1, 2]"})):
@@ -310,6 +318,16 @@ class FrontendWiringTests(unittest.TestCase):
         script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("satisfied = nightsMet && row.status === 'OK'", script)
         self.assertIn("夜数已够，但本指标仍不可比", script)
+
+    def test_trend_labels_use_the_same_time_key_as_its_order(self):
+        """Records are ordered by the run, so the spark and table must label with it too.
+
+        #1738 review F4: after the F2 fix the points followed `created_at` while the
+        tick labels and tooltips still read `started_at`, so the axis could run backwards.
+        """
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("shortDate(row.rec.created_at || row.rec.started_at)", script)
+        self.assertIn("shortDate(r.created_at || r.started_at)", script)
 
 
 if __name__ == "__main__":

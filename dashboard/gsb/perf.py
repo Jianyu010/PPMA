@@ -184,7 +184,11 @@ def parse_artifact(blob: bytes) -> dict:
         if not isinstance(report, dict):
             report = None
     scope = _scope(perf.get("scope"))
-    metrics = {name: _row(name, (perf.get("metrics") or {}).get(name)) for name in METRICS}
+    # A shape-drifted container is not a dict any more: lose the measurements, not the tab
+    # (`(perf.get("metrics") or {})` still raises AttributeError for a non-empty list; #1738 F5).
+    raw_metrics = perf.get("metrics")
+    raw_metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
+    metrics = {name: _row(name, raw_metrics.get(name)) for name in METRICS}
     breaches = [name for name in METRICS if metrics[name]["breached"]]
     complete = all(metrics[name]["status"] == "OK" for name in METRICS)
     history_nights = _count(perf.get("history_nights"), maximum=99) or 0
