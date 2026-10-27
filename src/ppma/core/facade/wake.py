@@ -19,7 +19,7 @@ from functools import partial
 from typing import Any
 
 from ppma.common.mission_protocol import TaskLifecycle
-from ppma.core import proactivity
+from ppma.core import effects, proactivity
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, mission_ops, receipts
 from ppma.core.commander import held as held_missions
@@ -1026,6 +1026,13 @@ class Wake:
                 )
                 if draft.expires_at is not None:
                     deltas.append(self._commit.expiry_timer(issued_id, draft.expires_at))
+                if proposed_by:
+                    # What the app must say became of this effect, and until when (#774, #1809).
+                    deltas.append(
+                        effects.record(
+                            effects.issued(issued_id, draft, proposed_by=proposed_by, now=now)
+                        )
+                    )
             if run is not None and dispatch_id is not None:
                 deltas.append(
                     self._commit.work_delta(

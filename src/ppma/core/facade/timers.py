@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 
 from pydantic import ValidationError
 
-from ppma.core import proactivity
+from ppma.core import effects, proactivity
 from ppma.core.commander.call import load_take_open
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.holding import Rule15, fire_hold
@@ -368,6 +368,18 @@ class Timers:
                     )
                 )
             )
+            if plan.proposed_by:
+                # A plan installed on a report is the mission's effect too (#774, #1809).
+                deltas.append(
+                    effects.record(
+                        effects.issued(
+                            issued_id,
+                            issued.commands[0],
+                            proposed_by=plan.proposed_by,
+                            now=now,
+                        )
+                    )
+                )
         rationale = f"plan {plan_id} step {step_id}: pre-approved effect"
         if issued.withheld:
             rationale = f"{rationale} — not issued: {'; '.join(issued.withheld)}"

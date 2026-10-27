@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any
 
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
+from ppma.core import effects
 from ppma.core.artifacts import MissionArtifacts
 from ppma.core.asking import Asks, Cost, now_block, text_block
 from ppma.core.commander import mission_ops
@@ -45,6 +46,7 @@ from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import SENSITIVE, entry_sources
 from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor import progress as ingest_progress
+from ppma.core.ingestor.handles import is_removal, item_of
 from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import load_open_work, wake_key
@@ -991,6 +993,13 @@ class Events:
                     ),
                 )
             )
+        # The item a create made is named only in this receipt: the effect waits for the app's
+        # event to name the same id (#774, #1809).
+        answered_effect = await self._effect_answered(
+            space, command_id, payload.result, payload.modified_args
+        )
+        if answered_effect is not None:
+            extra.append(answered_effect)
         handled = await self._commit_proposal(
             space,
             message,
@@ -1007,6 +1016,39 @@ class Events:
         issued = await self._commit.state.get(space, f"commands/{work.id}")
         args = issued.value.get("args", {}) if issued is not None else {}
         return {"id": work.id, "target": work.target, "type": work.type, "args": args}
+
+    async def _effect_answered(self, space: str, command_id: str, *reported: Any) -> Delta | None:
+        """The effect record with the ids this outcome's report named (#774, #1809)."""
+        record = await self._commit.state.get(space, effects.effect_key(command_id))
+        if record is None:
+            return None
+        effect = effects.parse(record)
+        answered = effects.answered(effect, *reported)
+        return None if answered == effect else effects.record(answered)
+
+    async def _effect_verdicts(self, space: str, message: Message) -> tuple[Delta, ...]:
+        """The effect records this app event gives a verdict to (#774, #1809).
+
+        Only an event naming an item says anything: the app's report of the item it made, or of
+        it gone. An event past an effect's window, or naming another app's item, says nothing.
+        """
+        item = item_of(message)
+        if item is None:
+            return ()
+        removal = is_removal(message)
+        deltas: list[Delta] = []
+        for record in await self._commit.state.list(space, prefix=effects.EFFECTS_PREFIX):
+            updated = effects.verdict(
+                effects.parse(record),
+                app=item.app,
+                item_id=item.item_id,
+                removal=removal,
+                event_id=message.id,
+                at=message.occurred_at,
+            )
+            if updated is not None:
+                deltas.append(effects.record(updated))
+        return tuple(deltas)
 
     async def mission_report(
         self, space: str, dispatch_id: str, result: DispatchResult, *, message: Message
@@ -1377,6 +1419,10 @@ class Events:
         was on record before (a continuation's), and ``early`` the early-wake status to write;
         neither is needed on the ordinary path, where this commit is the whole of the event.
         """
+        # The app's own report about an effect's item (#774, #1809): read once here, inside the
+        # ingest lock, and carried by every path below — a skipped proposal still records the
+        # event, and what the app said is a typed fact whether or not it changed a belief.
+        extra = (*extra, *await self._effect_verdicts(space, message))
         trigger_ref = trigger or message.id
         refusal_key = f"{REFUSALS_PREFIX}{message.id}"
         refused = await self._commit.state.get(space, refusal_key) if allow_reread else None
