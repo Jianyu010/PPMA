@@ -533,9 +533,16 @@ const PLANS = sample
     ]
   : [];
 
+const HELD = sample
+  ? [
+      { decision_id: "01J0000000000000000000000C", title: "Book the pool for Saturday", about: ["Half-marathon on Saturday 24 October."], waiting_on: [{ id: "01J0000000000000000000000D", what: "Run on Saturday or Sunday?" }], created_at: minutesAgo(12) },
+    ]
+  : [];
+
 export const memory = {
   views: async () => ({ views: ABOUT_ME.length ? [{ view: "about_me", version: 1, title: "About me" }] : [] }),
   aboutMe: async () => clone({ view: "about_me", version: 1, statements: ABOUT_ME, updated_at: now() }),
   dispatches: async () => clone({ dispatches: DISPATCHES }),
   plans: async () => clone({ items: PLANS }),
+  heldMissions: async () => clone({ items: HELD }),
 };

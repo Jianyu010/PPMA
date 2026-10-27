@@ -1,0 +1,19 @@
+{
+  "description": "One open piece of work the held mission waits on, as the owner reads it.",
+  "properties": {
+    "id": {
+      "default": "",
+      "description": "The open work record's id.",
+      "title": "Id",
+      "type": "string"
+    },
+    "what": {
+      "default": "",
+      "description": "The question asked, or the read whose answer the mission waits for.",
+      "title": "What",
+      "type": "string"
+    }
+  },
+  "title": "HeldMissionWaiting",
+  "type": "object"
+}

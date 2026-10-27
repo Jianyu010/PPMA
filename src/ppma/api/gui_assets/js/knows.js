@@ -34,14 +34,14 @@ const STATUS_TEXT = {
 };
 
 export function renderKnows(root) {
-  const state = { loaded: false, statements: [], dispatches: [], plans: [], requests: [], error: null, open: null, focus: null };
+  const state = { loaded: false, statements: [], dispatches: [], plans: [], held: [], requests: [], error: null, open: null, focus: null };
   // Statement id -> { mode: "edit" | "forget" | "sending" | "sent", draft, error } (#1032).
   const fixing = new Map();
 
   // Each read keeps its own result: one failing never hides what the other found.
   const load = async () => {
-    const [view, dispatches, items, plans] = await Promise.allSettled([
-      memory.aboutMe(), memory.dispatches(), feed.list(), memory.plans(),
+    const [view, dispatches, items, plans, held] = await Promise.allSettled([
+      memory.aboutMe(), memory.dispatches(), feed.list(), memory.plans(), memory.heldMissions(),
     ]);
     const errors = [];
     if (view.status === "fulfilled") state.statements = view.value.statements ?? [];
@@ -50,6 +50,8 @@ export function renderKnows(root) {
     else errors.push(t("Couldn't read PPMA's work: {reason}", { reason: dispatches.reason?.message ?? dispatches.reason }));
     if (plans.status === "fulfilled") state.plans = plans.value ?? [];
     else errors.push(t("Couldn't read PPMA's plans: {reason}", { reason: plans.reason?.message ?? plans.reason }));
+    if (held.status === "fulfilled") state.held = held.value ?? [];
+    else errors.push(t("Couldn't read PPMA's held missions: {reason}", { reason: held.reason?.message ?? held.reason }));
     // The owner's requests PPMA is still on (#662): shown as work until PPMA has decided on them.
     if (items.status === "fulfilled") state.requests = (items.value ?? []).filter((i) => i.kind === "request" && i.status === "working");
     else errors.push(t("Couldn't read your requests: {reason}", { reason: items.reason?.message ?? items.reason }));
@@ -147,6 +149,7 @@ export function renderKnows(root) {
     const atHand = [
       ...state.requests.map((r) => ({ kind: "request", title: t("You asked: {body}", { body: r.body }), summary: null, status: "request", updated_at: r.created_at })),
       ...activePlans,
+      ...state.held.map((m) => ({ ...m, kind: "held" })),
       ...state.dispatches.filter((d) => OPEN.has(d.status)).map((d) => ({ ...d, kind: "dispatch" })),
     ];
     const done = [
@@ -328,7 +331,27 @@ function fixActions(s, fix, corrections) {
 }
 
 function work(item) {
-  return item.kind === "plan" ? plan(item) : dispatchWork(item);
+  if (item.kind === "plan") return plan(item);
+  if (item.kind === "held") return heldMission(item);
+  return dispatchWork(item);
+}
+
+function heldMission(m) {
+  // A mission decided with the question that holds it (#839): what is coming, and what it
+  // waits for. Its first waiting item names the question the owner should answer.
+  const waiting = m.waiting_on?.[0]?.what;
+  return h(
+    "li",
+    { class: "knows-item" },
+    h("p", { class: "knows-text" }, m.title || t("A mission")),
+    waiting && h("p", { class: "knows-sub" }, t("Waiting for your answer to: {what}", { what: waiting })),
+    h(
+      "p",
+      { class: "knows-meta" },
+      h("span", { class: "knows-tag work-held" }, t("Waiting for you")),
+      m.created_at ? ago(m.created_at) : null, // null would read as 1970 (#836 F3)
+    ),
+  );
 }
 
 function dispatchWork(d) {

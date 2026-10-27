@@ -15,9 +15,12 @@ from pydantic import ValidationError
 
 from ppma.core import records
 from ppma.core.artifacts import MissionArtifacts
+from ppma.core.commander.held import HeldMission
+from ppma.core.commander.held import load as load_held_missions
 from ppma.core.commander.plan_ops import parse_plans
 from ppma.core.commander.plans import PLANS_PREFIX, Plan, Step, first_occurrence
 from ppma.core.commander.tools import load_manifests
+from ppma.core.commander.work import WORK_PREFIX, WorkRecord, parse_all
 from ppma.core.commit import CONVERSE_TURN
 from ppma.core.feed import feed_items
 from ppma.core.flow.import_labels import import_label
@@ -32,6 +35,11 @@ from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
 from ppma_contracts.envelope import Message, ResourceRef
 from ppma_contracts.explain import Explanation
 from ppma_contracts.flow import Sensitivity
+from ppma_contracts.held_missions import (
+    HeldMissionsResponse,
+    HeldMissionView,
+    HeldMissionWaiting,
+)
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.memory import (
     ABOUT_ME,
@@ -50,6 +58,8 @@ NODES_PREFIX = "skeleton/nodes/"
 RECENT_WINDOW = 1000
 """How many of the newest ledger entries ``recent_requests`` reads first; it doubles as needed."""
 _DISPATCHES_PREFIX = "dispatches/"
+_EPOCH = datetime.min.replace(tzinfo=UTC)
+"""What an undated held mission sorts as (the oldest possible time)."""
 
 _ORIGINS: Mapping[Origin, StatementOrigin] = {
     Origin.USER: StatementOrigin.USER,
@@ -187,6 +197,53 @@ class Views:
             next_step=next_step,
             steps=len(plan.steps),
             updated_at=plan.updated_at,
+        )
+
+    async def held_missions(self, space: str) -> HeldMissionsResponse:
+        """Missions the Core decided but holds for the owner's answers (#839).
+
+        A record whose waiting work has settled no longer holds anything: it is left out here
+        even before the wake that deletes it, so a mission whose answers never released it is
+        never shown as work in line.
+        """
+        missions = await load_held_missions(self._state, space)
+        if not missions:
+            return HeldMissionsResponse(space=space, items=[])
+        work = parse_all(await self._state.list(space, prefix=WORK_PREFIX))
+        entries = {
+            record.key.removeprefix(ENTRIES_PREFIX): Entry.model_validate(record.value)
+            for record in await self._state.list(space, prefix=ENTRIES_PREFIX)
+        }
+        items = [
+            view
+            for mission in missions.values()
+            if (view := self._held_view(mission, work, entries)) is not None
+        ]
+        items.sort(key=lambda item: item.created_at or _EPOCH, reverse=True)
+        return HeldMissionsResponse(space=space, items=items)
+
+    @staticmethod
+    def _held_view(
+        mission: HeldMission,
+        work: Mapping[str, WorkRecord],
+        entries: Mapping[str, Entry],
+    ) -> HeldMissionView | None:
+        """One held mission as the owner reads it, or ``None`` once nothing waits on it."""
+        waiting = [
+            work[work_id]
+            for work_id in mission.waiting_on
+            if work_id in work and work[work_id].status == "open"
+        ]
+        if not waiting:
+            return None
+        return HeldMissionView(
+            decision_id=mission.decision_id,
+            title=mission.title or mission.goal[:60],
+            about=[entries[ref].claim.text for ref in mission.about if ref in entries],
+            waiting_on=[
+                HeldMissionWaiting(id=item.id, what=item.question or item.title) for item in waiting
+            ],
+            created_at=mission.created_at,
         )
 
     async def explanation(self, space: str, decision_id: str) -> Explanation | None:

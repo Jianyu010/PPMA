@@ -4,6 +4,11 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Additive (PPMA#839): `GET /v0/spaces/{space}/held-missions` is the owner's read of missions the
+Core has decided but holds for the answers its own decision asked for (#252). It returns
+`HeldMissionsResponse{space, items[{decision_id, title, about[text], waiting_on[{id, what}],
+created_at}]}` until the answer's wake dispatches the mission; no existing model changes.
+
 Fix (PPMA#1497, ADR-0024): one rule for a well-formed unknown enum value.
 - `StatementOrigin` and `ToolEffect` share `ENUM_VALUE_PATTERN` (`^[a-z][a-z0-9_]*$`): an
   unknown value with digits (`app_v2`) now falls back (`inferred`, `send`) instead of failing

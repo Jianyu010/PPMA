@@ -22,6 +22,7 @@ from ppma.common.mission_protocol import TaskLifecycle
 from ppma.core import proactivity
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, mission_ops, receipts
+from ppma.core.commander import held as held_missions
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.filter_ops import FILTER_NOTICE_RATIONALE, FilterOp, FilterResult
 from ppma.core.commander.filter_ops import apply as apply_filters
@@ -923,9 +924,32 @@ class Wake:
                 current = await flow_state.load(self._commit.state, space)
                 deltas.extend(flow_state.pending_deltas(proposal.flow_pending, current, at=now))
             seen = {record.id: record for record in proposal.work}
+            settled = closed(seen.values(), seen, at=now)
+            deltas.extend(self._commit.work_delta(record) for record in settled)
+            # A held mission lives only while the work that held it is open (#839): the wake
+            # that settles those records dispatches the mission (or drops it) in this commit.
             deltas.extend(
-                self._commit.work_delta(record) for record in closed(seen.values(), seen, at=now)
+                Delta(held_missions.key(record.decision_id), None)
+                for record in settled
+                if record.decision_id and record.decision_id != decision_id
             )
+            if proposal.held_dispatch is not None and phase != FAST:
+                waiting_on = tuple(
+                    aligned[position]
+                    for position in proposal.held_dispatch.waiting
+                    if 0 <= position < len(aligned) and aligned[position]
+                )
+                if waiting_on:
+                    deltas.append(
+                        held_missions.delta(
+                            decision_id,
+                            goal=proposal.held_dispatch.goal,
+                            title=proposal.held_dispatch.title,
+                            about=proposal.held_dispatch.about,
+                            waiting_on=waiting_on,
+                            at=now,
+                        )
+                    )
             for issued_id, draft in zip(command_ids, issued.commands, strict=True):
                 deltas.append(
                     self._commit.work_delta(

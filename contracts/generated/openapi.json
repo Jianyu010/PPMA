@@ -695,6 +695,93 @@
         "title": "FlowPolicy",
         "type": "object"
       },
+      "HeldMissionView": {
+        "description": "A decided mission held for its decision's answers (docs/contract.md §8).",
+        "properties": {
+          "about": {
+            "description": "The about entries' texts (never raw ids).",
+            "items": {
+              "type": "string"
+            },
+            "title": "About",
+            "type": "array"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the Core decided and held the mission (UTC).",
+            "title": "Created At"
+          },
+          "decision_id": {
+            "default": "",
+            "description": "The decision that decided and held it.",
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "description": "Human title from the mission's goal.",
+            "title": "Title",
+            "type": "string"
+          },
+          "waiting_on": {
+            "description": "The open work whose answers release the mission.",
+            "items": {
+              "$ref": "#/components/schemas/HeldMissionWaiting"
+            },
+            "title": "Waiting On",
+            "type": "array"
+          }
+        },
+        "title": "HeldMissionView",
+        "type": "object"
+      },
+      "HeldMissionWaiting": {
+        "description": "One open piece of work the held mission waits on, as the owner reads it.",
+        "properties": {
+          "id": {
+            "default": "",
+            "description": "The open work record's id.",
+            "title": "Id",
+            "type": "string"
+          },
+          "what": {
+            "default": "",
+            "description": "The question asked, or the read whose answer the mission waits for.",
+            "title": "What",
+            "type": "string"
+          }
+        },
+        "title": "HeldMissionWaiting",
+        "type": "object"
+      },
+      "HeldMissionsResponse": {
+        "description": "A listing of a space's held missions (docs/contract.md §8).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HeldMissionView"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "space": {
+            "default": "",
+            "description": "The space the held missions belong to.",
+            "title": "Space",
+            "type": "string"
+          }
+        },
+        "title": "HeldMissionsResponse",
+        "type": "object"
+      },
       "HoldingPolicy": {
         "description": "``GET /v0/spaces/{space}/holding``: every registered app's policy, and the default.",
         "properties": {
@@ -2503,6 +2590,60 @@
           }
         ],
         "summary": "Set the sensitivity label of an event type in this space; owner only."
+      }
+    },
+    "/v0/spaces/{space}/held-missions": {
+      "get": {
+        "operationId": "list_held_missions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldMissionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List missions held for the owner's answers; owner only."
       }
     },
     "/v0/spaces/{space}/holding": {
