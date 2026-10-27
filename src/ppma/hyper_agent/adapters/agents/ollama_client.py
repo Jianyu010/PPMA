@@ -42,7 +42,7 @@ def local_context_window(model: str, memory_bytes: int | None = None) -> int:
     candidate = next((c for c in CATALOG if c.model == model), None)
     if candidate is None or not memory_bytes:
         return 4096
-    for window in (32768, 16384, 8192, 4096):
+    for window in (40960, 32768, 16384, 8192, 4096):
         if (
             window <= candidate.context_tokens
             and memory_requirement(candidate, context_tokens=window)

@@ -180,7 +180,7 @@ def test_bad_timing_and_old_model_callbacks_cannot_invent_a_speed(duration: obje
 
 
 def test_context_requests_respect_reviewed_model_and_memory_headroom() -> None:
-    assert local_context_window("qwen3:8b", 16 * 1024**3) == 32768
+    assert local_context_window("qwen3:8b", 16 * 1024**3) == 40960
     assert local_context_window("qwen3:8b", 4 * 1024**3) == 4096
     assert local_context_window("unknown", 128 * 1024**3) == 4096
 
