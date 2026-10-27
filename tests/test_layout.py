@@ -114,6 +114,8 @@ COMPONENTS = [
     "ppma.core.surface.menu",
     "ppma.core.retrieval",
     "ppma.core.retrieval.types",
+    "ppma.core.retrieval.search",
+    "ppma.core.retrieval.lookup",
     "ppma.core.plugins",
     "ppma.core.plugins.records",
     "ppma.core.plugins.validate",

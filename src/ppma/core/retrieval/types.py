@@ -101,17 +101,33 @@ class EntryQuery:
     independently; ``link_roots`` are entries whose links to follow. Keeping them apart is what
     lets a search answer "the wake named this entry" differently from "this entry shares a word",
     and lets an app's item id be matched only inside that app.
+
+    The rest are the signals of §5.1's third step, each given to the search rather than guessed:
+    ``work_refs`` are command, dispatch or plan ids the wake names, whose entries are what the
+    request is already about; ``gate_ids`` are entries the ingest gate itself selected, which the
+    Core may only take when the running chain really has them (never by calling the gate again);
+    ``app`` is the app the wake came in, which only boosts the ranking, never filters.
     """
 
     text: str = ""
     entry_refs: tuple[str, ...] = ()
     item_refs: tuple[tuple[str, str], ...] = ()
     link_roots: tuple[str, ...] = ()
+    work_refs: tuple[str, ...] = ()
+    gate_ids: tuple[str, ...] = ()
+    app: str = ""
 
     @property
     def empty(self) -> bool:
         """Whether this query asks for nothing: no text, no reference of any kind."""
-        return not (self.text.strip() or self.entry_refs or self.item_refs or self.link_roots)
+        return not (
+            self.text.strip()
+            or self.entry_refs
+            or self.item_refs
+            or self.link_roots
+            or self.work_refs
+            or self.gate_ids
+        )
 
 
 @dataclass(frozen=True)
@@ -122,12 +138,18 @@ class EntryView:
     the surface split by whoever built it — so a lookup cannot widen its own scope by naming a
     different space key, a file path or a query. ``version`` is the view's own version, carried so
     a read set can say which authority its readings came from.
+
+    ``unreadable`` is what the builder knows exists but this view may not read, mapped to why
+    (another space, below the clearance, not on a surface). It is how a lookup can say "not
+    allowed" instead of the misleading "no such entry", and it stays a mapping the builder fills
+    on purpose: a view never carries an index of everything it excludes.
     """
 
     space: str
     version: int
     entries: Mapping[str, Entry]
     open_work: Mapping[str, Sequence[OpenWorkItem]] = field(default_factory=dict)
+    unreadable: Mapping[str, str] = field(default_factory=dict)
 
     def find(self, entry_id: str) -> Entry | None:
         """The entry, when this view may read it."""
@@ -174,11 +196,12 @@ class DetailsBundle:
     """The full entries a lookup was asked for, and what became of the ones it could not give.
 
     ``entries`` is in the requested order, deduplicated. The three refusal lists are kept apart
-    because they mean different things: ``missing`` (the Core has no such entry), ``not_allowed``
-    (this view may not read it — another space, below clearance, not on a surface) and ``stale``
-    (the caller named a version that is no longer current). A lookup never substitutes a
-    similarly-named entry for one that is absent; guessing here is how a decision gets made on the
-    wrong object.
+    because they mean different things: ``missing`` (this view holds no such entry at all),
+    ``not_allowed`` (it exists and this view may not read it — another space, below clearance, not
+    on a surface) and ``stale`` (the caller named a version that is no longer current; the entry
+    comes back at its current one, because current text is what the caller can reason on). A lookup
+    never substitutes a similarly-named entry for one that is absent; guessing here is how a
+    decision gets made on the wrong object.
     """
 
     entries: tuple[Entry, ...] = ()
