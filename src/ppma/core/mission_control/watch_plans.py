@@ -1,7 +1,10 @@
 """Durable, bounded watch subscriptions and review wakes, committed only by Core (#170)."""
 
+import logging
 from collections.abc import Callable
 from datetime import datetime
+
+from pydantic import ValidationError
 
 from ppma.common import mission_protocol as wire
 from ppma.core.ingestor.progress import parse, progress_key
@@ -19,6 +22,11 @@ from ppma.core.mission_control.plan import MissionCommit, MissionWrite
 from ppma.core.mission_control.watch import WatchSpec
 from ppma.core.surface.entry import Entry
 from ppma.storage.ports.read import StateReader
+
+logger = logging.getLogger(__name__)
+
+INPUT_SCAN = 64
+"""Most open inputs one watch poll probes, so many watches cannot flood the store (#170 F16)."""
 
 
 async def require_live_owner(state: StateReader, space: str, task: MissionTask) -> None:
@@ -170,14 +178,22 @@ async def ingested_sequence(state: StateReader, space: str, task: MissionTask) -
     then never wake the watch (#170 review F4).
     """
     sequence = task.watch_notified_sequence
+    probed = 0
     rows = sorted(
         await state.list(space, prefix=keys.inputs_prefix(task.task_id)),
         key=lambda row: int(row.value.get("ledger_seq", 0)),
     )
     for row in rows:
-        item = MissionInput.model_validate(row.value)
+        try:
+            item = MissionInput.model_validate(row.value)
+        except ValidationError:
+            logger.warning("unreadable mission input %s skipped by watch poll", row.key)
+            continue
         if not item.open or item.ledger_seq <= sequence:
             continue
+        if probed >= INPUT_SCAN:
+            break
+        probed += 1
         record = await state.get(space, progress_key(item.event_id))
         progress = parse(dict(record.value)) if record else None
         if progress and progress.ingestion and progress.ingestion.status == "committed":

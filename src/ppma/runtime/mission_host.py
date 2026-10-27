@@ -111,7 +111,14 @@ class MissionHost:
 
     async def start_dispatch(self, space: str, dispatch_id: str) -> None:
         """Commission the existing Core-approved dispatch, never a Host-created goal."""
-        await self.operation(space, "prepare", dispatch_id, dispatch_id=dispatch_id)
+        try:
+            await self.operation(space, "prepare", dispatch_id, dispatch_id=dispatch_id)
+        except ValueError as exc:
+            # A permanent refusal (an expired watch, a retired owner) must not abort the poll and
+            # starve every other mission operation; the Core records its own refusal (#170 F10).
+            self._waiting.discard((space, dispatch_id))
+            logger.warning("mission dispatch %s cannot be prepared: %s", dispatch_id, exc)
+            return
         if await self.state.get(space, keys.task_key(dispatch_id)) is None:
             self._waiting.add((space, dispatch_id))
         else:

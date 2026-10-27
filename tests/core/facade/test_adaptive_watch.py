@@ -20,6 +20,7 @@ from tests.scenarios.missions_observation import observe
 def managed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise opt-in managed Missions without changing the default."""
     monkeypatch.setenv("PPMA_MISSIONS", "on")
+    monkeypatch.delenv("PPMA_FAST_EVENTS", raising=False)
 
 
 async def _decision(app: Any, agent: Any, task_id: str, **operation: Any) -> Any:
@@ -116,7 +117,28 @@ async def _world(
         if recurrence:
             # Both branches see an ordinary recorded app observation, not a mission-side write.
             agent._script["command.decide"] = v0.SILENT_DECIDE
-            await v0.post(app, v0.event("notes.page_saved", payload={"title": "Episode returned"}))
+            episode = v0.event("notes.page_saved", payload={"title": "Episode returned"})
+            await v0.post(app, episode)
+
+            async def ingested() -> dict[str, Any] | None:
+                """The default path (PPMA_FAST_EVENTS unset) keeps the per-event progress record
+                watch_poll needs; the flag only adds the early-wake branch (#170 review F9)."""
+                record = (await v0.records(app, "ingest/")).get("ingest/" + episode.id)
+                return (
+                    record
+                    if record and record.get("ingestion", {}).get("status") == "committed"
+                    else None
+                )
+
+            await v0.wait_for(ingested)
+
+            async def woken() -> dict[str, Any] | None:
+                row = (await v0.records(app, "mission_tasks/"))["mission_tasks/" + task_id]
+                return row if row["watch_notified_sequence"] > 0 else None
+
+            app.state.runtime.mission_delivery.wake()
+            notified = await v0.wait_for(woken)
+            assert notified["watch_notified_sequence"] >= 1
             later = until + timedelta(days=2)
             await _decision(
                 app,

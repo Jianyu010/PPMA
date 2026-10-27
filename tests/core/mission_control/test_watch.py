@@ -1,11 +1,16 @@
 """Core-owned adaptive watch bounds, independent of any domain or fixed duration (#170)."""
 
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from pydantic import ValidationError
 
 from ppma.core.mission_control.watch import WatchSpec
+
+if TYPE_CHECKING:
+    from ppma.core.mission_control.plan import MissionWrite
+    from tests.core.facade.test_mission_messages import Harness
 
 NOW = datetime(2026, 10, 27, tzinfo=UTC)
 
@@ -632,3 +637,359 @@ def test_a_terminal_watch_no_longer_needs_the_poll() -> None:
     )
     assert watches_need_poll([row(watch=True, lifecycle="waiting")])
     assert not watches_need_poll([row(watch=False, lifecycle="waiting")])
+
+
+def _spec(*, until: datetime | None = None, **matcher: object) -> WatchSpec:
+    lifetime = until or NOW + timedelta(days=8)
+    return WatchSpec.model_validate(
+        {
+            "owner_entry": "situation",
+            "until": lifetime,
+            "review_at": min(NOW + timedelta(days=2), lifetime - timedelta(hours=1)),
+            "matcher": {"clauses": [{"app": "notes", "event_type": "notes.page_saved"}], **matcher},
+        }
+    )
+
+
+def _queued(
+    watch: WatchSpec, *, dispatch_id: str, decision_id: str = "decision-1"
+) -> "MissionWrite":
+    """A Core-approved queued dispatch whose envelope carries ``watch``."""
+    from ppma.core import records
+    from ppma.core.decisions import DispatchRequest
+    from ppma.core.mission_control.plan import MissionWrite
+    from ppma.hyper_agent.ports.harness import Budget
+
+    request = DispatchRequest(
+        title="watch",
+        goal="watch the note",
+        completion_criteria=("review the change",),
+        context=(),
+        stop_conditions=("the watch expires",),
+        budget=Budget(max_wall_seconds=60),
+        watch=watch,
+    )
+    return MissionWrite(
+        records.dispatch_key(dispatch_id),
+        {
+            "title": "watch",
+            "status": "queued",
+            "decision_id": decision_id,
+            "requested_by": "owner",
+            "correlation_id": "correlation",
+            "progress": None,
+            "summary": "",
+            "created_at": NOW.isoformat(),
+            **records.dispatch_request_fields(request),
+            "attempt": 0,
+        },
+    )
+
+
+async def _prepare(harness: "Harness", dispatch_id: str) -> None:
+    from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+    from tests.core.facade.test_mission_messages import SPACE
+
+    operations = MissionOperations(
+        harness.committer,
+        harness.state,
+        harness.ledger,
+        ids=lambda: next(harness.ids),
+        clock=lambda: NOW,
+    )
+    await operations.handle(
+        SPACE,
+        MissionOperation(kind="mission.prepare", task_id=dispatch_id, dispatch_id=dispatch_id),
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("refusal", "reason"),
+    [
+        ("expired", "expired before launch"),
+        ("unowned", "watch owner is unavailable"),
+        ("duplicate", "already owns a live watch"),
+    ],
+)
+async def test_a_watch_launch_refusal_closes_the_dispatch_instead_of_failing_the_poll(
+    refusal: str, reason: str
+) -> None:
+    """A permanent refusal is a failed dispatch, so the Host's poll carries on (#170 F10/F13)."""
+    from ppma.common.mission_protocol import ExecutionCondition, TaskLifecycle
+    from ppma.core.mission_control.plan import MissionCommit
+    from ppma_contracts.ids import new_ulid
+    from tests.core.facade.test_mission_messages import SPACE, Harness
+
+    harness = Harness()
+    dispatch_id = new_ulid()
+    watch = _spec(until=NOW - timedelta(hours=1) if refusal == "expired" else None)
+    extra = [_queued(watch, dispatch_id=dispatch_id)]
+    if refusal == "duplicate":
+        await harness.seed(
+            await harness.task(
+                task_id="live-task",
+                watch=_spec(),
+                lifecycle=TaskLifecycle.WAITING,
+                execution=ExecutionCondition.STOPPED,
+            )
+        )
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(extra=tuple(extra)), trigger="test.seed"
+    )
+
+    await _prepare(harness, dispatch_id)
+
+    dispatch = await harness.stored(f"dispatches/{dispatch_id}")
+    assert dispatch["status"] == "failed"
+    assert dispatch["mission_waiting"] is False
+    assert reason in dispatch["summary"]
+    assert await harness.absent(f"mission_tasks/{dispatch_id}")
+
+
+@pytest.mark.anyio
+async def test_a_poll_probes_a_bounded_prefix_of_open_inputs() -> None:
+    """Many open inputs must not mean thousands of state reads per watch per poll (#170 F16)."""
+    from ppma.core.ingestor.progress import progress_key
+    from ppma.core.mission_control.models import MissionInput
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from ppma.core.mission_control.watch_plans import INPUT_SCAN, ingested_sequence
+    from tests.core.facade.test_mission_messages import AT, SPACE, TASK_ID, Harness
+
+    harness = Harness()
+    task = await harness.task(watch_notified_sequence=0)
+    inputs = [
+        MissionInput(
+            task_id=TASK_ID,
+            event_id=f"event-{seq}",
+            ledger_seq=seq,
+            registered_at=AT,
+            updated_at=AT,
+        )
+        for seq in range(1, INPUT_SCAN + 6)
+    ]
+    await harness.seed(task, *inputs)
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=tuple(
+                MissionWrite(
+                    progress_key(item.event_id),
+                    {
+                        "event_id": item.event_id,
+                        "at": AT.isoformat(),
+                        "ingestion": {"status": "committed"},
+                    },
+                )
+                for item in inputs
+            )
+        ),
+        trigger="test.progress",
+    )
+
+    assert await ingested_sequence(harness.state, SPACE, task) == INPUT_SCAN
+    advanced = task.model_copy(update={"watch_notified_sequence": INPUT_SCAN})
+    assert await ingested_sequence(harness.state, SPACE, advanced) == INPUT_SCAN + 5
+
+
+def test_an_exclusion_still_counts_against_the_pattern_bound() -> None:
+    """``except_`` authorizes patterns too, so it shares the sixteen-pattern bound (#170 F14)."""
+    clause = {"app": "notes", "event_type": "notes.page_saved"}
+    assert _spec(clauses=[clause] * 16)
+    with pytest.raises(ValidationError, match="sixteen"):
+        _spec(clauses=[clause] * 17)
+    with pytest.raises(ValidationError, match="sixteen"):
+        _spec(clauses=[clause] * 16, except_=[clause])
+
+
+def _assemble_watch(*, unplaced: bool, except_app: str = "notes") -> Any:
+    """Assemble one watched dispatch over a space whose owner entry may be unplaced."""
+    from datetime import timedelta
+
+    from ppma.core.asking import Cost
+    from ppma.core.commander.answers import CommanderAnswer, DispatchAnswer
+    from ppma.core.commander.assemble import Settings, assemble
+    from ppma.core.commander.call import SpaceView
+    from ppma.core.commander.mission_ops import MissionView
+    from ppma.core.commander.wakes import WokeBy
+    from ppma.core.surface.entry import Unplaced
+    from ppma_contracts.manifest import AppManifest, EventTypeDecl
+    from tests.core.commander import helpers
+
+    owner = helpers.entry("situation").model_copy(
+        update={
+            "entry_id": "situation",
+            "unplaced": Unplaced(presupposes="a booking") if unplaced else None,
+        }
+    )
+    manifest = AppManifest(
+        app="notes",
+        version="1.0.0",
+        display_name="Notes",
+        emits=(
+            EventTypeDecl(
+                type="notes.page_saved", description="saved", payload_schema={"type": "object"}
+            ),
+            EventTypeDecl(
+                type="notes.page_deleted", description="deleted", payload_schema={"type": "object"}
+            ),
+        ),
+    )
+    view = SpaceView(
+        space=helpers.SPACE,
+        entries={"situation": owner},
+        external=(owner,),
+        open_work={},
+        work={},
+        plans={},
+        usage={},
+        guide="",
+        plugin_refs=(),
+        manifests={"notes": manifest},
+        missions=MissionView(enabled=True),
+    )
+    answer = CommanderAnswer(
+        dispatch=DispatchAnswer(
+            goal="watch the note",
+            about=["situation"],
+            completion_criteria=["review the change"],
+            stop_conditions=["the watch expires"],
+            watch={
+                "owner_entry": "situation",
+                "until": (helpers.NOW + timedelta(days=8)).isoformat(),
+                "review_at": (helpers.NOW + timedelta(days=2)).isoformat(),
+                "matcher": {
+                    "clauses": [{"app": "notes", "event_type": "notes.page_saved"}],
+                    "except_": [{"app": except_app, "event_type": "notes.page_deleted"}],
+                },
+            },
+        )
+    )
+    return assemble(
+        view,
+        WokeBy(kinds=("surface",), refs=("situation",)),
+        answer,
+        cost=Cost(),
+        settings=Settings(
+            now=helpers.NOW,
+            ids=helpers.ids(),
+            default_deadline=timedelta(hours=1),
+            mission_seconds=60,
+        ),
+    )
+
+
+def test_an_unplaced_owner_never_starts_a_watch() -> None:
+    """Rule 12 withholds it first; this check keeps it true if assembly reorders (#170 F11)."""
+    proposal = _assemble_watch(unplaced=True)
+    assert proposal.dispatch is None
+    assert any("situation" in item for item in proposal.unmet)
+    assert _assemble_watch(unplaced=False).dispatch is not None
+
+
+def test_an_exclusion_must_name_a_linked_event_and_never_sources_the_watch() -> None:
+    """An unlinked exclusion is as invalid as a clause, and only includes source (#170 F14)."""
+    refused = _assemble_watch(unplaced=False, except_app="unlinked")
+    assert refused.dispatch is None
+    assert any("linked app" in item for item in refused.unmet)
+    dispatch = _assemble_watch(unplaced=False).dispatch
+    assert dispatch is not None
+    assert dispatch.watch is not None
+    assert dispatch.watch.matcher.except_
+    sourced = {source.type for source in dispatch.flow_sources}
+    assert "notes.page_saved" in sourced
+    assert "notes.page_deleted" not in sourced
+
+
+def test_a_generic_continue_claim_needs_the_watch_in_its_words() -> None:
+    """``continue`` alone often describes unrelated work, so it needs the watch named (#170 F15)."""
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from ppma.core.commander.assemble import _claims_control
+    from ppma.core.commander.mission_ops import MissionCommand
+    from ppma.core.records import INBOX_APP
+    from ppma_contracts.standard import UI_NOTIFY
+
+    command = MissionCommand(op="continue", task_id="task-1", task_revision=0, owner_epoch=0)
+    view = cast(Any, SimpleNamespace(manifests={}, space="me", missions=SimpleNamespace(tasks=())))
+
+    def notice(body: str) -> Any:
+        return SimpleNamespace(
+            type=UI_NOTIFY,
+            target=INBOX_APP,
+            args={"title": "About the thesis", "body": body},
+            about=(),
+            premises=(),
+        )
+
+    assert not _claims_control(notice("I will continue monitoring the weather"), command, view)
+    assert not _claims_control(notice("continuing with the report"), command, view)
+    assert _claims_control(notice("continuing the watch"), command, view)
+
+
+@pytest.mark.anyio
+async def test_unreadable_records_do_not_stop_the_watch_work() -> None:
+    """Retained state may be unreadable; one such row must not block the rest (#170 F17)."""
+    from ppma.common.mission_protocol import ExecutionCondition, TaskLifecycle
+    from ppma.core.ingestor.progress import progress_key
+    from ppma.core.mission_control import keys
+    from ppma.core.mission_control.models import MissionInput
+    from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from ppma.core.mission_control.watch_plans import ingested_sequence
+    from tests.core.commander import helpers
+    from tests.core.facade.test_mission_messages import AT, SPACE, TASK_ID, Harness
+
+    harness = Harness()
+    watch = _spec()
+    task = await harness.task(
+        watch=watch, lifecycle=TaskLifecycle.WAITING, execution=ExecutionCondition.STOPPED
+    )
+    broken_task = MissionWrite(
+        "mission_tasks/broken", {"task_id": "broken", "watch": {"until": "?"}}
+    )
+    broken_input = MissionWrite(
+        keys.inputs_prefix(TASK_ID) + "broken", {"task_id": TASK_ID, "ledger_seq": 1}
+    )
+    live_input = MissionInput(
+        task_id=TASK_ID, event_id="event", ledger_seq=2, registered_at=AT, updated_at=AT
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(records=(task, live_input), extra=(broken_task, broken_input)),
+        trigger="test.seed",
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    progress_key("event"),
+                    {
+                        "event_id": "event",
+                        "at": AT.isoformat(),
+                        "ingestion": {"status": "committed"},
+                    },
+                ),
+                MissionWrite(
+                    "surface/entries/situation",
+                    helpers.entry("situation").model_dump(mode="json"),
+                ),
+            )
+        ),
+        trigger="test.progress",
+    )
+    operations = MissionOperations(
+        harness.committer,
+        harness.state,
+        harness.ledger,
+        ids=lambda: next(harness.ids),
+        clock=lambda: NOW,
+    )
+
+    await operations.handle(SPACE, MissionOperation(kind="mission.watch_poll", task_id="all"))
+
+    assert await ingested_sequence(harness.state, SPACE, task) == 2
+    wakes = await harness.state.list(SPACE, prefix="surface/wake/")
+    assert len(wakes) == 1

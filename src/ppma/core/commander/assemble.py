@@ -226,6 +226,11 @@ CONTROL_CLAIMS = {
 }
 """Words a model notice uses when it claims one of these controls already happened."""
 
+CONTROL_CLAIM_CONTEXT = {
+    "continue": re.compile(r"\bwatch(?:es|ing)?\b", re.IGNORECASE),
+}
+"""Extra words a generic claim needs: "continue" alone often describes unrelated work (#170 F15)."""
+
 READ_ONLY_SELF = ("yourself", "myself", "on your own", "your self", "you do it")
 """Words that leave the change to the user: asking that is the allowed fallback (#1092)."""
 
@@ -1270,9 +1275,12 @@ class _Assembly:
                     not self._view.missions.enabled
                     or owner is None
                     or not owner.active
+                    or owner.is_unplaced
                     or watch.owner_entry not in about
                     or not now < watch.review_at <= watch.until
                 ):
+                    # An unplaced owner is not live for the Core either (rule 12); accepting it
+                    # here would commit a dispatch whose prepare must refuse it (#170 review F11).
                     raise ValueError("watch needs a live bound owner and future review/lifetime")
                 if not completion or not stops:
                     raise ValueError("watch needs explicit completion and stop criteria")
@@ -1283,13 +1291,18 @@ class _Assembly:
                     for item in self._view.missions.tasks
                 ):
                     raise ValueError("this entry already owns a live watch; control that task")
-                for clause in watch.matcher.clauses:
+                for clause in (*watch.matcher.clauses, *watch.matcher.except_):
                     manifest = self._view.manifests.get(clause.app or "")
                     if manifest is None or clause.event_type not in {
                         e.type for e in manifest.emits
                     }:
                         raise ValueError("watch pattern must name an event of a linked app")
-                    sources.add(EventSource(app=clause.app, type=clause.event_type))
+                # Only included patterns source the dispatch; an exclusion is a pattern the watch
+                # explicitly does not act on (#170 review F14).
+                sources.update(
+                    EventSource(app=clause.app, type=clause.event_type)
+                    for clause in watch.matcher.clauses
+                )
             except (ValueError, ValidationError) as exc:
                 self.miss("dispatch watch", str(exc))
                 return None
@@ -1728,6 +1741,16 @@ def _claims_control(
     if command.task_id in text:
         return True
     if CONTROL_CLAIMS[command.op].search(text) is None:
+        return False
+    # A bare "continue" often describes other work ("I will continue monitoring the weather"), so
+    # a verbose notice must name the watch; one that says nothing else is the claim itself
+    # (#170 review F15).
+    context = CONTROL_CLAIM_CONTEXT.get(command.op)
+    if (
+        context is not None
+        and context.search(text) is None
+        and re.search(r"[A-Za-z]", CONTROL_CLAIMS[command.op].sub(" ", text))
+    ):
         return False
     # A bare verb can describe other work ("the download stopped"): keep the notice unless it
     # names nothing else. A notice bound to surface entries, or naming another listed task, is
