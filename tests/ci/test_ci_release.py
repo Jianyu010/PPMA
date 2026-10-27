@@ -231,7 +231,7 @@ class FakeGitHub(GitHub):
         self.parents = parents or {}
         self.compare_status = "ahead"
         self.compared: list[dict[str, Any]] = [
-            {"commit": {"message": "feat: x (#7)"}, "parents": [{}]}
+            {"sha": "c" * 40, "commit": {"message": "feat: x (#7)"}, "parents": [{}]}
         ]
         self.writes: list[tuple[str, str, Any]] = []
         self.truncate: int | None = None
@@ -403,6 +403,7 @@ def test_release_notes_page_past_250_commits() -> None:
     gh.compared = [
         {"commit": {"message": f"feat: n{i} (#{i})"}, "parents": [{}]} for i in range(1, 301)
     ]
+    gh.compared[-1]["sha"] = "c" * 40
     assert len(Release(gh).commits_since("t" * 40, "c" * 40) or []) == 300
 
 
@@ -420,6 +421,20 @@ def test_a_truncated_comparison_opens_the_owed_issue_instead_of_a_short_range() 
     assert issue["title"] == "Stable release owed: the compare was truncated"
     assert "was incomplete" in issue["body"]
     assert "cannot be trusted" in issue["body"]
+    assert not any(path == "/pulls" for _, path, _ in gh.writes)
+
+
+def test_a_comparison_without_its_head_opens_the_owed_issue_instead_of_a_range() -> None:
+    """#1339: a full-length list that leaves out the candidate would count ``dev0``."""
+    gh = _second()
+    gh.compared = [
+        {"sha": "a" * 40, "commit": {"message": "feat: a"}, "parents": [{"sha": "t" * 40}]},
+        {"sha": "b" * 40, "commit": {"message": "feat: b"}, "parents": [{"sha": "a" * 40}]},
+    ]
+    done = _prepare(gh, date(2026, 11, 6))
+    assert "comparison from ppma-v0.1.0 incomplete" in done
+    issue = next(body for method, path, body in gh.writes if (method, path) == ("POST", "/issues"))
+    assert "does not list its head" in issue["body"]
     assert not any(path == "/pulls" for _, path, _ in gh.writes)
 
 
