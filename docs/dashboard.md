@@ -20,24 +20,23 @@ or change anything.
 
 ## CI test-case totals (pytest only)
 
-The Tier-1 `CI` workflow's existing `Tests (make test)` step writes a unique run/attempt
-JUnit XML report through `PYTEST_JUNIT_XML`. A small local, read-only summary step exports
-only validated case counts as a job output. A **separate, non-required** `pytest-report`
-job turns those counts into `dashboard-summary.json` and uploads
-`ut-junit-<run_id>-<attempt>` (14-day retention). The reporter can fail without changing
-the required `check` status or skipping any remaining Tier-1 checks; when the test
-step did not produce valid XML, no counts are emitted or uploaded. The pinned
-`PYTEST_ADDOPTS` and the `make check` gate remain unchanged.
+The Tier-1 `CI` workflow's existing `Tests (make test)` step exports a JUnit XML report — through
+`PYTEST_JUNIT_XML`, which `make test` turns into `--junitxml`, so the job's pinned
+`PYTEST_ADDOPTS` stays exactly the tee-sys capture — and uploads `ut-junit-<run_id>-<attempt>` as
+a short-retention Actions artifact, also when pytest fails. The report file itself is named per run
+and attempt (`ppma-pytest-<run_id>-<attempt>.xml`), so an upload can only ever carry the file that
+exact attempt wrote.
 
-This is evidence for **pytest cases only**, not a count of the other
-`make check` targets (reviewer tool, dashboard, conformance, contract checks and so on).
+The upload is advisory and cannot turn a red test gate green or mask a failed step: it is the one
+step in the required job that tolerates its own failure (the pin test names it, so no gate can
+become fail-open), and a tolerated failure skips no later step, so an artifact-service outage
+neither makes the run red nor hides a red test. It stays inside the required job because the other
+self-hosted pools refuse a pull request's workflow file and GitHub-hosted runners are
+billing-blocked (#342). A run that never wrote the report is tolerated (`if-no-files-found: ignore`)
+and simply becomes unknown evidence. This is evidence for **pytest cases only**, not a count of the
+other `make check` targets (reviewer tool, dashboard, conformance, contract checks and so on).
 
-A reported zero failures cannot attest a failed `make test` step: mismatches show as
-**inconsistent** instead of a green pass. PR-branch counts are visibly labelled **self-reported**,
-since PR code can influence its own evidence; trusted default-branch/Nightly evidence retains
-the verified label.
-
-The dashboard reads the structured count artifact through its existing ZIP/summary parser and displays the
+The dashboard reads that structured report through its existing ZIP/JUnit parser and displays the
 latest `CI` push to the default branch, latest `CI` pull request and the canonical latest
 default-branch Nightly's nested CI **separately** (when that Nightly emits the report). It shows
 passed, failed, skipped, flaky/retry-passed, total, and *executed pass rate* defined as

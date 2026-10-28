@@ -32,11 +32,8 @@ REQUIRED = (
 
 def _step(workflow: str, name: str) -> str:
     header = f"      - name: {name}\n"
-    # Read only the required job. A later advisory reporter job must not be
-    # interpreted as part of its final contract-breaking step (#1837).
-    check = workflow.split("\n  check:\n", 1)[1].split("\n  pytest-report:\n", 1)[0]
-    assert check.count(header) == 1, f"missing or duplicate CI gate: {name}"
-    return check.split(header, 1)[1].split("\n      - ", 1)[0]
+    assert workflow.count(header) == 1, f"missing or duplicate CI gate: {name}"
+    return workflow.split(header, 1)[1].split("\n      - ", 1)[0]
 
 
 def _assert_required_parity(workflow: str, makefile: str) -> None:

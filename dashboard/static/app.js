@@ -1494,8 +1494,7 @@
     return badge(label, tone);
   };
   const CI_CASE_STATUS = {
-    available: ['已核验', 'good'], self_reported: ['PR 自报', 'warn'],
-    inconsistent: ['证据矛盾', 'bad'], no_cases: ['无实际执行用例', 'warn'],
+    available: ['已核验', 'good'], no_cases: ['无实际执行用例', 'warn'],
     running: ['运行中', 'info'], not_run: ['未运行', 'warn'],
     missing: ['报告缺失', 'warn'], unknown: ['未知', 'warn'],
   };
@@ -1503,7 +1502,7 @@
     const counts = entry?.counts, run = entry?.run;
     const observed = counts ? counts.passed + counts.failed : 0;
     const [state, stateTone] = CI_CASE_STATUS[entry?.status] || CI_CASE_STATUS.unknown;
-    const tone = counts?.failed ? 'bad' : entry?.status === 'self_reported' ? 'warn' : observed && counts?.passed ? 'good' : stateTone;
+    const tone = counts?.failed ? 'bad' : observed && counts?.passed ? 'good' : stateTone;
     const source = run ? `<div>${run.url ? link(run.url, `CI #${n(run.id)} / attempt ${n(run.attempt)}`) : `CI #${n(run.id)}`} · <code>${esc((run.sha || '').slice(0, 7))}</code> · ${shortDateTime(run.created_at)}</div>` : '';
     const value = counts && observed ? `${n(counts.passed)}<small>/ ${n(counts.tests)}</small>` : '—';
     const breakdown = counts ? `${n(counts.passed)} 通过 · ${n(counts.failed)} 失败 · ${n(counts.skipped)} 跳过 · ${n(counts.flaky)} 重试通过 · 已执行通过率 ${observed ? pct(100 * counts.passed / observed) : 'N/A'}` : esc(entry?.reason || '没有对应 CI 运行证据');

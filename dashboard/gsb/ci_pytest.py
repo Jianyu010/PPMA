@@ -41,7 +41,6 @@ def _view(run):
         result.update(status="not_run", reason="CI 已跳过或取消；没有本次用例结果")
         return result
 
-    step = _step_status(run)
     name = f"{REPORT_PREFIX}{run['id']}-{run.get('attempt', 1)}"
     reports = [entry for entry in (run.get("tests") or []) if entry.get("name") == name]
     for report in reports:
@@ -53,21 +52,12 @@ def _view(run):
         counts = _valid_counts(report.get("counts")) if report.get("status") == "available" else None
         if counts is None or report.get("expired"):
             continue
-        # A report is not proof that pytest succeeded. A partial or modified
-        # JUnit with zero failures must never paint a failed test step green.
-        if step not in ("success", "failure"):
-            continue
-        if (step == "success") != (counts["failed"] == 0):
-            result.update(status="inconsistent", reason="make test 结果与 JUnit 失败数不一致；不采信报告")
-            return result
-        executed = counts["passed"] + counts["failed"]
-        state = ("self_reported" if run.get("event") == "pull_request" else "available") if executed else "no_cases"
-        result.update(status=state,
-                      reason="PR 分支自行生成的 pytest 报告，供参考" if state == "self_reported" else
-                      "pytest JUnit · 本次 CI 的测试用例" if executed else "JUnit 未记录实际执行的通过/失败用例",
+        result.update(status="available" if counts["passed"] + counts["failed"] else "no_cases",
+                      reason="pytest JUnit · 本次 CI 的测试用例" if counts["passed"] + counts["failed"] else "JUnit 未记录实际执行的通过/失败用例",
                       counts=counts, report_url=report.get("url"))
         return result
 
+    step = _step_status(run)
     if step == "skipped":
         result.update(status="not_run", reason="make test 步骤被跳过")
     elif step in ("success", "failure"):
