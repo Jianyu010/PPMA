@@ -399,6 +399,12 @@ def inspect(
                 # rollback point, and a counted pass carrying a hard failure is no pass.
                 if job_name == "weekly" and not counted_passes:
                     return block("weekly: no counted (active) case passed")
+                # §13.1's promotion matrix: a counted PASS plus *any* hard-invariant failure
+                # allows no checkpoint, and only the failed case's own promotion PR survives.
+                # §8.1 checks the invariants on every case run, so this veto reads all rows,
+                # probation ones included -- a hard failure is never voted around (#1284).
+                if job_name == "weekly" and any(item["hard_failures"] for item in verdicts):
+                    return block("weekly: a hard invariant failed; no checkpoint")
                 if job_name == "weekly":
                     result["pass_rate"] = rate
                     result["pass_rate_warning"] = warning
