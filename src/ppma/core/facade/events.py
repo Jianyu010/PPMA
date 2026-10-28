@@ -1310,9 +1310,9 @@ class Events:
                     "Reply to the user's turn.",
                     context=context,
                     deadline=deadline,
-                    # The space the turn happened in: the reply is that space's private sample,
-                    # and a shadow pair drawn from it may only ever be matched, promoted or counted
-                    # there (#773 §18.3, §20 A06). Metadata only: no adapter renders it.
+                    # The space the turn happened in (#773 §18.3, §20 A06). Metadata only: no
+                    # adapter renders it, and §8.3.4 deleted the shadow store that used to keep
+                    # one space's samples apart from another's, so nothing reads it now.
                     space=space,
                 )
             # What it cost and which agent wrote it, like every decision (#367, #368).

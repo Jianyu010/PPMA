@@ -684,10 +684,11 @@ class Asks:
         turn never gets a fresh one.
 
         ``space`` is the space the turn happened in: routing metadata, not prompt material. No
-        adapter renders it and it is not part of the replay key, but a shadow pair drawn from this
-        reply is that space's private sample, and §18.3 forbids mixing the samples of different
-        spaces — the store and the profile can only keep them apart if they were told which space
-        this was (§20 A06). ``None`` means the caller has no space to name, never a guess.
+        adapter renders it and it is not part of the replay key, so a recorded answer stays valid
+        whatever a caller names. §18.3 used it to keep one space's shadow samples out of another's
+        count, and §8.3.4 cancelled that comparison together with the store that read it, so the
+        value is now carried and not consumed (§20 A06). ``None`` means the caller has no space to
+        name, never a guess.
         """
         request = AskRequest(
             task=task,
