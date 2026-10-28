@@ -14,7 +14,14 @@
   cannot use has to reach the attempt as an error it records, not as a crash that loses its
   evidence (#1902 F1). The barrier itself uses the lenient `install_entrypoint._object`: a poll
   that answered no object is "no state", so the stall window judges it and the attempt still
-  writes its log and its `unsettled:` line. The offline tests cover the policy written from the
-  installed server, a release without the route still passing with no `flow.json`, a JSON `null`
-  status recording a stall and `unsettled: 1` rather than crashing the worker, the read refusing
-  a null, array or non-JSON body, and the link attempt writing the policy its app published.
+  writes its log and its `unsettled:` line. The policy is optional evidence but the three reads
+  before it are not: the flow read runs after them, each read is bounded by what is left of the
+  barrier's deadline (`_window`), and the optional read by `FLOW_READ_S` on top, so a route that
+  hangs costs a short timeout instead of the case's budget — the attempt keeps its `status.json`,
+  `ledger.json`, `feed.json` and `log.txt` and simply records no policy (#1908 F1). `Server.call`
+  and `Server.get` take that bound as a keyword-only `timeout`, unchanged for every other caller.
+  The offline tests cover the policy written from the installed server, a release without the
+  route still passing with no `flow.json`, a flow route too slow to answer leaving the four §7.3
+  files intact, a JSON `null` status recording a stall and `unsettled: 1` rather than crashing the
+  worker, the read refusing a null, array or non-JSON body and passing its timeout through, and
+  the link attempt writing the policy its app published.

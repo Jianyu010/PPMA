@@ -35,12 +35,13 @@ LINUX_ONLY = pytest.mark.skipif(
 )
 
 SERVE = """#!/usr/bin/env python3
-import http.server, json, sys
+import http.server, json, sys, time
 if sys.argv[1:2] != ["serve"] or {fail!r}:
     sys.exit(3)
 port = int(sys.argv[sys.argv.index("--port") + 1])
 STATES = {states!r}
 FLOW = {flow!r}
+FLOW_DELAY = {flow_delay!r}
 NULL_AFTER = {null_after!r}
 seen = [0]
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -58,6 +59,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/_local/feed":
             text = json.dumps({{"items": []}})
         elif path == "/v0/spaces/me/flow" and FLOW is not None:
+            time.sleep(FLOW_DELAY)
             text = json.dumps(FLOW)
         self.send_response(200 if text is not None else 404)
         self.end_headers()
@@ -94,6 +96,7 @@ def _release(
     record: dict[str, Any] | None = None,
     states: tuple[str, ...] = ("idle",),
     flow: dict[str, Any] | None = None,
+    flow_delay: float = 0.0,
     null_after: int | None = None,
 ) -> Path:
     release = tmp_path / "release"
@@ -106,7 +109,13 @@ def _release(
         )
     )
     (release / "src" / "ppma").write_text(
-        SERVE.format(fail=serve_fails, states=list(states), flow=flow, null_after=null_after)
+        SERVE.format(
+            fail=serve_fails,
+            states=list(states),
+            flow=flow,
+            flow_delay=flow_delay,
+            null_after=null_after,
+        )
     )
     (release / "release.json").write_text(
         json.dumps(record or {"channel": "stable", "ref": TAG, "sha": SHA})
@@ -186,6 +195,26 @@ def test_a_release_without_the_flow_route_still_installs(
     receipt = _run(tmp_path, monkeypatch, _release(tmp_path))
     assert receipt["predicates"] == [True]
     assert not (tmp_path / "evidence" / "flow.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_flow_read_that_hangs_never_costs_the_attempt_its_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The optional read is bounded, and its failure may not discard the reads that came before.
+
+    A route that is slow to answer used to run on the client's default timeout, past the case's
+    budget and the evidence's reserve: the worker killed the child and the attempt lost the three
+    §7.3 files it already held (#1908 F1).
+    """
+    monkeypatch.setattr(install_entrypoint, "FLOW_READ_S", 0.2)
+    release = _release(tmp_path, flow=POLICY, flow_delay=2.0)
+    receipt = _run(tmp_path, monkeypatch, release)
+    assert receipt["predicates"] == [True]
+    evidence = tmp_path / "evidence"
+    for name in ("ledger.json", "feed.json", "status.json", "log.txt"):
+        assert (evidence / name).is_file(), name
+    assert not (evidence / "flow.json").exists(), "a read that timed out recorded no policy"
 
 
 @pytest.mark.usefixtures("loopback_only")

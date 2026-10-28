@@ -289,8 +289,20 @@ class Server:
         return "\n".join(lines[-LOG_TAIL:])
 
     def call(
-        self, method: str, path: str, body: bytes | None = None, ctype: str = "application/json"
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        ctype: str = "application/json",
+        *,
+        timeout: float = SETTLE_S + 30,
     ) -> tuple[int, bytes]:
+        """One request; ``timeout`` is how long its answer may take.
+
+        The default covers a settle poll against a server that is busy. A caller with less left of
+        its own budget passes less, so a route that hangs costs that caller its deadline instead of
+        the default one (#1908 F1).
+        """
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}{path}",
             data=body,
@@ -298,13 +310,14 @@ class Server:
             headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": ctype},
         )
         try:
-            with urllib.request.urlopen(request, timeout=SETTLE_S + 30) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read()
 
-    def get(self, path: str) -> dict[str, Any]:
-        status, body = self.call("GET", path)
+    def get(self, path: str, *, timeout: float = SETTLE_S + 30) -> dict[str, Any]:
+        """The object a read answered; ``timeout`` bounds the wait, as in :meth:`call`."""
+        status, body = self.call("GET", path, timeout=timeout)
         if status != 200:
             raise UpgradeError(f"GET {path} answered {status}: {body[:200]!r}")
         try:
@@ -318,8 +331,10 @@ class Server:
             raise UpgradeError(f"GET {path} answered no object: {body[:200]!r}")
         return value
 
-    def expect(self, status: int, method: str, path: str, body: bytes, **kw: str) -> None:
-        got, answer = self.call(method, path, body, **kw)
+    def expect(
+        self, status: int, method: str, path: str, body: bytes, ctype: str = "application/json"
+    ) -> None:
+        got, answer = self.call(method, path, body, ctype)
         if got != status:
             raise UpgradeError(f"{method} {path} answered {got}: {answer[:300]!r}")
 

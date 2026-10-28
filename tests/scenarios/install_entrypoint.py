@@ -51,6 +51,9 @@ SETTLE_TIMEOUT_S = 60.0
 """How long the installed server has to reach ``idle`` once it answers: ``Server.start`` already
 waited for its HTTP surface, so what is left is the engine's own settling, not a slow boot."""
 POLL_SECONDS = 0.5
+FLOW_READ_S = 10.0
+"""How long the optional flow-policy read may take, itself capped by the case's deadline: an
+optional read that hangs must not spend the evidence's reserve or the case's budget (#1908 F1)."""
 EVIDENCE_RESERVE_S = 15.0
 """Held back from the case's own budget for the three reads, the receipt and the server's stop:
 the barrier must not spend the evidence's share and be killed before it writes what it saw."""
@@ -173,14 +176,25 @@ def _installed(home: Path, ref: str) -> tuple[Path | None, list[str]]:
     return ppma, problems
 
 
-def _object(server: Server, path: str) -> dict[str, Any] | None:
-    """The object ``GET path`` answered, or ``None`` when it answered anything else.
+def _window(until: float) -> float:
+    """How long one read may take: what is left of the deadline, but never a hang.
+
+    A read left on the client's default timeout can still be waiting when the worker kills the
+    child, which throws away the evidence the attempt already holds; a short window turns a stuck
+    route into "this read said nothing". The floor keeps the first read of a spent budget alive,
+    since the barrier always reads once (#1908 F1).
+    """
+    return max(POLL_SECONDS, until - time.monotonic())
+
+
+def _object(server: Server, path: str, *, timeout: float) -> dict[str, Any] | None:
+    """The object ``GET path`` answered within ``timeout``, or ``None`` for anything else.
 
     ``Server.get`` is the strict form: a non-200 or a body that is not an object is an
     :class:`UpgradeError`. A poll or an optional read uses this instead, because a body it cannot
     use is "that read said nothing", not a crash that loses the attempt (#1902 F1).
     """
-    code, body = server.call("GET", path)
+    code, body = server.call("GET", path, timeout=timeout)
     if code != 200:
         return None
     try:
@@ -190,24 +204,33 @@ def _object(server: Server, path: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _evidence(server: Server) -> dict[str, Any]:
-    """The three reads every attempt keeps (spec §7.3), from the installed server."""
-    feed = server.get(f"/_local/feed?space={SPACE}")
+def _evidence(server: Server, until: float) -> dict[str, Any]:
+    """The three reads every attempt keeps (spec §7.3), from the installed server.
+
+    Each is bounded by what is left of the barrier's deadline, so a route that stops answering
+    fails one read rather than the whole reserve (#1908 F1).
+    """
+    feed = server.get(f"/_local/feed?space={SPACE}", timeout=_window(until))
     return {
-        "status.json": server.get(f"/_local/status?space={SPACE}"),
-        "ledger.json": server.get(f"/_local/ledger?space={SPACE}"),
+        "status.json": server.get(f"/_local/status?space={SPACE}", timeout=_window(until)),
+        "ledger.json": server.get(f"/_local/ledger?space={SPACE}", timeout=_window(until)),
         "feed.json": feed.get("items", []) if isinstance(feed, dict) else [],
     }
 
 
-def _flow(server: Server) -> dict[str, Any] | None:
+def _flow(server: Server, until: float) -> dict[str, Any] | None:
     """The flow policy the installed server publishes, or ``None`` when it answers none (#1287).
 
     Optional evidence: §8.1's ``flow_policy`` needs this policy and the rule-13 holds
     ``status.json`` carries, so a stable release that predates the route leaves that name
-    unverified instead of failing an install that otherwise started (ADR-0033).
+    unverified instead of failing an install that otherwise started (ADR-0033). ``until`` is the
+    barrier's own deadline: the read may not spend the evidence's reserve, so a route that hangs
+    is skipped rather than run past the case's budget (#1908 F1).
     """
-    return _object(server, f"/v0/spaces/{SPACE}/flow") or None
+    left = until - time.monotonic()
+    if left <= 0:
+        return None
+    return _object(server, f"/v0/spaces/{SPACE}/flow", timeout=min(FLOW_READ_S, left)) or None
 
 
 def _deadline(case: dict[str, Any]) -> float:
@@ -245,7 +268,9 @@ def _settle(server: Server, stalls: list[dict[str, Any]], until: float) -> bool:
     while True:
         # A status read that answered no object is "no state", not a crashed barrier: the stall
         # window judges it, and the attempt still writes what it saw (#1902 F1).
-        status: dict[str, Any] = _object(server, f"/_local/status?space={SPACE}") or {}
+        status: dict[str, Any] = (
+            _object(server, f"/_local/status?space={SPACE}", timeout=_window(deadline)) or {}
+        )
         moved = status.get("state")
         now = time.monotonic()
         if moved == "idle":
@@ -338,11 +363,17 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
                 # barrier, never a settlement it cannot show.
                 entered = True
                 settled = _settle(server, stalls, until)
-                read = _evidence(server)
+                read = _evidence(server, until)
                 started = isinstance(read["status.json"], dict) and bool(read["status.json"])
-                if started and (policy := _flow(server)) is not None:
-                    read["flow.json"] = policy
                 files = read if started else {}
+                if files:
+                    # The policy is optional evidence, and the three reads it follows are not:
+                    # a flow read that fails or times out may never discard them (#1908 F1).
+                    try:
+                        if (policy := _flow(server, until)) is not None:
+                            files["flow.json"] = policy
+                    except (UpgradeError, OSError, ValueError):
+                        pass
                 if not settled:
                     problems.append("the installed ppma did not settle to idle")
             except (UpgradeError, OSError, ValueError) as exc:
