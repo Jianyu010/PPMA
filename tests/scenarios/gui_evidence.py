@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 _REQUIRED = {("gui-controls", "web-request-box"), ("gui-controls", "settings-controls")}
 _ROOT = re.compile(r"cases/v2/[0-9]{8}T[0-9]{6}Z-[0-9]+-[a-f0-9]{8}\Z")
@@ -62,9 +62,12 @@ def verify(root: Path, candidate_sha: str) -> None:
         if not isinstance(case, dict):
             raise EvidenceError("invalid case receipt")
         scenario_id, case_id = case.get("scenario_id"), case.get("case_id")
-        if (not isinstance(scenario_id, str) or not isinstance(case_id, str)
-                or not re.fullmatch(r"[a-z0-9-]+", scenario_id)
-                or not re.fullmatch(r"[a-z0-9-]+", case_id)):
+        if (
+            not isinstance(scenario_id, str)
+            or not isinstance(case_id, str)
+            or not re.fullmatch(r"[a-z0-9-]+", scenario_id)
+            or not re.fullmatch(r"[a-z0-9-]+", case_id)
+        ):
             raise EvidenceError("invalid case identity")
         key = (scenario_id, case_id)
         if (
@@ -89,7 +92,8 @@ def verify(root: Path, candidate_sha: str) -> None:
         raise EvidenceError("required GUI cases missing from observed attempts")
     for scenario, case_id in sorted(_REQUIRED):
         for language in ("en", "zh"):
-            observed = _read_json(expected[(scenario, case_id)] / scenario / case_id / language / "result.json")
+            source = expected[(scenario, case_id)] / scenario / case_id / language / "result.json"
+            observed = _read_json(source)
             if observed.get("status") != "PASS" or observed.get("language") != language:
                 raise EvidenceError(f"fake GUI case/language did not pass: {case_id}/{language}")
 
