@@ -1592,6 +1592,39 @@
     .map((key) => scope?.[key] ?? null));
   const perfReason = (night) => PERF_MISSING[night?.reason] || '没有可读评估；原因待核实';
 
+  // Cache-hit tokens are a subset of prompt input. Writes also belong to input;
+  // they are never added to total tokens. Without full provider coverage, the
+  // remaining input is *unknown*, not all miss (or 0% hit).
+  const perfCacheState = (rec) => {
+    const o = rec?.observed || {};
+    if (o.cache_hit_ratio != null && o.cache_miss_tokens != null) return 'complete';
+    return o.cache_read_unreported > 0 ? 'partial' : 'missing';
+  };
+  const perfCacheBreakdown = (rec) => {
+    const o = rec?.observed || {}, state = perfCacheState(rec);
+    const asks = o.asks || 0, input = o.input_tokens, output = o.output_tokens;
+    const read = o.cache_read_tokens, miss = o.cache_miss_tokens;
+    const each = (value) => value == null || !asks ? '—' : n(Math.round(value / asks));
+    const count = (value) => value == null ? '未采集' : n(value);
+    const total = (input || 0) + (output || 0);
+    const segments = state === 'complete'
+      ? [['缓存命中', read, 'hit'], ['未命中输入', miss, 'miss'], ['模型输出', output, 'output']]
+      : [['输入（缓存细分未知）', input, 'unknown'], ['模型输出', output, 'output']];
+    const bar = total > 0 && input != null && output != null
+      ? `<div class="perf-cache-bar" role="img" aria-label="${esc(segments.map(([name, value]) => `${name} ${n(value || 0)} tokens`).join('，'))}">${segments.filter(([, value]) => value > 0).map(([name, value, tone]) => `<span class="perf-cache-${tone}" style="width:${(value / total * 100).toFixed(2)}%"${tip(`${name}：${n(value)} token`)}></span>`).join('')}</div>` : '';
+    const notice = state === 'complete'
+      ? `${(o.cache_hit_ratio * 100).toFixed(1)}%（命中输入 / 全部输入）`
+      : state === 'partial' ? '部分上报（不计算命中率/未命中量）' : '未采集（不视为 0% 命中）';
+    return `<div class="perf-cache-detail">
+      <div class="perf-cache-title"><b>Prompt Cache：命中 vs 未命中</b>${badge(state === 'complete' ? '完整上报' : state === 'partial' ? '部分上报' : '未采集', state === 'complete' ? 'good' : 'warn')}</div>
+      ${bar}
+      <div class="perf-cache-legend"><span class="perf-cache-key hit">命中 ${each(read)}/次</span><span class="perf-cache-key miss">未命中 ${state === 'complete' ? each(miss) : '—'}/次</span><span class="perf-cache-key output">输出 ${each(output)}/次</span></div>
+      ${kv([['输入 / 每次提问', `${each(input)} token`], ['缓存命中率', notice], ['命中 / 未命中（本夜）', `${count(read)} / ${state === 'complete' ? count(miss) : '未采集'}`],
+        ['缓存写入（输入子集）', `${count(o.cache_write_tokens)} token`], ['缓存读未上报请求', count(o.cache_read_unreported)]])}
+      <p class="muted small">命中 + 未命中 = 输入（仅完整上报时）；输入 + 输出 = 总 token。缓存写入不额外加总。` +
+      `“hits” 回放次数不是 Prompt Cache 命中。</p></div>`;
+  };
+
   // One 2px line per indicator, 8px dots, and the newest upper limit as a dashed reference.
   const perfSpark = (records, name) => {
     const { label, format } = PERF_METRIC[name];
@@ -1632,7 +1665,8 @@
             ['较基线', delta == null ? '—' : `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%`],
             ['本夜请求样本', sample == null ? '未采集' : n(sample)]])}
       <div class="perf-baseline" aria-label="${esc(label)}基线进度 ${ready}/3"><span>可比基线 ${ready}/3 夜</span><progress max="3" value="${ready}"></progress>${ready < 3 ? `<span>还需 ${3 - ready} 个同配置通过夜</span>` : satisfied ? '<span>已满足夜数</span>' : '<span>夜数已够，但本指标仍不可比</span>'}</div>
-      ${perfSpark(records, name)}`, { sub: `${n(records.length)} 个同配置观测夜 · ${satisfied ? '指标可比较' : nightsMet ? '夜数已够，但指标仍不可比' : '指标仍在积累基线'}` });
+      ${perfSpark(records, name)}
+      ${name === 'tokens_per_ask' ? perfCacheBreakdown(records[0]) : ''}`, { sub: `${n(records.length)} 个同配置观测夜 · ${satisfied ? '指标可比较' : nightsMet ? '夜数已够，但指标仍不可比' : '指标仍在积累基线'}` });
   };
 
   const perfNights = (nights) => `<div class="perf-nights">${nights.slice().reverse().map((night) => {
@@ -1687,7 +1721,7 @@
     } else {
       html += sectionHead(currentEvidence ? '最新指标与可比趋势' : '历史观测（非最近一夜）', `仅连接相同代理、模型、调用上限与超时配置的夜晚：${n(comparable.length)} 个观测；隔离其他配置 ${n(excluded)} 夜。指标上限由每夜自己的可比基线计算`);
       html += `<div class="perf-metrics">${Object.keys(PERF_METRIC).map((name) => perfMetricCard(comparable, name, currentEvidence)).join('')}</div>
-        <p class="muted small perf-footnote">P95 = 物理模型请求耗时，非 GUI/整个任务的 P95；Token 是调用量代理，不是美元成本。趋势点少时只能看观测，不能证明长期改善；不同配置绝不连线。失败率为零也须检查请求样本数。</p>`;
+        <p class="muted small perf-footnote">P95 = 物理模型请求耗时，非 GUI/整个任务的 P95；Token 是调用量代理，不是美元成本。缓存比率仅在提供商完整上报时展示，不将缺失视为 0；趋势点少时只能看观测，不能证明长期改善；不同配置绝不连线。失败率为零也须检查请求样本数。</p>`;
     }
     const alerts = d.alerts || [];
     html += `<div class="grid wide" style="margin-top:12px">
@@ -1713,6 +1747,7 @@
       { key: 'model', label: '模型 / 配置', render: (r) => `${esc(r.scope?.model || '—')}<div class="muted small">${esc(r.scope?.agent || '—')} · cap ${r.scope?.max_calls != null ? n(r.scope.max_calls) : '—'} · timeout ${r.scope?.agent_timeout != null ? `${n(r.scope.agent_timeout)}s` : '默认'}</div>` },
       { key: 'model_latency_p95_s', label: '延迟 P95', num: true, render: (r) => metricCell(r, 'model_latency_p95_s'), sort: (r) => perfValue(r, 'model_latency_p95_s') },
       { key: 'tokens_per_ask', label: '每次提问 token', num: true, render: (r) => metricCell(r, 'tokens_per_ask'), sort: (r) => perfValue(r, 'tokens_per_ask') },
+      { key: 'cache_hit_ratio', label: 'Prompt Cache 命中率', num: true, render: (r) => perfCacheState(r) === 'complete' ? `${(r.observed.cache_hit_ratio * 100).toFixed(1)}%` : `<span class="muted">${perfCacheState(r) === 'partial' ? '部分上报' : '未采集'}</span>`, sort: (r) => r.observed?.cache_hit_ratio ?? null },
       { key: 'failed_ask_rate', label: '提问失败率', num: true, render: (r) => metricCell(r, 'failed_ask_rate'), sort: (r) => perfValue(r, 'failed_ask_rate') },
       { key: 'history_nights', label: '基线夜', num: true },
       { key: 'artifact', label: '证据', render: (r) => `<code>${esc(r.artifact || '—')}</code><div>${link(r.url, `SHA ${(r.sha || '').slice(0, 10) || '未知'}`)}</div>`, sortable: false },

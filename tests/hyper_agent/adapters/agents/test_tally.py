@@ -28,6 +28,8 @@ from ppma.hyper_agent.ports import (
     NotClearedError,
     OptionsShape,
     ServiceClass,
+    Task,
+    TextShape,
     TransientInferenceError,
     TrustLevel,
     Usage,
@@ -645,6 +647,11 @@ def _s1_request(question: str = "q") -> AskRequest:
     return replace(_request(question), shape=OptionsShape(("attend", "ignore")))
 
 
+def _s2_request(question: str = "q") -> AskRequest:
+    """A System-2 ask: no closed choice, and no task the service-class list names."""
+    return replace(_request(question), task=Task.INGEST_EXTRACT.value, shape=TextShape())
+
+
 class _Priced:
     """Answers any shape, reporting the usage it was given (so cost can be known or not)."""
 
@@ -661,13 +668,15 @@ class _Priced:
 
 
 def test_the_classes_split_asks_and_latency_by_service_class() -> None:
-    """#161: the same take, read per class — the split is by the request's shape."""
+    """#161: the same take, read per class — by the request's shape or, for the gate, its task."""
     tally = TallyAgent(FakeAgent({}, clock=lambda: FIXED_TIME))
+    asyncio.run(tally.ask(_s2_request()))
+    asyncio.run(tally.ask(_s1_request()))
+    asyncio.run(tally.ask(_s1_request()))
+    # The Ingestor's gate keeps its JSON answer and counts as System 1 by task (#154).
     asyncio.run(tally.ask(_request()))
-    asyncio.run(tally.ask(_s1_request()))
-    asyncio.run(tally.ask(_s1_request()))
     classes = tally.snapshot()["classes"]
-    assert (classes["system1"]["asks"], classes["system1"]["calls"]) == (2, 2)
+    assert (classes["system1"]["asks"], classes["system1"]["calls"]) == (3, 3)
     assert (classes["system2"]["asks"], classes["system2"]["calls"]) == (1, 1)
     assert classes["system1"]["reasks"] == 0
     assert classes["system1"]["mean_latency_ms"] is not None
@@ -688,7 +697,7 @@ def test_failures_and_refusals_are_counted_in_their_own_class() -> None:
     asyncio.run(
         tally.ask(
             replace(
-                _request(),
+                _s2_request(),
                 sensitivity=frozenset({"general"}),
                 context=(ContextBlock("NOW", '"t"', sensitivity=frozenset({"general"})),),
             )
@@ -707,7 +716,7 @@ def test_failures_and_refusals_are_counted_in_their_own_class() -> None:
 def test_a_class_cost_is_summed_and_unknown_stays_null() -> None:
     """A provider-reported cost sums per class; one unknown answer makes it unknown (#161)."""
     known = TallyAgent(_Priced(Usage(cost_usd=0.25, cost_known=True)))
-    asyncio.run(known.ask(_request()))
+    asyncio.run(known.ask(_s2_request()))
     asyncio.run(known.ask(_s1_request()))
     asyncio.run(known.ask(_s1_request()))
     classes = known.snapshot()["classes"]
