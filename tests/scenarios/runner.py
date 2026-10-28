@@ -287,13 +287,16 @@ def _case_result(
         or not 0 <= receipt["calls_used"] <= case.budget.calls
         or (
             "failure_code" in receipt
-            and receipt["failure_code"]
-            not in (
-                "step_failed",
-                "settle_incomplete",
-                "driver_problem",
-                "model_call_refused",
-                "call_cap_exceeded",
+            and (
+                receipt["hard_invariants"]
+                or receipt["failure_code"]
+                not in (
+                    "step_failed",
+                    "settle_incomplete",
+                    "driver_problem",
+                    "model_call_refused",
+                    "call_cap_exceeded",
+                )
             )
         )
         or (backend == "fake" and receipt["calls_used"] != 0)
