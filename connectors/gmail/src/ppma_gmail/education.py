@@ -32,9 +32,11 @@ PROMOTIONAL = frozenset({"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL"})
 """Gmail's own advertising and social categories: never coursework (#1003)."""
 
 DUE = re.compile(
-    r"\b(?:due|dues|deadline|submit|submission|turn\s+in|hand\s+in|no\s+later\s+than)\b", re.I
+    r"\b(?:due(?!\s+to\b)|dues|deadline|submit|submission|turn\s+in|hand\s+in|no\s+later\s+than)\b",
+    re.I,
 )
-"""A sentence dates a deadline only when it says so: "by" alone is far too common to count."""
+"""A sentence dates a deadline only when it says so: "by" alone is far too common to count, and
+"due to" gives a reason, not a deadline (#1886 F28)."""
 
 ACADEMIC = re.compile(
     r"\b(?:assignments?|homework|hw\s*\d*|problem\s+sets?|psets?|worksheets?|lab\s+reports?"
@@ -566,12 +568,16 @@ def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None
         connector = _BETWEEN.match(between)
         if connector is None or not _MOVE.search(text[cue : before.start]):
             return None, None
-        if index + 1 < len(dates):
+        clause = between[connector.end() :]
+        if index + 1 < len(dates) and not clause.strip():
             return dates[index + 1], None
-        target = _RELATIVE.search(between)
+        # The target is the clause right after the connector: another date later in the sentence
+        # (an exam, a session) is not what the deadline moved to (#1886 F29).
+        first = re.split(r"[;]", clause)[0]
+        target = _RELATIVE.search(first)
         if target is not None:
             return None, target.group(0)
-        written = _trim(between[connector.end() :])
+        written = _trim(first)
         return None, written[:CHUNK] if written else None
     return None, None
 

@@ -11,7 +11,8 @@
   turns into an instant are reported as candidates with a `reason` and `due: null`, so PPMA asks
   the user or waits for a later mail. A reply that writes the move as "from <old date> to <new
   date>" dates the deadline the new day, never the day it left; a target it writes as prose is
-  reported as unresolved, and a range elsewhere in the sentence is not read as the move. A
+  reported as unresolved, another date later in the sentence is not that target, and a range
+  elsewhere in the sentence is not read as the move. "Due to" gives a reason, not a deadline. A
   statement that can only name the day already settled is that day restated, not a move. Quoted
   reply text is dropped and an assignment is keyed by thread and task, so a restart, a re-read, a
   forwarded copy or a reminder repeats nothing — even one that names only the day, and even when

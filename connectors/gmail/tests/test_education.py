@@ -265,6 +265,35 @@ def test_a_move_whose_target_cannot_be_read_is_not_the_day_it_left(body: str) ->
     assert notice.ambiguous == {"reason": "relative"}
 
 
+def test_due_to_is_a_reason_and_not_a_deadline_cue() -> None:
+    # "Due to the holiday" gives a reason: the date it mentions is not the deadline (#1886 F28).
+    notice = education.extract(
+        mail(
+            "CS 101 Problem Set 3",
+            "Due to the holiday on November 27, the problem set is due December 1, 2026.",
+        )
+    )
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-12-01"
+
+
+def test_a_prose_move_target_is_not_another_date_in_the_sentence() -> None:
+    # The target is the clause after the connector; a later date in the sentence is not it
+    # (#1886 F29).
+    notice = education.extract(
+        mail(
+            "Re: CS 101 Problem Set 3",
+            "The deadline was moved from November 3, 2026 to early December; the final exam is "
+            "November 20, 2026.",
+        )
+    )
+    assert notice is not None
+    assert notice.due is None
+    assert notice.ambiguous == {"reason": "relative"}
+    assert notice.candidates[0].text == "early December"
+
+
 def test_an_unresolved_statement_of_another_day_is_not_overridden() -> None:
     # A correction whose clock has no zone still names another day (#1886 F2).
     notice = education.extract(
