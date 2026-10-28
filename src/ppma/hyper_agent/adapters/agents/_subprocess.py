@@ -371,6 +371,7 @@ async def run_live_subprocess(call: LiveInvocation) -> CompletedRun:
 
     async def supervise() -> None:
         nonlocal killed
+        assert process.stdin is not None
         answered = asyncio.create_task(finished.wait())
         await asyncio.wait({answered, waiter}, return_when=asyncio.FIRST_COMPLETED)
         answered.cancel()
