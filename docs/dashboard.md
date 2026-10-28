@@ -23,11 +23,16 @@ or change anything.
 The Tier-1 `CI` workflow's existing `Tests (make test)` step exports a JUnit XML report — through
 `PYTEST_JUNIT_XML`, which `make test` turns into `--junitxml`, so the job's pinned
 `PYTEST_ADDOPTS` stays exactly the tee-sys capture — and uploads `ut-junit-<run_id>-<attempt>` as
-a short-retention Actions artifact, also when pytest fails. The upload cannot turn a red test gate
-green or mask a failed step, and it is not allowed to fail silently either: tier-1 carries no
-`continue-on-error` step, so an upload error makes the run red like any other dependency failure,
-while a run that never wrote the report is tolerated (`if-no-files-found: ignore`) and simply
-becomes unknown evidence. This is evidence for **pytest cases only**, not a count of the other
+a short-retention Actions artifact, also when pytest fails. The report file itself is named per run
+and attempt (`ppma-pytest-<run_id>-<attempt>.xml`), so an upload can only ever carry the file that
+exact attempt wrote.
+
+The upload cannot turn a red test gate green or mask a failed step, and it is not advisory either:
+tier-1 may not carry a step that is permitted to fail silently, so an upload error makes the run red
+like any other dependency failure and is fixed by rerunning. Because it runs *after* every other
+gate in the job, such a rerun is the only cost — the checks that would have run still ran, and the
+step cannot skip them. A run that never wrote the report is tolerated (`if-no-files-found: ignore`)
+and simply becomes unknown evidence. This is evidence for **pytest cases only**, not a count of the other
 `make check` targets (reviewer tool, dashboard, conformance, contract checks and so on).
 
 The dashboard reads that structured report through its existing ZIP/JUnit parser and displays the

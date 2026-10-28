@@ -89,25 +89,10 @@ jobs:
           PYTEST_ADDOPTS: "--capture=tee-sys"
           # The report path is a separate variable, not another PYTEST_ADDOPTS flag: the check
           # job's addopts are pinned to exactly the tee-sys capture (ADR-0010), and `make test`
-          # adds the flag only when a report was asked for (#1837).
-          PYTEST_JUNIT_XML: ${{ runner.temp }}/ppma-pytest.xml
+          # adds the flag only when a report was asked for (#1837). It is scoped by run and
+          # attempt, so an artifact can only ever carry the file this exact attempt wrote.
+          PYTEST_JUNIT_XML: ${{ runner.temp }}/ppma-pytest-${{ github.run_id }}-${{ github.run_attempt }}.xml
         run: make test
-
-      - name: Upload pytest JUnit report
-        # Test-case evidence for the private read-only dashboard (#1837). Uploaded even after a
-        # failed test step so a red run still carries its report.
-        #
-        # Deliberately not allowed to fail: tier-1 may not carry a step that is permitted to fail
-        # silently, and the action runs in the same job as `astral-sh/setup-uv`, so an upload
-        # error is the same class of failure as a failed dependency install — red, visible and
-        # rerun. A run that never wrote the file is tolerated by `if-no-files-found: ignore`.
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ut-junit-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ppma-pytest.xml
-          if-no-files-found: ignore
-          retention-days: 14
 
       - name: Reviewer tool tests (make review-tool-test)
         timeout-minutes: 5
@@ -153,3 +138,22 @@ jobs:
           ${{ success() && steps.sync.outcome == 'success'
           && steps.tags.outcome == 'success' }}
         run: make contracts-breaking BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"
+
+      - name: Upload pytest JUnit report
+        # Test-case evidence for the private read-only dashboard (#1837).
+        #
+        # Last on purpose. This upload is a step of the required `check` job, and tier-1 may not
+        # carry a step that is permitted to fail silently (the CI pin tests reject a fail-open
+        # step here), so an artifact-service error is red like any other dependency failure — it
+        # can never be advisory inside this job. Running it after every other gate is what keeps
+        # that red from also skipping checks that would otherwise have run.
+        #
+        # `always()` so a red test step still publishes its report; a run that never wrote the
+        # file is tolerated by `if-no-files-found: ignore` and shows as unknown evidence.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ut-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ppma-pytest-${{ github.run_id }}-${{ github.run_attempt }}.xml
+          if-no-files-found: ignore
+          retention-days: 14
