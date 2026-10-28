@@ -43,7 +43,7 @@ from ppma.core.delivery import (
     delivery_id as make_delivery_id,
 )
 from ppma.core.mission_control.plan import MissionCommit, MissionWrite
-from ppma.missions.checkout import repository_key, work_repository
+from ppma.missions.checkout import MAX_PATCH_BYTES, repository_key, work_repository
 from ppma.storage.ports.read import FileReader, StateReader
 from ppma_contracts.dispatches import DispatchStatus
 
@@ -51,8 +51,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["MAX_PATCH_BYTES", "OutboundDelivery", "delivery_branch"]
 
-MAX_PATCH_BYTES = 8 * 1024 * 1024
-"""The largest patch PPMA will deliver; the checkout collector writes none larger."""
 BRANCH_PREFIX = "ppma/mission/"
 """The remote branch namespace PPMA owns for delivered missions."""
 _BASE = re.compile(r"^[0-9a-f]{7,64}$")
