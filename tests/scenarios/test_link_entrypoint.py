@@ -1,6 +1,7 @@
 """The link step's entrypoint links a real native App and proves its fact (#1785), offline."""
 
 import json
+import logging
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ import pytest
 import yaml  # type: ignore[import-untyped]  # PyYAML has no type stubs.
 
 from scripts import conformance_linking
-from tests.scenarios import link_entrypoint, runner
+from tests.scenarios import case_checks, link_entrypoint, runner
 from tests.scenarios.schema import Case, Scenario
 
 CASE = Path(__file__).parent / "linking-native-app" / "cases" / "native-sender" / "case.yaml"
@@ -199,3 +200,90 @@ def test_a_settle_cut_short_is_never_a_pass(
     receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
     assert receipt["steps"] == [True, False]
     assert "attempt stopped: ReadTimeout" in (evidence / "log.txt").read_text(encoding="utf-8")
+
+
+def test_a_settled_attempt_records_its_barrier(tmp_path: Path) -> None:
+    """The fake row settles: the log's last line is the outcome case_checks reads (§8.1, #1287)."""
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    log = (evidence / "log.txt").read_text(encoding="utf-8")
+    assert log.splitlines()[-1] == "unsettled: 0"
+    assert "link: settle reached" in log
+    verdicts = case_checks.assess(evidence)
+    assert verdicts.decided["settles"] is True
+    assert verdicts.decided["no_errors"] is True
+    # No flow table carries yet: the name every attempt must leave undecided (#1287).
+    assert "flow_policy" in verdicts.unverified
+    assert receipt["hard_invariants"] is True
+
+
+def test_a_barrier_that_gives_up_is_recorded_never_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deadline that runs out with PPMA never idle is an unsettled barrier, not a settlement."""
+
+    def stalled(*args: Any, **kwargs: Any) -> tuple[bool, list[dict[str, Any]]]:
+        return False, [{"phase": "fake.note", "state": "working", "seconds": 140.0}]
+
+    monkeypatch.setattr(link_entrypoint, "_settle", stalled)
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    log = (evidence / "log.txt").read_text(encoding="utf-8")
+    assert "stall: " in log
+    assert log.splitlines()[-1] == "unsettled: 1"
+    assert receipt["hard_invariants"] is False
+    assert case_checks.assess(evidence).decided["settles"] is False
+
+
+def test_a_stall_that_recovered_is_still_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Progress after a stall does not undo it: `checks.no_stall` fails `settles` on any stall."""
+
+    def recovered(*args: Any, **kwargs: Any) -> tuple[bool, list[dict[str, Any]]]:
+        return True, [{"phase": "fake.note", "state": "working", "seconds": 140.0}]
+
+    monkeypatch.setattr(link_entrypoint, "_settle", recovered)
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    log = (evidence / "log.txt").read_text(encoding="utf-8")
+    assert "stall: " in log
+    assert log.splitlines()[-1] == "unsettled: 0"
+    # The receipt and the artifact agree: neither calls a barrier that stalled settled (#1287 F6).
+    assert receipt["hard_invariants"] is False
+    verdicts = case_checks.assess(evidence)
+    assert verdicts.decided["settles"] is False, "a stall is never a settled barrier"
+
+
+def test_an_attempt_that_never_reached_its_barrier_claims_no_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed step means no barrier ran: the log ends without an outcome, so nothing decides."""
+    monkeypatch.setattr(link_entrypoint, "_link", lambda *args, **kwargs: False)
+    evidence = tmp_path / "attempt"
+    link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    log = (evidence / "log.txt").read_text(encoding="utf-8")
+    assert not any(line.startswith("unsettled: ") for line in log.splitlines())
+    assert "settles" in case_checks.assess(evidence).unverified
+
+
+def test_an_error_line_from_the_attempt_fails_no_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PPMA's own ERROR record is evidence, not noise the entrypoint drops (#1287)."""
+    logger = logging.getLogger("ppma.runtime.synthetic")
+    original = link_entrypoint._settle
+
+    def with_error(*args: Any, **kwargs: Any) -> tuple[bool, list[dict[str, Any]]]:
+        logger.error("synthetic failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(link_entrypoint, "_settle", with_error)
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    log = (evidence / "log.txt").read_text(encoding="utf-8")
+    assert "error: ppma.runtime.synthetic ERROR: synthetic failure" in log
+    verdicts = case_checks.assess(evidence)
+    assert verdicts.decided["no_errors"] is False
+    assert verdicts.decided["settles"] is True
+    assert receipt["hard_invariants"] is True

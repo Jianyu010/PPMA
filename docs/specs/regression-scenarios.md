@@ -401,6 +401,13 @@ observation would let every hard invariant pass on nothing (#1508). `apps.json`,
 `state.json` and `manifests.json` are optional; the invariants that need the last two say so in
 their reason when they are absent.
 
+`log.txt` ends with the attempt's driver-side tail: one `error: <line>` per ERROR record, one
+`stall: {…}` per wait that saw no progress, and — last — `unsettled: <n>`, how many settle
+barriers gave up. `tests/scenarios/case_checks.py` reads that tail to decide `no_errors` and
+`settles`; an attempt whose log does not end with the marker has recorded no settle outcome, so
+both names stay **unverified** rather than passing on an absent signal (#1287). The link
+entrypoint writes the tail whenever its barrier ran, and none when a step failed first.
+
 `run.json`:
 
 ```json
