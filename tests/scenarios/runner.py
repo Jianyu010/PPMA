@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic_ns
 from typing import Any
-from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit
+from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from tests.scenarios import case_checks, invariants
 from tests.scenarios.child_usage import wait_with_child_usage
@@ -156,64 +156,94 @@ recognisable shape, and the base URL it was pointed at, whose query may hold the
 ESCAPE = re.compile(r"%[0-9A-F]{2}")
 """One canonical percent escape, the only form :func:`quote` emits."""
 
+# Only credential-named parameters are D9 needles. Provider URLs also contain ordinary
+# routing/version parameters; matching those as secrets would falsely fail legitimate
+# attempts (#1918 F2/F3). A bare query segment is still treated as a token.
+SECRET_QUERY_SUFFIXES = (
+    "apikey",
+    "accesskey",
+    "secretkey",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "signature",
+    "credential",
+)
+SECRET_QUERY_NAMES = {"key", "sig", "pwd", "auth", "authorization", "bearer"}
+
+
+def _credential_query_name(name: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", unquote(name).lower())
+    return normalized in SECRET_QUERY_NAMES or normalized.endswith(SECRET_QUERY_SUFFIXES)
+
 
 def _configured_forms(values: Iterable[str]) -> list[str]:
-    """Each endpoint value as configured, plus the same value with escapes lowercased.
+    """Configured, decoded and canonical/lowercase percent-escape spellings.
 
-    A provider that normalizes the URL may lowercase percent escapes; the configured form
-    and that spelling are the same credential (#1918 F1).
+    A provider can normalize a userinfo password or query credential in a
+    declined reason or an attempt log. In particular, quote(raw) double-encodes
+    percent signs and cannot by itself find the canonical spelling (#1918 F6).
     """
     forms: list[str] = []
     for value in values:
-        forms.extend((value, ESCAPE.sub(lambda match: match.group(0).lower(), value)))
+        decoded = unquote(value)
+        canonical = quote(decoded, safe="")
+        forms.extend(
+            (
+                value,
+                ESCAPE.sub(lambda match: match.group(0).lower(), value),
+                decoded,
+                canonical,
+                ESCAPE.sub(lambda match: match.group(0).lower(), canonical),
+                quote_plus(decoded),
+            )
+        )
     return forms
 
 
 def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
-    """Query/userinfo values from a handed endpoint, never the public URL path.
+    """Credential-named query values, bare query tokens and userinfo passwords.
 
-    A provider may quote only a parsed query value or normalize the URL in an
-    error. Screen the configured form, the decoded form and both percent-encoded
-    forms; D9 scans the same values in attempt evidence. The whole URL is
-    screened separately for a verbatim decline. Malformed URL syntax is refused
-    before spawning a child.
+    Ordinary routing/model/version query values and the basic-auth username are
+    not D9 secrets: a log may legitimately contain them. The complete URL is
+    still checked separately for verbatim declined reasons. Unknown parameter
+    names are not assumed to be credentials; recognizable token shapes are
+    independently screened by the invariant checker. Unscreenably short actual
+    credentials and malformed/oversized endpoints fail closed before execution.
     """
     if not base_url:
         return ()
     if len(base_url) > 2048:
         raise ValueError("endpoint is too large to screen")
     parsed = urlsplit(base_url)
-    values = [parsed.username, parsed.password]
-    values.extend(
-        value for _key, value in parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=64)
-    )
-    # What the endpoint itself carries, before any decoding: ``quote`` only emits
-    # canonical uppercase escapes, so a child that writes the configured URL
-    # verbatim — or normalizes it with lowercase escapes — would match neither the
-    # decoded value nor the re-encoded ones (#1918 F1).
-    if "@" in parsed.netloc:
-        # RFC 7617 bars a colon only from the user-id, so the password is everything
-        # after the first one; splitting on every colon would refuse a valid endpoint
-        # and screen fragments that are no secret (#1918 F4). The raw tokens get the
-        # lowered-escape form too, since ``quote`` would only double-encode them
-        # (#1918 F6).
-        values.extend(_configured_forms(parsed.netloc.rpartition("@")[0].partition(":")[::2]))
-    # A segment without ``=`` is a nameless token, and the token itself is the value:
-    # nothing else would screen it (#1918 F5).
-    values.extend(
-        _configured_forms(
-            part.partition("=")[2] if "=" in part else part for part in parsed.query.split("&")
-        )
-    )
+    # Preserve the password as one value, even when it contains colons.
+    userinfo = parsed.netloc.rpartition("@")[0] if "@" in parsed.netloc else ""
+    _username, separator, password = userinfo.partition(":")
+    values = _configured_forms((password,)) if separator and password else []
+    parts = parsed.query.split("&") if parsed.query else []
+    if len(parts) > 64:
+        raise ValueError("endpoint has too many query fields")
+    for part in parts:
+        if not part:
+            continue
+        if "=" in part:
+            raw_name, _equals, raw_value = part.partition("=")
+            if not _credential_query_name(raw_name):
+                continue
+        else:
+            # A nameless query segment can itself be an opaque bearer token.
+            raw_value = part
+        values.extend(_configured_forms((raw_value,)))
     candidates: list[str] = []
     for value in values:
         if not value:
             continue
-        # A one-character query credential would match almost every JSON
-        # artifact. Refuse that endpoint rather than publish an unscanned leak
-        # or declare unrelated evidence to be secret.
-        if len(value) < 4:
-            raise ValueError("endpoint query value too short for reliable screening")
+        # Do not use a one-character secret as a substring needle: it would
+        # poison nearly every JSON artifact. Refuse to run rather than silently
+        # omit an actual credential or invent a D9 failure.
+        if len(unquote(value)) < 4:
+            raise ValueError("endpoint credential too short for reliable screening")
         for variant in (value, unquote(value), quote(value, safe=""), quote_plus(value)):
             if variant and variant not in candidates:
                 candidates.append(variant)
