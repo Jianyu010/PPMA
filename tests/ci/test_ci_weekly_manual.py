@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import os
+import subprocess
 import urllib.error
 from datetime import UTC, datetime
 from email.message import Message
@@ -205,9 +207,6 @@ def _run_manual_shell(
     tmp_path: Path, *, ancestor: bool, login: str, publish: bool
 ) -> tuple[int, str, str]:
     """Run the shell entrypoint with fake CLIs; never clone or spend tokens."""
-    import os
-    import subprocess
-
     sha = "a" * 40
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
