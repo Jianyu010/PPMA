@@ -9,12 +9,16 @@ from pathlib import Path
 import pytest
 
 from ppma.bootstrap import build
-from ppma.bootstrap.backups import backup_once, restore_into
+from ppma.bootstrap.backups import BackupError, backup_once, restore_into
+from ppma.storage.adapters import backup as backup_module
+from ppma.storage.adapters._backup_copy import read_manifest
+from ppma.storage.adapters.backup import find_copy
 from ppma.storage.adapters.monetary_budget import (
     MonetaryBudgetConflict,
     MonetaryBudgetExhausted,
     SqliteMonetaryBudget,
 )
+from ppma.storage.adapters.sqlite import SCHEMA_VERSION
 
 AT = datetime(2026, 10, 21, 0, 0, tzinfo=UTC)
 
@@ -91,3 +95,39 @@ async def test_real_backup_restore_keeps_unknown_pending_and_settled_costs(
         balance = await ledger.daily("owner-space", at=AT)
         assert balance is not None
         assert balance.available == 0
+
+
+@pytest.mark.anyio
+async def test_a_backup_with_obligations_names_a_layout_an_older_build_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B4 durability: promised money never enters a build that cannot read it.
+
+    A restore checks the manifest before it replaces anything, so the schema a backup names is
+    the one guard an older build has: a backup carrying obligations must not claim the layout
+    that predates them, or the older build would restore it and spend as if nothing were owed.
+    """
+    data = tmp_path / "data"
+    backups = tmp_path / "backups"
+    restored = tmp_path / "restored"
+
+    app = build("default", data_dir=data)
+    async with (
+        app.router.lifespan_context(app),
+        SqliteMonetaryBudget(data / "ppma.sqlite") as ledger,
+    ):
+        await _reserve(ledger, "sent-unknown", 60)
+        await ledger.mark_unknown("sent-unknown")
+        assert backup_once(backups, data).outcome == "ok"
+
+    manifest = read_manifest(find_copy(backups))
+    assert manifest.schema == SCHEMA_VERSION, (
+        "the backup names the layout that can read the obligations it carries"
+    )
+
+    # A build that reads one layout less, as an older release does.
+    monkeypatch.setattr(backup_module, "SCHEMA_VERSION", SCHEMA_VERSION - 1)
+    with pytest.raises(BackupError, match="storage schema"):
+        restore_into(backups, restored)
+
+    assert (restored / "ppma.sqlite").stat().st_size == 0, "a refused restore writes no database"
