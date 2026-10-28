@@ -393,6 +393,21 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["state"] == "BLOCKED"
         assert report["reason"] == "weekly: no counted (active) case passed"
 
+    def test_a_probation_hard_failure_still_refuses_the_checkpoint(self) -> None:
+        """§13.1: a counted PASS plus any hard-invariant failure allows no checkpoint."""
+        gh = MockGH()
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        live = payload["weekly-scenarios/scenario-execution.json"]
+        # The probation case's second repeat hard-fails; the counted case and the reported
+        # rate stay green, so only the run-wide veto can refuse this lane.
+        live["cases"][4].update(state="FAIL", hard_invariant_failed=True)
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["reason"] == "weekly: a hard invariant failed; no checkpoint"
+
     def test_a_rate_below_two_thirds_is_reported_with_a_warning(self) -> None:
         """D4 reports the rate and warns below 2/3; the counted pass still stands."""
         gh = MockGH()
