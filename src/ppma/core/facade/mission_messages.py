@@ -139,6 +139,17 @@ def _proves_the_stop(
     return bool(answered) or payload.task_scoped
 
 
+def _restates_unknown(payload: ControlResultPayload) -> bool:
+    """Whether a result adds no evidence: ``unknown`` for the control and every attempt it names.
+
+    Such a result is an inspection, not an answer. It is neither refused nor recorded over the
+    control's own state, because it would replace what the record already holds with less (§6.1).
+    """
+    return payload.result is ControlResultValue.UNKNOWN and all(
+        item.disposition is ControlResultValue.UNKNOWN for item in payload.attempts
+    )
+
+
 def _targets(control: MissionControl) -> frozenset[str]:
     """The attempt ids a control names, so a result cannot answer for a different one.
 
@@ -635,6 +646,28 @@ class MissionMessages:
         if control.state.resolved and not (
             control.state is ControlState.UNKNOWN and _proves_the_stop(control, message, payload)
         ):
+            # An ``unknown`` control is retried until its inspections are used up
+            # (``transport_plan``), and every retry is another observation that still proves
+            # nothing. Count it as one: refusing it recorded no progress, so the send intent
+            # stayed pending and the same control was re-delivered forever (#1939).
+            if (
+                control.state is ControlState.UNKNOWN
+                and control.inspects < inputs.MAX_INSPECTS
+                and _restates_unknown(payload)
+            ):
+                return _outcome(
+                    message,
+                    SubmitStatus.COMMITTED,
+                    records=(
+                        control.model_copy(
+                            update={
+                                "inspects": control.inspects + 1,
+                                "updated_at": self._clock(),
+                            }
+                        ),
+                    ),
+                    task=task,
+                )
             return _refused(
                 message,
                 MissionErrorCode.INVALID_MESSAGE,

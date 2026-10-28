@@ -43,7 +43,7 @@ from ppma.core.commit import Committer
 from ppma.core.core import Handled
 from ppma.core.decisions import DecisionKind
 from ppma.core.facade.mission_messages import MissionMessages, sender_key
-from ppma.core.mission_control import keys
+from ppma.core.mission_control import inputs, keys
 from ppma.core.mission_control.models import (
     ControlState,
     DecisionStatus,
@@ -1629,6 +1629,76 @@ def test_a_second_result_cannot_rewrite_a_control_that_already_resolved() -> Non
         other = await harness.stored(keys.attempt_key(SECOND_ATTEMPT_ID))
         assert other["stop_confirmed_at"] is None
         assert other["reconcile_result"] is None
+
+    _run(scenario())
+
+
+def test_a_repeated_unknown_answer_counts_an_inspection() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            _control(
+                state=ControlState.UNKNOWN,
+                target_attempts=(ATTEMPT_ID,),
+                dispositions=(_disposition(ATTEMPT_ID, result=ControlResultValue.UNKNOWN),),
+                inspects=1,
+            ),
+        )
+        # The control was left open for missing evidence, and this answer proves no more than
+        # the record already holds. It is an inspection the transport plan budgets, not a second
+        # answer to a resolved control: refusing it recorded no progress, so the send intent
+        # stayed pending and the same control was re-delivered forever (#1939).
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.UNKNOWN,
+                attempts=(_disposition(ATTEMPT_ID, result=ControlResultValue.UNKNOWN),),
+            )
+        )
+        await harness.handle(message)
+
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["receipt"]["status"] == SubmitStatus.COMMITTED.value
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["state"] == ControlState.UNKNOWN.value
+        assert control["inspects"] == 2
+        assert [item["attempt_id"] for item in control["dispositions"]] == [ATTEMPT_ID]
+
+    _run(scenario())
+
+
+def test_a_repeated_unknown_answer_is_refused_once_the_inspections_are_spent() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            _control(
+                state=ControlState.UNKNOWN,
+                target_attempts=(ATTEMPT_ID,),
+                dispositions=(_disposition(ATTEMPT_ID, result=ControlResultValue.UNKNOWN),),
+                inspects=inputs.MAX_INSPECTS,
+            ),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.UNKNOWN,
+                attempts=(_disposition(ATTEMPT_ID, result=ControlResultValue.UNKNOWN),),
+            )
+        )
+        await harness.handle(message)
+
+        # The budget is what bounds the retries; past it the control answers once more and the
+        # transport plan blocks the send intent instead of counting an observation it never made.
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "invalid_message"
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["inspects"] == inputs.MAX_INSPECTS
 
     _run(scenario())
 
