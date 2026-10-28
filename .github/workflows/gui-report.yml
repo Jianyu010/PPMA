@@ -217,11 +217,11 @@ jobs:
           import os
           from pathlib import Path
 
-          root = Path(".ppma/gui-results/scenario-runner")
+          root = Path(".ppma/gui-results/scenario-runner").resolve()
           report = json.loads((root / "scenario-execution.json").read_text())
           required = {("gui-controls", "web-request-box"), ("gui-controls", "settings-controls")}
           observed = {
-              (case["scenario_id"], case["case_id"])
+              (case["scenario_id"], case["case_id"]): case
               for case in report["cases"]
               if case["state"] == "OBSERVED_PASS" and case.get("calls_used") == 0
           }
@@ -233,13 +233,17 @@ jobs:
               or len(report["cases"]) != report.get("selected_cases")
           ):
               raise SystemExit("fake GUI scenario receipt is incomplete or mismatched")
-          for _, case_id in sorted(required):
+          for key in sorted(required):
+              # The runner owns the evidence root (`cases/v2/<run>/attempt-NNNN`, #1286) and
+              # names it in the report. A verifier that rebuilds that path by hand goes stale
+              # the next time the layout moves, so read the path the report recorded.
+              slot = (root / str(observed[key]["evidence_path"])).resolve()
+              if slot == root or not slot.is_relative_to(root):
+                  raise SystemExit(f"fake GUI evidence escapes the run root: {key[1]}")
               for language in ("en", "zh"):
-                  outcome = json.loads(
-                      (root / "cases" / "gui-controls" / case_id / language / "result.json").read_text()
-                  )
+                  outcome = json.loads((slot / key[0] / key[1] / language / "result.json").read_text())
                   if outcome.get("status") != "PASS" or outcome.get("language") != language:
-                      raise SystemExit(f"fake GUI case/language did not pass: {case_id}/{language}")
+                      raise SystemExit(f"fake GUI case/language did not pass: {key[1]}/{language}")
           print("GUI_SCENARIO_OBSERVED_ONLY: exact SHA, both cases, both languages, zero model calls")
           PY
 
