@@ -13,6 +13,7 @@ import tempfile
 import textwrap
 import unittest
 import zipfile
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -192,6 +193,17 @@ class WeeklyProofTests(unittest.TestCase):
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
             return inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
 
+    @staticmethod
+    def mutate(gh: MockGH, job: str, change: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+        """Rewrite one authenticated artifact, including the digest that authenticates it."""
+        index = list(ARTIFACTS).index(job) + 1
+        with zipfile.ZipFile(io.BytesIO(gh.archives[index])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        gh.archives[index] = zipped(change(payload))
+        gh.artifacts[index - 1]["digest"] = (
+            "sha256:" + hashlib.sha256(gh.archives[index]).hexdigest()
+        )
+
     def test_complete_evidence_is_observed_but_never_authorizes_tag(self) -> None:
         gh = MockGH()
         report = self.assess(gh)
@@ -280,6 +292,29 @@ class WeeklyProofTests(unittest.TestCase):
                 assert report["state"] == "BLOCKED"
                 assert report["reason"] == reason
                 assert report["pass_rate"] is None
+
+    def test_an_empty_or_truncated_lane_is_never_a_complete_observation(self) -> None:
+        """F1: missing rows are missing evidence, not a vacuous ``all()`` pass."""
+
+        def empty_fake(payload: dict[str, Any]) -> dict[str, Any]:
+            fake = payload["weekly-fake/scenario-execution.json"]
+            fake["cases"] = []
+            fake["planned_attempts"] = 0
+            return payload
+
+        def truncated_weekly(payload: dict[str, Any]) -> dict[str, Any]:
+            # The probation case's rows vanish and the counted summary still looks right.
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            live["cases"] = live["cases"][:3]
+            return payload
+
+        for job, change in (("weekly_fake", empty_fake), ("weekly", truncated_weekly)):
+            gh = MockGH()
+            self.mutate(gh, job, change)
+            with self.subTest(job=job):
+                report = self.assess(gh)
+                assert report["state"] == "BLOCKED"
+                assert report["reason"] == f"{job}: complete scenario attempts not proven"
 
     def test_the_weekly_bar_is_a_rate_not_every_repeat(self) -> None:
         """D4: one red repeat costs its own sample, not the counted case's pass."""

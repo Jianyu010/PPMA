@@ -118,16 +118,20 @@ ROW_STATES = frozenset({"OBSERVED_PASS", "FAIL", "BLOCKED"})
 RATE_WARN = 2 / 3
 
 
-def _case_verdicts(rows: Any, *, repeats: Any) -> list[dict[str, Any]]:
+def _case_verdicts(rows: Any, *, repeats: Any, planned: Any) -> list[dict[str, Any]]:
     """Spec §15 D4's per-case verdicts, re-derived from the lane's own attempt rows.
 
     The runner publishes the same summary; the proof recomputes it rather than trusting it,
     so a duplicated repeat, a case missing a planned repeat, or a rate that quietly counted
     a hard-invariant failure cannot survive the read. A case passes at two of three decided
     repeats, and §13 keeps a counted pass that came with a hard failure out of the count.
+    Every planned slot must be present: an empty or truncated row list is incomplete
+    evidence, never an empty pass (#1901 F1).
     """
-    if type(repeats) is not int or repeats <= 0 or not isinstance(rows, list):
+    if type(repeats) is not int or repeats <= 0 or not isinstance(rows, list) or not rows:
         raise ValueError("malformed scenario rows")
+    if type(planned) is not int or planned <= 0 or planned != len(rows):
+        raise ValueError("planned attempts do not match the rows")
     groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
     for row in rows:
         if (
@@ -166,6 +170,8 @@ def _case_verdicts(rows: Any, *, repeats: Any) -> list[dict[str, Any]]:
                 "state": "PASS" if passes * 3 >= repeats * 2 else "FAIL",
             }
         )
+    if len(verdicts) * repeats != len(rows):
+        raise ValueError("case rows disagree with the planned attempts")
     return verdicts
 
 
@@ -350,7 +356,11 @@ def inspect(
                 ):
                     return block(f"{job_name}: receipt disagrees with proven Nightly")
                 try:
-                    verdicts = _case_verdicts(scenario.get("cases"), repeats=repeats)
+                    verdicts = _case_verdicts(
+                        scenario.get("cases"),
+                        repeats=repeats,
+                        planned=scenario.get("planned_attempts"),
+                    )
                 except ValueError:
                     return block(f"{job_name}: complete scenario attempts not proven")
                 counted = [item for item in verdicts if item["counts"]]
