@@ -629,6 +629,10 @@ holds everything the model saw, so with no `--cassette` `record` writes
 `<data dir>/cassettes/<UTC stamp>.json`, and a `--cassette` inside a git work tree is refused
 unless `--synthetic` says the run's data is made up (written in the cassette's `synthetic`
 header; PPMA#463, ADR-0035). `replay` always names its cassette.
+`--fake-script <file>` loads a JSON object of answers by task — the fake agent's own script — so
+a fake-profile run can decide and ask the user deterministically with no model; it applies to the
+fake profile's fake agent only, never beside a handed-in agent, and replay inference never takes
+one (#1293).
 
 At the HyperAgent `Agent.ask` boundary, a `TextShape` answer must contain visible non-blank text:
 blank results are re-asked once in plain text, then fail permanently. JSON arrays are checked

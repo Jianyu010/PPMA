@@ -1,10 +1,15 @@
 id: web-request-box
-title: Request box submits a synthetic user request
+title: Request box submits a request and answers the seeded feed question
 # The nightly main-path core of #1293 (D12, #1283): the owner's words reach the ledger through
-# /app/. `nightly.yml`'s gui-fake job runs gui-report.yml's `tests.scenarios run --tier weekly
-# --gui`, so a nightly-tier case is still selected there while probation lasts; a run without
-# `--gui` never selects a `ui: web` case, so a job without Chromium cannot report it BLOCKED.
-# Live-model configure/Test/feed-answer coverage is a separate main-path case and is not claimed.
+# /app/ and the question PPMA asks about them is answered there. `nightly.yml`'s gui-fake job
+# runs gui-report.yml's `tests.scenarios run --tier weekly --gui`, so a nightly-tier case is
+# still selected there while probation lasts; a run without `--gui` never selects a `ui: web`
+# case, so a job without Chromium cannot report it BLOCKED.
+# The answerable question is the run's own seed: the isolated fake backend's agent script asks
+# one fixed question about the first request (gui_entrypoint.SEED_SCRIPT, #1293). Its question
+# and option labels are that fixture, not localized chrome, so both languages click the same
+# name — exactly as both type the same request text. The live-model configure/Test path stays a
+# separate main-path case and is not claimed here.
 tier: nightly
 status: probation
 # Executed by the D7 report-only fake lane in both languages with zero model calls; probation is
@@ -19,7 +24,13 @@ steps:
   - gui: {action: fill, role: textbox, name: {en: Ask PPMA, zh: 交给 PPMA}, value: "Summarize fictional project Atlas."}
   - gui: {action: click, role: button, name: {en: Ask, zh: 提交}}
   - wait: settled
+  # The seeded question's options are buttons of the feed card; clicking one answers it through
+  # `POST /_local/feed/{id}/answer`, and the outcome reaches the ledger (the predicate below).
+  - gui: {action: expect, role: button, name: "File it"}
+  - gui: {action: click, role: button, name: "File it"}
+  - wait: settled
 predicates:
   - ledger: {kind: event, type: user.request, count: ">=1"}
-source_tests: [tests/api/test_gui.py, tests/api/test_inbox_request.py, tests/scenarios/test_gui_entrypoint.py]
+  - ledger: {kind: outcome, type: ui.ask, count: ">=1"}
+source_tests: [tests/api/test_gui.py, tests/api/test_inbox_request.py, tests/scenarios/test_gui_entrypoint.py, tests/scenarios/test_gui_browser.py]
 entrypoint: tests/scenarios/gui_entrypoint.py::run_case

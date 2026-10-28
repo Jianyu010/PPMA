@@ -5,8 +5,9 @@ goal: >
   request-box core and the weekly Settings/General/Privacy/Import/Proactivity/Backup/export/
   Apps/model/About control seeds, in English and 简体中文. Both cases ran EN/ZH in run
   40377307929 at 4604498b before this manifest change, which alters their `case_hash`; a run on
-  the merged SHA is the current receipt. A live-model configure → Test → request → feed-answer
-  main path needs a model-bearing trusted runner and is not claimed.
+  the merged SHA is the current receipt. The nightly case now also answers one seeded feed
+  question (the isolated fake backend's own script asks it, #1293); the live-model configure →
+  Test path still needs a model-bearing trusted runner and is not claimed.
 family: gui
 feature_issue: 1293
 owner: "@Jianyu010"
@@ -21,8 +22,10 @@ floor_reason: >-
   `ui: web` cases, so the cadence fake jobs never select this case and the nightly tier cannot
   red one. The job is advisory: it is absent from `report`/tag needs and consumes
   `scenario-execution.json` only, whose per-attempt rows carry no §9 scenario vote. Both cases
-  stay probation until a §15 promotion PR walks a green weekly. A live-model configure → Test →
-  request → feed-answer path cannot run yet: no trusted runner has both the pinned Chromium and
-  model credentials, and a feed question has no deterministic GUI seed. Electron shell and native
-  question windows stay manual under #1288 until a desktop runner exists.
+  stay probation until a §15 promotion PR walks a green weekly. A live-model configure → Test
+  path cannot run yet: no trusted runner has both the pinned Chromium and model credentials. A
+  feed question is no longer a blocker: the isolated fake backend boots with a fixed fake-agent
+  script that asks one about the request the nightly case submits, and that case answers it and
+  asserts the recorded `ui.ask` outcome (`gui_entrypoint.SEED_SCRIPT`, #1293). Electron shell and
+  native question windows stay manual under #1288 until a desktop runner exists.
 hard_invariants: default

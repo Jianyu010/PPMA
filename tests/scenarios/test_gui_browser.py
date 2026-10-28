@@ -18,6 +18,7 @@ import pytest
 
 from tests.scenarios.gui_browser import (
     GuiCaseError,
+    GuiLedgerError,
     _check_ledger,
     _guard,
     _local_json,
@@ -25,6 +26,7 @@ from tests.scenarios.gui_browser import (
     _perform,
     validate_gui_step,
 )
+from tests.scenarios.gui_entrypoint import SEED_SCRIPT
 
 
 def test_strict_gui_actions_and_loopback_origin() -> None:
@@ -209,6 +211,99 @@ def test_ledger_predicate_never_accepts_preexisting_evidence(monkeypatch: Any) -
         )
 
 
+def test_an_outcome_predicate_matches_the_answered_commands_type(monkeypatch: Any) -> None:
+    """An outcome row names its command's type in ``command_type`` — it has no ``type`` (#1293).
+
+    That is how a case proves the answer it clicked was recorded; a row of another command
+    type cannot satisfy it.
+    """
+    from tests.scenarios import gui_browser
+
+    def fake_read(origin: str, path: str) -> dict[str, Any]:
+        assert "after=7" in path
+        return {
+            "head": 9,
+            "first": 1,
+            "entries": [
+                {"cursor": 8, "kind": "outcome", "command_type": "ui.ask", "status": "executed"},
+                {
+                    "cursor": 9,
+                    "kind": "outcome",
+                    "command_type": "ui.notify",
+                    "status": "executed",
+                },
+            ],
+        }
+
+    monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    _check_ledger(
+        "http://127.0.0.1:8765",
+        {"kind": "outcome", "type": "ui.ask", "count": ">=1"},
+        after=7,
+    )
+    with pytest.raises(GuiLedgerError, match="expected >=2, found 1"):
+        _check_ledger(
+            "http://127.0.0.1:8765",
+            {"kind": "outcome", "type": "ui.notify", "count": ">=2"},
+            after=7,
+        )
+
+
+def test_a_denied_request_names_the_predicate_a_later_step_left_unmet(monkeypatch: Any) -> None:
+    """The broken-route negative fails a *step*, but its proof is the unmet ledger predicate.
+
+    With the request route denied the seeded question is never asked, so answering it fails
+    before any predicate check runs; the artifact must still carry the structured ledger
+    failure the report's validator requires (#1293).
+    """
+    from tests.scenarios import gui_browser
+
+    missing = {"kind": "event", "type": "user.request", "count": ">=1"}
+    asked = {"kind": "outcome", "type": "ui.ask", "count": ">=1"}
+    monkeypatch.setattr(
+        gui_browser,
+        "_read_json",
+        lambda origin, path: {"head": 0, "first": 1, "entries": []},
+    )
+    unmet = gui_browser._first_unmet(
+        "http://127.0.0.1:8765", [{"ledger": missing}, {"ledger": asked}], 0
+    )
+    assert unmet is not None
+    assert unmet.predicate == missing
+    # The rendered form is what the validator looks for in the failure's error text.
+    assert str(unmet) == "ledger event/user.request: expected >=1, found 0"
+
+
+def test_an_unmet_predicate_needs_a_usable_baseline(monkeypatch: Any) -> None:
+    """Diagnosing a step failure never invents evidence or masks the original error."""
+    from tests.scenarios import gui_browser
+
+    monkeypatch.setattr(
+        gui_browser,
+        "_read_json",
+        lambda origin, path: pytest.fail("no ledger read without a usable baseline"),
+    )
+    predicate = {"kind": "event", "type": "user.request", "count": ">=1"}
+    assert gui_browser._first_unmet("http://127.0.0.1:8765", [{"ledger": predicate}], None) is None
+    assert gui_browser._first_unmet("http://127.0.0.1:8765", [{"ledger": predicate}], True) is None
+
+
+def test_a_met_predicate_answers_none(monkeypatch: Any) -> None:
+    from tests.scenarios import gui_browser
+
+    monkeypatch.setattr(
+        gui_browser,
+        "_read_json",
+        lambda origin, path: {
+            "head": 1,
+            "first": 1,
+            "entries": [{"cursor": 1, "kind": "outcome", "command_type": "ui.ask"}],
+        },
+    )
+    asked = {"kind": "outcome", "type": "ui.ask", "count": ">=1"}
+    assert gui_browser._first_unmet("http://127.0.0.1:8765", [{"ledger": asked}], 0) is None
+
+
 def test_missing_browser_fails_closed_with_result_artifact(tmp_path: Path) -> None:
     """Missing Chromium is FAIL, not skipped/implicitly PASS."""
     from tests.scenarios.gui_browser import run
@@ -277,12 +372,22 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
             self.waited = True
             return 0
 
+    expected_script: list[Any] = [None]
+
     def launch(command: list[str], **kwargs: Any) -> Process:
         assert command[1:4] == ["-m", "ppma.cli", "serve"]
         assert "--profile" in command
         assert "fake" in command
         assert "--auth" in command
         assert "dev" in command
+        if expected_script[0] is None:
+            assert "--fake-script" not in command
+        else:
+            # The seed is written inside the private directory, never beside the case file.
+            at = command.index("--fake-script")
+            seeded = Path(command[at + 1])
+            assert seeded.parent == Path(kwargs["env"]["HOME"])
+            assert json.loads(seeded.read_text(encoding="utf-8")) == expected_script[0]
         assert Path(kwargs["env"]["HOME"]).is_dir()
         assert "OPENAI_API_KEY" not in kwargs["env"]
         assert "PPMA_OWNER_TOKEN" not in kwargs["env"]
@@ -322,10 +427,15 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
         assert origin.startswith("http://127.0.0.1:")
     assert processes[-1].stopped
     assert processes[-1].waited
-    with pytest.raises(ValueError, match="browser failed"), gui_browser.isolated_fake_server():
+    expected_script[0] = SEED_SCRIPT
+    with (
+        pytest.raises(ValueError, match="browser failed"),
+        gui_browser.isolated_fake_server(fake_script=SEED_SCRIPT),
+    ):
         raise ValueError("browser failed")
     assert processes[-1].stopped
     assert processes[-1].waited
+    assert len(processes) == 2
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")

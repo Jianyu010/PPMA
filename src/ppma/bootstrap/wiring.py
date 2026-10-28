@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from ppma.api.auth import OWNER_TOKEN_PATH
 from ppma.bootstrap.trust import engine_trust
@@ -398,6 +398,7 @@ def build_agent(
     trust: EngineTrust | None = None,
     hidden: Sequence[Path] = AGENT_HIDDEN_PATHS,
     profiling: ProfilingWiring = NO_PROFILING,
+    fake_script: Mapping[str, Any] | None = None,
 ) -> Agent:
     """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given.
 
@@ -407,9 +408,18 @@ def build_agent(
     before it is sent, recorded too (ADR-0033). Replay sends nothing, so it has no check.
     ``profiling`` is the injected diagnostic capability (#1530): an adapter that can time its own
     step (the shape-failure re-ask) needs it, and the stateless no-op is the default.
+    ``fake_script`` is the ``fake`` agent's script (the ``FakeAgent`` mapping, #1293): the fake
+    profile has no other way to make a decision that asks the user something, and the GUI lane
+    seeds one that way. No other kind takes one — a real engine is answered by the model.
     """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
+    if fake_script is not None and kind != "fake":
+        raise ValueError(f"a fake agent script applies to --agent fake, not {kind!r}")
+    if kind == "fake" and fake_script is not None:
+        for key in fake_script:
+            if not isinstance(key, str) or not key:
+                raise ValueError("a fake agent script is keyed by task name")
     if replay_policy not in {"s1", "s2"}:
         raise ValueError("replay_policy must be s1 or s2")
     s1_engine: tuple[str, str] | None = None
@@ -424,7 +434,13 @@ def build_agent(
         return ReplayAgent(cassette, clock=clock, s1_engine=s1_engine)
     inner: Agent
     if kind == "fake":
-        inner = FakeAgent(clock=clock)
+        # Without a script the constructor call stays as it was: tests substitute this class
+        # with their own ``(*, clock)`` factory (the soak nights' scripted engines).
+        inner = (
+            FakeAgent(fake_script, clock=clock)
+            if fake_script is not None
+            else FakeAgent(clock=clock)
+        )
     elif kind == "claude-code":
         check_agent_sandbox()
         inner = ClaudeCodeAgent(

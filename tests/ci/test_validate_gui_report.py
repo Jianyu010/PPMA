@@ -55,7 +55,9 @@ def _report(tmp_path: Path, case: Path | None = None) -> tuple[Path, dict[str, A
                     item["ledger"] for item in case_data["predicates"] if "ledger" in item
                 ]
             if mode == "broken-route":
-                evidence["case_ledger"] = [_PREDICATE]
+                # The evidence lists every declared predicate; the failure names the one the
+                # denied request left unmet (the seeded question never gets asked, #1293).
+                evidence.setdefault("case_ledger", [_PREDICATE])
                 evidence["failure"] = {"kind": "ledger", "predicate": _PREDICATE, "found": 0}
                 evidence["error"] = (
                     "GuiLedgerError: ledger event/user.request: expected >=1, found 0"
@@ -256,17 +258,36 @@ def test_expected_case_must_be_strict_valid_manifest(tmp_path: Path) -> None:
 
 
 def test_both_gui_seeds_submit_the_route_used_by_the_negative() -> None:
-    """F1: deleting the final request would invalidate the shared route-fault protocol."""
+    """F1: deleting the request would invalidate the shared route-fault protocol.
+
+    The submit need not end the case any more: the seeded question is answered after it
+    (#1293), and only answering steps may follow — the denied route must stay the one the
+    negative intercepts.
+    """
     for name in ("web-request-box", "settings-controls"):
         case = _ROOT / f"tests/scenarios/gui-controls/cases/{name}/case.yaml"
         data = Case.model_validate(_read_yaml(case)).model_dump(mode="json", exclude_none=True)
         steps = data["steps"]
-        assert steps[-3]["gui"]["action"] == "fill"
-        assert steps[-3]["gui"]["role"] == "textbox"
-        assert steps[-2]["gui"]["action"] == "click"
-        assert steps[-2]["gui"]["role"] == "button"
-        assert steps[-2]["gui"]["name"] == {"en": "Ask", "zh": "提交"}
-        assert steps[-1] == {"wait": "settled"}
+        submitted = next(
+            (
+                at
+                for at in range(len(steps) - 2)
+                if steps[at].get("gui", {}).get("action") == "fill"
+                and steps[at].get("gui", {}).get("role") == "textbox"
+                and steps[at + 1].get("gui", {}).get("action") == "click"
+                and steps[at + 1].get("gui", {}).get("role") == "button"
+                and steps[at + 1].get("gui", {}).get("name") == {"en": "Ask", "zh": "提交"}
+                and steps[at + 2] == {"wait": "settled"}
+            ),
+            None,
+        )
+        assert submitted is not None, name
+        for after in steps[submitted + 3 :]:
+            if after == {"wait": "settled"}:
+                continue
+            assert set(after) == {"gui"}, after
+            assert after["gui"]["action"] in {"expect", "click"}, after
+            assert after["gui"]["name"] == "File it", after
         assert {"ledger": _PREDICATE} in data["predicates"]
 
 

@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from importlib import import_module
 from pathlib import Path
@@ -198,7 +198,14 @@ def _read_json(origin: str, path: str) -> dict[str, Any]:
 
 
 def _validate_ledger_spec(spec: Any) -> re.Match[str]:
-    """Accept only a fully specified ``{kind, type, count}`` ledger predicate."""
+    """Accept only a fully specified ``{kind, type, count}`` ledger predicate.
+
+    ``type`` names what a row is of. An ``outcome`` row carries the asked command's
+    type in ``command_type`` (``/``docs/contract.md``: its own fields are
+    ``command_id, command_type, source_app, status, path, result?``), so that kind
+    matches ``type`` there — how a case proves the answer it clicked was recorded
+    (``{kind: outcome, type: ui.ask}``, #1293).
+    """
     if not isinstance(spec, dict) or set(spec) != {"kind", "type", "count"}:
         raise GuiCaseError("ledger predicate must declare kind, type and count")
     if not all(isinstance(spec[k], str) for k in ("kind", "type", "count")):
@@ -207,6 +214,14 @@ def _validate_ledger_spec(spec: Any) -> re.Match[str]:
     if not match:
         raise GuiCaseError("GUI ledger count currently supports only >=N")
     return match
+
+
+def _row_is(row: Any, kind: str, type_: str) -> bool:
+    """Whether one ledger row is of ``kind`` and of ``type_`` (``command_type`` for outcomes)."""
+    if not isinstance(row, dict) or row.get("kind") != kind:
+        return False
+    field = "command_type" if kind == "outcome" else "type"
+    return row.get(field) == type_
 
 
 def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
@@ -228,14 +243,29 @@ def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
         if not isinstance(cursor, int) or isinstance(cursor, bool) or not previous < cursor <= head:
             raise GuiCaseError("ledger evidence is stale, unordered, or beyond head")
         previous = cursor
-    found = sum(
-        isinstance(row, dict)
-        and row.get("kind") == spec["kind"]
-        and row.get("type") == spec["type"]
-        for row in entries
-    )
+    found = sum(_row_is(row, spec["kind"], spec["type"]) for row in entries)
     if found < int(match.group(1)):
         raise GuiLedgerError(spec, found)
+
+
+def _first_unmet(origin: str, predicates: Any, cursor: Any) -> GuiLedgerError | None:
+    """The first declared predicate a failed run left unmet, or ``None`` when all are met.
+
+    A step can fail *because* an earlier request never reached PPMA — the broken-route
+    negative denies it — so the missing control cannot name the proof while the ledger
+    predicate can (#1293). Diagnosing must never replace the original failure, so any
+    other error in the ledger read answers ``None``.
+    """
+    if not isinstance(cursor, int) or isinstance(cursor, bool) or not isinstance(predicates, list):
+        return None
+    for predicate in predicates:
+        try:
+            _check_ledger(origin, predicate["ledger"], after=cursor)
+        except GuiLedgerError as missed:
+            return missed
+        except Exception:
+            return None
+    return None
 
 
 def _guard(
@@ -305,6 +335,10 @@ def run(
     }
     denied_hits = [0]
     page: Any | None = None
+    # Bound before the try: a step can fail before the case's predicates are declared, and the
+    # except branch asks which one the failure left unmet (#1293).
+    predicates: Any = None
+    cursor: Any = None
     try:
         # The Playwright dependency belongs to the optional gui test group, not
         # the default PR check environment. Missing provisioning is a FAIL artifact.
@@ -375,12 +409,21 @@ def run(
             except Exception as original_error:
                 # Preserve the first failure if cleanup raises a second exception.
                 outcome["error"] = f"{type(original_error).__name__}: {original_error}"
-                if isinstance(original_error, GuiLedgerError):
+                unmet = (
+                    original_error
+                    if isinstance(original_error, GuiLedgerError)
+                    else _first_unmet(origin, predicates, cursor)
+                )
+                if unmet is not None:
                     outcome["failure"] = {
                         "kind": "ledger",
-                        "predicate": original_error.predicate,
-                        "found": original_error.found,
+                        "predicate": unmet.predicate,
+                        "found": unmet.found,
                     }
+                    if unmet is not original_error:
+                        # A step that waits on a request the route denied cannot name the
+                        # proof; the predicate it left unmet can, and the artifact says both.
+                        outcome["error"] += f"; first unmet {unmet}"
                 raise
             finally:
                 # Make the *final* denial verdict before capturing screenshots or
@@ -530,12 +573,17 @@ def _listener_owned_by_child(
 
 
 @contextmanager
-def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
+def isolated_fake_server(
+    *, startup_seconds: float = 20.0, fake_script: Mapping[str, Any] | None = None
+) -> Iterator[str]:
     """Boot a disposable fake PPMA backend; never touch the user's live server.
 
     The launcher uses an explicit loopback port, a private HOME, and a minimal
     environment without inherited model credentials. The server is terminated
-    even if browser navigation or assertions fail.
+    even if browser navigation or assertions fail. ``fake_script`` is the fake
+    agent's own task→answer script (``--fake-script``, #1293), written inside the
+    private temporary directory: it is how a case seeds a decision, such as the
+    ``ui.ask`` a feed question needs, without a model.
     """
     if sys.platform != "linux":
         raise GuiCaseError("isolated fake listener identity requires Linux /proc")
@@ -582,6 +630,10 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
             "--port",
             str(port),
         ]
+        if fake_script is not None:
+            script = root / "fake-script.json"
+            script.write_text(json.dumps(dict(fake_script), ensure_ascii=False), encoding="utf-8")
+            command += ["--fake-script", str(script)]
         process = subprocess.Popen(
             command,
             env=env,

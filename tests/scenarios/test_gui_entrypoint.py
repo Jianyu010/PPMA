@@ -40,7 +40,9 @@ def _fake(monkeypatch: pytest.MonkeyPatch, results: list[dict[str, Any]]) -> lis
     visited: list[str] = []
 
     @contextmanager
-    def server() -> Iterator[str]:
+    def server(*, fake_script: Any = None) -> Iterator[str]:
+        # Each locale's backend boots with the seed, so a feed question is there to answer.
+        assert fake_script == gui_entrypoint.SEED_SCRIPT
         yield "http://127.0.0.1:12345"
 
     def browser(

@@ -629,6 +629,7 @@ def build(
     replay_engine_version: str | None = None,
     plugins: Path | None = None,
     agent_instance: Agent | None = None,
+    fake_script: Mapping[str, Any] | None = None,
     cassette_reuse: bool = False,
     auth: str = "dev",
     sleep: Sleeper | None = None,
@@ -652,6 +653,10 @@ def build(
 
     ``agent`` (``fake``, ``claude-code``, ``openai``; ``agent_model`` for ``claude-code``)
     answers every model question; ``agent_instance`` is an already-built agent (tests).
+    ``fake_script`` is the ``fake`` agent's ``FakeAgent`` script (``--fake-script``, #1293):
+    the fake profile's own way to make a decision that asks the user something, which the GUI
+    lane seeds a feed question with. It is refused on every other profile, agent, inference mode
+    and alongside a handed-in ``agent_instance``.
     ``agent_timeout`` is the per-ask wall limit of every ask that sets none (``--agent-timeout``,
     #564): ``DEFAULT_ASK_SECONDS`` when ``None``. It reaches the call policy, not the task
     budgets, so a dispatch envelope still names its own; a slow model can be given longer.
@@ -720,6 +725,13 @@ def build(
         raise ValueError("the fake profile keeps nothing to back up")
     if agent == "configured" and (profile != "default" or agent_instance is not None):
         raise ValueError("Configured engines require the default profile and no agent_instance")
+    if fake_script is not None:
+        # Only the fake profile's fake agent is scripted: a real engine answers from the model,
+        # a handed-in one is the caller's own, and replay asks no engine at all (#1293).
+        if profile != "fake" or agent != "fake" or agent_instance is not None:
+            raise ValueError("fake_script applies to the fake profile's fake agent only")
+        if inference == "replay":
+            raise ValueError("replay inference never asks the fake agent; no fake_script applies")
     live = agent == "configured" or is_live(agent, inference)
 
     plugin_files = list(load_plugin_dir(plugins)) if plugins is not None else []
@@ -836,6 +848,7 @@ def build(
                 else None
             ),
             profiling=wiring,
+            fake_script=fake_script,
         )
     )
     sandbox_root = (

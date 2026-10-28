@@ -3,6 +3,12 @@
 This entrypoint never talks to a live model, personal PPMA server, or an existing
 browser context. Each language gets its own disposable fake backend and artifacts.
 The scenario runner treats its receipt as an observation, not release evidence.
+
+Each backend boots with :data:`SEED_SCRIPT`, the fake agent's own script (#1293): its
+first decision answers the first thing the case submits with one fixed ``ui.ask``, so
+the feed shows a question a case can click, while every later decision is silent. The
+question and its option texts are that fixture, not localized GUI chrome — the case
+clicks the same option in both languages, exactly as it types the same request text.
 """
 
 from __future__ import annotations
@@ -14,6 +20,49 @@ from typing import Any
 
 from tests.scenarios import gui_browser
 from tests.scenarios.schema import Case
+
+_SEEDED_OPTIONS = ("File it", "Not now")
+"""The seeded question's answers: exact button names in the feed card (#1293)."""
+
+SEED_SCRIPT: dict[str, Any] = {
+    "command.decide": [
+        {
+            "review": "the seeded request needs the owner's own decision",
+            "commands": [
+                {
+                    # The owner's space rewrites every ui.ask to PPMA's own inbox (#738), which
+                    # is the one app the feed lists a question for.
+                    "target": "inbox",
+                    "type": "ui.ask",
+                    "args": {
+                        "question": "File the Atlas summary under Work?",
+                        "options": list(_SEEDED_OPTIONS),
+                        "allow_free_text": False,
+                    },
+                    "about": [],
+                    "confidence": 0.8,
+                    "reason": "the owner decides",
+                    "expires_at": None,
+                }
+            ],
+            "dispatch": None,
+            "plans": [],
+            "unmet": [],
+            "silence": None,
+        },
+        {
+            # Every later decision (the answer wakes the Commander again) issues nothing, so
+            # answering the seeded question cannot seed another one.
+            "review": "nothing to do",
+            "commands": [],
+            "dispatch": None,
+            "plans": [],
+            "unmet": [],
+            "silence": "nothing worth doing",
+        },
+    ]
+}
+"""The fake agent's script for the GUI lane: one answerable question, then silence."""
 
 
 def _digest(case: dict[str, Any]) -> str:
@@ -64,7 +113,7 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     checked_case = checked.model_dump(mode="json", exclude_none=True)
     successful = True
     for language in ("en", "zh"):
-        with gui_browser.isolated_fake_server() as origin:
+        with gui_browser.isolated_fake_server(fake_script=SEED_SCRIPT) as origin:
             result = gui_browser.run(origin, checked_case, output / language, language=language)
         successful = _verified(result, checked_case, language) and successful
     # A PASS means gui_browser.run executed every declared action and checked all
