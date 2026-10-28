@@ -5,12 +5,18 @@ one thread is ``gmail://thread/<threadId>`` and is closed when it is archived (I
 every message) or trashed, so a mail Worker retires (ADR-0041 point 8). A reply or a read is an
 ordinary delta, never a close, and silence is never one. The report is sent once per state change:
 a small per-thread memory of the last payload keeps later syncs silent.
+
+A mail that reads as coursework also yields one ``gmail.assignment_notice`` (``education``): the
+task, its course and every deadline candidate, with nothing guessed and nothing written back to
+Gmail. It is keyed by thread and task, so the same assignment is reported once and a later mail
+that moves its deadline is one change (#1003).
 """
 
 import asyncio
 import json
 import sqlite3
 import uuid
+from datetime import datetime
 from typing import Any
 
 from ppma_bridge.connector_specs import IncompleteSync
@@ -18,7 +24,7 @@ from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, Clock, SystemClock
 from ppma_bridge.sync import read_value, stable_id, write_value
 
-from ppma_gmail import reconcile, state
+from ppma_gmail import education, reconcile, state
 from ppma_gmail.api import GmailAPI
 from ppma_gmail.history import History, parse
 from ppma_gmail.models import Mail
@@ -30,6 +36,152 @@ def _cursor(value: Any) -> str:
     if not isinstance(value, str) or not value.isascii() or not value.isdigit():
         raise ProviderError(502, "Gmail returned an invalid history cursor.")
     return value
+
+
+def _stored(value: Any) -> dict[str, Any] | None:
+    """A stored assignment payload, or ``None`` when it is unreadable (so it is reported again)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _due_at(payload: dict[str, Any]) -> str | None:
+    """The instant a stored payload settled, if it settled one."""
+    due = payload.get("due")
+    at = due.get("at") if isinstance(due, dict) else None
+    return at if isinstance(at, str) else None
+
+
+def _days(payload: dict[str, Any]) -> tuple[tuple[int, int], ...]:
+    """Every month/day the payload's deadline statements can name, whatever they left open.
+
+    An unresolved statement still names a day (``Nov 3``, ``03/11/2026``), so a later mail that
+    moves it is a change even though neither mail settles an instant (#1886).
+    """
+    days: set[tuple[int, int]] = set()
+    for candidate in payload.get("due_candidates") or ():
+        if not isinstance(candidate, dict):
+            continue
+        for day in candidate.get("days") or ():
+            if isinstance(day, list) and len(day) == 2:
+                days.add((int(day[0]), int(day[1])))
+    return tuple(sorted(days))
+
+
+def _assignment_state(payload: dict[str, Any]) -> tuple[Any, ...]:
+    """What makes an assignment what it is: the per-mail identity and evidence are not part of it.
+
+    ``upstream_id``, ``received_at`` and the sentences a deadline was read from change with every
+    mail that says the same thing, so a reminder would otherwise look like a change (#1886). The
+    days come with the instant, so a mail that names a day without settling a time still differs
+    from one that names another day.
+    """
+    return (
+        payload.get("thread_id"),
+        payload.get("course"),
+        payload.get("task"),
+        _days(payload),
+        _due_at(payload),
+        _clocks(payload),
+    )
+
+
+def _clocks(payload: dict[str, Any]) -> tuple[str, ...]:
+    """The times of day the payload wrote for a day it leaves unsettled, as written.
+
+    A clock the mail wrote and never turned into an instant is not the same statement as one
+    naming the day alone: it may be a correction, so it is part of what an assignment now says,
+    and neither a restatement nor an older mail's instant may replace it (#1886 F19, F20).
+    """
+    clocks: list[str] = []
+    for candidate in payload.get("due_candidates") or ():
+        if not isinstance(candidate, dict):
+            continue
+        clock = candidate.get("clock")
+        if isinstance(clock, str) and clock and candidate.get("at") is None:
+            clocks.append(clock)
+    return tuple(sorted(clocks))
+
+
+def _when(payload: dict[str, Any]) -> datetime | None:
+    """When the mail behind a stored payload arrived, when that is readable."""
+    value = payload.get("received_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def _refines(previous: dict[str, Any], content: dict[str, Any]) -> bool:
+    """Whether an older mail settles a day the stored state only names, and nothing else.
+
+    A snapshot lists newer mail first, so a terse reminder can be stored before the complete
+    notice it repeats. That older notice may fill in the day the later one left open, but it never
+    moves a deadline and never overrides an instant already settled (#1886).
+    """
+    settled, current = _due_at(previous), _due_at(content)
+    if current is None:
+        return False  # An older mail that settles nothing has nothing to add.
+    # The newer mail may have moved the deadline or corrected a clock into something the mail
+    # never settles: only a day left open for its year or its numeric order is the older mail's
+    # to fill in, the same rule `_restates` applies (#1886 F18).
+    ambiguous = previous.get("ambiguous")
+    reason = ambiguous.get("reason") if isinstance(ambiguous, dict) else None
+    if reason not in (None, "year", "date_order"):
+        return False
+    if settled is not None and (len(settled) != 10 or not current.startswith(settled)):
+        # A stored instant is as precise as this assignment gets, and another day is not a
+        # refinement: the older mail is history the newer one has already replaced.
+        return False
+    days = _days(previous)
+    if len(days) != 1 or (int(current[5:7]), int(current[8:10])) not in days:
+        # Only a state that names exactly one day has a day left for the older mail to fill in.
+        # A mail that also moved the deadline names the day it moved from and the day it moved to,
+        # so the older mail's day is always among them and membership alone would undo the move
+        # (#1886 F20).
+        return False
+    if _clocks(previous):
+        # The newer mail wrote a time of day it never turned into an instant: the instant the
+        # older mail settles is the very time the newer one corrected (#1886 F19).
+        return False
+    return (
+        previous.get("thread_id"),
+        previous.get("course"),
+        previous.get("task"),
+    ) == (content.get("thread_id"), content.get("course"), content.get("task"))
+
+
+def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
+    """Whether ``content`` says the same assignment, the same day, as ``previous`` said."""
+    if _assignment_state(previous) == _assignment_state(content):
+        return True
+    settled = previous.get("due")
+    if not isinstance(settled, dict):
+        return False
+    # Only a day that leaves the year or a numeric order open is the earlier day restated. A clock
+    # the mail never turns into an instant, a conflict, or no date at all is the mail's own state,
+    # and reporting it must not be skipped (#1886 F13).
+    ambiguous = content.get("ambiguous")
+    reason = ambiguous.get("reason") if isinstance(ambiguous, dict) else None
+    if reason not in (None, "year", "date_order"):
+        return False
+    # The same day with less precision: a reminder naming only the day. A mail that settles
+    # another instant, or another day, is a move, and keeping the earlier instant must not
+    # swallow it.
+    at = _due_at(content)
+    earlier = _due_at(previous)
+    if at is not None and not (len(at) == 10 and earlier is not None and earlier.startswith(at)):
+        return False
+    if _clocks(content):
+        return False  # A time this mail wrote and never settled is a correction, not a repeat.
+    return _assignment_state(previous) == _assignment_state({**content, "due": settled})
 
 
 class _InstallChanged(Exception):
@@ -91,6 +243,17 @@ class GmailConnector:
                     "ALTER TABLE gmail_refresh ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
                 )
             conn.execute("CREATE TABLE IF NOT EXISTS gmail_dirty (thread_id TEXT PRIMARY KEY)")
+            # The assignment last reported per (thread, task), so a quoted reply, a forward, a
+            # restart or a reset repeats nothing, and a moved deadline is one change (#1003).
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gmail_assignments "
+                "(key TEXT PRIMARY KEY, thread_id TEXT NOT NULL, slug TEXT NOT NULL, "
+                "payload TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS gmail_assignments_thread "
+                "ON gmail_assignments (thread_id)"
+            )
         self._generation = 0
         """Bumped by a move to another PPMA install; a sync that overlapped one is dropped and
         redone as the new install's first import (#1060)."""
@@ -118,6 +281,7 @@ class GmailConnector:
             "gmail_holder_state",
             "gmail_refresh",
             "gmail_dirty",
+            "gmail_assignments",
         ):
             conn.execute(f"DELETE FROM {table}")
         conn.execute("DELETE FROM kv WHERE key=?", ("gmail/cursor",))
@@ -238,8 +402,95 @@ class GmailConnector:
                     occurred_at=mail.occurred_at,
                     message_id=stable_id(self.instance, mail.id, "received", mail.occurred_at),
                 )
+                self._assignment(conn, mail)
             if cursor is not None:
                 write_value(conn, "gmail/cursor", cursor)
+
+    def _assignment(self, conn: sqlite3.Connection, mail: Mail) -> None:
+        """Report a course notice once per task; a later mail that moves the deadline is a change.
+
+        The assignment is keyed by its thread and its task's words, so a quoted reply, a forward,
+        a restart or a history re-read of the same thread updates one assignment instead of
+        creating another (#1003). A mail that does not read as coursework reports nothing, and
+        nothing here ever writes to Gmail.
+        """
+        notice = education.extract(mail)
+        if notice is None:
+            return
+        row = conn.execute(
+            "SELECT key, payload FROM gmail_assignments WHERE key=?", (notice.key,)
+        ).fetchone()
+        if row is None:
+            row = self._same_task(conn, notice)
+        previous = _stored(row[1]) if row is not None else None
+        content = notice.fact()
+        if previous is not None:
+            sent = _when(previous)
+            arrived = notice.received_at
+            if (
+                sent is not None
+                and arrived.tzinfo is not None
+                and sent > arrived
+                and not _refines(previous, content)
+            ):
+                # A snapshot lists newer mail first, so an older notice than the one already
+                # stored must not overwrite a deadline that was moved after it was written (#1886).
+                # It may still settle a day the newer mail only named, which is a refinement.
+                return
+        key = str(row[0]) if row is not None else notice.key
+        if previous is not None and _restates(previous, content):
+            # The same assignment and day stated again (a reminder, a reply carrying the same
+            # deadline): keep the newer evidence, keep the instant the earlier mail settled when
+            # this one only names the day, and report nothing (#1886).
+            kept = content
+            current = _due_at(content)
+            if isinstance(previous.get("due"), dict) and (current is None or len(current) == 10):
+                kept = {**content, "due": previous["due"], "ambiguous": previous.get("ambiguous")}
+            conn.execute(
+                "UPDATE gmail_assignments SET payload=? WHERE key=?",
+                (json.dumps(kept, sort_keys=True), key),
+            )
+            return
+        body = {
+            **content,
+            "change": "new" if previous is None else "changed",
+            "previous_due": None if previous is None else _due_at(previous),
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO gmail_assignments (key, thread_id, slug, payload) "
+            "VALUES (?,?,?,?)",
+            (key, notice.thread_id, notice.slug, json.dumps(content, sort_keys=True)),
+        )
+        self.runtime.queue_event(
+            conn,
+            "gmail.assignment_notice",
+            body,
+            [notice.work],
+            occurred_at=notice.received_at,
+            message_id=stable_id(self.instance, key, notice.digest(), notice.received_at),
+        )
+
+    def _same_task(
+        self, conn: sqlite3.Connection, notice: education.Notice
+    ) -> tuple[Any, ...] | None:
+        """The stored assignment ``notice`` extends, when one thread holds the same task.
+
+        A reply keeps the thread and usually most of the subject; the task's words decide, so
+        "Problem Set 3" and "Problem set 3 — revised" stay one assignment while "Homework 3" and
+        "Homework 4" in one thread stay two.
+        """
+        wanted = set(notice.slug.split())
+        best: tuple[float, tuple[Any, ...]] | None = None
+        for key, slug, payload in conn.execute(
+            "SELECT key, slug, payload FROM gmail_assignments WHERE thread_id=?",
+            (notice.thread_id,),
+        ).fetchall():
+            other = set(str(slug).split())
+            union = wanted | other
+            overlap = len(wanted & other) / len(union) if union else 0.0
+            if overlap >= 0.5 and (best is None or overlap > best[0]):
+                best = (overlap, (key, payload))
+        return best[1] if best is not None else None
 
     async def sync(self) -> bool:
         async with self._lock:

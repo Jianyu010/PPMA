@@ -52,16 +52,21 @@ class Mail(BaseModel):
             "labels": [label for label in self.labelIds if isinstance(label, str)][:20],
         }
 
-    def subject(self) -> str:
-        """The subject header, or ``""``; the title an ``app.holder`` report carries."""
+    def header(self, name: str) -> str:
+        """One header's value, case-insensitive and bounded, or ``""``; the first one wins."""
         headers = self.payload.get("headers", [])
+        wanted = name.lower()
         for header in headers if isinstance(headers, list) else []:
             if not isinstance(header, dict):
                 continue
             value = header.get("value")
-            if str(header.get("name", "")).lower() == "subject" and isinstance(value, str):
+            if str(header.get("name", "")).lower() == wanted and isinstance(value, str):
                 return value[:10000]
         return ""
+
+    def subject(self) -> str:
+        """The subject header, or ``""``; the title an ``app.holder`` report carries."""
+        return self.header("subject")
 
     def text(self) -> str:
         """Read inline text/plain MIME parts only; never fetch attachments or render HTML."""
@@ -91,6 +96,97 @@ class Mail(BaseModel):
         return "\n".join(content)
 
 
+_CANDIDATE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["text", "evidence", "at", "precision", "timezone", "reason", "days", "clock"],
+    "properties": {
+        "text": {"type": "string", "description": "The date expression as the mail wrote it."},
+        "evidence": {"type": "string", "description": "The sentence the expression came from."},
+        "at": {
+            "type": ["string", "null"],
+            "description": "The instant (ISO 8601, with its offset) or the date, once settled.",
+        },
+        "precision": {"enum": ["date", "datetime", None]},
+        "timezone": {"type": ["string", "null"]},
+        "reason": {
+            "enum": ["year", "date_order", "timezone", "relative", None],
+            "description": "Why this candidate is unresolved; null once it is an instant.",
+        },
+        "days": {
+            "type": "array",
+            "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+            "description": (
+                "Every month/day this statement can name, as ``[month, day]``, even when the year, "
+                "the zone or a numeric date's order is open; empty when it names no day."
+            ),
+        },
+        "clock": {
+            "type": ["string", "null"],
+            "description": (
+                "The time of day the statement wrote, as written, when it wrote one; null when it "
+                "named a day only."
+            ),
+        },
+    },
+}
+"""One deadline candidate: what the mail wrote and what could not be settled (#1003)."""
+
+ASSIGNMENT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "upstream_id",
+        "thread_id",
+        "work",
+        "received_at",
+        "sender",
+        "course",
+        "task",
+        "task_evidence",
+        "due",
+        "due_candidates",
+        "ambiguous",
+        "change",
+        "previous_due",
+    ],
+    "properties": {
+        "upstream_id": {"type": "string"},
+        "thread_id": {"type": "string"},
+        "work": {"type": "string", "description": "The thread's work URI (ADR-0041)."},
+        "received_at": {"type": "string"},
+        "sender": {"type": "string"},
+        "course": {"type": ["string", "null"], "description": "e.g. ``CS 101``, else null."},
+        "task": {"type": "string", "minLength": 1},
+        "task_evidence": {"type": "string"},
+        "due": {
+            "type": ["object", "null"],
+            "description": "The one deadline the mail settles; null when PPMA has to ask.",
+        },
+        "due_candidates": {"type": "array", "items": _CANDIDATE_SCHEMA},
+        "ambiguous": {
+            "type": ["object", "null"],
+            "additionalProperties": False,
+            "required": ["reason"],
+            "properties": {
+                "reason": {
+                    "enum": ["conflicting", "year", "date_order", "timezone", "relative", "no_date"]
+                }
+            },
+        },
+        "change": {
+            "enum": ["new", "changed"],
+            "description": "``new`` for the first report of this task, ``changed`` after it moved.",
+        },
+        "previous_due": {
+            "type": ["string", "null"],
+            "description": "The instant last reported for this task, when this report changes it.",
+        },
+    },
+}
+"""A course notice as the connector reports it: facts with provenance, never a chosen date."""
+
+
 def manifest() -> AppManifest:
     """Mailbox reads never authorize sending, labelling, deleting or marking mail read.
 
@@ -107,7 +203,17 @@ def manifest() -> AppManifest:
                 description="An incoming message was observed.",
                 payload_schema={"type": "object", "required": ["upstream_id", "received_at"]},
                 sensitivity=Sensitivity.PERSONAL,
-            )
+            ),
+            EventTypeDecl(
+                type="gmail.assignment_notice",
+                description=(
+                    "A course or assignment notice was read: its task, course and every deadline "
+                    "candidate with the sentence it came from. ``due`` is null when the mail does "
+                    "not settle one, so PPMA asks rather than guess."
+                ),
+                payload_schema=ASSIGNMENT_SCHEMA,
+                sensitivity=Sensitivity.PERSONAL,
+            ),
         ],
         tools=[],
         resources=[
