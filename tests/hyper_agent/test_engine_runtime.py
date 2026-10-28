@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from ppma.api.engine_settings import router_for
 from ppma.bootstrap.engine_runtime import EngineManager
@@ -33,7 +34,13 @@ from ppma.hyper_agent.ports.errors import (
     NotClearedError,
     ProviderUnavailableError,
 )
-from ppma.hyper_agent.ports.settings import DispatchCheckIn, EngineUpdate, Kind, Slot
+from ppma.hyper_agent.ports.settings import (
+    DispatchCheckIn,
+    EngineUpdate,
+    Kind,
+    Slot,
+    TokenPrices,
+)
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -2552,3 +2559,87 @@ def test_a_same_process_reconnect_keeps_a_plain_key_the_load_could_not_rewrite(
     )
     assert not other.has_api_key
     assert "main" not in keychain.data
+
+
+def test_a_slot_keeps_the_prices_the_owner_typed(tmp_path: Path) -> None:
+    """#1861: the three numbers survive a save, a restart, and an explicit zero."""
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    url = "https://models.example.test/v1"
+    view = manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url=url,
+            model="priced-model",
+            prices=TokenPrices(
+                input_usd_per_million=1.25,
+                output_usd_per_million=10.0,
+                cache_read_usd_per_million=0,
+            ),
+        ),
+    )
+    assert view.prices is not None
+    assert view.prices.input_usd_per_million == 1.25
+    assert view.prices.output_usd_per_million == 10.0
+    # A typed 0 is a real price ("this endpoint is free"), never "not priced".
+    assert view.prices.cache_read_usd_per_million == 0
+
+    reopened = EngineManager(path=path, secrets=MemorySecrets())
+    assert reopened.views()[0].prices == view.prices
+
+    # A save that names no prices clears them: a save replaces the slot's settings.
+    cleared = reopened.update(
+        "main", EngineUpdate(kind="openai", base_url=url, model="priced-model")
+    )
+    assert cleared.prices is None
+
+
+def test_prices_ride_along_when_the_slot_switches_backend(tmp_path: Path) -> None:
+    """#1861: a remembered backend offers its prices again, like the rest of its settings."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://models.example.test/v1",
+            model="priced-model",
+            prices=TokenPrices(output_usd_per_million=2),
+        ),
+    )
+    view = manager.update("main", EngineUpdate(kind="claude-code"))
+    remembered = view.remembered["openai"]
+    assert remembered.prices is not None
+    assert remembered.prices.output_usd_per_million == 2
+
+
+def test_an_unconfigured_slot_refuses_prices(tmp_path: Path) -> None:
+    """#1861: prices belong to a configured backend, not to an empty slot."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    with pytest.raises(ValueError, match="API settings"):
+        manager.update("main", EngineUpdate(kind=None, prices=TokenPrices(input_usd_per_million=1)))
+
+
+def test_a_negative_price_is_refused() -> None:
+    """#1861: a price is never negative; the field refuses it before a save."""
+    with pytest.raises(ValidationError):
+        TokenPrices(input_usd_per_million=-1)
+
+
+def test_unreadable_prices_in_the_file_read_as_not_priced(tmp_path: Path) -> None:
+    """#1861: a hand-edited price this build cannot read never fails the settings read."""
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://models.example.test/v1",
+            model="m",
+            prices=TokenPrices(input_usd_per_million=1),
+        ),
+    )
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["slots"]["main"]["prices"] = {"input_usd_per_million": "a lot"}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert EngineManager(path=path, secrets=MemorySecrets()).views()[0].prices is None

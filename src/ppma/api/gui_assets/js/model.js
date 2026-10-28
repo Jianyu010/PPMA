@@ -894,6 +894,16 @@ export function renderModel(root) {
           field(slot, "base_url", t("Base URL"), "url", "https://api.example.com/v1", saved.base_url),
           field(slot, "api_key", t("API key"), "password", keyHint(slot), ""),
           field(slot, "model", t("Model"), "text", t("model name"), saved.model),
+          // #1861: the owner's own prices. Only an OpenAI-compatible slot reports tokens and no
+          // money; an estimate is a diagnostic number and never settles anything.
+          h("p", { class: "hint" },
+            t("Optional: what a million tokens cost you. PPMA keeps it with this backend and only ever estimates with it — never a bill.")),
+          field(slot, "price_input", t("Input price (USD per 1M tokens)"), "number", "1.25",
+            saved.prices?.input_usd_per_million, { min: "0", step: "any" }),
+          field(slot, "price_output", t("Output price (USD per 1M tokens)"), "number", "10",
+            saved.prices?.output_usd_per_million, { min: "0", step: "any" }),
+          field(slot, "price_cache_read", t("Cache-read price (USD per 1M tokens)"), "number", "0.125",
+            saved.prices?.cache_read_usd_per_million, { min: "0", step: "any" }),
           httpToggle(t("Allow a remote HTTP endpoint (API key is sent without encryption)")),
         ]
       : isA2A
@@ -1120,12 +1130,13 @@ export function renderModel(root) {
     );
   };
 
-  const field = (slot, name, label, type, placeholder, value) => {
+  const field = (slot, name, label, type, placeholder, value, extra = {}) => {
     const input = h("input", {
       class: "input",
       type,
       name,
       placeholder,
+      ...extra,
       autocomplete: type === "password" ? "off" : null,
       spellcheck: "false",
       value: form[slot][name] ?? value ?? "",
@@ -1187,6 +1198,33 @@ export function renderModel(root) {
   const keyHint = (slot) =>
     hasSavedKey(slot) ? t("Saved in keychain (leave blank to keep)") : "sk-…";
 
+  // #1861: a blank price means "not priced"; a typed 0 is a real answer ("this endpoint is
+  // free"), so the two never collapse into each other on the way to the server.
+  const parsePrice = (raw) => {
+    const text = String(raw ?? "").trim();
+    if (text === "") return null;
+    const value = Number(text);
+    return Number.isFinite(value) && value >= 0 ? value : undefined;
+  };
+
+  const priceChange = (values) => {
+    const parts = [
+      ["input_usd_per_million", parsePrice(values.price_input)],
+      ["output_usd_per_million", parsePrice(values.price_output)],
+      ["cache_read_usd_per_million", parsePrice(values.price_cache_read)],
+    ];
+    if (parts.some(([, value]) => value === undefined)) return undefined;
+    const prices = {};
+    for (const [key, value] of parts) if (value !== null) prices[key] = value;
+    return Object.keys(prices).length > 0 ? prices : null;
+  };
+
+  const priceSignature = (prices) => JSON.stringify([
+    prices?.input_usd_per_million ?? null,
+    prices?.output_usd_per_million ?? null,
+    prices?.cache_read_usd_per_million ?? null,
+  ]);
+
   const changeFor = (slot) => {
     const values = form[slot];
     const kind = values.kind;
@@ -1207,6 +1245,17 @@ export function renderModel(root) {
     if (kind === "jiuwenswarm-a2a") {
       // The server refuses a JiuwenSwarm backend nobody attested (#807).
       change.a2a_attested = Boolean(values.a2a_attested ?? saved.a2a_attested ?? false);
+      // A gateway form shows no price inputs, so it keeps whatever an API caller set (#1861).
+      if (saved.prices) change.prices = saved.prices;
+    } else {
+      // A box this session never touched keeps the price the slot saved for this backend, so a
+      // save that changes only the model does not erase what the owner typed before (#1861).
+      const prices = priceChange({
+        price_input: values.price_input ?? saved.prices?.input_usd_per_million,
+        price_output: values.price_output ?? saved.prices?.output_usd_per_million,
+        price_cache_read: values.price_cache_read ?? saved.prices?.cache_read_usd_per_million,
+      }) ?? null;
+      if (prices) change.prices = prices;
     }
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;
@@ -1225,6 +1274,7 @@ export function renderModel(root) {
       || shown.model !== (saved.model ?? null)
       || shown.allow_insecure_http !== Boolean(saved.allow_insecure_http)
       || Boolean(shown.api_key)
+      || priceSignature(shown.prices) !== priceSignature(saved.prices)
       || (shown.kind === "jiuwenswarm-a2a"
         && shown.a2a_attested !== Boolean(saved.a2a_attested));
   };
@@ -1310,6 +1360,18 @@ export function renderModel(root) {
 
   const save = (slot) => {
     const change = changeFor(slot);
+    // #1861: a price is a number of 0 or more, or blank for "not priced". Refused here so the
+    // owner reads which box is wrong instead of a server validation error.
+    if (form[slot].kind === "openai"
+      && ["price_input", "price_output", "price_cache_read"]
+        .some((name) => parsePrice(form[slot][name]) === undefined)) {
+      state.message = {
+        slot, tone: "error",
+        text: t("Enter a price of 0 or more, or leave it blank."),
+      };
+      draw();
+      return;
+    }
     if (change.kind === "openai" && (!change.base_url || !change.model)) {
       state.message = { slot, tone: "error", text: t("Base URL and model are both needed.") };
       draw();

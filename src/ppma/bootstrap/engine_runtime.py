@@ -128,6 +128,7 @@ from ppma.hyper_agent.ports.settings import (
     RememberedEngine,
     SettingsConflict,
     Slot,
+    TokenPrices,
     TrustUpdate,
 )
 from ppma.hyper_agent.ports.tasks import check_route_key
@@ -629,8 +630,15 @@ def _remembered(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _engine_settings(config: dict[str, Any]) -> dict[str, Any]:
-    """``config`` without its trust pin."""
-    return {key: item for key, item in config.items() if key not in PIN_KEYS}
+    """``config`` without its trust pin, with only the prices this build can read."""
+    settings = {key: item for key, item in config.items() if key not in PIN_KEYS}
+    if "prices" in settings:
+        priced = _stored_prices(settings["prices"])
+        if priced is None:
+            settings.pop("prices")
+        else:
+            settings["prices"] = priced
+    return settings
 
 
 def _retire_sessions(agent: Agent | None) -> None:
@@ -640,11 +648,39 @@ def _retire_sessions(agent: Agent | None) -> None:
         inner.retire_sessions()
 
 
+def _stored_prices(raw: object) -> TokenPrices | None:
+    """A slot's stored prices, or ``None`` when the file holds nothing this build can read.
+
+    A hand-edited ``engines.json`` is the owner's file, so one unreadable ``prices`` object
+    reports as "not priced" instead of failing the whole settings read; the region itself stays
+    in the file until the next save of that slot rewrites it (#1861).
+    """
+    if not isinstance(raw, dict):
+        return None
+    try:
+        parsed = TokenPrices.model_validate(raw)
+    except ValueError:
+        return None
+    return parsed if parsed.priced() else None
+
+
+def _priced(config: dict[str, Any], prices: TokenPrices | None) -> dict[str, Any]:
+    """``config`` with the owner's own token prices, when they priced anything (#1861).
+
+    An explicit ``0`` survives ``exclude_none``: "this endpoint is free" is a real answer, and
+    only ``None`` means "not priced".
+    """
+    if prices is None:
+        return config
+    return {**config, "prices": prices.model_dump(exclude_none=True)}
+
+
 def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
+    prices = value.prices if value.prices is not None and value.prices.priced() else None
     if slot == "system1" and value.kind in {"claude-code", "codex", "opencode", JIUWENSWARM_KIND}:
         raise ValueError("System-1 supports OpenAI-compatible APIs only")
     if value.kind is None:
-        if value.api_key or value.base_url or value.model:
+        if value.api_key or value.base_url or value.model or prices is not None:
             raise ValueError("An unconfigured slot cannot have API settings")
         return {"kind": None}
     if value.session is not None and value.kind != "codex":
@@ -655,8 +691,11 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
         model = value.model.strip() if value.model else None
         if value.kind == "codex":
             # A codex Core ask resumes its task's session unless the owner chose fresh (#1199).
-            return {"kind": "codex", "model": model or None, "session": value.session or "same"}
-        return {"kind": value.kind, "model": model or None}
+            return _priced(
+                {"kind": "codex", "model": model or None, "session": value.session or "same"},
+                prices,
+            )
+        return _priced({"kind": value.kind, "model": model or None}, prices)
     if value.kind == JIUWENSWARM_KIND:
         # A delegated agent names its own model, so the owner may leave that blank; what is
         # mandatory is the endpoint the owner pinned and the attestation of how it runs (#807).
@@ -667,21 +706,27 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
                 "JiuwenSwarm requires attesting that the gateway runs with tools disabled or "
                 "read-only and does not expose reasoning"
             )
-        return {
-            "kind": JIUWENSWARM_KIND,
-            "base_url": _a2a_url(value.base_url, allow_insecure_http=value.allow_insecure_http),
-            "model": value.model.strip() if value.model and value.model.strip() else None,
-            "allow_insecure_http": value.allow_insecure_http,
-            "a2a_attested": True,
-        }
+        return _priced(
+            {
+                "kind": JIUWENSWARM_KIND,
+                "base_url": _a2a_url(value.base_url, allow_insecure_http=value.allow_insecure_http),
+                "model": value.model.strip() if value.model and value.model.strip() else None,
+                "allow_insecure_http": value.allow_insecure_http,
+                "a2a_attested": True,
+            },
+            prices,
+        )
     if not value.base_url or not value.model or not value.model.strip():
         raise ValueError("OpenAI-compatible engines require a base URL and model")
-    return {
-        "kind": "openai",
-        "base_url": _url(value.base_url, allow_insecure_http=value.allow_insecure_http),
-        "model": value.model.strip(),
-        "allow_insecure_http": value.allow_insecure_http,
-    }
+    return _priced(
+        {
+            "kind": "openai",
+            "base_url": _url(value.base_url, allow_insecure_http=value.allow_insecure_http),
+            "model": value.model.strip(),
+            "allow_insecure_http": value.allow_insecure_http,
+        },
+        prices,
+    )
 
 
 class EngineManager:
@@ -902,6 +947,7 @@ class EngineManager:
                         kind=raw.get("kind"),
                         base_url=raw.get("base_url"),
                         model=raw.get("model"),
+                        prices=_stored_prices(raw.get("prices")),
                         allow_insecure_http=raw.get("allow_insecure_http", False),
                         session=raw.get("session") if raw.get("kind") == "codex" else None,
                         a2a_attested=raw.get("a2a_attested", False),
@@ -1305,6 +1351,7 @@ class EngineManager:
             kind=current["kind"],
             base_url=current.get("base_url"),
             model=current.get("model"),
+            prices=_stored_prices(current.get("prices")),
             has_api_key=self._has_key[slot] and current["kind"] in KEYED_KINDS,
             allow_insecure_http=current.get("allow_insecure_http", False),
             session=current.get("session"),

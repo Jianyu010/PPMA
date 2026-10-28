@@ -17,6 +17,38 @@ Session = Literal["same", "fresh"]
 provider's prompt cache holds, sending only what changed; ``fresh`` starts a new one every ask."""
 
 
+class TokenPrices(BaseModel):
+    """What the owner says a million tokens cost, in USD, for one slot (#1861).
+
+    An engine that reports tokens and no money leaves ``cost_usd`` unknown, and the owner is the
+    only one who knows the price. Every field is optional: ``None`` means *not priced*, which is
+    not ``0`` — an explicit zero is a real answer ("this endpoint is free"), and the record layer
+    keeps the two apart exactly as ``Usage.cost_known`` does for provider-reported money.
+
+    Cache **writes** have no price of their own: an OpenAI-compatible provider bills a write as
+    ordinary input, so the estimate charges them at ``input_usd_per_million``. A provider that
+    charges a write premium is not modelled, and the spec says so rather than a fourth field
+    quietly changing what the owner typed.
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    input_usd_per_million: float | None = Field(default=None, ge=0)
+    output_usd_per_million: float | None = Field(default=None, ge=0)
+    cache_read_usd_per_million: float | None = Field(default=None, ge=0)
+
+    def priced(self) -> bool:
+        """Whether the owner priced at least one component."""
+        return any(
+            value is not None
+            for value in (
+                self.input_usd_per_million,
+                self.output_usd_per_million,
+                self.cache_read_usd_per_million,
+            )
+        )
+
+
 class EngineUpdate(BaseModel):
     """Settings supplied by a local setup UI; an omitted key preserves the old key."""
 
@@ -25,6 +57,9 @@ class EngineUpdate(BaseModel):
     kind: Kind | None
     base_url: str | None = None
     model: str | None = None
+    prices: TokenPrices | None = None
+    """The owner's own token prices (#1861) for estimating a cost the engine never reported.
+    Omitted or empty clears them: a save replaces the slot's settings, as every other field does."""
     api_key: str | None = Field(default=None, repr=False)
     clear_api_key: bool = False
     allow_insecure_http: bool = False
@@ -55,6 +90,8 @@ class RememberedEngine(BaseModel):
     has_api_key: bool = False
     session: Session | None = None
     a2a_attested: bool = False
+    prices: TokenPrices | None = None
+    """The token prices saved with this backend (#1861), offered again when the slot returns."""
 
 
 class EngineView(BaseModel):
@@ -64,6 +101,8 @@ class EngineView(BaseModel):
     kind: Kind | None
     base_url: str | None = None
     model: str | None = None
+    prices: TokenPrices | None = None
+    """The owner's own token prices for this slot (#1861); ``None`` when none are set."""
     allow_insecure_http: bool = False
     has_api_key: bool = False
     session: Session | None = None
