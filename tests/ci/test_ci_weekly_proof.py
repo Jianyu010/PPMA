@@ -192,7 +192,7 @@ class MockGH:
 
 
 def test_the_proof_pins_the_step_labels_the_workflow_really_uses() -> None:
-    """A renamed step must fail here, not silently refuse every real Weekly lane (#1907)."""
+    """A renamed step must fail here, not silently refuse every real Weekly lane (#1909)."""
     workflow = yaml.safe_load(
         (Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml").read_text(
             encoding="utf-8"

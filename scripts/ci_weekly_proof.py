@@ -39,7 +39,7 @@ JOBS = {
     ),
     # These are the labels ``cadence-evidence.yml`` really gives the fake-profile steps. A
     # shorter label here made the proof refuse every completed lane, so the names are pinned
-    # verbatim and a test compares them with the workflow file (#1907).
+    # verbatim and a test compares them with the workflow file (#1909).
     "weekly_fake": (
         "Execute zero-model-call Weekly fake cases",
         "Publish redacted fake observations (never a promotion receipt)",
@@ -260,7 +260,7 @@ def inspect(
             step_states: dict[str, str] = {}
             for required in required_steps:
                 # Exact labels only: a prefix rule once let a renamed step look proven while
-                # the real lane used a longer label the proof could never match (#1907).
+                # the real lane used a longer label the proof could never match (#1909).
                 matches_steps = [
                     s for s in steps if isinstance(s, Mapping) and s.get("name") == required
                 ]
