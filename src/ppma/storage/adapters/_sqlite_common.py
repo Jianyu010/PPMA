@@ -46,14 +46,26 @@ SCHEMA_VERSION = 2
 1 — ``events``, ``state`` and ``space_versions``.
 2 — the build that stamped the file knows the System-2 budget obligations (``budget_days``,
 ``budget_dispatches`` and ``budget_reservations``, created by ``SqliteMonetaryBudget`` when it
-first opens the file, plus the revision that tracks them). A file stamped 2 must not be read by
-a build that knows only 1: the obligations in it are money already promised, and an older build
-would read the file happily while spending as if nothing had been promised.
+first opens the file, plus the revision that tracks them), which is :data:`BUDGET_LAYOUT`. A
+file stamped 2 must not be read by a build that knows only 1: the obligations in it are money
+already promised, and an older build would read the file happily while spending as if nothing
+had been promised.
 
 The version lives in the file itself (``PRAGMA user_version``), is stamped transactionally with
 the schema, and a backup records the version of the copy it holds (read from that copy, not from
 this constant). A file that reads 0 predates the stamp: its schema is this build's older layout,
 which the idempotent DDL below brings up to date.
+"""
+
+BUDGET_LAYOUT = 2
+"""The first layout that carries the System-2 budget obligations (#157 B4).
+
+A file from before the stamp can already hold them — a build wrote the tables and never stamped
+the file — and a backup of it must name the layout that reads the money, not merely whatever its
+header says. This constant, not :data:`SCHEMA_VERSION`, is that minimum: after a later layout
+change raises the current constant, a backup of such a file still names the oldest layout that
+can read it, so the build that reads layout 2 is not locked out of a backup it can read (#157
+B4, F6).
 """
 
 

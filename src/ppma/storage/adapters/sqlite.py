@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ppma.storage.adapters._sqlite_common import (
+    BUDGET_LAYOUT,
     SCHEMA_VERSION,
     SqliteStoreBase,
     StorageClosedError,
@@ -44,6 +45,7 @@ from ppma.storage.ports.write import (
 from ppma_contracts.envelope import Message
 
 __all__ = [
+    "BUDGET_LAYOUT",
     "SCHEMA_VERSION",
     "SqliteEventLedger",
     "SqliteStateStore",

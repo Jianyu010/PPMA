@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ppma.storage.adapters.sqlite import SCHEMA_VERSION
+from ppma.storage.adapters.sqlite import BUDGET_LAYOUT, SCHEMA_VERSION
 
 FORMAT = 1
 """The copy's layout and manifest version (``format`` in the manifest)."""
@@ -218,12 +218,13 @@ def _copy_database(store: Path, target: Path) -> tuple[str, tuple[str, ...], int
 
     The fingerprint, spaces and layout version are read from the copy, so a manifest describes
     exactly what it holds rather than what this build would have written (#157 B4, F3). A file
-    whose header predates the stamp but already holds budget obligations is named the layout that
-    reads them (#157 B4, F4): the number is the least a reader must understand, and a file owing
-    money must not be advertised as one that does not. A store whose layout is newer than this
-    build's is refused before it is copied: such a file is not this build's to hand out as a
-    backup, and a manifest naming a layout this build cannot open would let the restore appear
-    to succeed and leave a data directory this build cannot use.
+    whose header predates the stamp but already holds budget obligations is named the least
+    layout that reads them, :data:`BUDGET_LAYOUT` (#157 B4, F4/F6): the number is the least a
+    reader must understand, and a file owing money must not be advertised as one that does not.
+    A store whose layout is newer than this build's is refused before it is copied: such a file
+    is not this build's to hand out as a backup, and a manifest naming a layout this build
+    cannot open would let the restore appear to succeed and leave a data directory this build
+    cannot use.
     """
     source = sqlite3.connect(str(store), timeout=30.0)
     try:
@@ -239,7 +240,10 @@ def _copy_database(store: Path, target: Path) -> tuple[str, tuple[str, ...], int
             # The copy is one file: no -wal next to it to lose.
             copy.execute("PRAGMA journal_mode = DELETE")
             copied = int(copy.execute("PRAGMA user_version").fetchone()[0])
-            schema = SCHEMA_VERSION if copied < SCHEMA_VERSION and _obligations(copy) else copied
+            # The least layout that reads the rows, not this build's constant: after a later
+            # layout change, an older build that still knows the money is not locked out (#157
+            # B4, F6).
+            schema = BUDGET_LAYOUT if copied < BUDGET_LAYOUT and _obligations(copy) else copied
             result = (fingerprint(copy), _spaces(copy), schema)
         finally:
             copy.close()

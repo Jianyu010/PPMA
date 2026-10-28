@@ -13,7 +13,7 @@ from ppma.storage.adapters import backup as backup_module
 from ppma.storage.adapters._backup_copy import check_copy, fingerprint
 from ppma.storage.adapters.backup import BackupError, BackupRoot, find_copy, restore
 from ppma.storage.adapters.monetary_budget import SqliteMonetaryBudget
-from ppma.storage.adapters.sqlite import SCHEMA_VERSION, SqliteStateStore
+from ppma.storage.adapters.sqlite import BUDGET_LAYOUT, SCHEMA_VERSION, SqliteStateStore
 
 T0 = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
 BLOB_A = "a" * 64
@@ -322,9 +322,10 @@ async def test_a_backup_of_an_unstamped_file_with_obligations_names_the_layout_t
     assert report.outcome == "ok"
     assert report.copy is not None
     manifest = json.loads((tmp_path / "backup" / report.copy / "manifest.json").read_text())
-    assert manifest["schema"] == SCHEMA_VERSION, (
+    assert manifest["schema"] == BUDGET_LAYOUT, (
         "a manifest naming 0 would let a layout-1 build restore promised money it cannot see"
     )
+    assert BUDGET_LAYOUT <= SCHEMA_VERSION, "the least reading layout is one this build reads"
 
 
 @pytest.mark.anyio

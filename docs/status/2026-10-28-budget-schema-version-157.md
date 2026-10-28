@@ -6,9 +6,10 @@
   backup carrying obligations names layout 2, so a build that reads only layout 1 refuses the
   restore (`BackupError`) rather than restoring promised money it cannot see. That number is read
   from the copied file rather than taken from the copying build; a file that predates the stamp
-  but already holds budget obligations is named the layout that reads them; and backing up or
-  checking a file, or a manifest, whose layout is newer is refused too, so a copy cannot claim a
-  layout it cannot be read under. A file from an older build reads 0, is upgraded by the
+  but already holds budget obligations is named the least layout that reads them
+  (`BUDGET_LAYOUT`, not whatever the current constant becomes); and backing up or checking a
+  file, or a manifest, whose layout is newer is refused too, so a copy cannot claim a layout it
+  cannot be read under. A file from an older build reads 0, is upgraded by the
   idempotent schema, and keeps every unknown, pending and settled obligation as it was; tests
   cover the upgrade in place, the refused newer file (whose journal mode a refused open leaves
   alone) and the refused newer backup on both the copy and the check.
