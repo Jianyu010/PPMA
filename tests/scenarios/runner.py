@@ -138,6 +138,15 @@ def _case_verdict(
 DECLINED = re.compile(r"[\x20-\x7e]{1,200}\Z")
 """What a declined attempt may say: one short printable line, never raw error or model text."""
 
+WITHHELD = "reason withheld: secret-shaped text"
+"""What the report says instead of a decline whose own text carries a token shape.
+
+The reason is the one child-chosen string the runner publishes, and a live child is handed the
+provider key. A key, an endpoint with a query secret or a transcript excerpt is printable and
+short, so it would pass :data:`DECLINED`; the runner refuses to republish it and keeps only the
+row's BLOCKED state and the spend the entrypoint accounted (#1284 F1).
+"""
+
 
 def _declined(receipt: Any, *, backend: str, budget: int) -> tuple[str, int | None] | None:
     """A reviewed entrypoint's ``{"blocked": reason[, "calls_used": n]}``, or ``None``.
@@ -147,7 +156,8 @@ def _declined(receipt: Any, *, backend: str, budget: int) -> tuple[str, int | No
     only the validated reason. ``calls_used`` is optional because the entrypoint is the only
     party that knows whether it spent anything: one that declined before any paid work states
     zero, and one that cannot account its spend leaves the field out instead of guessing
-    (#1284). A malformed form is ``None``, so the caller's shape check refuses it fail-closed.
+    (#1284). A reason matching a secret shape is replaced by :data:`WITHHELD`, never published
+    as given. A malformed form is ``None``, so the caller's shape check refuses it fail-closed.
     """
     if not isinstance(receipt, dict) or "blocked" not in receipt:
         return None
@@ -156,6 +166,8 @@ def _declined(receipt: Any, *, backend: str, budget: int) -> tuple[str, int | No
     reason = receipt["blocked"]
     if not isinstance(reason, str) or not DECLINED.fullmatch(reason):
         return None
+    if any(shape.search(reason) for _name, shape in invariants.SECRET_SHAPES):
+        reason = WITHHELD
     if "calls_used" not in receipt:
         return reason, None
     spent = receipt["calls_used"]

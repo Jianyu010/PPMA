@@ -1037,6 +1037,27 @@ def test_a_declined_attempt_that_cannot_account_its_spend_stays_unknown(
 
 
 @pytest.mark.parametrize(
+    "reason",
+    [
+        "engine refused: sk-ant-" + "a" * 24,
+        "no app credential: ghp_" + "b" * 36,
+        "gateway answered AIza" + "c" * 35,
+        "installer said -----BEGIN OPENSSH PRIVATE KEY-----",
+    ],
+)
+def test_a_secret_shaped_decline_is_not_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """#1284 F1: the decline is the one child-chosen line published, so a token is withheld."""
+    monkeypatch.setattr(subprocess, "Popen", _decliner({"blocked": reason, "calls_used": 0}))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"entrypoint blocked: {runner.WITHHELD}"
+    assert result["calls_used"] == 0
+    assert reason not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
     "payload",
     [
         {"blocked": "line\nbreak", "calls_used": 0},
