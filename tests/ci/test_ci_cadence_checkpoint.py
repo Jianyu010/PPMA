@@ -85,7 +85,7 @@ def nightly_jobs() -> list[dict[str, Any]]:
     proof = {
         "check / check": (),
         "soak": ("Soak night (make soak)",),
-        "live": ("Live tests (make live)",),
+        "Live model (synthetic inputs, real engine)": ("Live tests (make live)",),
     }
     return [
         {

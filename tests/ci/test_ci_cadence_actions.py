@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import re
 import socket
 import struct
 import sys
@@ -12,6 +13,7 @@ import unittest
 import warnings
 import zipfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -37,6 +39,7 @@ else:
 A = "a" * 40
 B = "b" * 40
 RUN = 12
+LIVE_DISPLAY_NAME = "Live model (synthetic inputs, real engine)"
 
 
 def job(name: str, step: str | None = None, state: str = "success") -> dict[str, Any]:
@@ -67,7 +70,7 @@ class FakeGitHub:
         self.jobs = [
             job("check / check"),
             job("soak", "Soak night (make soak)"),
-            job("live", "Live tests (make live)"),
+            job(LIVE_DISPLAY_NAME, "Live tests (make live)"),
         ]
         self.artifacts: list[dict[str, Any]] = []
         self.fail = False
@@ -125,6 +128,20 @@ class ActionsTests(unittest.TestCase):
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "PASS"
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A, attempt=2).state == "PASS"
 
+    def test_live_display_name_tracks_nightly_workflow(self) -> None:
+        """The Actions API returns the display name, not the YAML job ID."""
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/nightly.yml"
+        source = workflow.read_text(encoding="utf-8")
+        match = re.search(r"(?m)^  live:\n    name: ([^\n]+)$", source)
+        assert match is not None
+        assert ci_cadence_actions._REQUIRED_JOBS["live"] == match.group(1)
+        assert self.gh.jobs[2]["name"] == match.group(1)
+
+    def test_legacy_live_job_id_is_not_an_accepted_display_name(self) -> None:
+        """A renamed job must not silently pass under its old ID."""
+        self.gh.jobs[2]["name"] = "live"
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+
     def test_expected_attempt_must_be_the_latest_one(self) -> None:
         for attempt in (1, 3, True, 0, -1):
             with self.subTest(attempt=attempt):
@@ -148,8 +165,8 @@ class ActionsTests(unittest.TestCase):
     def test_missing_duplicate_and_attempt_mismatch(self) -> None:
         self.gh.jobs.pop()
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
-        self.gh.jobs.append(job("live", "Live tests (make live)"))
-        self.gh.jobs.append(job("live", "Live tests (make live)"))
+        self.gh.jobs.append(job(LIVE_DISPLAY_NAME, "Live tests (make live)"))
+        self.gh.jobs.append(job(LIVE_DISPLAY_NAME, "Live tests (make live)"))
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
         self.gh.jobs.pop()
         self.gh.jobs[1]["run_attempt"] = 1
