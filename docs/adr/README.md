@@ -31,8 +31,8 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0022](0022-route-a-inference-for-the-10-21-demo.md) | Route A inference for the Wed 2026-10-21 demo | Superseded by 0026 |
 | [0023](0023-package-layout-follows-the-component-map.md) | The package layout follows the component map | Accepted |
 | [0024](0024-enum-values-are-extensible.md) | Enum values are extensible (tolerant reader covers enum values) | Proposed |
-| [0025](0025-entries-and-surfaces-replace-items-and-hubs.md) | Entries and surfaces replace memory items and hubs | Accepted; Amendment 1 accepted (app records stay, #1122; challenged marks, #1143); Amendment 2 accepted (corrections from the GUI, #1032) |
-| [0026](0026-ingestor-commander-and-ask-replace-deliberation.md) | The Ingestor and the Commander replace Deliberation; `ask` is the one south boundary | Accepted (Amendment 1 proposed: one commit per trigger, #405) |
+| [0025](0025-entries-and-surfaces-replace-items-and-hubs.md) | Entries and surfaces replace memory items and hubs | Accepted; Amendment 1 accepted (app records stay, #1122; challenged marks, #1143); Amendment 2 accepted (corrections from the GUI, #1032); proposed amendment: [0050](0050-menu-surfaces-and-entry-id-retrieval.md) (model-facing menus) |
+| [0026](0026-ingestor-commander-and-ask-replace-deliberation.md) | The Ingestor and the Commander replace Deliberation; `ask` is the one south boundary | Accepted (Amendment 1 proposed: one commit per trigger, #405); proposed amendment: [0050](0050-menu-surfaces-and-entry-id-retrieval.md) (bounded Commander NeedMore) |
 | [0027](0027-electron-desktop-shell-gui-served-by-ppma.md) | An Electron desktop shell around a GUI that PPMA serves | Accepted |
 | [0028](0028-hyperagent-scope-ports-and-failures.md) | HyperAgent: scope, a shared port contract, failures and one retry level | Accepted; amended (Amendment 1: no rate limits) |
 | [0029](0029-missions-scope-and-the-harness-edge.md) | Missions: scope, invariant 4 restated, and the Harness edge | Accepted |
@@ -54,3 +54,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0047](0047-missions-may-run-commands-in-an-approved-checkout.md) | A mission may run commands in an approved checkout, and PPMA collects what it changed | Proposed |
 | [0048](0048-internal-profiling-is-a-bounded-local-side-channel.md) | Internal profiling is a bounded local side channel, off by default | Proposed |
 | [0049](0049-delivery-is-an-owner-confirmed-target-port.md) | Delivery is an owner-confirmed, recorded step behind a target port | Proposed |
+| [0050](0050-menu-surfaces-and-entry-id-retrieval.md) | Menu surfaces, entry-ID search and on-demand detail lookup | Proposed |
