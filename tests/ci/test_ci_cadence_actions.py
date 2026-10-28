@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 import yaml  # type: ignore[import-untyped]
 
 from scripts import ci_cadence_actions
@@ -187,7 +188,7 @@ class ActionsTests(unittest.TestCase):
             base + "      - id: live\n        name: Live tests (make live)\n",
             base + "      - id: other\n        name: Live tests (make live)\n",
         ):
-            with self.subTest(source=source), self.assertRaises(AssertionError):
+            with self.subTest(source=source), pytest.raises(AssertionError):
                 _assert_live_workflow_contract(source)
 
     def test_legacy_live_job_id_is_not_an_accepted_display_name(self) -> None:
