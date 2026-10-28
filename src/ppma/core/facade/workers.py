@@ -84,6 +84,19 @@ async def _reports(commit: Commit, space: str, dispatch_id: str) -> tuple[Effect
     return tuple(found)
 
 
+def contradiction_refs(dispatch_id: str, held: Sequence[EffectReport]) -> tuple[str, ...]:
+    """What an ``effect_contradicted`` wake names: the reviewing dispatch, every mission whose
+    report proposed a held effect, then those effects' commands.
+
+    An effect's record names every dispatch that proposed it (#1810), so a wake that follows one
+    mission's review must name the others too: otherwise a settled co-proposer of the same
+    contradiction is left out of the only wake written for it (#1849 F9)."""
+    proposers = dict.fromkeys(
+        dispatch for report in held for dispatch in (dispatch_id, *report.effect.proposed_by)
+    )
+    return (*proposers, *(report.effect.command_id for report in held))
+
+
 async def settle_interrupted(
     commit: Commit,
     ids: Callable[[], str],
@@ -201,7 +214,7 @@ async def _commit_review(
             # The app's record contradicts an effect: the Commander decides the outcome (#1810).
             note = WakeNote(
                 kinds=(EFFECT_CONTRADICTED,),
-                refs=(dispatch_id, *(report.effect.command_id for report in held)),
+                refs=contradiction_refs(dispatch_id, held),
                 at=now,
             )
             said = " ".join(effects.contradiction_text(report.effect) for report in held)

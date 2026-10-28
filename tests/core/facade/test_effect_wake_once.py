@@ -16,6 +16,7 @@ from ppma.core import effects
 from ppma.core.commander.wakes import EFFECT_CONTRADICTED, wake_key
 from ppma.core.facade.commits import Commit
 from ppma.core.facade.events import Events
+from ppma.core.facade.workers import contradiction_refs
 from ppma.core.records import dispatch_key
 from ppma.core.workers.keys import worker_record_key
 from ppma.core.workers.model import (
@@ -25,6 +26,7 @@ from ppma.core.workers.model import (
     WorkerRecord,
     WorkerStatus,
 )
+from ppma.core.workers.review import EffectReport
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
@@ -54,8 +56,8 @@ def _removal() -> Message:
     )
 
 
-def _effect(proposed_by: tuple[str, ...]) -> StateChange:
-    effect = effects.Effect(
+def _effect_record(proposed_by: tuple[str, ...]) -> effects.Effect:
+    return effects.Effect(
         command_id=COMMAND,
         target="notes",
         type="notes.add_block",
@@ -64,7 +66,12 @@ def _effect(proposed_by: tuple[str, ...]) -> StateChange:
         window_ends_at=NOW + effects.EFFECT_WINDOW,
         item_ids=(ITEM,),
     )
-    return StateChange(key=effects.effect_key(COMMAND), value=effect.model_dump(mode="json"))
+
+
+def _effect(proposed_by: tuple[str, ...]) -> StateChange:
+    return StateChange(
+        key=effects.effect_key(COMMAND), value=_effect_record(proposed_by).model_dump(mode="json")
+    )
 
 
 def _dispatch(dispatch_id: str, work: str) -> StateChange:
@@ -183,3 +190,13 @@ async def test_a_settled_proposer_does_not_wake_for_the_running_ones_contradicti
     texts = [message["text"] for message in (settled[0].value or {})["transcript"]]
     assert any("continued" in text and ITEM in text for text in texts)
     assert all(delta.key != worker_record_key(WORK) for delta in deltas)
+
+
+def test_the_review_wake_names_every_mission_that_proposed_the_contradicted_effect() -> None:
+    effect = _effect_record((SETTLED, DISPATCH))
+
+    refs = contradiction_refs(DISPATCH, (EffectReport(effect, effects.CONTRADICTED),))
+
+    # The one wake there is names the reviewing dispatch once and the settled co-proposer beside
+    # it, so no mission that proposed the contradiction is left out of it (#1849 F9).
+    assert refs == (DISPATCH, SETTLED, COMMAND)
