@@ -40,6 +40,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from ppma.bootstrap import build
 from ppma.hyper_agent.ports import Agent
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl
@@ -360,14 +362,19 @@ class _Attempt:
                 # The policy the server publishes, for the flow_policy invariant (#1287). This
                 # read is optional evidence, so a miss is neither a driver problem nor a failed
                 # attempt: an absent policy simply leaves that name unverified (#1287 F1).
-                policy = await helpers.request(
-                    self.app,
-                    "GET",
-                    f"/v0/spaces/{scenario.SPACE}/flow",
-                    headers=helpers.AUTH,
-                )
-                if policy.status == 200 and isinstance(policy.json(), dict):
-                    self.flow = policy.json()
+                # A transport failure or malformed optional JSON must not poison
+                # driver problems; absent flow.json leaves the verdict unverified.
+                with contextlib.suppress(ValueError, httpx.RequestError):
+                    policy = await helpers.request(
+                        self.app,
+                        "GET",
+                        f"/v0/spaces/{scenario.SPACE}/flow",
+                        headers=helpers.AUTH,
+                    )
+                    if policy.status == 200:
+                        body = policy.json()
+                        if isinstance(body, dict):
+                            self.flow = body
 
         return await driver.observed(lambda: self.night.session(play))
 
