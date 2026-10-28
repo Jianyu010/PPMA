@@ -297,6 +297,24 @@ def test_another_events_move_does_not_hijack_the_deadline(body: str) -> None:
 @pytest.mark.parametrize(
     "body",
     [
+        "The November 3 deadline for Problem Set 3 has been moved to December 10, 2026.",
+        "The November 3 deadline, however, has been moved to December 10, 2026.",
+        "CS 101 Problem Set 3 is due November 3, 2026, but the problem set was moved to "
+        "December 10, 2026.",
+    ],
+)
+def test_a_move_of_the_deadlines_own_clause_is_still_read(body: str) -> None:
+    # A task name, a number or an adverb in front of the movement word leaves it the deadline's
+    # move, and so does a clause that names the same task the mail already named (#1886 F36).
+    notice = education.extract(mail("CS 101 Problem Set 3", body))
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-12-10"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
         "The deadline from the registrar is November 3, 2026.",
         "The deadline from the syllabus is November 3, 2026.",
     ],

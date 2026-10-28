@@ -124,19 +124,20 @@ _MOVE = re.compile(
     re.I,
 )
 """A word that says a deadline is not being one date but moving off one."""
-_SUBJECT = re.compile(
+_BREAK = re.compile(r";|,?\s*(?:but|and|while|whereas|although|though)\b", re.I)
+"""Where the clause a movement word belongs to may end before it."""
+_TAIL = re.compile(
     r"^(?:[\s,;:.()\[\]|\-]"
-    r"|\s(?:and|but|also|now|then)\b"
-    r"|\s(?:the|a|an|of|for|our|your|its|it|this|that)\b"
-    r"|\s(?:deadline|due|date|dates|submission|assignment|homework|task)\b"
+    r"|\s(?:it|this|that|which|we|they)\b"
+    r"|\s(?:the\s+|a\s+|an\s+)?(?:deadline|due\s+date|date|submission|task|assignment)\b"
     r"|\s(?:has|have|had|been|is|are|was|were|will|be|gets|got)\b"
+    r"|\s(?:however|unfortunately|regrettably|now|also|instead|then|therefore|still|again)\b"
     r")*$",
     re.I,
 )
-"""Words that may sit between a dated deadline and its own movement word: the auxiliaries and
-nouns of the deadline's clause, nothing else. "The November 3 deadline was moved to December 10"
-passes; "…, but the final exam was moved to December 10" does not, because the movement there is
-another event's (#1886 F35)."""
+"""What may follow a clause break and still be about the same deadline: the deadline itself as the
+subject, its auxiliaries, or a parenthetical adverb. A new subject — "the final exam", "office
+hours" — is another event's move (#1886 F35, F36)."""
 _BETWEEN = re.compile(r"\b(?:to|until|till|through)\b|→|->", re.I)
 """The range connector between the day a deadline moved from and the day it moved to."""
 _SOURCE = re.compile(r"\bfrom\W*$", re.I)
@@ -567,6 +568,26 @@ def _candidates(texts: list[str]) -> list[Candidate]:
     return out
 
 
+def _own_clause(text: str, cue: int, prefix: str) -> bool:
+    """Whether a movement word written after the dated deadline speaks for that deadline.
+
+    "The November 3 deadline was moved to December 10" and "The November 3 deadline for Problem Set
+    3 has been moved to December 10" do: nothing in front of the movement word leaves the
+    deadline's clause. "…, but the final exam was moved to December 10" and "…; office hours run
+    from 2:00 to 3:00" do not, because the clause after the break has another subject (#1886 F35,
+    F36). A task the mail already named before the deadline is that same subject however the clause
+    is written ("…, but the problem set was moved to December 10").
+    """
+    breaks = list(_BREAK.finditer(prefix))
+    if not breaks:
+        return True
+    tail = prefix[breaks[-1].end() :]
+    if _TAIL.match(tail):
+        return True
+    named = ACADEMIC.search(tail)
+    return named is not None and named.group(0).lower() in text[:cue].lower()
+
+
 def _nearest(parsed: list[_Parsed], cue: int) -> _Parsed | None:
     """The date expression closest to the cue: "posted Nov 1, due Nov 8" dates the 8th."""
     if not parsed:
@@ -600,10 +621,11 @@ def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None
         after = _MOVE.search(between)
         # The movement may be written before the old date ("moved from Nov 3") or after it ("The
         # November 3, 2026 deadline was moved to December 10"), so both sides are read — but a
-        # movement word after the date speaks for that date only when the words in front of it are
-        # the deadline's own: "but the final exam was moved to December 10" is another event's
-        # move, and its date is not this deadline (#1886 F32, F35).
-        if after is not None and not _SUBJECT.match(between[: after.start()]):
+        # movement word after the date speaks for that date only when it is still that date's
+        # clause: "…, but the final exam was moved to December 10" and "…; office hours run from
+        # 2:00 to 3:00" move another event, and their dates are not this deadline (#1886 F32,
+        # F35, F36).
+        if after is not None and not _own_clause(text, cue, between[: after.start()]):
             after = None
         if not _MOVE.search(lead) and after is None:
             return None, None

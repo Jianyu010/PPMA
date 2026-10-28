@@ -15,10 +15,13 @@
   in the sentence is not read as the move, filler in front of the target only introduces it, a
   hedged target ("to after December 10") is not an exact one, and a move whose target cannot be
   read settles nothing at all. A movement written after the old date ("the November 3 deadline was
-  moved to December 10") is read the same way, but only when the words in front of it are the
-  deadline's own: "…, but the final exam was moved to December 10" and "…; office hours run from
-  2:00 to 3:00" move another event and leave the deadline where it is, and a clock after a
-  semicolon is that clause's clock, not the deadline's. "Due to" gives a reason, not a deadline.
+  moved to December 10", "the November 3 deadline for Problem Set 3 has been moved to December 10",
+  "the November 3 deadline, however, has been moved") is read the same way, but only while it
+  stays in that date's clause: after a "; " or a ", but/the " that introduces another subject,
+  "…, but the final exam was moved to December 10" and "…; office hours run from 2:00 to 3:00" move
+  another event and leave the deadline where it is, unless the clause names the task the mail
+  already named. A clock after a semicolon is that clause's clock, not the deadline's. "Due to"
+  gives a reason, not a deadline.
   A statement that can only name the day already settled is that day restated, not a move. Quoted
   reply text is dropped and an assignment is keyed by thread and task, so a restart, a re-read, a
   forwarded copy or a reminder repeats nothing — even one that names only the day, and even when
