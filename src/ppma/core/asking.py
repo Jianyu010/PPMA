@@ -430,7 +430,8 @@ class Asks:
                     TRACE_TOKEN.get() or "none",
                 )
                 # The call was attempted and reported no usage: unknown, never a free call.
-                self._observe_usage(None, calls=_attempted_calls(exc))
+                # No answer, so no model to name: the label stays unknown (#1840).
+                self._observe_usage(None, calls=_attempted_calls(exc), model_label=None)
                 raise
             logger.info(
                 "core ask completed task=%s wall_s=%.3f calls=%d "
@@ -445,11 +446,21 @@ class Asks:
                 _reported(answer.usage.cache_write_tokens),
                 TRACE_TOKEN.get() or "none",
             )
-            self._observe_usage(answer.usage, calls=answer.calls)
+            # A blank model is no model named: normalised here so the atom never carries ``""``
+            # and claims a model that has no name (#1840, review F1).
+            self._observe_usage(
+                answer.usage, calls=answer.calls, model_label=answer.provenance.model or None
+            )
             return answer
 
-    def _observe_usage(self, usage: Usage | None, *, calls: int) -> None:
-        """Record this ask's atom when the transport does not record its own (#1530 §8.2)."""
+    def _observe_usage(self, usage: Usage | None, *, calls: int, model_label: str | None) -> None:
+        """Record this ask's atom when the transport does not record its own (#1530 §8.2).
+
+        ``model_label`` is the adapter's own provenance for the answer — the model that actually
+        replied — so an aggregate atom says *which* model spent the tokens it counts. The record
+        layer hashes it, exactly as it does the provider's own label; a ``None`` writes no label
+        rather than an empty one (#1840).
+        """
         if calls < 1:
             # A refusal that never left the process is not a call: it records no atom at all,
             # neither a spend nor an "unknown" one (§6 rule 7). Checked before the cheap
@@ -482,6 +493,7 @@ class Asks:
                 cost_usd=(
                     observed.cost_usd if observed is not None and observed.cost_known else None
                 ),
+                model_label=model_label,
             )
         )
 

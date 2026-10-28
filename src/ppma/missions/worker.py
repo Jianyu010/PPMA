@@ -178,21 +178,26 @@ def _aggregate_status(usage: Usage) -> UsageStatus:
     return UsageStatus.UNKNOWN
 
 
-def _observe_usage(profiling: ProfilingWiring, usage: Usage) -> None:
+def _observe_usage(profiling: ProfilingWiring, usage: Usage, *, model_label: str | None) -> None:
     """Record one aggregate atom, and never let recording it change the dispatch (#1758 F1).
 
     The call sits inside ``missions.harness`` so the atom is attributed to the stage that spent
     it, which also puts it inside the ``try`` that converts a failure into a FAILED proposal. A
     collector fault, a custom profiler or an unexpected value must not turn a completed mission
     into a failed one, so anything escaping is caught here: the profiler is a passenger (§10).
+
+    ``model_label`` is the harness's own provenance for the run, so the atom says which model
+    spent the tokens it counts (#1840); the record layer hashes it.
     """
     try:
-        _record_usage_atom(profiling, usage)
+        _record_usage_atom(profiling, usage, model_label=model_label)
     except Exception:  # diagnostics must never break the business path
         _atom_faults.note()
 
 
-def _record_usage_atom(profiling: ProfilingWiring, usage: Usage) -> None:
+def _record_usage_atom(
+    profiling: ProfilingWiring, usage: Usage, *, model_label: str | None
+) -> None:
     """Record the one atom a whole-run harness aggregate can support (#1530 §8.2, §8.3).
 
     A harness is opaque: it reports one total for the run and no per-call breakdown, so this is a
@@ -225,6 +230,7 @@ def _record_usage_atom(profiling: ProfilingWiring, usage: Usage) -> None:
             cache_write_tokens=None if observed is None else observed.cache_write_tokens,
             calls=1,
             cost_usd=(observed.cost_usd if observed is not None and observed.cost_known else None),
+            model_label=model_label,
             engine_internal_breakdown=False,
         )
     )
@@ -270,9 +276,11 @@ async def run_dispatch(
                 # The run had its whole budget, so it may have spent tokens this process cannot
                 # see. One unknown atom keeps the trace partial instead of a complete zero
                 # (#1667 F31, §8.3).
-                _observe_usage(profiling, Usage())
+                # No result, so no model to name: the label stays unknown (#1840).
+                _observe_usage(profiling, Usage(), model_label=None)
                 raise
-            _observe_usage(profiling, result.usage)
+            # A blank model is no model named, exactly as on the Core's ask path (#1840 F2).
+            _observe_usage(profiling, result.usage, model_label=result.provenance.model or None)
     except TimeoutError:
         return _failure(
             harness.name,
