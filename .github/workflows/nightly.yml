@@ -393,6 +393,9 @@ jobs:
         env:
           APP_ENABLED: ${{ vars.LIVE_APP_E2E_ENABLED || 'false' }}
           OBSIDIAN_TEST_VAULT: ${{ vars.LIVE_APP_E2E_OBSIDIAN_VAULT || '' }}
+          # A desktop install is not on a runner service's PATH; the probe reads this itself, and an
+          # empty value sends it back to discovery (#1708).
+          LIVE_APP_E2E_OBSIDIAN_BIN: ${{ vars.LIVE_APP_E2E_OBSIDIAN_BIN || '' }}
         run: |
           set -euo pipefail
           probe="$RUNNER_TEMP/live-app-e2e/ci_obsidian_e2e_probe.py"
