@@ -86,10 +86,13 @@ def test_measure_of_an_empty_night_is_all_zero() -> None:
 
 def test_provider_cache_hit_miss_output_and_write_are_not_double_counted() -> None:
     seen = _observation()
-    seen.status["inference"]["live"].update({
-        "cache_read_tokens": 60, "cache_write_tokens": 15,
-        "cache_unreported": {"read": 0, "write": 0},
-    })
+    seen.status["inference"]["live"].update(
+        {
+            "cache_read_tokens": 60,
+            "cache_write_tokens": 15,
+            "cache_unreported": {"read": 0, "write": 0},
+        }
+    )
     metrics = measure(seen)
     assert metrics["cache_read_tokens"] == 60
     assert metrics["cache_miss_tokens"] == 40
@@ -101,10 +104,12 @@ def test_provider_cache_hit_miss_output_and_write_are_not_double_counted() -> No
 @pytest.mark.parametrize(("read", "missing"), [(60, 1), (0, None), (None, 0), (101, 0), (True, 0)])
 def test_partial_missing_or_invalid_prompt_cache_is_not_zero_miss(read, missing) -> None:
     seen = _observation()
-    seen.status["inference"]["live"].update({
-        "cache_read_tokens": read,
-        "cache_unreported": {"read": missing, "write": 0},
-    })
+    seen.status["inference"]["live"].update(
+        {
+            "cache_read_tokens": read,
+            "cache_unreported": {"read": missing, "write": 0},
+        }
+    )
     metrics = measure(seen)
     assert metrics["cache_miss_tokens"] is None
     assert metrics["cache_hit_ratio"] is None
@@ -112,9 +117,12 @@ def test_partial_missing_or_invalid_prompt_cache_is_not_zero_miss(read, missing)
 
 def test_reported_zero_cache_hit_is_distinct_from_no_telemetry() -> None:
     seen = _observation()
-    seen.status["inference"]["live"].update({
-        "cache_read_tokens": 0, "cache_unreported": {"read": 0, "write": 0},
-    })
+    seen.status["inference"]["live"].update(
+        {
+            "cache_read_tokens": 0,
+            "cache_unreported": {"read": 0, "write": 0},
+        }
+    )
     metrics = measure(seen)
     assert metrics["cache_miss_tokens"] == 100
     assert metrics["cache_hit_ratio"] == 0.0
