@@ -126,11 +126,12 @@ _MOVE = re.compile(
 """A word that says a deadline is not being one date but moving off one."""
 _BETWEEN = re.compile(r"\b(?:to|until|till|through)\b|→|->", re.I)
 """The range connector between the day a deadline moved from and the day it moved to."""
-_SOURCE = re.compile(r"\bfrom\b", re.I)
-"""The word that marks the day a deadline left, as opposed to the day it moved to."""
+_SOURCE = re.compile(r"\bfrom\W*$", re.I)
+"""The word that introduces the day a deadline left, as opposed to the day it moved to: it has to
+lead into the date itself, so "the deadline from the registrar is Nov 3" is not a move."""
 _FILLER = re.compile(
     r"^(?:[\s,;:.()\[\]|\-]"
-    r"|\s(?:the|a|an|on|at|by|of|until|till|around|before|after|from)\b"
+    r"|\s(?:the|a|an|on|at|by|of|from)\b"
     r"|\s(?:mon|tue|wed|thu|fri|sat|sun)(?:day|sday|nesday|rsday|urday)?\.?,?"
     r"|\s(?:noon|midnight)\b"
     r"|\s\d{1,2}(?::\d{2})?\s*(?:a\.m\.|p\.m\.|am|pm)\b"
@@ -580,14 +581,17 @@ def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None
             continue
         end = dates[index + 1].start if index + 1 < len(dates) else len(text)
         between = text[before.end : end]
-        if not _MOVE.search(text[cue : before.start]):
-            return None, None
         lead = text[cue : before.start]
+        # The movement may be written before the old date ("moved from Nov 3") or after it ("The
+        # November 3, 2026 deadline was moved to December 10"), so both sides are read (#1886 F32).
+        if not _MOVE.search(lead) and not _MOVE.search(between):
+            return None, None
         connector = _BETWEEN.search(between)
         if connector is None:
-            if _SOURCE.search(lead) and not _BETWEEN.search(lead):
+            if _SOURCE.search(text[: before.start]):
                 # "moved from Nov 3" names the day the deadline left, and nothing after it says
-                # where it went: it is never settled in the target's place (#1886 F30).
+                # where it went: it is never settled in the target's place (#1886 F30). "The
+                # deadline from the registrar is Nov 3" says no such thing (#1886 F33).
                 written = _trim(text[before.end :])
                 return None, written[:CHUNK] if written else "moved"
             return None, None  # "moved to Nov 3": the connector leads into this date.

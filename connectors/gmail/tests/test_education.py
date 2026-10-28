@@ -265,6 +265,49 @@ def test_a_move_whose_target_cannot_be_read_is_not_the_day_it_left(body: str) ->
     assert notice.ambiguous == {"reason": "relative"}
 
 
+def test_a_move_written_after_the_old_date_is_still_a_move() -> None:
+    # The movement can sit after the day it moved from, including after the cue (#1886 F32).
+    for body in (
+        "The November 3, 2026 deadline was moved to December 10, 2026.",
+        "The deadline was November 3, 2026 but moved to December 10, 2026.",
+    ):
+        notice = education.extract(mail("CS 101 Problem Set 3", body))
+        assert notice is not None
+        assert notice.due is not None
+        assert notice.due.at == "2026-12-10"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "The deadline from the registrar is November 3, 2026.",
+        "The deadline from the syllabus is November 3, 2026.",
+    ],
+)
+def test_an_unrelated_from_does_not_unsettle_a_stated_date(body: str) -> None:
+    # "from" only marks a day the deadline left when it introduces that date (#1886 F33).
+    notice = education.extract(mail("CS 101 Problem Set 3", body))
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-11-03"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "The deadline was moved from November 3, 2026 to after December 10, 2026.",
+        "The deadline was moved from November 3, 2026 to around December 10, 2026.",
+        "The deadline was moved from November 3, 2026 to before December 10, 2026.",
+    ],
+)
+def test_a_hedged_move_target_is_not_an_exact_date(body: str) -> None:
+    # "to after <date>" bounds the deadline, it does not settle it (#1886 F34).
+    notice = education.extract(mail("Re: CS 101 Problem Set 3", body))
+    assert notice is not None
+    assert notice.due is None
+    assert notice.ambiguous == {"reason": "relative"}
+
+
 def test_a_move_never_settles_the_day_it_left() -> None:
     # A punctuated or parenthesised connector still reads as the move it is (#1886 F30).
     for body in (

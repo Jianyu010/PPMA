@@ -12,8 +12,9 @@
   the user or waits for a later mail. A reply that writes the move as "from <old date> to <new
   date>" dates the deadline the new day, never the day it left; a target it writes as prose is
   reported as unresolved, another date later in the sentence is not that target, a range elsewhere
-  in the sentence is not read as the move, filler in front of the target only introduces it, and a
-  move whose target cannot be read settles nothing at all. "Due to" gives a reason, not a deadline.
+  in the sentence is not read as the move, filler in front of the target only introduces it, a
+  hedged target ("to after December 10") is not an exact one, and a move whose target cannot be
+  read settles nothing at all. "Due to" gives a reason, not a deadline.
   A statement that can only name the day already settled is that day restated, not a move. Quoted
   reply text is dropped and an assignment is keyed by thread and task, so a restart, a re-read, a
   forwarded copy or a reminder repeats nothing — even one that names only the day, and even when
