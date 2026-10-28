@@ -144,9 +144,10 @@ WITHHELD = "reason withheld: secret-shaped text"
 The reason is the one child-chosen string the runner publishes, and a live child is handed the
 provider key. A key, an endpoint with a query secret or a transcript excerpt is printable and
 short, so it would pass :data:`DECLINED`; the runner refuses to republish it and keeps only the
-row's BLOCKED state and the spend the entrypoint accounted (#1284 F1). Both screens apply: the
-token shapes any key recognisably has, and the exact values the runner handed this child, which
-a self-hosted or OpenAI-compatible endpoint may choose without any recognisable shape.
+row's BLOCKED state and the spend the entrypoint accounted (#1284 F1, F2). Both screens apply:
+the token shapes any key recognisably has, and the exact values this child was given — its
+provider keys, which a self-hosted or OpenAI-compatible endpoint may choose without any
+recognisable shape, and the base URL it was pointed at, whose query may hold the secret.
 """
 
 
@@ -216,9 +217,11 @@ def _case_result(
         "implementation": case.implementation,
         "state": "BLOCKED",
     }
-    # What this attempt's child is handed, for the receipt's secret screen below. Empty until a
-    # child actually starts, and every path before that returns without reading a receipt.
+    # What this attempt's child is handed, for the receipt's secret screen below: the keys D9
+    # redacts plus the endpoint it was pointed at. Empty until a child actually starts, and every
+    # path before that returns without reading a receipt.
     handed: tuple[str, ...] = ()
+    screen: tuple[str, ...] = ()
     if case.implementation == "documented" or not case.entrypoint:
         result["reason"] = "documented case has no executable evidence"
         return result
@@ -363,6 +366,10 @@ def _case_result(
         handed = tuple(
             value for key in ("PPMA_LLM_API_KEY", "OPENAI_API_KEY") if (value := env.get(key))
         )
+        # The receipt screen covers the endpoint as well as the keys: a self-hosted base URL may
+        # carry its secret in the query. D9's redaction stays keys-only, since a recorded endpoint
+        # is configuration rather than a leaked credential (#1284 F2).
+        screen = handed + ((env["PPMA_LLM_BASE_URL"],) if env.get("PPMA_LLM_BASE_URL") else ())
         d9, hard_failure = _d9_attempt(scenario, artifact_dir, secrets=handed)
         result["d9_invariants"] = d9
         result["case_invariants"] = _case_invariants(artifact_dir)
@@ -370,7 +377,7 @@ def _case_result(
     # These assertions come from checked-in test code, not independently
     # authenticated Actions or physical-model cost accounting. They can only
     # become an execution observation, NEVER a promotion PASS.
-    declined = _declined(receipt, backend=backend, budget=case.budget.calls, handed=handed)
+    declined = _declined(receipt, backend=backend, budget=case.budget.calls, handed=screen)
     if declined is not None:
         # An attempt the reviewed entrypoint declined before it could run: BLOCKED, never a
         # pass, and only a spend the entrypoint could really account is recorded (#1284).
