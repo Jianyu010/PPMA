@@ -610,6 +610,29 @@ def test_an_opaque_run_names_the_model_the_harness_reported(tmp_path: Path) -> N
     asyncio.run(run())
 
 
+def test_a_harness_that_names_no_model_records_no_label(tmp_path: Path) -> None:
+    """#1840: a blank model is no model named; the atom must not claim one exists."""
+
+    async def run() -> None:
+        profiler = RecordingProfiler()
+        harness = StubHarness(
+            _result(
+                DISPATCH,
+                usage=Usage(input_tokens=40, output_tokens=10, cost_usd=0.01, cost_known=True),
+                provenance=ModelProvenance(adapter="stub", model="", at=NOW),
+            )
+        )
+        with profiler.trace("missions.execution"):
+            await run_dispatch(
+                harness, _envelope(tmp_path, dispatch_id=DISPATCH), profiling=_wiring(profiler)
+            )
+
+        (observation,) = profiler.usage
+        assert observation.model_label is None
+
+    asyncio.run(run())
+
+
 def test_a_harness_that_times_out_records_one_unknown_atom(tmp_path: Path) -> None:
     """F31: a run that used its whole budget may have spent tokens; a complete zero would lie."""
 

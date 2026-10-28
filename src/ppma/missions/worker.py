@@ -279,7 +279,8 @@ async def run_dispatch(
                 # No result, so no model to name: the label stays unknown (#1840).
                 _observe_usage(profiling, Usage(), model_label=None)
                 raise
-            _observe_usage(profiling, result.usage, model_label=result.provenance.model)
+            # A blank model is no model named, exactly as on the Core's ask path (#1840 F2).
+            _observe_usage(profiling, result.usage, model_label=result.provenance.model or None)
     except TimeoutError:
         return _failure(
             harness.name,

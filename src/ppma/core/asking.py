@@ -446,8 +446,10 @@ class Asks:
                 _reported(answer.usage.cache_write_tokens),
                 TRACE_TOKEN.get() or "none",
             )
+            # A blank model is no model named: normalised here so the atom never carries ``""``
+            # and claims a model that has no name (#1840, review F1).
             self._observe_usage(
-                answer.usage, calls=answer.calls, model_label=answer.provenance.model
+                answer.usage, calls=answer.calls, model_label=answer.provenance.model or None
             )
             return answer
 

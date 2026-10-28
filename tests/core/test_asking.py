@@ -752,9 +752,14 @@ async def test_an_aggregate_names_the_model_the_adapter_says_answered() -> None:
 
 
 @pytest.mark.anyio
-async def test_an_aggregate_that_names_no_model_records_no_label() -> None:
-    """#1840: unknown stays ``None``; an empty string would claim a model exists and has no name."""
-    asks, profiler = _profiled(_Aggregate(Usage(input_tokens=5)))
+@pytest.mark.parametrize("model", [None, ""])
+async def test_an_aggregate_that_names_no_model_records_no_label(model: str | None) -> None:
+    """#1840: unknown stays ``None``, from a missing model and from a blank one alike.
+
+    A slot whose model is unset may report ``""``, and recording that would claim a model exists
+    with no name — so the call site normalises it, not only the record layer's ``hashed_label``.
+    """
+    asks, profiler = _profiled(_Aggregate(Usage(input_tokens=5), model=model))
     await asks.text("converse.reply", "Reply.", "hi?")
     (atom,) = profiler.usage
     assert atom.model_label is None
