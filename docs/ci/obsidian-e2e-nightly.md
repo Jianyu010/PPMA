@@ -43,7 +43,10 @@ merely strict, and both are answered instead of guessed (#1708 review):
   (`/opt/Obsidian/obsidian`, `/usr/bin`, `/usr/local/bin`, `/snap/bin`,
   `~/.local/bin`, `~/Applications/Obsidian*.AppImage`, macOS
   `/Applications/Obsidian.app/Contents/MacOS/Obsidian`). Set
-  `LIVE_APP_E2E_OBSIDIAN_BIN` to an absolute path to pin it exactly.
+  `LIVE_APP_E2E_OBSIDIAN_BIN` to an absolute path to pin it exactly; a pin that
+  does not name an existing executable file (a typo, a directory, a path left
+  behind after an uninstall) is not trusted, and the probe falls back to
+  discovery, so a stale variable cannot decide the answer in either direction.
 - **A live display server is told apart from a display *this process* may open.**
   `DISPLAY`/`WAYLAND_DISPLAY` only count when their socket really exists (local
   X socket under `/tmp/.X11-unix`, or a Wayland socket in `XDG_RUNTIME_DIR`).

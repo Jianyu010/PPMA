@@ -21,6 +21,14 @@ def _vault(tmp_path: Path) -> Path:
     return vault
 
 
+def _executable(tmp_path: Path) -> str:
+    """A path only counts as installed when it names a real executable file (#1708 review F1)."""
+    path = tmp_path / "obsidian"
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
 def test_disabled_lane_does_not_probe_a_real_vault(tmp_path: Path) -> None:
     assert inspect(enabled=False, vault=str(tmp_path / "nonexistent"))["code"] == "disabled"
 
@@ -59,14 +67,18 @@ def test_symlinks_cannot_redirect_the_test_to_a_real_vault(tmp_path: Path) -> No
     assert inspect(enabled=True, vault=str(vault))["code"] == "vault_not_marked"
 
 
-def test_installed_app_and_gui_are_separate_prerequisites(tmp_path: Path) -> None:
+def test_installed_app_and_gui_are_separate_prerequisites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     vault = _vault(tmp_path)
     (vault / MARKER).write_text(MARKER_TEXT, encoding="utf-8")
+    monkeypatch.setattr(probe, "_discover", lambda: None)
     absent = inspect(enabled=True, vault=str(vault), executable="", gui_available=True)
     assert absent["code"] == "obsidian_not_installed"
-    headless = inspect(enabled=True, vault=str(vault), executable="obsidian", gui_available=False)
+    executable = _executable(tmp_path)
+    headless = inspect(enabled=True, vault=str(vault), executable=executable, gui_available=False)
     assert headless["code"] == "gui_unavailable"
-    ready = inspect(enabled=True, vault=str(vault), executable="obsidian", gui_available=True)
+    ready = inspect(enabled=True, vault=str(vault), executable=executable, gui_available=True)
     assert ready["ready"] is True
     assert ready["real_app_execution_verified"] is False
     assert "readback" in ready["reason"]
@@ -82,7 +94,10 @@ def test_a_symlinked_ancestor_is_a_layout_not_a_redirect(tmp_path: Path) -> None
     link = tmp_path / "link"
     link.symlink_to(real, target_is_directory=True)
     through = inspect(
-        enabled=True, vault=str(link / "isolated-vault"), executable="obsidian", gui_available=True
+        enabled=True,
+        vault=str(link / "isolated-vault"),
+        executable=_executable(tmp_path),
+        gui_available=True,
     )
     assert through["code"] == "prerequisites_present"
 
@@ -108,13 +123,14 @@ def test_the_probe_says_why_a_live_display_is_not_in_the_runner_environment(
 ) -> None:
     vault = _vault(tmp_path)
     (vault / MARKER).write_text(MARKER_TEXT, encoding="utf-8")
+    executable = _executable(tmp_path)
     monkeypatch.setattr(probe, "_named_display", lambda: False)
     monkeypatch.setattr(probe, "_display_sockets", lambda: True)
-    elsewhere = inspect(enabled=True, vault=str(vault), executable="obsidian")
+    elsewhere = inspect(enabled=True, vault=str(vault), executable=executable)
     assert elsewhere["code"] == "gui_not_in_environment"
     assert "export" in elsewhere["reason"]
     monkeypatch.setattr(probe, "_display_sockets", lambda: False)
-    absent = inspect(enabled=True, vault=str(vault), executable="obsidian")
+    absent = inspect(enabled=True, vault=str(vault), executable=executable)
     assert absent["code"] == "gui_unavailable"
 
 
@@ -135,7 +151,7 @@ def test_the_owner_can_pin_the_executable(tmp_path: Path, monkeypatch: pytest.Mo
     (vault / MARKER).write_text(MARKER_TEXT, encoding="utf-8")
     output = tmp_path / "preflight.json"
     monkeypatch.setattr(probe, "_named_display", lambda: True)
-    monkeypatch.setenv(EXECUTABLE_ENV, "/opt/obsidian/obsidian")
+    monkeypatch.setenv(EXECUTABLE_ENV, _executable(tmp_path))
     monkeypatch.setattr(
         sys,
         "argv",
@@ -143,6 +159,25 @@ def test_the_owner_can_pin_the_executable(tmp_path: Path, monkeypatch: pytest.Mo
     )
     assert main() == 0
     assert json.loads(output.read_text(encoding="utf-8"))["code"] == "prerequisites_present"
+
+
+@pytest.mark.parametrize("pin", ["/opt/obsidian/obsidian", "obsidian", "."])
+def test_a_stale_pin_falls_back_to_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str
+) -> None:
+    """A wrong pin must not decide the answer in either direction (#1708 review F1)."""
+    vault = _vault(tmp_path)
+    (vault / MARKER).write_text(MARKER_TEXT, encoding="utf-8")
+    monkeypatch.setattr(probe, "_discover", lambda: "/opt/real/obsidian")
+    assert (
+        inspect(enabled=True, vault=str(vault), executable=pin, gui_available=True)["code"]
+        == "prerequisites_present"
+    )
+    monkeypatch.setattr(probe, "_discover", lambda: None)
+    assert (
+        inspect(enabled=True, vault=str(vault), executable=pin, gui_available=True)["code"]
+        == "obsidian_not_installed"
+    )
 
 
 def test_probe_output_can_only_explain_blocked_not_make_pass(tmp_path: Path) -> None:

@@ -55,7 +55,10 @@ REASONS: dict[Code, str] = {
     ),
     "vault_not_absolute": "The Nightly test Vault must have an absolute path",
     "vault_missing": "The configured Nightly test Vault directory is absent or inaccessible",
-    "vault_symlink": "The test Vault and its directory components may not be symlinks",
+    "vault_symlink": (
+        "The test Vault itself must be a real directory, not a symlink; a symlinked parent "
+        "directory is allowed"
+    ),
     "vault_not_marked": (
         "Mark a dedicated test Vault with .ppma-e2e-test-vault; production vaults are refused"
     ),
@@ -96,6 +99,18 @@ def _probe(code: Code) -> Probe:
         "vault_path_redacted": True,
         "real_app_execution_verified": False,
     }
+
+
+def _usable(executable: str) -> bool:
+    """Whether a pin names an absolute, executable file (#1708 review F1).
+
+    A typo, a directory, a relative path or a pin left behind after an uninstall must not read as
+    "the prerequisites are present": the lane would then blame the missing real-app receipt."""
+    path = Path(executable)
+    try:
+        return path.is_absolute() and path.is_file() and os.access(path, os.X_OK)
+    except OSError:
+        return False
 
 
 def _discover() -> str | None:
@@ -196,7 +211,9 @@ def inspect(
             return _probe("vault_not_marked")
     except (OSError, UnicodeError):
         return _probe("vault_missing")
-    if executable is None:
+    if executable is None or not _usable(executable):
+        # A stale or wrong pin falls back to discovery rather than making a working machine look
+        # unprovisioned; discovery failing is what reports ``obsidian_not_installed``.
         executable = _discover()
     if not executable:
         return _probe("obsidian_not_installed")
