@@ -130,10 +130,20 @@ calls `function(case_dict, context_dict)` and expects exactly
 entrypoint really knows what it spent: the runner records `BLOCKED` with the validated reason and
 that spend, and an omitted count stays unaccounted (#1284). A reason that matches a secret shape
 (tests/scenarios/invariants.py's `SECRET_SHAPES`) or carries a value the runner handed this
-attempt's child — either provider key or the base URL it was pointed at, which may carry a
-query secret — is never republished: the row says `reason withheld: secret-shaped text` and
-still records the spend, so a live child cannot hand a provider key or transcript excerpt to the
-public artifact (#1284 F1, F2). A receipt outside that form is refused as `incomplete or over-budget
+attempt's child — either provider key, the base URL it was pointed at, or the URL's
+parsed query/userinfo credential values (including percent-encoded forms) — is never
+republished: the row says `reason withheld: secret-shaped text` and still records the
+spend. Only credential-named query parameters (e.g. `api_key`, `access_token`,
+`signature`), bare query tokens and userinfo passwords become D9 needles. Ordinary
+routing/version/model query values and the basic-auth username are not secret needles
+merely because they appear in the URL. Configured, decoded, canonical and lower-case
+percent-escape spellings of credential values are screened. The complete URL remains
+a declined-reason needle, and token-shaped leaks have an independent D9 screen.
+An endpoint with an ambiguous short **credential** value or malformed URL is
+refused before the child starts.
+This is local fail-closed evidence screening, not authorization to upload raw attempt
+directories or claim an authenticated regression baseline (#1284 F1/F2, #1915 F1/F2).
+A receipt outside that form is refused as `incomplete or over-budget
 executable evidence` followed by the first check that failed — a field name, one of our counts,
 or one of the case's declared numbers, never the child's text or field names — so a BLOCKED row
 in the weekly artifact names its own cause. Each boolean corresponds to
@@ -200,7 +210,11 @@ pre-fetch, or one without `release.json`, is BLOCKED; a failed install fails the
 `GET /v0/spaces/me/flow` (ADR-0033), that policy is written as `flow.json` beside the four §7.3
 files — optional evidence, so a stable release that predates the route records no policy and
 `flow_policy` stays unverified rather than failing the install (#1287). `link_entrypoint.py`
-reads the same route from its own PPMA and writes it the same way.
+reads the same route from its own PPMA and writes it the same way. How long the installer may run
+is the case's own `budget.minutes` less what the start and the evidence need, never a fixed
+constant: a cold `uv tool install` of PPMA's dependency tree is minutes of download, and the old
+240 s window expired under it on the gate box — three repeats at 240.29 s with 1.35 s of CPU,
+which read as a failed installer (#1284).
 
 ### Missions cadence bridge (#1477, #1492 J/L)
 

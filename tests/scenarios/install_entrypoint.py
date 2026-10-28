@@ -25,6 +25,10 @@ fails the predicate and the hard invariants instead of passing on a port that op
 
 A missing or incomplete pre-fetch is BLOCKED (a declined receipt with a known zero spend),
 never a PASS.
+
+How long the installer may run is the case's own ``budget.minutes`` less what the start and the
+evidence need (:func:`_install_window`): a cold ``uv tool install`` of PPMA's dependency tree is
+minutes of download, and a fixed window expired under it on the gate box (#1284).
 """
 
 from __future__ import annotations
@@ -46,8 +50,6 @@ RELEASE_ENV = "PPMA_SCENARIO_STABLE_RELEASE"
 """The pre-fetched release directory; a path, never a credential."""
 STABLE_TAG = re.compile(r"ppma-v(\d+\.\d+\.0)\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
-INSTALL_TIMEOUT_S = 240
-"""Inside the case's five-minute budget, leaving the start and the evidence a minute."""
 SETTLE_TIMEOUT_S = 60.0
 """How long the installed server has to reach ``idle`` once it answers: ``Server.start`` already
 waited for its HTTP surface, so what is left is the engine's own settling, not a slow boot."""
@@ -58,6 +60,15 @@ optional read that hangs must not spend the evidence's reserve or the case's bud
 EVIDENCE_RESERVE_S = 15.0
 """Held back from the case's own budget for the three reads, the receipt and the server's stop:
 the barrier must not spend the evidence's share and be killed before it writes what it saw."""
+START_RESERVE_S = SETTLE_TIMEOUT_S + FLOW_READ_S + 20.0
+"""Held back for what follows the installer: the settle barrier, the optional policy read and the
+stop. ``budget.minutes`` is the one place that says how long a cold install may take, so the
+installer's window is what that budget leaves after this share and the evidence's (#1284): a fixed
+240 s window expired under a real cold ``uv tool install``, and the attempt read as a failed
+install."""
+INSTALL_FLOOR_S = 20.0
+"""The least window a live installer gets: a budget already spent must still let ``install.sh``
+fail at once rather than leave the attempt to the worker's own kill."""
 STEPS = [{"install": {"platform": "linux", "channel": "stable"}}]
 PREDICATES = [{"install": {"channel": "stable", "startup": "succeeds"}}]
 SETUP = {"profile": "clean-install", "channel": "stable"}
@@ -124,7 +135,7 @@ class _Installed(Server):
         return dict(self._clean)
 
 
-def _install(src: Path, ref: str, env: dict[str, str], log: Path) -> bool:
+def _install(src: Path, ref: str, env: dict[str, str], log: Path, window: float) -> bool:
     """Run the release's own installer through its hand-over; whether it exited 0."""
     handed = {
         **env,
@@ -142,11 +153,11 @@ def _install(src: Path, ref: str, env: dict[str, str], log: Path) -> bool:
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.STDOUT,
-                timeout=INSTALL_TIMEOUT_S,
+                timeout=window,
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            out.write(f"\ninstall.sh did not finish within {INSTALL_TIMEOUT_S} s\n".encode())
+            out.write(f"\ninstall.sh did not finish within {window:.0f} s\n".encode())
             return False
     return done.returncode == 0
 
@@ -245,6 +256,20 @@ def _deadline(case: dict[str, Any]) -> float:
     minutes = budget.get("minutes") if isinstance(budget, dict) else None
     seconds = float(minutes) * 60 if isinstance(minutes, (int, float)) and minutes > 0 else 300.0
     return time.monotonic() + seconds - EVIDENCE_RESERVE_S
+
+
+def _install_window(until: float) -> float:
+    """How long the release's installer may run: the case's budget less the start's share.
+
+    The installer is the one step whose length the case cannot bound: a cold ``uv tool install``
+    of PPMA's dependency tree is minutes of download, and it is the *real* install a user runs.
+    The case's ``budget.minutes`` therefore decides the window (the worker kills the child at
+    that budget), never a constant: a fixed 240 s window expired mid-install on the weekly gate
+    box three times in a row at 240.29 s with 1.35 s of CPU, and the row read as a failed
+    installer (#1284). What is left after this share is the start's, the barrier's and the
+    evidence's.
+    """
+    return max(INSTALL_FLOOR_S, until - time.monotonic() - START_RESERVE_S)
 
 
 def _settle(server: Server, stalls: list[dict[str, Any]], until: float) -> bool:
@@ -348,7 +373,7 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         env = _environment(home)
         install_log = work / "install.log"
         install_log.write_text(f"installing {ref} ({sha}) from the pre-fetched tree\n")
-        ran = _install(src, ref, env, install_log)
+        ran = _install(src, ref, env, install_log, _install_window(until))
         ppma, problems = _installed(home, ref) if ran else (None, ["install.sh failed"])
         # Only reads the installed server answered become evidence: an attempt that never
         # observed PPMA writes no status/ledger/feed, so its D9 stays NOT_VERIFIED (#1508).

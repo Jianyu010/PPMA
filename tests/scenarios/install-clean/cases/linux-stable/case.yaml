@@ -7,7 +7,7 @@ entrypoint: tests/scenarios/install_entrypoint.py::run_case
 differs_by: state
 platforms: [linux]
 backends: [any]
-budget: {calls: 1, minutes: 5}
+budget: {calls: 1, minutes: 30}
 setup: {profile: clean-install, channel: stable}
 steps:
   - install: {platform: linux, channel: stable}
