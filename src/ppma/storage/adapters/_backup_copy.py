@@ -196,14 +196,34 @@ def _spaces(connection: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(sorted(spaces))
 
 
+def _obligations(connection: sqlite3.Connection) -> bool:
+    """Whether the file holds any System-2 budget obligation: money already promised.
+
+    Read from the copy, so a file a build before the stamp wrote is judged by the rows in it
+    rather than by the header it never wrote (#157 B4, F4). A reservation, its dispatch's
+    aggregate or its day's ceilings all count: every one of them is spending this build must not
+    lose sight of.
+    """
+    for table in ("budget_days", "budget_dispatches", "budget_reservations"):
+        try:
+            if connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+                return True
+        except sqlite3.OperationalError:
+            continue  # a file from before that table
+    return False
+
+
 def _copy_database(store: Path, target: Path) -> tuple[str, tuple[str, ...], int]:
     """Online-backup ``store`` into ``target`` as one self-contained file.
 
     The fingerprint, spaces and layout version are read from the copy, so a manifest describes
-    exactly what it holds rather than what this build would have written (#157 B4, F3). A store
-    whose layout is newer than this build's is refused before it is copied: such a file is not
-    this build's to hand out as a backup, and a manifest naming this build's version would let
-    the restore appear to succeed and leave a data directory this build cannot open.
+    exactly what it holds rather than what this build would have written (#157 B4, F3). A file
+    whose header predates the stamp but already holds budget obligations is named the layout that
+    reads them (#157 B4, F4): the number is the least a reader must understand, and a file owing
+    money must not be advertised as one that does not. A store whose layout is newer than this
+    build's is refused before it is copied: such a file is not this build's to hand out as a
+    backup, and a manifest naming a layout this build cannot open would let the restore appear
+    to succeed and leave a data directory this build cannot use.
     """
     source = sqlite3.connect(str(store), timeout=30.0)
     try:
@@ -218,11 +238,9 @@ def _copy_database(store: Path, target: Path) -> tuple[str, tuple[str, ...], int
             source.backup(copy)
             # The copy is one file: no -wal next to it to lose.
             copy.execute("PRAGMA journal_mode = DELETE")
-            result = (
-                fingerprint(copy),
-                _spaces(copy),
-                int(copy.execute("PRAGMA user_version").fetchone()[0]),
-            )
+            copied = int(copy.execute("PRAGMA user_version").fetchone()[0])
+            schema = SCHEMA_VERSION if copied < SCHEMA_VERSION and _obligations(copy) else copied
+            result = (fingerprint(copy), _spaces(copy), schema)
         finally:
             copy.close()
     finally:
@@ -357,7 +375,10 @@ def check_copy(copy: Path, *, trusted: Collection[str] = frozenset()) -> Manifes
 
     The layout is checked twice — the manifest's ``schema`` and the database's own
     ``user_version`` — and a copy is refused when either is newer than this build reads, or when
-    the manifest understates the database it describes (#157 B4, F3).
+    the manifest understates the database it describes (#157 B4, F3). A manifest may name a
+    newer layout than the header it describes: a file from before the stamp that already holds
+    budget obligations is recorded as the layout that reads them (#157 B4, F4). It may not name
+    one this build cannot read, whatever its database says (#157 B4, F5).
     """
     manifest = read_manifest(copy)
     database = copy / DATABASE
@@ -379,6 +400,11 @@ def check_copy(copy: Path, *, trusted: Collection[str] = frozenset()) -> Manifes
         raise BackupError(
             f"{copy} was written with storage schema {written}; this PPMA reads up to "
             f"{SCHEMA_VERSION} — restore it with the PPMA that wrote it, or a later one"
+        )
+    if manifest.schema > SCHEMA_VERSION:
+        raise BackupError(
+            f"{copy}/{MANIFEST} names storage schema {manifest.schema}; this PPMA reads up to "
+            f"{SCHEMA_VERSION}"
         )
     if manifest.schema < written:
         raise BackupError(

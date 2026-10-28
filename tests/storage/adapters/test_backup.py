@@ -297,6 +297,37 @@ async def test_a_backup_names_the_layout_of_the_file_it_copied(tmp_path: Path, d
 
 
 @pytest.mark.anyio
+async def test_a_backup_of_an_unstamped_file_with_obligations_names_the_layout_that_reads_them(
+    tmp_path: Path, data: Path
+) -> None:
+    """F4: a file written before the stamp can already hold promised money."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:  # as a build before the stamp left it
+        connection.execute("PRAGMA user_version = 0")
+        connection.commit()
+
+    report = _root(tmp_path, data, Clock()).run_now()
+    assert report is not None
+    assert report.outcome == "ok"
+    assert report.copy is not None
+    manifest = json.loads((tmp_path / "backup" / report.copy / "manifest.json").read_text())
+    assert manifest["schema"] == SCHEMA_VERSION, (
+        "a manifest naming 0 would let a layout-1 build restore promised money it cannot see"
+    )
+
+
+@pytest.mark.anyio
 async def test_a_newer_database_is_not_backed_up(tmp_path: Path, data: Path) -> None:
     """F3: this build does not hand out a backup of a file it cannot open."""
     store = data / "ppma.sqlite"
@@ -353,6 +384,23 @@ async def test_a_copy_for_a_newer_layout_is_refused_by_the_check(
     monkeypatch.setattr(_backup_copy, "SCHEMA_VERSION", SCHEMA_VERSION - 1)
     with pytest.raises(BackupError, match=f"written with storage schema {SCHEMA_VERSION}"):
         check_copy(tmp_path / "backup" / report.copy)
+
+
+@pytest.mark.anyio
+async def test_a_copy_naming_a_newer_layout_is_refused_by_the_check(
+    tmp_path: Path, data: Path
+) -> None:
+    """F5: a manifest on untrusted media cannot claim a layout this build does not read."""
+    await _schema(data / "ppma.sqlite")
+    report = _root(tmp_path, data, Clock()).run_now()
+    assert report is not None
+    assert report.copy is not None
+    copy = tmp_path / "backup" / report.copy
+    manifest = json.loads((copy / "manifest.json").read_text())
+    (copy / "manifest.json").write_text(json.dumps({**manifest, "schema": SCHEMA_VERSION + 1}))
+
+    with pytest.raises(BackupError, match="names storage schema"):
+        check_copy(copy)
 
 
 def test_a_path_that_is_no_backup_is_refused(tmp_path: Path) -> None:
