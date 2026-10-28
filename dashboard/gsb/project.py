@@ -22,6 +22,7 @@ from .config import Config
 from .github import GitHubError
 from .reports import artifact_layer, parse_report_zip
 from .run_window import collect as collect_run_window
+from .ci_pytest import CI_NAME, TEST_STEP
 
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 # How many runs get jobs and artifacts read. Nightly is picked first.
@@ -71,7 +72,8 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
                         # Only the proof and failed steps are kept; the snapshot stays small.
                         "steps": [{"name": s.get("name"), "conclusion": s.get("conclusion")}
                                   for s in j.get("steps", [])
-                                  if s.get("name") in PROOF_STEPS or s.get("conclusion") == "failure"][:60]}
+                                  if s.get("name") in PROOF_STEPS or s.get("name") == TEST_STEP
+                                  or s.get("conclusion") == "failure"][:60]}
                        for j in jobs]
         run["jobs_status"] = "available"
     except GitHubError:
@@ -129,14 +131,15 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
         previous = cached.get(str(artifact["id"]))
         identity = [run["id"], run["attempt"], artifact["id"], artifact.get("digest"), artifact.get("updated_at"), parser_version]
         if previous and previous.get("counts") is not None and (previous.get("cache_key") == identity or artifact.get("expired")):
-            run["tests"].append(previous)
+            run["tests"].append({**previous, "expired": bool(artifact.get("expired"))})
             continue
         if inspected.get(str(artifact["id"])) == identity:
             if previous:
                 run["tests"].append(previous)
             continue
         entry = {"cache_key": identity, "name": name, "layer": artifact_layer(name), "artifact_id": artifact["id"],
-                 "created_at": artifact.get("created_at"), "url": run["url"] + f"/artifacts/{artifact['id']}",
+                  "created_at": artifact.get("created_at"), "url": run["url"] + f"/artifacts/{artifact['id']}",
+                  "expired": bool(artifact.get("expired")),
                  "status": "expired" if artifact.get("expired") else "unavailable", "counts": None, "cases": []}
         if not artifact.get("expired"):
             try:
@@ -177,7 +180,7 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     # Deleting/expiring an artifact must not erase previously observed counts.
     for key, previous in cached.items():
         if previous.get("counts") is not None and not any(str(t["artifact_id"]) == key for t in run["tests"]):
-            run["tests"].append(previous)
+            run["tests"].append({**previous, "expired": True})
     if inspected:
         run["inspected"] = inspected
     if run["tests"]:
@@ -225,6 +228,11 @@ def select_detailed_runs(runs, rules, default_branch, limit=DETAILED_RUNS):
         if run.get("conclusion") in ("failure", "timed_out", "startup_failure"):
             add(run)
             break
+    # Case counts must use the exact latest CI attempt in each scope, even on a
+    # busy PR day where several workflows would otherwise exhaust the budget.
+    for event in ("push", "pull_request"):
+        add(next((run for run in runs if run.get("name") == CI_NAME and run.get("event") == event
+                  and (event != "push" or run.get("branch") == default_branch)), None))
     lanes = set()
     for run in runs:
         lane = lane_of(run, rules, default_branch)
@@ -425,6 +433,10 @@ def build_project(gh, repo, settings=None, *, history=None):
             from .ppma_e2e import build as build_ppma_e2e, read_real_app_report
             nights = [run for run in nightly_runs(doc["quality"]["runs"], rules)
                       if run.get("branch") == meta["default_branch"]]
+            from .ci_pytest import summarize as summarize_ci_pytest
+            tests["ppma_ci_pytest"] = summarize_ci_pytest(doc["quality"]["runs"],
+                                                        meta["default_branch"],
+                                                        nightly=nights[0] if nights else None)
             app_report = None
             if nights:
                 try:

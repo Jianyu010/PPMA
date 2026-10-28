@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[2]
 CI = ROOT / ".github/workflows/ci.yml"
@@ -68,6 +69,22 @@ def test_contract_tag_dependency_remains_fail_closed() -> None:
     assert "steps.tags.outcome == 'success'" in breaking
 
 
+def test_only_the_evidence_upload_may_fail_without_failing_the_check() -> None:
+    """Tier-1 stays fail-closed: exactly one step, the non-gate evidence upload, may fail (#1837).
+
+    It runs after every gate and a tolerated step failure skips nothing, so it can neither turn a
+    green test run red nor hide a red one. Anything else in the required job must fail the check.
+    """
+    parsed = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    assert set(parsed["jobs"]) == {"check"}
+    steps = parsed["jobs"]["check"]["steps"]
+    tolerated = [step.get("name") for step in steps if step.get("continue-on-error") is True]
+    assert tolerated == ["Upload pytest JUnit report"]
+    upload = next(step for step in steps if step.get("name") == "Upload pytest JUnit report")
+    assert upload["if"] == "${{ always() }}"
+    assert not any("run" in step for step in steps if step.get("continue-on-error") is True)
+
+
 def test_required_check_and_all_entrypoints_are_preserved() -> None:
     source = CI.read_text(encoding="utf-8")
     assert "\n  check:\n" in source
@@ -76,7 +93,6 @@ def test_required_check_and_all_entrypoints_are_preserved() -> None:
     assert "workflow_call:" in source
     assert "!github.event.pull_request.draft" in source
     assert "cancel-in-progress: true" in source
-    assert "continue-on-error: true" not in source
 
     # Early failure must still revoke the merge gate; hygiene stays a required check.
     gate = (ROOT / ".github/workflows/gate-queue.yml").read_text(encoding="utf-8")
