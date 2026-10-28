@@ -12,7 +12,8 @@ until the first post-merge CI artifact is observed.
 - A read-only collector picks the exact newest default-branch CI push, newest PR CI run and
   canonical latest Nightly; totals, failures, skips, SHA, attempt and source links appear on
   Overview, CI and Tests, with the three scopes kept distinct.
-- Missing, stale/expired and malformed reports remain unknown; step/report contradictions\n  show inconsistent, PR evidence is labelled self-reported, and zero actual executions do
+- Missing, stale/expired and malformed reports remain unknown; step/report contradictions
+  show inconsistent, PR evidence is labelled self-reported, and zero actual executions do
   not become a 100% pass rate. Nightly E2E classes keep their own distinct evidence policy.
 - This first slice covers pytest only, not all `make check` commands. No gate, permission,
   schedule or public-hosting changes.

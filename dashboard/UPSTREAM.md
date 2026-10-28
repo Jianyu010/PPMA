@@ -92,7 +92,8 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
     existing CI run (main, PR and Nightly separately). CI derives a bounded count
     summary from run/attempt-scoped JUnit XML in the required check, then uploads it from
     a separate non-required reporter job. Missing, expired, malformed,
-    wrong-attempt, step/report-inconsistent and zero-execution records cannot produce a green case count.\n    PR-scope counts are explicitly self-reported, not marked as trusted-main verified. This is not the sum of all `make check` targets or
+    wrong-attempt, step/report-inconsistent and zero-execution records cannot produce a green case count.
+    PR-scope counts are explicitly self-reported, not marked as trusted-main verified. This is not the sum of all `make check` targets or
     an attestation of real external-App E2E.
 
 ## Added, not patched
