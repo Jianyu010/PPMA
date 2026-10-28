@@ -249,7 +249,8 @@ def test_a_stall_that_recovered_is_still_recorded(
     log = (evidence / "log.txt").read_text(encoding="utf-8")
     assert "stall: " in log
     assert log.splitlines()[-1] == "unsettled: 0"
-    assert receipt["hard_invariants"] is True
+    # The receipt and the artifact agree: neither calls a barrier that stalled settled (#1287 F6).
+    assert receipt["hard_invariants"] is False
     verdicts = case_checks.assess(evidence)
     assert verdicts.decided["settles"] is False, "a stall is never a settled barrier"
 

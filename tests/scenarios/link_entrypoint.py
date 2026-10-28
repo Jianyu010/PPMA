@@ -418,9 +418,14 @@ def _tail(seen: dict[str, Any]) -> str:
 
 
 def _settled(seen: dict[str, Any]) -> bool:
-    """Whether the attempt's settle barrier reached an idle, still PPMA (spec §5.3, #1287)."""
+    """Whether the attempt's settle barrier reached an idle, still PPMA and never stalled.
+
+    ``case_checks`` decides §8.1 ``settles`` from the same log as "no barrier gave up *and* no
+    stall", so a barrier that recovered from a stall is not a clean one here either: the receipt
+    may not say the hard invariants held while the attempt's own evidence fails them (#1287 F6).
+    """
     settle = seen.get("settle")
-    return isinstance(settle, dict) and settle.get("settled") is True
+    return isinstance(settle, dict) and settle.get("settled") is True and not settle.get("stalls")
 
 
 def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
