@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+import yaml  # type: ignore[import-untyped]  # PyYAML has no stubs in the locked CI env.
 
 from scripts import ci_weekly_manual as manual
 
