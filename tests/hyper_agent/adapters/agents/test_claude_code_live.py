@@ -127,6 +127,23 @@ async def test_a_streaming_session_answers_after_the_input_that_arrived_mid_turn
 
 
 @pytest.mark.anyio
+async def test_a_retried_session_is_handed_the_input_the_failed_one_had_taken() -> None:
+    """The mailbox outlives one attempt; input it already gave up must not be lost with it."""
+    channel = LiveChannel()
+    runner = FakeLiveRunner()
+    running = asyncio.create_task(_agent(runner).ask(_request(channel)))
+    await runner.waiting.wait()
+
+    assert channel.deliver("the build is green again") is True
+    await running
+
+    retry = FakeLiveRunner(follow_up=False)
+    await _agent(retry).ask(_request(channel))
+
+    assert retry.calls[0].replay == ("the build is green again",)
+
+
+@pytest.mark.anyio
 async def test_a_session_with_no_live_input_ends_at_its_first_answer() -> None:
     channel = LiveChannel()
     runner = FakeLiveRunner(follow_up=False)

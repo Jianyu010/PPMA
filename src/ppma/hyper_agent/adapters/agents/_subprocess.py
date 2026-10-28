@@ -89,7 +89,9 @@ class LiveInvocation:
     line, its newline included; ``encode`` encodes each later one the same way, so the encoding
     stays the adapter's business while the pipe stays this module's. ``on_line`` sees every
     stdout line and returns whether the session should keep its input open: ``False`` on the
-    answer to the newest message written, which closes the input and lets the CLI exit.
+    answer to the newest message written, which closes the input and lets the CLI exit. ``replay``
+    is input a previous session of the same ask already took from ``inbox``: it was consumed
+    rather than left queued, so this session has to run it too.
     """
 
     argv: tuple[str, ...]
@@ -100,6 +102,7 @@ class LiveInvocation:
     inbox: LiveInputSource
     encode: Callable[[str], bytes]
     on_line: Callable[[bytes], bool]
+    replay: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,8 +343,9 @@ async def run_live_subprocess(call: LiveInvocation) -> CompletedRun:
 
     The first message is written at once and the input stays open. Each message the mailbox hands
     over is written as the next user message of the same session. ``on_line`` ends the session on
-    the answer to the newest message written: the input is then closed and the CLI exits by
-    itself, or is killed with what it started after ``EXIT_GRACE``.
+    the answer to the newest message written: the mailbox is closed and the input shut, and the
+    CLI exits by itself or is killed with what it started after ``EXIT_GRACE``. The bound covers
+    the answer, not the exit: a turn answered inside it is returned even when the child lingers.
     """
     process = await _spawn(call.argv, call.env, call.cwd)
     assert process.stdin is not None
@@ -356,6 +360,9 @@ async def run_live_subprocess(call: LiveInvocation) -> CompletedRun:
         try:
             process.stdin.write(call.message)
             await process.stdin.drain()
+            for replay in call.replay:
+                process.stdin.write(call.encode(replay))
+                await process.stdin.drain()
             while True:
                 text = await call.inbox.take()
                 if text is None:
@@ -366,15 +373,22 @@ async def run_live_subprocess(call: LiveInvocation) -> CompletedRun:
             pass  # the session ended first; its answer is what the transcript has
 
     def on_line(line: bytes) -> None:
-        if not call.on_line(line):
-            finished.set()
+        if call.on_line(line):
+            return
+        finished.set()
+        # The answer decides the session, and the pump is still waiting inside ``take`` for a
+        # message the engine would never run: close the mailbox here rather than when the child
+        # is reaped, so delivery says no to the caller that would otherwise lose the input.
+        call.inbox.close()
 
     async def supervise() -> None:
         nonlocal killed
         assert process.stdin is not None
-        answered = asyncio.create_task(finished.wait())
-        await asyncio.wait({answered, waiter}, return_when=asyncio.FIRST_COMPLETED)
-        answered.cancel()
+        answered = asyncio.create_task(finished.wait(), name="mission-live-answer")
+        try:
+            await asyncio.wait({answered, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            answered.cancel()  # a timed-out or cancelled session must not leave it pending
         with contextlib.suppress(Exception):
             process.stdin.close()
         writer.cancel()
@@ -396,7 +410,15 @@ async def run_live_subprocess(call: LiveInvocation) -> CompletedRun:
     waiter = asyncio.create_task(process.wait())
     tasks = (writer, stdout, stderr, waiter)
     try:
-        await asyncio.wait_for(supervise(), call.timeout)
+        try:
+            await asyncio.wait_for(supervise(), call.timeout)
+        except TimeoutError:
+            if not finished.is_set():
+                raise
+            # The turn was answered within the bound and only the exit ran past it. Discarding an
+            # answer in hand would buy a retry of a question the engine already answered.
+            killed = True
+            await _stop_tree(process)
         await asyncio.gather(stdout, stderr)
         code = 0 if killed else (process.returncode or 0)
         return CompletedRun(code, stdout.result(), stderr.result(), dropped[0])

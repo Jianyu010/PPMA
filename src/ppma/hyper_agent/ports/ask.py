@@ -173,6 +173,18 @@ class LiveInputSource(Protocol):
     async def take(self) -> str | None:
         """The next message for the running session, or ``None`` when the ask ended."""
 
+    def close(self) -> None:
+        """End the mailbox: nothing more is accepted and a waiting reader wakes to ``None``.
+
+        The session's answer ends it, not the ask: a message accepted after the engine answered
+        is one no turn of that session would ever run."""
+
+    def taken(self) -> tuple[str, ...]:
+        """What this mailbox has handed out so far, oldest first.
+
+        A session that failed is asked again as a new one, and the input the failed session had
+        already taken has to reach that one; what it left queued is still there to be read."""
+
 
 @dataclass(frozen=True, slots=True)
 class AskRequest:

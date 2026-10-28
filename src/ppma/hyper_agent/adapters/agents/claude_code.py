@@ -324,6 +324,8 @@ class ClaudeCodeAgent:
                     inbox=request.live,
                     encode=session.message,
                     on_line=session.feed,
+                    # A retry is a new session: input the last one took goes into this one too.
+                    replay=request.live.taken(),
                 )
                 run = await self._invoke_live(invocation, request.task)
                 raw, read = self._parse(
