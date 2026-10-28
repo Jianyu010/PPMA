@@ -38,7 +38,8 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
             "occurred_at": f"2026-10-{day:02d}T08:10:00+00:00",
             "causation_id": cause,
             "payload": {
-                "status": "executed", "result": {"verified_on_disk": True},
+                "status": "executed",
+                "result": {"verified_on_disk": True},
                 "secret": "PRIVATE_NOTE_TEXT",
             },
         }
@@ -48,16 +49,22 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
                 ("me", seq, value["id"], json.dumps(value), value["occurred_at"]),
             )
 
-    def command(self, ident: str, day: int, *, operation: str = "obsidian.update_note") -> None:
+    def command(
+        self, ident: str, day: int, *, operation: str = "obsidian.update_note"
+    ) -> None:
         self.state(
             f"commands/{ident}",
             {
-                "command_id": ident, "decision_id": f"d{ident}", "type": operation,
+                "command_id": ident,
+                "decision_id": f"d{ident}",
+                "type": operation,
                 "target": "obsidian" if operation.startswith("obsidian") else "inbox",
                 "issued_at": f"2026-10-{day:02d}T08:00:00+00:00",
                 "args": {
-                    "note_id": "PRIVATE_NOTE_IDENTIFIER", "content": "PRIVATE_NOTE_TEXT",
-                    "title": "PRIVATE_TITLE", "body": "PRIVATE_NOTE_TEXT",
+                    "note_id": "PRIVATE_NOTE_IDENTIFIER",
+                    "content": "PRIVATE_NOTE_TEXT",
+                    "title": "PRIVATE_TITLE",
+                    "body": "PRIVATE_NOTE_TEXT",
                 },
             },
         )
@@ -69,7 +76,9 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
     def report(self) -> dict[str, Any]:
         return diagnose(self.path, start=date(2026, 10, 27), days=2)
 
-    def test_distinct_cross_day_write_commands_are_visible_without_note_text(self) -> None:
+    def test_distinct_cross_day_write_commands_are_visible_without_note_text(
+        self,
+    ) -> None:
         self.command("first", 27)
         self.command("second", 28)
         self.command("notice", 28, operation="ui.notify")
@@ -77,14 +86,21 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
         self.event(2, "command.outcome", 27, cause="first")
         self.event(3, "command.outcome", 28, cause="second")
         report = self.report()
-        assert [x["command_id"] for x in report["obsidian_writes"]] == ["first", "second"]
+        assert [x["command_id"] for x in report["obsidian_writes"]] == [
+            "first",
+            "second",
+        ]
         assert report["counts_per_day"]["writes"] == {"2026-10-27": 1, "2026-10-28": 1}
         assert report["obsidian_writes"][0]["outcomes"][0]["status"] == "executed"
         assert report["obsidian_writes"][1]["outcomes"][0]["verified_on_disk"]
         assert "multiple_write_commands" in report["signals_not_verdicts"][0]
         assert len(report["notifications"]) == 1
         serialized = json.dumps(report)
-        for private in ("PRIVATE_NOTE_TEXT", "PRIVATE_TITLE", "PRIVATE_NOTE_IDENTIFIER"):
+        for private in (
+            "PRIVATE_NOTE_TEXT",
+            "PRIVATE_TITLE",
+            "PRIVATE_NOTE_IDENTIFIER",
+        ):
             assert private not in serialized
 
     def test_same_command_redelivery_distinct_from_new_command(self) -> None:
@@ -105,11 +121,21 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
         assert len(report["obsidian_writes"]) == 1
 
     def test_recurring_plan_evidence_exposes_no_plan_body(self) -> None:
-        self.state("surface/plans/private-plan", {
-            "status": "active", "steps": [{"every": "P1D", "command": {
-                "type": "obsidian.update_note", "args": {"content": "PRIVATE_NOTE_TEXT"},
-            }}],
-        })
+        self.state(
+            "surface/plans/private-plan",
+            {
+                "status": "active",
+                "steps": [
+                    {
+                        "every": "P1D",
+                        "command": {
+                            "type": "obsidian.update_note",
+                            "args": {"content": "PRIVATE_NOTE_TEXT"},
+                        },
+                    }
+                ],
+            },
+        )
         report = self.report()
         assert report["recurring_plans"][0]["obsidian_effect"]
         assert "private-plan" not in json.dumps(report)

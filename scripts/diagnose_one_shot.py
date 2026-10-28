@@ -56,7 +56,9 @@ def _limited(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return items
 
 
-def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict[str, Any]:
+def diagnose(
+    db: Path, *, start: date, days: int = 2, space: str = "me"
+) -> dict[str, Any]:
     """Summarize one bounded UTC interval from the owner's existing SQLite file.
 
     It never creates a database, writes a WAL or returns any unfiltered JSON value.
@@ -74,7 +76,8 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
         states: dict[str, dict[str, Any]] = {}
         provenance: dict[str, str] = {}
         for key, raw, provenance_raw in connection.execute(
-            "SELECT key, value_json, provenance_json FROM state WHERE space = ?", (space,)
+            "SELECT key, value_json, provenance_json FROM state WHERE space = ?",
+            (space,),
         ):
             if isinstance(key, str) and key.startswith(_KEYS):
                 states[key] = _object(raw)
@@ -114,7 +117,9 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
             {
                 "id": event.get("id"),
                 "at": event["occurred_at"],
-                "status": payload.get("status") if isinstance(payload.get("status"), str) else None,
+                "status": payload.get("status")
+                if isinstance(payload.get("status"), str)
+                else None,
                 "verified_on_disk": result.get("verified_on_disk") is True,
             }
         )
@@ -206,13 +211,17 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
     notices.sort(key=lambda item: (item["issued_at"], item["command_id"]))
     signals = []
     if len(writes) > 1:
-        signals.append("multiple_write_commands: compare resource hashes and new user requests")
+        signals.append(
+            "multiple_write_commands: compare resource hashes and new user requests"
+        )
     if any(len(item["outcomes"]) > 1 for item in writes):
         signals.append("repeated_outcomes_for_one_command_id")
     if plans:
         signals.append("recurring_plan_present: check authorization and target")
     if notices:
-        signals.append("notifications_present: body withheld; correlate the matching Feed item")
+        signals.append(
+            "notifications_present: body withheld; correlate the matching Feed item"
+        )
     return {
         "window_utc": [begin.isoformat(), end.isoformat()],
         "space": space,
@@ -235,13 +244,19 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--database", required=True, type=Path, help="Exact local PPMA sqlite path")
-    parser.add_argument("--start", required=True, type=date.fromisoformat, help="UTC YYYY-MM-DD")
+    parser.add_argument(
+        "--database", required=True, type=Path, help="Exact local PPMA sqlite path"
+    )
+    parser.add_argument(
+        "--start", required=True, type=date.fromisoformat, help="UTC YYYY-MM-DD"
+    )
     parser.add_argument("--days", type=int, default=2, choices=(1, 2, 3))
     parser.add_argument("--space", default="me")
     args = parser.parse_args()
     try:
-        report = diagnose(args.database, start=args.start, days=args.days, space=args.space)
+        report = diagnose(
+            args.database, start=args.start, days=args.days, space=args.space
+        )
     except (ValueError, sqlite3.Error) as error:
         parser.error(f"cannot produce reliable evidence: {type(error).__name__}")
     print(json.dumps(report, ensure_ascii=False, indent=2))
