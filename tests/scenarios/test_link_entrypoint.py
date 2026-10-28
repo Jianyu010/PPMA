@@ -73,6 +73,8 @@ def test_a_linked_native_app_note_lands_in_the_ledger(tmp_path: Path) -> None:
         for entry in ledger
     )
     assert "link: connected" in (evidence / "log.txt").read_text(encoding="utf-8")
+    policy = json.loads((evidence / "flow.json").read_text(encoding="utf-8"))
+    assert policy["space"] == "me", "the flow policy the attempt's own PPMA published (#1287)"
     d9, _ = runner._d9_attempt(
         cast(Scenario, SimpleNamespace(id="linking-native-app")), evidence, secrets=()
     )
@@ -212,8 +214,11 @@ def test_a_settled_attempt_records_its_barrier(tmp_path: Path) -> None:
     verdicts = case_checks.assess(evidence)
     assert verdicts.decided["settles"] is True
     assert verdicts.decided["no_errors"] is True
-    # No flow table carries yet: the name every attempt must leave undecided (#1287).
-    assert "flow_policy" in verdicts.unverified
+    assert (evidence / "flow.json").is_file(), "the link attempt recorded its own policy"
+    assert verdicts.decided["flow_policy"] is True
+    # Losing optional policy evidence must not silently become a green invariant (#1287).
+    (evidence / "flow.json").unlink()
+    assert "flow_policy" in case_checks.assess(evidence).unverified
     assert receipt["hard_invariants"] is True
 
 

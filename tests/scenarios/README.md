@@ -184,7 +184,11 @@ plus the checksum-verified Electron zip; the runner forwards only the directory
 (`PPMA_SCENARIO_STABLE_RELEASE`). The entrypoint hands that tree to its installer through the
 installer's own hand-over, so `desktop.json` must record `channel: stable` and the tag. No
 pre-fetch, or one without `release.json`, is BLOCKED; a failed install fails the step and a
-`ppma` that does not start fails the predicate.
+`ppma` that does not start fails the predicate. When the installed server answers
+`GET /v0/spaces/me/flow` (ADR-0033), that policy is written as `flow.json` beside the four §7.3
+files — optional evidence, so a stable release that predates the route records no policy and
+`flow_policy` stays unverified rather than failing the install (#1287). `link_entrypoint.py`
+reads the same route from its own PPMA and writes it the same way.
 
 ### Missions cadence bridge (#1477, #1492 J/L)
 

@@ -9,10 +9,16 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from pathlib import Path
+
+import pytest
 
 from scripts.ci_upgrade import (
+    SETTLE_S,
     Result,
+    Server,
     SpaceSnapshot,
+    UpgradeError,
     event,
     kept_previous,
     missing,
@@ -98,3 +104,46 @@ def test_events_are_namespaced_app_events_with_ulids() -> None:
     assert len(message["id"]) == 26
     assert set(message["id"]) <= set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     assert ulid() != ulid()
+
+
+class _Answers(Server):
+    """A ``Server`` whose every read answers one fixed 200 body, remembering its timeout."""
+
+    def __init__(self, body: bytes) -> None:
+        super().__init__(Path("/ppma"), Path("/data"), Path("/backup"), Path("/home"), Path("/log"))
+        self._body = body
+        self.timeouts: list[float] = []
+
+    def call(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        ctype: str = "application/json",
+        *,
+        timeout: float = SETTLE_S + 30,
+    ) -> tuple[int, bytes]:
+        self.timeouts.append(timeout)
+        return 200, self._body
+
+
+def test_a_read_that_answers_an_object_is_returned() -> None:
+    assert _Answers(b'{"state": "idle"}').get("/_local/status") == {"state": "idle"}
+
+
+def test_a_read_passes_the_timeout_it_was_given() -> None:
+    """A caller with little budget left bounds the read itself (#1908 F1)."""
+    answers = _Answers(b'{"state": "idle"}')
+    answers.get("/_local/status", timeout=2.5)
+    assert answers.timeouts == [2.5]
+
+
+def test_a_read_that_answers_no_object_is_an_upgrade_error() -> None:
+    """A JSON ``null`` or array is a refused read, not a ``TypeError`` out of ``Server.get``.
+
+    The install case's settle barrier polls this route, so a body it cannot use must reach the
+    attempt as an error it records rather than a crash that loses its evidence (#1902 F1).
+    """
+    for body in (b"null", b"[]", b'"idle"', b"not json"):
+        with pytest.raises(UpgradeError):
+            _Answers(body).get("/_local/status")
