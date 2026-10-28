@@ -26,9 +26,7 @@ REPO = "Jianyu010/PPMA"
 OWNER = "Jianyu010"
 ISSUE = 1893
 SHA = re.compile(r"[0-9a-f]{40}\Z")
-COMMENT_URL = re.compile(
-    rf"https://github\.com/{REPO}/issues/{ISSUE}#issuecomment-([1-9][0-9]*)\Z"
-)
+COMMENT_URL = re.compile(rf"https://github\.com/{REPO}/issues/{ISSUE}#issuecomment-([1-9][0-9]*)\Z")
 ACKNOWLEDGMENT = "MANUAL ROLLBACK ONLY"
 OUTCOMES = frozenset({"PASS", "OVERRULE"})
 _REASONS = re.compile(r"[\w \-.,;:()/\u4e00-\u9fff]{12,160}\Z", re.UNICODE)
@@ -52,8 +50,10 @@ def _tag(gh: Any, name: str) -> dict[str, Any] | None:
     ):
         raise ValueError("unexpected tag reference")
     tag = gh.call("GET", f"/git/tags/{ref['object']['sha']}")
-    if not isinstance(tag, dict) or tag.get("tag") != name or not isinstance(
-        tag.get("object"), dict
+    if (
+        not isinstance(tag, dict)
+        or tag.get("tag") != name
+        or not isinstance(tag.get("object"), dict)
     ):
         raise ValueError("unexpected annotation")
     if tag["object"].get("type") != "commit" or not isinstance(tag.get("message"), str):
@@ -62,8 +62,13 @@ def _tag(gh: Any, name: str) -> dict[str, Any] | None:
 
 
 def _receipt(
-    *, candidate_sha: str, actor: str, outcome: str,
-    evidence: str, reason: str, comment_digest: str,
+    *,
+    candidate_sha: str,
+    actor: str,
+    outcome: str,
+    evidence: str,
+    reason: str,
+    comment_digest: str,
 ) -> str:
     """Canonical durable annotation: never claim an automated Weekly PASS."""
     return (
@@ -169,8 +174,11 @@ def attest(
             return block("manual evidence comment identity or attestation mismatch")
         comment_digest = hashlib.sha256(comment["body"].encode("utf-8")).hexdigest()
         message = _receipt(
-            candidate_sha=candidate_sha, actor=actor,
-            outcome=outcome, evidence=evidence_url, reason=reason,
+            candidate_sha=candidate_sha,
+            actor=actor,
+            outcome=outcome,
+            evidence=evidence_url,
+            reason=reason,
             comment_digest=comment_digest,
         )
         # Exact annotation binding makes a retry idempotent. A conflicting
@@ -182,7 +190,8 @@ def attest(
             result.update(tag=name, state="MANUAL_ATTESTED", reason="already exists")
             return result
         tag = gh.call(
-            "POST", "/git/tags",
+            "POST",
+            "/git/tags",
             {"tag": name, "message": message, "object": candidate_sha, "type": "commit"},
         )
         if (
@@ -194,9 +203,7 @@ def attest(
         # Create-only Git ref. Never use PATCH/DELETE and never retry an
         # ambiguous POST: reread it to distinguish success from failure.
         with suppress(OSError, ValueError, TypeError, urllib.error.HTTPError):
-            gh.call(
-                "POST", "/git/refs", {"ref": f"refs/tags/{name}", "sha": tag["sha"]}
-            )
+            gh.call("POST", "/git/refs", {"ref": f"refs/tags/{name}", "sha": tag["sha"]})
         final = _tag(gh, name)
         if (
             final is None
