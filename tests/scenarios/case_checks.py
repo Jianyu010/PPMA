@@ -14,8 +14,8 @@ Two rules make the answer trustworthy rather than optimistic:
   because a partial artifact that never wrote them did not record "nothing failed". The error,
   stall, problem and settle signals are driver-side and only exist in a log whose writer recorded
   them. Such a log ends with an ``unsettled: <n>`` line (``live_entrypoint.py`` and, once its
-  barrier ran, ``link_entrypoint.py``), and only that last line is the marker: without it
-  ``no_errors`` and ``settles`` are reported *unverified*, never passed.
+  barrier ran, ``link_entrypoint.py`` and ``install_entrypoint.py``), and only that last line is
+  the marker: without it ``no_errors`` and ``settles`` are reported *unverified*, never passed.
 - ``flow_policy`` is always unverified: its stated source is the flow table, which no attempt
   artifact carries yet (the decision is open on #1287).
 
