@@ -100,6 +100,7 @@ def test_documented_cases_block_before_process_or_network(
     assert report["attempts_skipped"] == 3
     assert report["cases"][0]["repeat"] is None
     assert report["cases"][0]["attempted"] is False
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def test_probation_cases_run_but_are_never_counted(
@@ -137,6 +138,7 @@ def test_over_budget_blocks_before_execution(
     assert report["planned_attempts"] == 3
     assert report["attempts_skipped"] == 3
     assert report["cases"] == []
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def test_ui_web_cases_are_selected_only_by_a_gui_run(
@@ -528,6 +530,7 @@ def test_interrupted_attempt_has_atomic_inflight_receipt_before_finally(
             assert snapshot["observed_calls_complete"] is False
             assert snapshot["attempts_skipped"] == 1
             assert snapshot["stable_release"] == "NOT_AUTHORIZED"
+            assert snapshot["case_invariants"] == "NOT_VERIFIED"
             raise SystemExit(9)
         return {"state": "OBSERVED_PASS", "calls_used": 1}
 
@@ -571,6 +574,7 @@ def test_invalid_sha_is_never_reported_as_candidate(
     report = json.loads((out / "scenario-execution.json").read_text())
     assert report["candidate_sha"] is None
     assert report["state"] == "BLOCKED"
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def _executable_case() -> Any:
@@ -1125,6 +1129,7 @@ def test_outside_pinned_repo_reservoir_blocks_without_loading(
     report = json.loads((tmp_path / "receipt" / "scenario-execution.json").read_text())
     assert report["reason"] == "scenario root outside pinned repository"
     assert report["d9_invariants"] == "NOT_VERIFIED"
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def test_child_cannot_forge_wall_seconds_in_receipt(
