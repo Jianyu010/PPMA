@@ -137,7 +137,11 @@ spend. The same credential values enter D9's `no_secrets` scan of attempt eviden
 without treating an ordinary credential-free endpoint path as a secret. An endpoint with
 an ambiguous short query value or malformed URL is refused before the child starts.
 This is local fail-closed evidence screening, not authorization to upload raw attempt
-directories or claim an authenticated regression baseline (#1284 F1/F2, #1915 F1/F2). Each boolean corresponds to
+directories or claim an authenticated regression baseline (#1284 F1/F2, #1915 F1/F2).
+A receipt outside that form is refused as `incomplete or over-budget
+executable evidence` followed by the first check that failed — a field name, one of our counts,
+or one of the case's declared numbers, never the child's text or field names — so a BLOCKED row
+in the weekly artifact names its own cause. Each boolean corresponds to
 one declared manifest step/predicate. The child cannot print raw prompts or
 transcripts into the redacted report. A successful local assertion is only
 `OBSERVED_PASS`: it is **not** trusted physical-request accounting, a
