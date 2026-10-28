@@ -210,6 +210,28 @@ def test_amend_bumps_the_version_and_discards_the_old_pending_timers() -> None:
     asyncio.run(scenario())
 
 
+def test_amending_a_plan_can_join_the_mission_that_caused_the_amendment() -> None:
+    """#774 review F3: an install over an active plan is an amendment, and it still names the
+    mission whose report this decision answered; a plain amend keeps the plan's own."""
+
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        plan = _plan(_effect(at=at(2)), ends=at(72))
+        await seed(state, SPACE, install(plan, now=NOW))
+        pending = await pending_timers(state, SPACE)
+        op = PlanOp(op="install", plan_id="p1", steps=(_effect("ecg2", at=at(5)),))
+        amended, _ = amend(plan, op, now=at(1), pending=pending, proposed_by=("d1",))
+        assert amended.proposed_by == ("d1",)
+        kept, _ = amend(
+            plan, PlanOp(op="amend", plan_id="p1", steps=op.steps), now=at(1), pending=pending
+        )
+        assert kept.proposed_by == plan.proposed_by
+        joined, _ = amend(amended, op, now=at(1), pending=pending, proposed_by=("d1", "d2"))
+        assert joined.proposed_by == ("d1", "d2")
+
+    asyncio.run(scenario())
+
+
 def test_stop_ends_the_plan_and_discards_pending_timers() -> None:
     async def scenario() -> None:
         state = InMemoryStateStore(clock=clock)
