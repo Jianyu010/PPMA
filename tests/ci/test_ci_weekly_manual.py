@@ -1,0 +1,181 @@
+"""Strict offline negatives for the manual-only Weekly rollback route (#1893)."""
+
+from __future__ import annotations
+
+import io
+import urllib.error
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from scripts import ci_weekly_manual as manual
+
+SHA = "a" * 40
+MAIN = "b" * 40
+NOW = datetime(2026, 10, 28, 10, 0, tzinfo=UTC)
+URL = f"https://github.com/Jianyu010/PPMA/issues/1893#issuecomment-12345"
+BODY = f"MANUAL_WEEKLY_RUN\nCandidate SHA: {SHA}\nOutcome: PASS\nRun checks: make check\n"
+
+
+class FakeGitHub:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.main_status = "ahead"
+        self.comment_author = manual.OWNER
+        self.body = BODY
+        self.tag_refs: dict[str, str] = {}
+        self.tags: dict[str, dict[str, Any]] = {}
+        self.fail_post_ref = False
+        self.record_before_fail = True
+
+    def call(self, method: str, path: str, payload: Any = None) -> Any:
+        self.calls.append((method, path))
+        if method == "GET" and path.startswith("/compare/"):
+            return {"status": self.main_status}
+        if method == "GET" and path == "/issues/comments/12345":
+            return {"id": 12345, "user": {"login": self.comment_author}, "body": self.body}
+        if method == "GET" and path.startswith("/git/ref/tags/"):
+            name = path.split("/")[-1]
+            if name not in self.tag_refs:
+                raise urllib.error.HTTPError(path, 404, "missing", None, io.BytesIO())
+            return {
+                "ref": f"refs/tags/{name}",
+                "object": {"type": "tag", "sha": self.tag_refs[name]},
+            }
+        if method == "GET" and path.startswith("/git/tags/"):
+            return self.tags[path.split("/")[-1]]
+        if method == "POST" and path == "/git/tags":
+            assert payload["type"] == "commit"
+            assert payload["object"] == SHA
+            tag_sha = "c" * 40
+            self.tags[tag_sha] = {
+                "tag": payload["tag"],
+                "object": {"type": "commit", "sha": SHA},
+                "message": payload["message"],
+            }
+            return {"sha": tag_sha}
+        if method == "POST" and path == "/git/refs":
+            name = payload["ref"].removeprefix("refs/tags/")
+            if not self.fail_post_ref or self.record_before_fail:
+                self.tag_refs[name] = payload["sha"]
+            if self.fail_post_ref:
+                raise OSError("response lost")
+            return {}
+        raise AssertionError(f"unexpected {method} {path}")
+
+
+def run(gh: FakeGitHub, **changes: Any) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "actor": manual.OWNER,
+        "repo": manual.REPO,
+        "branch": "refs/heads/main",
+        "run_sha": MAIN,
+        "candidate_sha": SHA,
+        "evidence_url": URL,
+        "reason": "Manual operator verified a fixed SHA",
+        "outcome": "PASS",
+        "acknowledgement": manual.ACKNOWLEDGMENT,
+        "run_id": 12,
+        "attempt": 1,
+        "now": NOW,
+    }
+    params.update(changes)
+    return manual.attest(gh, **params)
+
+
+def test_manual_attestation_creates_annotated_tag_not_automated_pass() -> None:
+    gh = FakeGitHub()
+    report = run(gh)
+    assert report["state"] == "MANUAL_ATTESTED"
+    assert report["created"] is True
+    assert report["tag"] == "weekly-manual-2026-10-28-aaaaaaaaaaaa"
+    assert report["biweekly_candidate"] == report["stable_release"] == "NOT_AUTHORIZED"
+    annotation = gh.tags["c" * 40]["message"]
+    assert "NOT AUTOMATED PASS" in annotation
+    assert f"candidate_sha: {SHA}" in annotation
+    assert URL in annotation
+    assert [call for call in gh.calls if call[0] == "POST"] == [
+        ("POST", "/git/tags"),
+        ("POST", "/git/refs"),
+    ]
+
+
+def test_retry_new_run_id_does_not_mutate_ref() -> None:
+    gh = FakeGitHub()
+    assert run(gh)["state"] == "MANUAL_ATTESTED"
+    gh.calls.clear()
+    result = run(gh, run_id=999, attempt=2)
+    assert result["state"] == "MANUAL_ATTESTED"
+    assert result["created"] is False
+    assert all(method == "GET" for method, _ in gh.calls)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"actor": "not-the-owner"},
+        {"repo": "other/repo"},
+        {"branch": "refs/heads/other"},
+        {"run_sha": "not-a-sha"},
+        {"candidate_sha": "a" * 39},
+        {"reason": "short"},
+        {"reason": "valid reason\nleaked second line"},
+        {"acknowledgement": "I approve the release"},
+        {"outcome": "automated-PASS"},
+        {"run_id": True},
+        {"evidence_url": "https://evil.example/issues/1893#issuecomment-12345"},
+    ],
+)
+def test_invalid_or_unauthorized_input_never_reaches_api(change: dict[str, Any]) -> None:
+    gh = FakeGitHub()
+    assert run(gh, **change)["state"] == "BLOCKED"
+    assert gh.calls == []
+
+
+def test_comment_must_be_owner_authored_and_sha_outcome_bound() -> None:
+    for author, body in [
+        ("stranger", BODY),
+        (manual.OWNER, BODY.replace(SHA, "b" * 40)),
+        (manual.OWNER, BODY.replace("Outcome: PASS", "Outcome: OVERRULE")),
+        (manual.OWNER, "no signed source"),
+    ]:
+        gh = FakeGitHub()
+        gh.comment_author = author
+        gh.body = body
+        assert run(gh)["state"] == "BLOCKED"
+        assert not any(method == "POST" for method, _ in gh.calls)
+
+
+def test_non_ancestor_or_tag_collision_refuses_a_write() -> None:
+    gh = FakeGitHub()
+    gh.main_status = "diverged"
+    assert run(gh)["state"] == "BLOCKED"
+    assert not any(method == "POST" for method, _ in gh.calls)
+    gh = FakeGitHub()
+    assert run(gh)["state"] == "MANUAL_ATTESTED"
+    gh.calls.clear()
+    report = run(gh, reason="Manual operator gave a different reason")
+    assert report["state"] == "BLOCKED"
+    assert not any(method == "POST" for method, _ in gh.calls)
+
+
+def test_ambiguous_create_only_rereads_without_second_post() -> None:
+    gh = FakeGitHub()
+    gh.fail_post_ref = True
+    assert run(gh)["state"] == "MANUAL_ATTESTED"
+    assert sum(method == "POST" and path == "/git/refs" for method, path in gh.calls) == 1
+    gh = FakeGitHub()
+    gh.fail_post_ref = True
+    gh.record_before_fail = False
+    assert run(gh)["state"] == "BLOCKED"
+    assert sum(method == "POST" and path == "/git/refs" for method, path in gh.calls) == 1
+
+
+def test_owner_explicit_overrule_is_not_machine_pass() -> None:
+    gh = FakeGitHub()
+    gh.body = BODY.replace("Outcome: PASS", "Outcome: OVERRULE")
+    result = run(gh, outcome="OVERRULE")
+    assert result["state"] == "MANUAL_ATTESTED"
+    assert "manual_outcome: OVERRULE" in gh.tags["c" * 40]["message"]
+    assert result["stable_release"] == "NOT_AUTHORIZED"
