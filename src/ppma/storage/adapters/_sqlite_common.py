@@ -40,8 +40,33 @@ def _is_busy(exc: sqlite3.Error) -> bool:
     return (exc.sqlite_errorcode & 0xFF) == sqlite3.SQLITE_BUSY
 
 
+SCHEMA_VERSION = 2
+"""The shared PPMA SQLite layout (#461, #157 B4).
+
+1 — ``events``, ``state`` and ``space_versions``.
+2 — the build that stamped the file knows the System-2 budget obligations (``budget_days``,
+``budget_dispatches`` and ``budget_reservations``, created by ``SqliteMonetaryBudget`` when it
+first opens the file, plus the revision that tracks them). A file stamped 2 must not be read by
+a build that knows only 1: the obligations in it are money already promised, and an older build
+would read the file happily while spending as if nothing had been promised.
+
+The version lives in the file itself (``PRAGMA user_version``), is stamped transactionally with
+the schema, and is recorded in a backup's manifest. A file that reads 0 predates the stamp: its
+schema is this build's older layout, which the idempotent DDL below brings up to date.
+"""
+
+
 class StorageClosedError(RuntimeError):
     """An operation was attempted after ``close()`` had run."""
+
+
+class StorageSchemaError(RuntimeError):
+    """The file's layout is newer than this build's: refusing to read what it cannot understand.
+
+    Raised instead of opening a database a newer PPMA wrote (#157 B4). Opening it read-write
+    would apply this build's older DDL over a newer layout; reading it would let this build
+    spend past budget obligations it cannot see. Both are worse than an explicit refusal.
+    """
 
 
 def utc(value: datetime) -> datetime:
@@ -204,10 +229,13 @@ class SqliteStoreBase:
             self._conn.execute("BEGIN IMMEDIATE")
             began = True
         try:
+            self._wait_at_most(deadline)
+            written = self._refuse_newer_schema()
             for statement in self._SCHEMA_SQL.split(";"):
                 if statement.strip():
                     self._wait_at_most(deadline)
                     self._conn.execute(statement)
+            self._stamp_schema(written)
             if began:
                 self._wait_at_most(deadline)
                 self._conn.execute("COMMIT")
@@ -220,6 +248,31 @@ class SqliteStoreBase:
                 with contextlib.suppress(sqlite3.Error):
                     self._conn.execute("ROLLBACK")
             raise
+
+    def _refuse_newer_schema(self) -> int:
+        """The file's layout version, refusing one this build cannot read (#157 B4).
+
+        Read inside the schema transaction, before any DDL: a newer layout is not something this
+        build may touch, and refusing here says which versions are involved instead of failing
+        later on a statement it does not recognise.
+        """
+        written = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        if written > SCHEMA_VERSION:
+            raise StorageSchemaError(
+                f"this database was written with storage schema {written}; this PPMA reads up "
+                f"to {SCHEMA_VERSION} — open it with the PPMA that wrote it, or a later one"
+            )
+        return written
+
+    def _stamp_schema(self, written: int) -> None:
+        """Record this build's layout once the schema above is applied (#157 B4).
+
+        Stamped in the DDL's own transaction, so a file never claims a version whose tables a
+        failed commit rolled back. A backup's manifest names the same number, and that is what
+        refuses a restore into a build that reads less than the file needs.
+        """
+        if written < SCHEMA_VERSION:
+            self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     async def _run(self, fn: Callable[..., _T], *args: Any) -> _T:
         """Run synchronous ``fn(conn, *args)`` in a worker thread, serialized and close-safe.

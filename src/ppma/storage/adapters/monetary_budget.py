@@ -196,10 +196,11 @@ class SqliteMonetaryBudget(SqliteStoreBase):
     """Atomic reservation/settlement ledger, compatible with PPMA's SQLite file.
 
     Passing the existing PPMA SQLite path gives durability and transactions across processes.
-    Budget-table revision tracking is migrated transactionally on connection; full
-    application schema versioning remains a separate integration step. This adapter itself
-    makes no claim about what a provider may bill: it holds the ceilings the owner configured
-    (#157 B2/B4), and ``MoneyAgent`` is what reserves against them before egress.
+    Budget-table revision tracking is migrated transactionally on connection, and the file
+    carries the shared schema version (#157 B4), so this ledger — like the event and state
+    stores — refuses one a newer PPMA wrote rather than reading obligations it cannot see.
+    This adapter makes no claim about what a provider may bill: it holds the ceilings the owner
+    configured (#157 B2/B4), and ``MoneyAgent`` is what reserves against them before egress.
     """
 
     _SCHEMA_SQL = _SCHEMA
