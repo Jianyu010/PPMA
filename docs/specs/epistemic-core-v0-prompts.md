@@ -722,7 +722,7 @@ by level; Balanced (the default) adds none, so the framing above is unchanged th
 
 The level also sets which wake kinds reach this ask at all (Off: `user_request`; Quiet: also
 `answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`,
-`noise_pattern`, `filter_probe`; the
+`noise_pattern`, `filter_probe`, `effect_contradicted`; the
 others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
 
 The conversation's language (#1024): when it is not English, the framing gains one bullet after

@@ -46,6 +46,10 @@ user's dated commitment with nothing keeping it (spec §14 rule 16)."""
 MISSION_REPORT = "mission_report"
 """The wake kind of a mission's report: the ref beside it is the answered dispatch's work id."""
 
+EFFECT_CONTRADICTED = "effect_contradicted"
+"""The wake kind of an app's record contradicting an effect a mission proposed (#774): the refs
+are the proposing dispatches' work ids and the command whose item the app reports gone."""
+
 EVENT_APP_REF_PREFIX = "from:"
 """Prefix of a ref naming an app an event of the waking commit came in."""
 
@@ -66,6 +70,7 @@ KINDS = frozenset(
         "noise_pattern",
         "filter_probe",
         PLAN_CHECK,
+        EFFECT_CONTRADICTED,
     }
 )
 """The wake kinds (plan §8); an unknown kind in a record is kept as text."""
