@@ -211,12 +211,12 @@ def test_the_two_halves_of_no_owed_answers_do_not_change_the_soak_check() -> Non
     assert no_owed_answers(asked).ok
 
 
-def test_the_case_invariants_cover_the_voters_default_set_but_not_flow_policy() -> None:
-    """One table for the names `vote.py` requires, with `flow_policy` reported uncheckable."""
+def test_the_case_invariants_cover_every_name_the_voter_requires() -> None:
+    """One table for the names `vote.py` requires, `flow_policy` included (#1287)."""
     from tests.scenarios.vote import DEFAULT_HARD_INVARIANTS
     from tests.soak.checks import CASE_INVARIANTS
 
-    assert set(CASE_INVARIANTS) == set(DEFAULT_HARD_INVARIANTS) - {"flow_policy"}
+    assert set(CASE_INVARIANTS) == set(DEFAULT_HARD_INVARIANTS)
     seen = _healthy()
     for name, checks in CASE_INVARIANTS.items():
         assert checks, name
@@ -224,3 +224,94 @@ def test_the_case_invariants_cover_the_voters_default_set_but_not_flow_policy() 
             result = check(seen)
             assert result.name
             assert isinstance(result.ok, bool), (name, result)
+
+
+POLICY = {
+    "space": "soak",
+    "clearances": [{"label": "health", "target": "diet", "level": "deny"}],
+    "labels": ["health", "financial", "personal"],
+    "pending": [],
+}
+
+
+def _held(label: str, target: str, **levels: int) -> dict[str, Any]:
+    counts = {"ask": 0, "deny": 0, "limited": 0, **levels}
+    return {"label": label, "target": target, **counts}
+
+
+def _with_flow(policy: Any, holds: Any) -> Observation:
+    seen = _healthy()
+    seen.flow = policy
+    seen.status["flow"] = {"holds": holds}
+    return seen
+
+
+def _flow(seen: Observation) -> tuple[str, ...]:
+    from tests.soak.checks import flow_policy_holds
+
+    return flow_policy_holds(seen).details
+
+
+def test_a_hold_at_the_pinned_level_agrees_with_the_policy() -> None:
+    seen = _with_flow(
+        POLICY,
+        {"total": 2, "ask": 0, "deny": 2, "limited": 0, "pairs": [_held("health", "diet", deny=2)]},
+    )
+    assert _flow(seen) == ()
+
+
+def test_a_pair_the_policy_does_not_pin_reads_ask() -> None:
+    """ADR-0033: an unpinned pair is held at ``ask``; a hold there is the policy working."""
+    seen = _with_flow(
+        POLICY,
+        {
+            "total": 1,
+            "ask": 1,
+            "deny": 0,
+            "limited": 0,
+            "pairs": [_held("personal", "mail", ask=1)],
+        },
+    )
+    assert _flow(seen) == ()
+
+
+def test_a_hold_off_the_pinned_level_fails_flow_policy() -> None:
+    """A hold on a pair the policy cleared ``full`` is a rule the server did not publish."""
+    cleared = {**POLICY, "clearances": [{"label": "health", "target": "diet", "level": "full"}]}
+    seen = _with_flow(
+        cleared,
+        {"total": 1, "ask": 0, "deny": 1, "limited": 0, "pairs": [_held("health", "diet", deny=1)]},
+    )
+    assert _flow(seen) == ("health -> diet: a deny hold, but the policy pins full",)
+
+
+def test_a_tally_that_is_not_the_sum_of_its_rows_fails_flow_policy() -> None:
+    seen = _with_flow(
+        POLICY,
+        {"total": 5, "ask": 0, "deny": 2, "limited": 0, "pairs": [_held("health", "diet", deny=2)]},
+    )
+    assert _flow(seen) == ("the tally says 5 holds, its rows say 2",)
+
+
+def test_a_level_sum_that_is_not_the_sum_of_its_rows_fails_flow_policy() -> None:
+    """``FlowHolds.snapshot`` totals the levels; a level sum that disagrees is truncated too."""
+    seen = _with_flow(
+        POLICY,
+        {"total": 2, "ask": 0, "deny": 3, "limited": 0, "pairs": [_held("health", "diet", deny=2)]},
+    )
+    assert _flow(seen) == ("the level totals say 3 holds, its rows say 2",)
+
+
+def test_a_partial_tally_decides_nothing_rather_than_holding_nothing() -> None:
+    """An empty or half-written tally is not evidence that nothing was held (#1287 F2)."""
+    partial = ("the status carries no complete flow hold tally",)
+    for holds in ({}, {"total": 0}, {"total": "0", "pairs": []}, {"total": 0, "pairs": []}):
+        assert _flow(_with_flow(POLICY, holds)) == partial, holds
+
+
+def test_an_attempt_that_recorded_no_policy_never_passes_flow_policy() -> None:
+    """Without ``flow.json`` the holds have nothing to be checked against (#1287)."""
+    seen = _healthy()
+    seen.status["flow"] = {"holds": {"total": 0, "pairs": []}}
+    assert _flow(seen) == ("the attempt recorded no flow policy",)
+    assert _flow(_with_flow(POLICY, None)) == ("the status carries no complete flow hold tally",)

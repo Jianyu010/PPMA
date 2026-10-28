@@ -74,6 +74,9 @@ class Observation:
     """Each wait that saw no progress for ``stall_seconds``: phase, state, waiting_for."""
     problems: list[str] = field(default_factory=list)
     """Driver-side failures: a rejected post or upload, a phase that never settled."""
+    flow: dict[str, Any] | None = None
+    """The flow policy the server published (``GET /v0/spaces/<space>/flow``), when the attempt
+    recorded it; ``None`` leaves ``flow_policy`` undecided (#1287)."""
     phases: dict[str, float] = field(default_factory=dict)
     """Wall seconds per phase."""
     ask_wall_seconds: list[float] = field(default_factory=list)

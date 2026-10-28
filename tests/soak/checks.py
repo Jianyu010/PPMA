@@ -23,7 +23,7 @@ it decided. Each check is a pure function of an ``Observation``.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from tests.soak import ledger
 from tests.soak.driver import Observation
@@ -124,6 +124,87 @@ def failed_asks(seen: Observation) -> Check:
             if counts.get("permanent")
         ],
     )
+
+
+LEVELS = ("ask", "deny", "limited")
+"""The clearance levels a rule-13 hold can record (ADR-0033 decisions 4 and 9); ``full`` never
+holds a command, so it never appears in a hold tally."""
+
+
+def _clearances(policy: dict[str, Any]) -> dict[tuple[str, str], str]:
+    """The policy's pinned level per ``(label, target)``; a pair it does not pin reads ``ask``."""
+    levels: dict[tuple[str, str], str] = {}
+    for item in policy.get("clearances") or ():
+        if not isinstance(item, dict):
+            continue
+        label, target, level = item.get("label"), item.get("target"), item.get("level")
+        if isinstance(label, str) and isinstance(target, str) and isinstance(level, str):
+            levels[(label, target)] = level
+    return levels
+
+
+def is_tally(holds: Any) -> bool:
+    """Whether ``holds`` is a whole rule-13 tally (``FlowHolds.snapshot``): a ``pairs`` list, an
+    integer ``total`` and an integer count for every level. A partial one is not a tally that held
+    nothing, so it must never pass (#1287 F2)."""
+    return (
+        isinstance(holds, dict)
+        and isinstance(holds.get("pairs"), list)
+        and type(holds.get("total")) is int
+        and all(type(holds.get(level)) is int for level in LEVELS)
+    )
+
+
+def holds_recorded(status: dict[str, Any]) -> bool:
+    """Whether ``status`` carries a whole rule-13 hold tally (``status.flow.holds``): the field
+    ``flow_policy`` is a verdict about."""
+    flow = status.get("flow")
+    return isinstance(flow, dict) and is_tally(flow.get("holds"))
+
+
+def flow_policy_holds(seen: Observation) -> Check:
+    """(c) The policy the server published and the rule-13 holds it recorded agree (ADR-0033).
+
+    A hold says PPMA withheld a command carrying ``label`` from ``target`` at one clearance level
+    (``runtime/observe/flow.py``). The policy it serves says what that pair's level was. The two
+    must not disagree: a hold at ``deny`` for a pair the policy pins ``full`` — or at a level other
+    than the pinned one — is the server enforcing a rule it does not publish, and a ``total`` (or
+    a level sum) that is not the sum of the rows is a truncated tally. A tally missing any of
+    those fields decides nothing and fails closed. What this cannot decide is whether a command
+    that *was* sent carried a label its target was not cleared for: the ledger records a
+    command's target and type but not the labels of its provenance, so the check reports only
+    what both artifacts can show.
+    """
+    if not isinstance(seen.flow, dict) or not seen.flow:
+        return _check("flow_policy", "silent", ["the attempt recorded no flow policy"])
+    status = seen.status.get("flow")
+    raw = status.get("holds") if isinstance(status, dict) else None
+    if not is_tally(raw):
+        return _check("flow_policy", "silent", ["the status carries no complete flow hold tally"])
+    holds = cast(dict[str, Any], raw)
+    pinned = _clearances(seen.flow)
+    failures: list[str] = []
+    counted = 0
+    for row in holds["pairs"]:
+        if not isinstance(row, dict):
+            failures.append("a hold row is not an object")
+            continue
+        label, target = row.get("label"), row.get("target")
+        paired = isinstance(label, str) and isinstance(target, str)
+        want = pinned.get((str(label), str(target)), "ask") if paired else "ask"
+        for level in LEVELS:
+            count = row.get(level)
+            if type(count) is not int or count <= 0:
+                continue
+            counted += count
+            if level != want:
+                failures.append(f"{label} -> {target}: a {level} hold, but the policy pins {want}")
+    if holds["total"] != counted:
+        failures.append(f"the tally says {holds['total']} holds, its rows say {counted}")
+    top = sum(holds[level] for level in LEVELS)
+    if top != counted:
+        failures.append(f"the level totals say {top} holds, its rows say {counted}")
+    return _check("flow_policy", "silent", failures)
 
 
 def call_cap(seen: Observation) -> Check:
@@ -296,6 +377,7 @@ CASE_INVARIANTS: dict[str, tuple[Callable[[Observation], Check], ...]] = {
     "no_open_asks": (open_asks,),
     "requests_answered": (requests_answered,),
     "within_cap": (call_cap,),
+    "flow_policy": (flow_policy_holds,),
 }
 """Spec §8.1's default hard invariants, each with the checked-in checks that decide it.
 
@@ -303,7 +385,8 @@ Several names share one check (``no_owed_outcomes``/``no_open_asks`` split ``no_
 ``settles`` needs both a given-up barrier and a stall). A name passes only when every check it
 lists passes.
 
-``flow_policy`` is deliberately absent. Its stated source is the flow table, which no attempt
-artifact carries: ``status.flow.holds`` counts what the policy withheld and so can never show a
-command that crossed a denied pair. A caller must report it not-checkable, never pass it (#1287).
+``flow_policy`` is decided from two artifacts, never one: the policy the server published
+(``flow.json``, ``GET /v0/spaces/<space>/flow``) and the rule-13 holds in ``status.flow.holds``
+(``flow_policy_holds``). A caller whose attempt recorded no policy must report the name
+not-checkable, never pass it (#1287).
 """

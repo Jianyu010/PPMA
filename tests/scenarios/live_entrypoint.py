@@ -40,6 +40,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from ppma.bootstrap import build
 from ppma.hyper_agent.ports import Agent
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl
@@ -47,7 +49,7 @@ from tests.api import helpers
 from tests.scenarios.fake_entrypoint import COMPARE, COUNT, _message
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, _read_yaml, _within
-from tests.soak import driver
+from tests.soak import driver, scenario
 from tests.soak.apps import HEADERS, INBOX_MODES, OUTCOMES, InboxUser, StandInApp
 
 SCENARIOS = Path(__file__).resolve().parent
@@ -291,6 +293,7 @@ class _Attempt:
         )
         self.steps = [False] * len(case.steps)
         self.feed: list[dict[str, Any]] = []
+        self.flow: dict[str, Any] | None = None
         self.log: list[str] = []
 
     def _left(self) -> float:
@@ -356,6 +359,22 @@ class _Attempt:
                     self.feed = response.json()
                 else:
                     self.night.seen.problems.append(f"could not read the feed: {response.status}")
+                # The policy the server publishes, for the flow_policy invariant (#1287). This
+                # read is optional evidence, so a miss is neither a driver problem nor a failed
+                # attempt: an absent policy simply leaves that name unverified (#1287 F1).
+                # A transport failure or malformed optional JSON must not poison
+                # driver problems; absent flow.json leaves the verdict unverified.
+                with contextlib.suppress(ValueError, httpx.RequestError):
+                    policy = await helpers.request(
+                        self.app,
+                        "GET",
+                        f"/v0/spaces/{scenario.SPACE}/flow",
+                        headers=helpers.AUTH,
+                    )
+                    if policy.status == 200:
+                        body = policy.json()
+                        if isinstance(body, dict):
+                            self.flow = body
 
         return await driver.observed(lambda: self.night.session(play))
 
@@ -372,6 +391,8 @@ class _Attempt:
                 for name, stand_in in self.night.apps.items()
             },
         }
+        if self.flow is not None:
+            files["flow.json"] = self.flow
         for name, value in files.items():
             (self.directory / name).write_text(json.dumps(value, indent=1), encoding="utf-8")
         lines = [
