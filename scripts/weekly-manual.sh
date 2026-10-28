@@ -27,12 +27,30 @@ command -v git >/dev/null || { echo "git is required" >&2; exit 2; }
 command -v uv >/dev/null || { echo "uv is required" >&2; exit 2; }
 command -v make >/dev/null || { echo "make is required" >&2; exit 2; }
 
+# The trusted writer accepts only owner-authored comments. A tester may still
+# rehearse locally and give the resulting receipt to the owner, but must not
+# publish a comment that the attestation workflow is guaranteed to reject.
+if "$publish"; then
+  login="$(gh api user --jq .login)" || { echo "Cannot verify GitHub login" >&2; exit 2; }
+  if [[ "$login" != "Jianyu010" ]]; then
+    echo "Only owner Jianyu010 may publish attestation evidence; retaining local receipt instead." >&2
+    publish=false
+  fi
+fi
+
 # Leave the directory and receipt for human inspection; do not delete local evidence.
 work="$(mktemp -d "${TMPDIR:-/tmp}/ppma-weekly-manual.XXXXXX")"
 source_dir="$work/PPMA"
 printf 'Manual run workspace: %s\n' "$work"
 gh repo clone Jianyu010/PPMA "$source_dir" -- --filter=blob:none --no-checkout
-git -C "$source_dir" fetch --depth 1 origin "$sha"
+# Verify main ancestry *before* running any candidate code in the operator's
+# environment. Fetch complete history: a depth-1 candidate can hide ancestry.
+git -C "$source_dir" fetch --no-tags origin "$sha"
+git -C "$source_dir" fetch --no-tags origin main:refs/remotes/origin/main
+if ! git -C "$source_dir" merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
+  echo "Candidate SHA is not on main; refusing to execute unapproved code." >&2
+  exit 2
+fi
 git -C "$source_dir" checkout --detach "$sha"
 actual="$(git -C "$source_dir" rev-parse HEAD)"
 [[ "$actual" == "$sha" ]] || { echo "SHA mismatch: abort" >&2; exit 2; }
