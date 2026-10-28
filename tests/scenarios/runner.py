@@ -271,7 +271,8 @@ def _case_result(
     # become an execution observation, NEVER a promotion PASS.
     if (
         not isinstance(receipt, dict)
-        or set(receipt) not in (
+        or set(receipt)
+        not in (
             {"steps", "predicates", "hard_invariants", "calls_used"},
             {"steps", "predicates", "hard_invariants", "calls_used", "failure_code"},
         )
