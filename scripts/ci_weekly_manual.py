@@ -1,6 +1,6 @@
 """Human-attested, immutable Weekly MANUAL rollback labels (#1893).
 
-Never use this route for the automated \`weekly-YYYY-MM-DD\` PASS namespace,
+Never use this route for the automated `weekly-YYYY-MM-DD` PASS namespace,
 latest-weekly-pass, a biweekly candidate, stable release or merge-gate.
 The only authority here is an owner's recorded manual attestation; it does not
 prove an automated full run. No untrusted candidate code is executed.
