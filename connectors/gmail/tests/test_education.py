@@ -231,6 +231,23 @@ def test_a_same_day_clock_the_mail_never_settles_is_not_a_restatement() -> None:
     assert [candidate.clock for candidate in notice.candidates] == ["11:59 pm", "5:00 pm"]
 
 
+def test_a_yearless_same_day_clock_correction_is_not_settled() -> None:
+    # The subject keeps the original instant while the body corrects the clock without repeating
+    # the year: the mail settles no time, so the superseded one is not reported as settled
+    # (#1886 F19).
+    notice = education.extract(
+        mail(
+            "CS 101 Assignment 2 due November 3, 2026 at 11:59 pm PST",
+            "Correction: the deadline is November 3 at 4:30 pm.",
+        )
+    )
+    assert notice is not None
+    assert notice.due is None
+    assert notice.ambiguous == {"reason": "year"}
+    assert [candidate.clock for candidate in notice.candidates] == ["11:59 pm", "4:30 pm"]
+    assert notice.candidates[-1].text == "November 3 at 4:30 pm"
+
+
 def test_marketing_and_unrelated_mail_is_never_homework() -> None:
     assert (
         education.extract(
@@ -723,6 +740,95 @@ async def test_an_older_notice_never_undoes_a_newer_move_or_correction(tmp_path:
         "relative",
         "timezone",
     }
+
+
+@pytest.mark.anyio
+async def test_an_older_notice_never_undoes_a_yearless_move_or_correction(
+    tmp_path: Path,
+) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    # Two threads, each read newest first: a move and a clock correction that both write the day
+    # without a year. The older mail repeats the instant each superseded, so it must not settle it
+    # (#1886 F19, F20).
+    receive(
+        upstream,
+        "moved",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "The deadline has been moved to Nov 10.",
+        thread="ps3",
+        received_at=upstream.now - timedelta(days=1),
+    )
+    receive(
+        upstream,
+        "corrected",
+        "MATH 2140 Quiz 2 due November 3, 2026 at 11:59 pm PST",
+        "Correction: the deadline is November 3 at 4:30 pm.",
+        thread="quiz2",
+        received_at=upstream.now - timedelta(days=1),
+    )
+    receive(
+        upstream,
+        "original-3",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="ps3",
+        received_at=upstream.now - timedelta(days=2),
+    )
+    receive(
+        upstream,
+        "original-2",
+        "MATH 2140 Quiz 2 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="quiz2",
+        received_at=upstream.now - timedelta(days=2),
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert [message["payload"]["change"] for message in found] == ["new", "new"]
+    assert all(message["payload"]["due"] is None for message in found)
+    assert {message["payload"]["ambiguous"]["reason"] for message in found} == {"year"}
+
+
+@pytest.mark.anyio
+async def test_a_yearless_clock_correction_is_a_change(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(
+        upstream,
+        "hw1",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="ps3",
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        # The day is already stored and the correction leaves the year open: the time it writes is
+        # a correction of the settled one, not a repeat of it (#1886 F19).
+        receive(
+            upstream,
+            "hw2",
+            "Re: CS 101 Problem Set 3",
+            "Correction: the deadline is November 3 at 4:30 pm.",
+            thread="ps3",
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert [message["payload"]["change"] for message in found] == ["new", "changed"]
+    assert found[1]["payload"]["due"] is None
+    assert found[1]["payload"]["ambiguous"] == {"reason": "year"}
+    assert found[1]["payload"]["previous_due"] == "2026-11-03T23:59:00-08:00"
 
 
 @pytest.mark.anyio

@@ -99,7 +99,7 @@ class Mail(BaseModel):
 _CANDIDATE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["text", "evidence", "at", "precision", "timezone", "reason", "days"],
+    "required": ["text", "evidence", "at", "precision", "timezone", "reason", "days", "clock"],
     "properties": {
         "text": {"type": "string", "description": "The date expression as the mail wrote it."},
         "evidence": {"type": "string", "description": "The sentence the expression came from."},
@@ -119,6 +119,13 @@ _CANDIDATE_SCHEMA = {
             "description": (
                 "Every month/day this statement can name, as ``[month, day]``, even when the year, "
                 "the zone or a numeric date's order is open; empty when it names no day."
+            ),
+        },
+        "clock": {
+            "type": ["string", "null"],
+            "description": (
+                "The time of day the statement wrote, as written, when it wrote one; null when it "
+                "named a day only."
             ),
         },
     },

@@ -262,6 +262,7 @@ class Candidate:
             "timezone": self.timezone,
             "reason": self.reason,
             "days": [[month, day] for month, day in self.days],
+            "clock": self.clock,
         }
 
 
@@ -542,17 +543,39 @@ def _dated(sentence: str, parsed: _Parsed) -> Candidate:
     """One explicit date, with its time and zone when the sentence gives one."""
     evidence = sentence[:CHUNK]
     days = parsed.days
+    # The clock is read before the year and order are checked: a correction that leaves the year
+    # or the order of the day open still writes a time, and a statement that writes a time never
+    # confirms the instant the mail already quoted (#1886 F19).
+    clock = _clock_near(sentence, parsed)
+    written = parsed.text
+    if clock is not None:
+        written = sentence[min(parsed.start, clock.start) : max(parsed.end, clock.end)].strip()
     if parsed.year is None:
-        return Candidate(parsed.text, evidence, None, None, None, "year", days)
-    if parsed.month is None or parsed.day is None:
         return Candidate(
-            parsed.text, evidence, None, None, None, parsed.reason or "date_order", days
+            written,
+            evidence,
+            None,
+            None,
+            None,
+            (clock.reason if clock is not None else None) or "year",
+            days,
+            clock.text if clock is not None else None,
+        )
+    if parsed.month is None or parsed.day is None:
+        reason = (clock.reason if clock is not None else None) or parsed.reason or "date_order"
+        return Candidate(
+            written,
+            evidence,
+            None,
+            None,
+            None,
+            reason,
+            days,
+            clock.text if clock is not None else None,
         )
     day = f"{parsed.year:04d}-{parsed.month:02d}-{parsed.day:02d}"
-    clock = _clock_near(sentence, parsed)
     if clock is None:
         return Candidate(parsed.text, evidence, day, "date", None, None, days)
-    written = sentence[min(parsed.start, clock.start) : max(parsed.end, clock.end)].strip()
     if clock.hour is None:
         return Candidate(
             written, evidence, None, None, None, clock.reason or "relative", days, clock.text

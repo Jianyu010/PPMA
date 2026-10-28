@@ -86,7 +86,25 @@ def _assignment_state(payload: dict[str, Any]) -> tuple[Any, ...]:
         payload.get("task"),
         _days(payload),
         _due_at(payload),
+        _clocks(payload),
     )
+
+
+def _clocks(payload: dict[str, Any]) -> tuple[str, ...]:
+    """The times of day the payload wrote for a day it leaves unsettled, as written.
+
+    A clock the mail wrote and never turned into an instant is not the same statement as one
+    naming the day alone: it may be a correction, so it is part of what an assignment now says,
+    and neither a restatement nor an older mail's instant may replace it (#1886 F19, F20).
+    """
+    clocks: list[str] = []
+    for candidate in payload.get("due_candidates") or ():
+        if not isinstance(candidate, dict):
+            continue
+        clock = candidate.get("clock")
+        if isinstance(clock, str) and clock and candidate.get("at") is None:
+            clocks.append(clock)
+    return tuple(sorted(clocks))
 
 
 def _when(payload: dict[str, Any]) -> datetime | None:
@@ -123,7 +141,15 @@ def _refines(previous: dict[str, Any], content: dict[str, Any]) -> bool:
         # refinement: the older mail is history the newer one has already replaced.
         return False
     days = _days(previous)
-    if days and (int(current[5:7]), int(current[8:10])) not in days:
+    if len(days) != 1 or (int(current[5:7]), int(current[8:10])) not in days:
+        # Only a state that names exactly one day has a day left for the older mail to fill in.
+        # A mail that also moved the deadline names the day it moved from and the day it moved to,
+        # so the older mail's day is always among them and membership alone would undo the move
+        # (#1886 F20).
+        return False
+    if _clocks(previous):
+        # The newer mail wrote a time of day it never turned into an instant: the instant the
+        # older mail settles is the very time the newer one corrected (#1886 F19).
         return False
     return (
         previous.get("thread_id"),
@@ -153,6 +179,8 @@ def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
     earlier = _due_at(previous)
     if at is not None and not (len(at) == 10 and earlier is not None and earlier.startswith(at)):
         return False
+    if _clocks(content):
+        return False  # A time this mail wrote and never settled is a correction, not a repeat.
     return _assignment_state(previous) == _assignment_state({**content, "due": settled})
 
 
