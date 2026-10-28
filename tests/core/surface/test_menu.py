@@ -5,8 +5,9 @@ from typing import Any
 
 import pytest
 
-from ppma.core.surface.entry import Entries, Origin, Tier
+from ppma.core.surface.entry import Entries, Entry, Handle, Origin, Tier
 from ppma.core.surface.menu import MENU_FORMAT, PREVIEW_CHARS, menu_item, preview, render_menu
+from ppma.core.surface.render import render_entry
 from tests.core.surface.helpers import add, app_actor, at, core_actor
 
 
@@ -33,20 +34,98 @@ def _block(text: str) -> dict[str, Any]:
     return parsed
 
 
+def _handle(
+    app: str,
+    item_id: str,
+    *,
+    kind: str | None = None,
+    container: str | None = None,
+    changeable: bool | None = None,
+) -> Handle:
+    return Handle(
+        app=app,
+        item_id=item_id,
+        container=container,
+        kind=kind,
+        changeable=changeable,
+        event_id=f"ev-{app}",
+        seen_at=at(1),
+    )
+
+
+def _handled(entry: Entry, *handles: Handle) -> Entry:
+    return entry.model_copy(update={"handles": handles})
+
+
 def test_a_menu_line_carries_id_category_app_and_a_preview() -> None:
     entries = _space()
     assert menu_item(entries["later"]) == {
         "id": "later",
         "category": "goal",
-        "app": "health",
+        "app": ["health"],
         "preview": "70 kg by Dec 31",
     }
 
 
-def test_an_entry_from_no_app_has_no_app_field() -> None:
+def test_an_entry_no_app_reported_has_an_empty_app_array() -> None:
+    """ID17: ``app`` is ``[]``, present and not null or ``""`` — "no app" must be sayable."""
     entries: Entries = {}
     line = menu_item(add(entries, core_actor(), entry_id="core", text="Runs on Tuesdays"))
-    assert line == {"id": "core", "category": "fact", "preview": "Runs on Tuesdays"}
+    assert line == {"id": "core", "category": "fact", "app": [], "preview": "Runs on Tuesdays"}
+    assert "app" in line
+
+
+def test_an_entry_two_apps_hold_names_both_sorted_and_never_a_primary() -> None:
+    """ID16: calendar and mail both hold the item and ``source_app`` repeats one of them.
+
+    The line names both in sorted order — "calendar" before "mail" is the sort, not a choice of
+    primary — and the details keep each handle's own item id, container and changeability.
+    """
+    entries: Entries = {}
+    reported = add(
+        entries,
+        app_actor("mail", when=at(1)),
+        entry_id="both",
+        category="commitment",
+        text="Send the tax form by Friday",
+        origin=Origin.APP,
+        source_app="mail",
+    )
+    entry = _handled(
+        reported,
+        _handle("calendar", "g-71", kind="calendar", container="Personal", changeable=False),
+        _handle("mail", "m-9", kind="list", container="INBOX", changeable=True),
+    )
+    line = menu_item(entry)
+    assert line["app"] == ["calendar", "mail"]
+    details = render_entry(entry)
+    assert details["handles"] == [
+        {"app": "calendar", "id": "g-71", "calendar": "Personal", "changeable": False},
+        {"app": "mail", "id": "m-9", "list": "INBOX", "changeable": True},
+    ]
+
+
+def test_an_app_named_by_both_the_report_and_a_handle_appears_once() -> None:
+    entries: Entries = {}
+    reported = add(
+        entries,
+        app_actor("health", when=at(1)),
+        entry_id="own",
+        category="goal",
+        text="70 kg by Dec 31",
+        origin=Origin.APP,
+        source_app="health",
+    )
+    entry = _handled(reported, _handle("health", "h-1"))
+    assert menu_item(entry)["app"] == ["health"]
+
+
+def test_a_handles_app_is_named_even_when_the_report_came_from_elsewhere() -> None:
+    """``source_app`` is who first reported the entry; a later app's handle still names it."""
+    entries: Entries = {}
+    inferred = add(entries, core_actor(), entry_id="inferred", text="Dentist on the 14th")
+    entry = _handled(inferred, _handle("calendar", "g-5", kind="calendar", container="Personal"))
+    assert menu_item(entry)["app"] == ["calendar"]
 
 
 def test_the_preview_is_cut_by_character_not_by_utf8_byte() -> None:
@@ -146,7 +225,7 @@ def test_details_shown_cannot_be_negative() -> None:
 
 
 def test_the_header_and_a_line_keep_a_stable_field_order() -> None:
-    """Field order is part of ``menu-v1``: what a reader records is the block text (#1767 §5.3)."""
+    """Field order is part of ``menu-v2``: what a reader records is the block text (#1767 §5.3)."""
     entries = _space()
     block = _block(render_menu(list(entries.values())))
     assert list(block["menu"]) == [
@@ -159,7 +238,7 @@ def test_the_header_and_a_line_keep_a_stable_field_order() -> None:
     ]
     lines = {line["id"]: line for line in block["entries"]}
     assert list(lines["later"]) == ["id", "category", "app", "preview"]
-    assert list(lines["b-first"]) == ["id", "category", "preview"]
+    assert list(lines["b-first"]) == ["id", "category", "app", "preview"]
 
 
 def test_the_scope_goes_into_the_header() -> None:

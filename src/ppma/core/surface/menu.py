@@ -4,7 +4,7 @@ The design of record is #1403 §4; the section numbers below are the 2026-10-27 
 handoff's (§5.3 for the header, §5.4 for the four fields).
 
 A surface used to be rendered as its entries' full text. Under Stage A the default representation
-is a *menu*: for each visible entry its id, its category, the app it came from and a preview of at
+is a *menu*: for each visible entry its id, its category, the apps it came from and a preview of at
 most :data:`PREVIEW_CHARS` characters. The model reads many of these cheaply, and asks for the few
 entries it needs in full, which then arrive as ``SURFACE_DETAILS_EXTERNAL``.
 
@@ -29,9 +29,15 @@ Characters, not UTF-8 bytes: a CJK claim would otherwise be cut at a third of th
 one gets, which is exactly where a preview stops being a usable hint.
 """
 
-MENU_FORMAT = "menu-v1"
+MENU_FORMAT = "menu-v2"
 """The menu's format version. It appears in the header and in a read set, so a reader can tell
-which shape of menu a recorded reading came from (#1767 §5.3)."""
+which shape of menu a recorded reading came from (#1767 §5.3).
+
+``menu-v2`` is ``menu-v1`` with a different ``app`` field: an always-present array of the entry's
+apps instead of the entry's single ``source_app``, omitted when it had none (§4.2 requirement 5).
+The item's shape changed, so the version had to: a reading recorded as ``menu-v1`` says the
+line's app was a string, and the handoff requires an incompatible layout to be told apart rather
+than reinterpreted (§5.3, and its §5 note on invalidating a session across a layout change)."""
 
 
 def preview(entry: Entry, *, limit: int = PREVIEW_CHARS) -> str:
@@ -45,15 +51,33 @@ def preview(entry: Entry, *, limit: int = PREVIEW_CHARS) -> str:
     return " ".join(entry.claim.text.split())[:limit]
 
 
+def menu_apps(entry: Entry) -> tuple[str, ...]:
+    """The apps a menu line names (§4.2 requirement 5): the Core's non-empty ``source_app`` and
+    every handle's ``app``, as one array, sorted and deduplicated.
+
+    Sorted and deduplicated rather than reduced to one "primary" app, because an entry several
+    apps report (ADR-0046) has no primary: ``source_app`` is only the app whose report created the
+    entry, and on most entries it names a handle's app again. An entry no app reported, and none
+    of whose items an app holds, has no app to name at all and says so with ``[]`` - not by
+    leaving the key out and not with an empty string. A reader has to be able to tell "no app"
+    from "this line predates the field", and a missing key reads as the second.
+
+    This is a projection, not a grant: it is not the entry's ``origin``, and it carries none of a
+    handle's permissions or ids. Those stay in the details, which is where a reader may act on
+    them (§4.2 requirement 5, last clause).
+    """
+    named = {app for app in (entry.source_app, *(handle.app for handle in entry.handles)) if app}
+    return tuple(sorted(named))
+
+
 def menu_item(entry: Entry) -> dict[str, JsonValue]:
     """One entry's menu line: identity and a hint, never the claim.
 
-    ``app`` is present only for an entry that came from an app; the user's own words and
-    PPMA's own inferences have no app to name, and inventing one would be a lie about origin.
+    ``app`` is always an array, ``[]`` when no app reported the entry and no app holds its item
+    (§4.2 requirement 5). It is not the origin and not a permission.
     """
     item: dict[str, JsonValue] = {"id": entry.entry_id, "category": entry.category}
-    if entry.source_app is not None:
-        item["app"] = entry.source_app
+    item["app"] = list(menu_apps(entry))
     item["preview"] = preview(entry)
     return item
 
