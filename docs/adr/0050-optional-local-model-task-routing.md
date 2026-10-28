@@ -491,3 +491,47 @@ local-first and 300-second instructions authorize applying that save during inst
 Preserve the selected model, API credential, clearances, shadow switch and interactive limit.
 Tests cover the expanded task cohort, API-only, Core isolation/required context, shape repair
 and backup, priority/cancellation, bounds, live refresh/draft preservation and speed expiry.
+
+## Amendment 3 — One switch replaces the participation dial (#773, 2026-10-28)
+
+The owner removed the graded preference. Handoff §8.3.1 asks for a single **本地优先 / Local
+first** switch and nothing else: no participation percentage, no strictness number, no 1–99
+middle band and no slider. The switch is one persisted boolean (`routing.enabled`, the handoff's
+proposed `use_local_model`), and the UI, the save route and HyperAgent read that one value.
+
+| Switch | The dial position it replaces | Routing |
+|---|---|---|
+| on | the left end | Eligible asks try the selected local model first; only an explicit local failure (unavailable, timeout, transport error, invalid response) falls back to one API target, serially |
+| off | the right end | API only: every ask goes to a permitted API engine; no local answer, fallback, shadow, scoring sample or generative warm-up; a failing API returns the API's own error rather than becoming a local call |
+
+This supersedes §2's dial rows (Dial 100 / Dial 0 / Dial 1–99), §3a's quality profiles and every
+sentence that lets a middle position route. The band is not kept in the background:
+`RoutingUpdate` refuses `strictness` and `shadow` (`extra="forbid"`), so no client can put a tier
+back, and the served settings carry no strictness for a card to read. Menu generation, Core's
+deterministic search/lookup and local state reads are unaffected by the switch; they are not
+local inference.
+
+Migration (handoff §8.3.2) is by intent, not by copying the old flag through. A file carrying
+today's policy version keeps its saved switch, even beside an old field. An older file maps:
+routing disabled, or the API-only right end, become off; the local-first left end and every old
+middle position become on. A file with no saved position — a fresh install — is off, and the
+owner's own choice turns it on. Old scoring and parallel-comparison enables are forced off on
+*every* read, whatever the version, and a save writes that block off; they never migrate as
+working features. The policy version is `local-first-switch-v4`.
+
+The fixed 25-second API fallback goes: handoff §8.3.3 forbids turning one engine's elapsed time
+into the other engine's deadline. A local attempt keeps the owner's 120-second interactive bound
+and the 300-second background policy above; when it fails, the API fallback takes the caller's own
+remaining budget, and the local stage cannot shorten it. Explicit business deadlines, caller
+budgets, owner cancellation and the send-time clearance re-check still bind. This paragraph
+records the decision; the router's slice arithmetic changes in its own PR rather than silently
+inside this one, so `BACKUP_SLICE_SECONDS` still caps the API leg today and A29 stays blocked
+until that PR lands.
+
+Local/API parallel comparison is cancelled in both states (handoff §8.3.4): no shadow pair, no
+dual-run sampling, no quality profile decides admission, and no model scores another model's
+answer. This supersedes Amendment 2's "preserve the … shadow switch": the block is still written
+back as off so an old file cannot revive it, which is not preserving it. Token, cost, speed, memory/CPU and error counts remain displayable observations, and
+reading them generates nothing. The admission checks themselves — task support, labels and
+clearance, media, window capacity and the existing bounded shape repair — stay exactly as they
+were, and a local answer still passes Core's own rules and action checks.

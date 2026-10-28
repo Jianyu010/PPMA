@@ -17,13 +17,11 @@ import json
 import logging
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents._media import TEXT, media_classes
 from ppma.hyper_agent.adapters.agents._render import add_usage, is_picture, is_text_attachment
-from ppma.hyper_agent.adapters.agents.contract import contract_key
-from ppma.hyper_agent.adapters.agents.dial import first_target
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans
 from ppma.hyper_agent.adapters.agents.local_policy import (
     BACKGROUND_TASKS,
@@ -33,7 +31,6 @@ from ppma.hyper_agent.adapters.agents.local_policy import (
     routed_task,
 )
 from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
-from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape, OptionsShape
 from ppma.hyper_agent.ports.errors import (
@@ -45,7 +42,7 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.settings import RouteTarget, RoutingView, SwitchReason
-from ppma.hyper_agent.ports.shadow_pair import EngineIdentity, ShadowPair, ShadowSink
+from ppma.hyper_agent.ports.shadow_pair import EngineIdentity
 from ppma.hyper_agent.ports.tasks import Task
 from ppma.hyper_agent.ports.types import Usage
 
@@ -63,19 +60,6 @@ MIN_SLICE_SECONDS = 2.0
 Target = RouteTarget
 
 
-@dataclass(frozen=True, slots=True)
-class _Promotion:
-    """What looking for a shadow worth promoting came back with (§13 point 7).
-
-    ``answer`` is the local run's answer, ready to publish; ``already_tried`` says the local target
-    counts as tried without another send — because the shadow for this request already failed, or
-    because it was still running when the reply ran out of time.
-    """
-
-    answer: AskAnswer | None = None
-    already_tried: bool = False
-
-
 INTERACTIVE_TASKS: tuple[str, ...] = (Task.CONVERSE_REPLY.value,)
 """Tasks sharing Runtime's interactive deadline and local latency cohort.
 
@@ -87,65 +71,12 @@ def _is_interactive(task: str) -> bool:
     """Whether ``task`` is an interactive reply, in either spelling the runtime puts on an ask.
 
     A request carrying a picture is stamped ``<task>@<media>`` (``hyper_agent/ports/tasks.py``), and
-    that is still the user waiting for one reply, so it is dialled like the plain form; the media
-    itself is weighed where it belongs, by the window and media checks that skip a pair the local
-    model could not read (R13).
+    that is still the user waiting for one reply, so it is routed like the plain form; the media
+    itself is weighed where it belongs, by the window and media checks that hold back an ask the
+    local model could not read (R13).
     """
     return task.partition("@")[0] in INTERACTIVE_TASKS
 
-
-SHADOW_SKIP_SWITCHED_OFF = "switched-off"
-"""The owner has the shadow switch off, so nothing was drawn (H03)."""
-
-SHADOW_SKIP_ROUTING_OFF = "routing-off"
-"""The local feature itself is off, so nothing is routed *or* measured (R01, §8.2)."""
-
-SHADOW_SKIP_NO_LOCAL = "no-local"
-"""No local engine is attached, so there is nothing to run a pair on."""
-
-SHADOW_SKIP_NOT_DRAWN = "not-drawn"
-"""The draw said no, which is most requests once the steady rate applies."""
-
-SHADOW_SKIP_OTHER_TASK = "other-task"
-"""A task whose answer this build has no rubric to compare (H04)."""
-
-SHADOW_SKIP_UNNAMED = "unnamed"
-"""The answer carried no request id, so a pair could not be deduplicated (H10)."""
-
-SHADOW_SKIP_TOO_LARGE = "too-large"
-"""The request is bigger than the local engine's window, so a pair would compare a cut prompt.
-
-The shadow asks the local engine the same frozen request the API answered. Sending one that does
-not fit would produce a pair whose local half was silently truncated — a comparison against an
-answer to a different question — so such a request is counted here instead (§20 R13).
-"""
-
-SHADOW_SKIP_NO_MEDIA = "no-media"
-"""The request carries an image or a PDF this local model's entry says it does not read (§20 R13).
-
-Counted apart from ``too-large`` for the same reason: the pair would not show what the model can do
-with the question, it would show what it does without the picture. A model whose classes are
-unknown is not counted here, because unknown is not a refusal.
-"""
-
-SHADOW_SKIP_TEXT_DROPPED = "text-dropped"
-"""The ask's text is past one message's budget, so the pair would be about a note, not the file.
-
-Counted apart from ``too-large`` because the two are different limits: a window is how much the
-model reads, and this is how much one chat message may show. Past that budget the adapter puts a
-note where the file was, so the local half would answer a question about a file it was never given —
-a comparison with a different question (§20 R13).
-"""
-
-_SKIP_KEYS: dict[SkipReason, str] = {
-    SkipReason.SWITCHED_OFF: SHADOW_SKIP_SWITCHED_OFF,
-    SkipReason.NO_LOCAL: SHADOW_SKIP_NO_LOCAL,
-    SkipReason.NOT_DRAWN: SHADOW_SKIP_NOT_DRAWN,
-}
-"""The sampler's reasons as the short words a counter and a report use."""
-
-DEFAULT_COHORT_SEED = "ppma-local-shadow"
-"""The cohort the sampling digest is taken under, stable across restarts by design."""
 
 _SWITCHABLE: tuple[type[BaseException], ...] = (
     AnswerShapeError,
@@ -476,9 +407,7 @@ class LocalRouterAgent:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         stats: SwitchStats | None = None,
         sends: LocalSends | None = None,
-        shadow: ShadowSink | None = None,
         api_peer: Callable[[], Agent | None] | None = None,
-        cohort_seed: str = DEFAULT_COHORT_SEED,
         spans: LocalSpans | None = None,
         ask_seconds: float = 120.0,
     ) -> None:
@@ -497,9 +426,6 @@ class LocalRouterAgent:
         self._stats = stats
         # Counts the local sends in flight, which an uninstall waits for before deleting (§8.2).
         self._sends = sends
-        # Where a drawn pair goes (§18); None keeps a bare router from shadowing anything.
-        self._shadow = shadow
-        self._cohort = cohort_seed
         # How long this process's own local sends took (§20 B12). Shared through the constructor so
         # a caller can inspect it, and empty on a fresh process: nothing is remembered across
         # restarts, and no measurement means no candidate is filtered on speed.
@@ -549,17 +475,12 @@ class LocalRouterAgent:
             return (("api", api),) if api is not None else ()
         if api is None:
             return (("local", local),)
-        if view.settings.strictness == 0:
+        if view.settings.enabled:
             return (("local", local), ("api", api))
-        # Step 3's other end, and step 4's comparison for the positions between them. This build
-        # hands in neither a sufficient profile nor a price version, so the formula answers "API
-        # first" and names which of the two it is missing; when both exist the order changes here
-        # with no rule rewritten.
-        if 1 <= view.settings.strictness <= 99:
-            choice = first_target(view.settings.strictness, evidence=None, forecast=None)
-            if choice.target == "local":
-                return (("local", local), ("api", api))
-        return (("api", api), ("local", local))
+        # The switch is off, so the API starts and the local engine is nowhere in the order: v4
+        # has no middle position that would ask the API first and keep the local leg behind it
+        # (§8.3.1). `first_target` and the profile it reads are unreachable from here.
+        return (("api", api),)
 
     def _since(self, started: datetime) -> int:
         """Whole milliseconds from ``started`` to now, never negative — the reply's own time."""
@@ -605,11 +526,6 @@ class LocalRouterAgent:
                 self._spans.record((self._clock() - started).total_seconds())
             if self._sends is not None:
                 self._sends.end()
-
-    @staticmethod
-    def _next_is_local(order: tuple[tuple[Target, Agent], ...], index: int) -> bool:
-        """Whether the target the switch would try next is the local engine."""
-        return index + 1 < len(order) and order[index + 1][0] == "local"
 
     def _over_window(self, request: AskRequest, view: RoutingView) -> bool:
         """Whether this ask is bigger than the room the local engine really takes (§20 R13).
@@ -706,172 +622,21 @@ class LocalRouterAgent:
         shown = _within_text_budget(request).attachments
         return tuple(a.data for a in shown) != tuple(a.data for a in request.attachments)
 
-    async def _maybe_shadow(
-        self, request: AskRequest, answer: AskAnswer, view: RoutingView
-    ) -> None:
-        """Offer the request the API just answered to the shadow store, if it was drawn.
-
-        This is the sampler's first caller: it supplies what the dice are not allowed to own — the
-        owner's switch, whether an engine is attached, and how many pairs already exist — and then
-        gets out of the way. A request without a stable id is not shadowed at all, because a pair
-        that cannot be deduplicated would weigh twice in any average computed from it (H10).
-
-        Only the interactive reply reaches here: :meth:`ask` hands every other task to the chain
-        below untouched and counts the skip itself (§17.5, H04).
-        """
-        sink = self._shadow
-        if sink is None:
-            return
-        if not local_allowed(view) or not local_allowed(self._state()):
-            return
-        if not _is_interactive(request.task):
-            sink.note_skip(SHADOW_SKIP_OTHER_TASK)
-            return
-        local = self._local()
-        request_id = answer.provenance.request_id
-        if local is None:
-            sink.note_skip(SHADOW_SKIP_NO_LOCAL)
-            return
-        if self._over_window(request, view):
-            # The pair would ask local the same frozen request, so it meets the same window: a
-            # truncated half is a comparison with a different question, and a sample nobody can
-            # trust is worse than a counted skip (§20 R13).
-            sink.note_skip(SHADOW_SKIP_TOO_LARGE)
-            return
-        if self._lacking_media(request, view) is not None:
-            # Same reasoning as the window: a pair would send the picture to a model that cannot
-            # read it, and the local half would then be an answer to a smaller question.
-            sink.note_skip(SHADOW_SKIP_NO_MEDIA)
-            return
-        if self._drops_text(request):
-            # And the same again for text past one message's budget: the pair would ask local a
-            # question whose file the adapter replaced with a note, so the local half would answer
-            # about a file it was never given (§20 R13).
-            sink.note_skip(SHADOW_SKIP_TEXT_DROPPED)
-            return
-        if not request_id:
-            sink.note_skip(SHADOW_SKIP_UNNAMED)
-            return
-        decision = decide(
-            request_id,
-            cohort_seed=self._cohort,
-            settings=view.settings.shadow,
-            pairs_collected=sink.collected(),
-            local_attached=True,
-        )
-        if not decision.sampled:
-            # Every declined request is counted with its reason, so "no pairs" can always be read
-            # as a decision instead of as a silent failure (H03, H05).
-            reason = decision.skipped_reason
-            sink.note_skip(SHADOW_SKIP_NOT_DRAWN if reason is None else _SKIP_KEYS[reason])
-            return
-        pair = ShadowPair(
-            request_id=request_id,
-            task=request.task,
-            probability=decision.probability,
-            window=decision.window.value,
-            created_at=self._clock(),
-            # The frozen request the foreground sent: the same input, shape and labels (H01).
-            request=request,
-            # The answer to compare against, in the field its shape names: text for text, the
-            # validated object for JSON, the probability map for options. Exactly one is set, so
-            # the pair carries what the API actually published rather than a rendering of it.
-            api_text=answer.text,
-            api_json=answer.json,
-            api_options=answer.options,
-            # The policy it was drawn under: a pair only stands in for a later ask of the same
-            # request when the version has not changed under it (§13 point 7).
-            policy_version=view.settings.policy_version,
-            # Which two engines produced the answers, so the sample is attributable to a model
-            # rather than to "the local model" in general (H10, §20 E04). The local side is read
-            # from the binding that is about to be asked, the API side from the answer's own
-            # provenance: neither is inferred from what happens to be installed later.
-            local_engine=_local_identity(view),
-            api_engine=EngineIdentity(
-                provider=answer.provenance.adapter, model=answer.provenance.model
-            ),
-            # How this build asked, so a template, framing or schema change starts a new profile
-            # instead of inheriting this one's score (§20 E04). Derived from the frozen request,
-            # never from the owner's words: two turns asked the same way are one contract.
-            contract=contract_key(request),
-            # Which build of the serving runtime will answer the local leg, from the same binding
-            # the pair is about (§20 E04). An in-place upgrade changes how the same weights answer,
-            # so a build the record cannot name stays unknown rather than inheriting a known one's
-            # score — which is also what §18.3 line 513 asks of a published version.
-            runtime_version=view.local.runtime_version,
-        )
-        try:
-            await sink.offer(pair, local)
-        except Exception as exc:  # a comparison that cannot start is not a failed reply (H02)
-            logger.warning(
-                "shadow: the pair for %s was not kept (%s)", request_id, type(exc).__name__
-            )
-
-    def _note_routing_off(self) -> None:
-        """Count that the feature, not the sample, is why nothing was drawn (§20 R01)."""
-        sink = self._shadow
-        if sink is not None:
-            sink.note_skip(SHADOW_SKIP_ROUTING_OFF)
-
-    async def _promote(
-        self, request: AskRequest, view: RoutingView, seconds: float
-    ) -> _Promotion | None:
-        """Answer the API's failure with a local shadow already run for this request (§13.7).
-
-        A shadow that is running, or one that has finished, is the one qualified backup the API's
-        failure is allowed to take: promoting it spends no second local send, and its answer is the
-        same question the reply was already asking. ``None`` means this request was never shadowed,
-        so the ordinary switch to local still happens.
-
-        Once a record is found, the local target is spent for this ask whatever it holds — an
-        answer to publish, a failure, or a run still going when the time ran out — because asking
-        the local engine again would be the duplicate send §13 point 7 forbids.
-        """
-        if not local_allowed(self._state()):
-            return None
-        sink = self._shadow
-        if sink is None:
-            return None
-        record = sink.shadow_for(request, policy_version=view.settings.policy_version)
-        if record is None:
-            return None
-        if not record.settled:
-            if seconds < MIN_SLICE_SECONDS:
-                return _Promotion(already_tried=True)
-            settled = await sink.settle(record, timeout=seconds)
-            if settled is None:
-                return _Promotion(already_tried=True)
-            record = settled
-        if record.local_text is None or record.local_provenance is None:
-            # The run settled as a failure, or as an answer in a structured shape that this reply
-            # cannot be rebuilt from: either way the local target was already tried, so it is not
-            # sent the same question a second time (§13 point 7).
-            return _Promotion(already_tried=True)
-        # The winner's provenance names the engine that actually answered, and its spend is charged
-        # to this reply exactly once (line 452).
-        return _Promotion(
-            answer=AskAnswer(
-                text=record.local_text,
-                json=None,
-                options=None,
-                calibrated=False,
-                provenance=record.local_provenance,
-                usage=sink.promote(record),
-            )
-        )
-
     async def ask(self, request: AskRequest) -> AskAnswer:
         view = self._state()
         if not view.settings.enabled:
-            # The feature is off (§20 R01): the API leg answers exactly as it did before #773 and
-            # nothing is measured. "Disable local" stops routing *and* shadow tasks (§8.2), so the
-            # owner's shadow switch does not outvote the feature switch — only the reason is
-            # counted, so a diagnostics page with no pairs can say why.
-            answer = await self._inner.ask(request)
-            self._note_routing_off()
-            return answer
-        if view.settings.strictness == 100:
-            # The owner selected API-only: do not even resolve the local target or offer a shadow.
+            # Off is "pure API" (§8.3.1): every ask goes to the allowed API engine, and no local
+            # answer, fallback, shadow draw, scoring sample or generative warm-up happens. Every
+            # branch owes this, retries and background work included (§8.3.3), and an API failure
+            # is never answered from the local engine (A26, SW05).
+            #
+            # The request travels unchanged. The old dial had to redraw a slice here because a
+            # second target was waiting for what was left, but with the dial gone there is nothing
+            # to leave room for, and §8.3.3 forbids putting an artificial cap on the API — so the
+            # caller's own budget and deadline are what bound this leg.
+            #
+            # Nothing is measured either (§8.3.4): off is the legacy path, and there is no
+            # comparison to feed in either state, so no counter is written here.
             api = self._api_peer()
             if api is None:
                 unavailable = EngineUnavailableError(
@@ -879,39 +644,16 @@ class LocalRouterAgent:
                 )
                 unavailable.calls = 0
                 raise unavailable
-            began = self._clock()
-            limit = (
-                view.settings.interactive_deadline_seconds
-                if _is_interactive(request.task)
-                else request.budget.max_seconds or self._ask_seconds
-            )
-            if request.budget.max_seconds is not None:
-                limit = min(limit, request.budget.max_seconds)
-            if request.deadline is not None:
-                limit = min(limit, (request.deadline - began).total_seconds())
-            if limit <= FINALIZE_RESERVE_SECONDS:
-                raise BudgetExhaustedError("API-only request deadline left no time to answer")
-            try:
-                answer = await api.ask(_bounded(request, began, limit - FINALIZE_RESERVE_SECONDS))
-            except _SWITCHABLE as exc:
-                if request.task.partition("@")[0] in CORE_TASKS:
-                    self._record("api", None, reason_for(exc))
-                raise
-            if request.task.partition("@")[0] in CORE_TASKS:
-                self._record("api", "api", None)
-            return answer
+            return await api.ask(request)
         if not routed_task(request.task):
             # §17.5: a mission is a command that already ran somewhere, so a chat preference does
             # not replay it on another engine, and its own trust, deadline and budget travel with
             # it; a background ingest keeps its deadline for the same reason (§12 point 1 bounds
             # the interactive entry, not every ask). The chain below answers exactly as it did
-            # before this module existed, and the only thing recorded is why no pair was drawn
-            # (§18, H04).
-            if self._shadow is not None:
-                self._shadow.note_skip(SHADOW_SKIP_OTHER_TASK)
+            # before this module existed.
             if request.task.partition("@")[0] in CORE_TASKS:
                 began = self._clock()
-                first: Target = "local" if view.settings.strictness == 0 else "api"
+                first: Target = "local" if view.settings.enabled else "api"
                 try:
                     answer = await self._inner.ask(request)
                 except InferenceError:
@@ -940,7 +682,6 @@ class LocalRouterAgent:
             # (§18, H03). With no API peer either there is nothing to route between, so the chain
             # below answers or says why, exactly as it did before this module existed.
             answer = await (api if api is not None else self._inner).ask(request)
-            await self._maybe_shadow(request, answer, view)
             return answer
         if (
             api is None
@@ -1016,7 +757,7 @@ class LocalRouterAgent:
             else request.budget.max_seconds
             or (
                 view.settings.local_background_deadline_seconds
-                if view.settings.strictness == 0 and request.deadline is None
+                if view.settings.enabled and request.deadline is None
                 else None
             )
             or self._ask_seconds
@@ -1070,7 +811,7 @@ class LocalRouterAgent:
                     and request.budget.max_seconds is None
                     and request.deadline is None
                     and view.settings.local_background_deadline_seconds is not None
-                    and view.settings.strictness == 0
+                    and view.settings.enabled
                 ):
                     # A deployment default selected for local background work must reach the
                     # physical client too, rather than being silently cut at its old 120s default.
@@ -1091,32 +832,6 @@ class LocalRouterAgent:
                 )
                 reasons.append(reason_for(exc))
                 last = exc
-                if target == "api" and self._next_is_local(order, index):
-                    # §13 point 7: before asking local for a backup, use the local run this same
-                    # request already has — it is the qualified target, and asking again would be
-                    # the duplicate send the doc forbids.
-                    promotion = await self._promote(
-                        request,
-                        view,
-                        attempt_seconds((bound - self._clock()).total_seconds(), index + 1),
-                    )
-                    if promotion is not None and promotion.answer is not None:
-                        logger.info(
-                            "routing: the local shadow answered %s after the API failed",
-                            request.task,
-                        )
-                        self._record(first, "local", reasons[0], latency_ms=self._since(started))
-                        return replace(
-                            promotion.answer,
-                            calls=promotion.answer.calls + spent_calls,
-                            usage=add_usage(spent_usage, promotion.answer.usage),
-                        )
-                    if promotion is not None and promotion.already_tried:
-                        logger.info(
-                            "routing: the local shadow for %s was already tried; not asking again",
-                            request.task,
-                        )
-                        break
                 continue
             except InferenceError as terminal:
                 # A hard refusal stops the route, but does not erase an earlier leg's spend.
@@ -1154,10 +869,6 @@ class LocalRouterAgent:
                 # Only the direct local path replaces an API ask. Backups already tried the API;
                 # shadows never reach this branch, and the counter rejects replayed answers.
                 self._stats.record_local_answer(answer)
-            if target == "api":
-                # The API answered: this is the request a shadow may also ask the local engine.
-                # Offered, never awaited — the owner's reply does not wait for a comparison (H02).
-                await self._maybe_shadow(request, answer, view)
             return replace(
                 answer,
                 calls=answer.calls + spent_calls,

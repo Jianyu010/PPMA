@@ -1,4 +1,4 @@
-"""#773 §20 E02: the two engines' clearances are separate, and the dial cannot merge them.
+"""#773 §20 E02: the two engines' clearances are separate, and the switch cannot merge them.
 
 The handoff's E02 asks for separate credentials **and** clearance per engine. The credentials half
 is pinned in ``test_local_flow_credentials.py``: an attach writes no credential of its own and the
@@ -16,10 +16,12 @@ What this file pins, with the real composed chain rather than a bare router:
 * **The refusal happens before the send, not after.** Both legs count what they were asked, and the
   refused one is asked nothing at all — the clearance is the engine's own, applied by
   ``ClearedAgent`` around each leg, not a filter the router could skip.
-* **The dial is a preference, not data authorisation.** The refusal is answered by the other
-  engine at both ends, so a clearance the owner gave one engine is never overridden by where the
-  slider sits. §7's "the two roles are independent only if they are different engines" is the same
-  point from the other side: two clearances exist because two engines do.
+* **The switch is a preference, not data authorisation.** Local-first, a refusal is answered by
+  the other engine, so a clearance the owner gave one engine is never overridden by which one the
+  switch asks first. With the switch off there is no second leg at all: the refusal travels out
+  unsent rather than reaching an engine the owner already put second. §7's "the two roles are
+  independent only if they are different engines" is the same point from the other side: two
+  clearances exist because two engines do.
 
 Offline: both legs are stand-ins injected where the real client would be built, so the trust each
 one is wrapped in is the one the file saved, and no socket is opened.
@@ -78,18 +80,18 @@ def _chain(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    strictness: int,
+    enabled: bool,
     api: _Leg,
     local: _Leg,
 ) -> tuple[Any, LocalRouterAgent]:
-    """Build the composed chain at one dial position, with both legs stood in for.
+    """Build the composed chain in one switch state, with both legs stood in for.
 
     ``_build`` is replaced for the slots, whose trust is applied outside it by ``_guarded``; the
     local leg is injected at the ``OpenAIAgent`` the real ``_build_local`` calls, so the
     ``ClearedAgent`` around it is the one the saved file asked for rather than one a test wrapped.
     """
-    dial = _manager(path, monkeypatch)
-    dial.set_routing(RoutingUpdate(enabled=True, strictness=strictness))
+    manager_chain = _manager(path, monkeypatch)
+    manager_chain.set_routing(RoutingUpdate(enabled=enabled))
     monkeypatch.setattr(
         EngineManager, "_build", lambda self, value, secret: api if value["kind"] else None
     )
@@ -120,14 +122,19 @@ def _ask(agent: Agent, label: str) -> AskAnswer:
     return asyncio.run(agent.ask(request))
 
 
-@pytest.mark.parametrize("strictness", [99, 100])
-def test_an_api_cleared_for_one_label_never_sees_the_other_in_api_modes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strictness: int
+def test_an_api_cleared_for_one_label_never_sees_the_other_with_the_switch_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """E02: at the API-first end, the API answers its own label and refuses the other unsent."""
+    """E02: with the switch off, the API answers its own label and refuses the other unsent.
+
+    The dial's two API-side positions are one state now: §8.3.2 maps both the rightmost position and
+    the middle band to off, so there is no longer a position where the API starts *and* the local
+    leg is behind it. The refusal therefore has nowhere to go but out, which is the second half of
+    this test.
+    """
     path = _two_clearances(tmp_path, monkeypatch)
     api, local = _Leg("api", "the api said this"), _Leg("local", "the local said this")
-    app, _ = _chain(path, tmp_path, monkeypatch, strictness=strictness, api=api, local=local)
+    app, _ = _chain(path, tmp_path, monkeypatch, enabled=False, api=api, local=local)
     agent = app.state.core._events._asks._agent
 
     # The control: the label the API is cleared for is answered by it, with no switch.
@@ -135,31 +142,25 @@ def test_an_api_cleared_for_one_label_never_sees_the_other_in_api_modes(
     assert (cleared.text, cleared.provenance.adapter) == ("the api said this", "api")
     assert [len(api.seen), len(local.seen)] == [1, 0], "the preferred engine answered"
 
-    # A clearance refusal may use local at 99; API-only at 100 preserves the refusal unsent.
-    if strictness == 100:
-        with pytest.raises(NotClearedError):
-            _ask(agent, "health")
-        assert [len(api.seen), len(local.seen)] == [1, 0]
-        return
-    refused = _ask(agent, "health")
-    assert (refused.text, refused.provenance.adapter) == ("the local said this", "local")
-    assert len(api.seen) == 1, "the API slot was never sent the label it is not cleared for"
-    assert len(local.seen) == 1, "the one engine cleared for it answered once, not twice"
+    # A clearance refusal preserves itself: off has no local leg to hand it to.
+    with pytest.raises(NotClearedError):
+        _ask(agent, "health")
+    assert [len(api.seen), len(local.seen)] == [1, 0], "and the local leg was never asked"
 
 
-def test_a_local_engine_cleared_for_one_label_never_sees_the_other_even_at_0(
+def test_a_local_engine_cleared_for_one_label_never_sees_the_other_local_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """E02: at the local-first end the same separation holds, mirrored.
+    """E02: local-first, the same separation holds, mirrored.
 
-    The local binding answers ``health`` — the label the API slot does not hold — so the dial's
-    two ends are answered by two different engines for the same reason: their own clearances, not
-    the slider. Without this half, a chain that sent everything to the local engine would pass the
-    test above and quietly make the API's pin irrelevant at its own end.
+    The local binding answers ``health`` — the label the API slot does not hold — so the two switch
+    states are answered by two different engines for the same reason: their own clearances, not the
+    switch. Without this half, a chain that sent everything to the local engine would pass the test
+    above and quietly make the API's pin irrelevant in the state that asks local first.
     """
     path = _two_clearances(tmp_path, monkeypatch)
     api, local = _Leg("api", "the api said this"), _Leg("local", "the local said this")
-    app, _ = _chain(path, tmp_path, monkeypatch, strictness=0, api=api, local=local)
+    app, _ = _chain(path, tmp_path, monkeypatch, enabled=True, api=api, local=local)
     agent = app.state.core._events._asks._agent
 
     cleared = _ask(agent, "health")

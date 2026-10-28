@@ -1,8 +1,7 @@
-"""The engine preference card (#773): one dial, two named ends, and what it actually saves.
+"""The engine preference card (#773): one switch, two states, and what it actually saves.
 
 The page has no bundler and no DOM in CI, so the card is checked twice: the strings it renders are
-read from the sources, and its arithmetic and its behaviour run under ``node`` with a stub DOM.
-``preference.js`` imports nothing, so its rules are checked without a stub at all.
+read from the sources, and its behaviour runs under ``node`` with a stub DOM.
 """
 
 import json
@@ -32,24 +31,29 @@ def _run_node(script: str) -> dict[str, Any]:
 
 
 def test_the_model_page_offers_the_engine_preference() -> None:
-    """#773 §9: the dial, its two ends and the sentence that says it is not a permission."""
+    """#773 §8.3.1: one switch — no slider, no middle tiers and no percentage to read."""
     local = (ASSET / "local.js").read_text(encoding="utf-8")
     for text in (
         '"Model preference"',
         '"Local first"',
-        '"API first"',
-        '"Also use the local model"',
-        "If one engine fails or its answer isn't good enough, PPMA may switch to the other one. ",
-        "What each engine may see is set separately.",
-        '"data-preference-note"',
         '"data-routing-enabled"',
-        'type: "range"',
-        "min: String(DIAL_MIN)",
-        "max: String(DIAL_MAX)",
-        'step: "1"',
-        '"aria-valuetext"',
+        'type: "checkbox"',
+        "Tries the local model first; if it fails, PPMA goes to the API engine.",
+        "Off: PPMA answers from the API engine only.",
     ):
         assert text in local, text
+    # §8.3.1: one switch means one control. A range input, a named end, a summary sentence or a
+    # strictness number is the graded middle tier the handoff removed, so none may come back.
+    for gone in (
+        'type: "range"',
+        "data-preference-end",
+        "data-preference-summary",
+        "data-preference-note",
+        "dialPosition",
+        "preferredEngine",
+        "strictness",
+    ):
+        assert gone not in local, gone
     model = (ASSET / "model.js").read_text(encoding="utf-8")
     assert "localCard(" in model
     assert "saveRouting" in model
@@ -58,54 +62,17 @@ def test_the_model_page_offers_the_engine_preference() -> None:
 
 
 def test_the_preference_card_speaks_the_owners_language() -> None:
-    """#946: the fixed sentence, the ends and the states are in the 简体中文 catalog."""
+    """#946: the switch's own name and both of its states are in the 简体中文 catalog."""
     zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
     for text in (
         '"模型偏好"',
+        # §8.3.1 names the switch 本地优先, and the catalog keeps that name.
         '"本地优先"',
-        '"API 优先"',
-        # The translation itself: the fullwidth punctuation is the wording, not a typo.
-        "故障或质量不足时，可能切换到另一模型；数据权限独立生效。",  # noqa: RUF001
-        '"同时使用本地模型"',
+        # The translations themselves: the fullwidth punctuation is the wording, not a typo.
+        '"关闭时，PPMA 只用 API 模型回答。"',  # noqa: RUF001
+        '"先尝试本地模型；本地失败时改用 API 模型。"',  # noqa: RUF001
     ):
         assert text in zh, text
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to check the dial's rules")
-def test_the_dial_keeps_a_whole_number_between_its_ends() -> None:
-    """A saved position shows as an integer in 0-100; a non-number shows as nothing at all."""
-    module = (ASSET / "preference.js").as_uri()
-    script = f"""
-      const dial = await import({json.dumps(module)});
-      const positions = {{}};
-      for (const value of [0, 49, 50, 51, 99, 100, "60", 50.6, 150, -5, "", null, true, NaN])
-        positions[String(value)] = dial.dialPosition(value);
-      const ends = {{}};
-      for (const position of [0, 49, 50, 100])
-        ends[String(position)] = dial.preferredEngine(position);
-      console.log(JSON.stringify({{ positions, ends, min: dial.DIAL_MIN, max: dial.DIAL_MAX }}));
-    """
-    answer = _run_node(script)
-    assert answer["min"] == 0
-    assert answer["max"] == 100
-    assert answer["positions"] == {
-        "0": 0,
-        "49": 49,
-        "50": 50,
-        "51": 51,
-        "99": 99,
-        "100": 100,
-        "60": 60,
-        "50.6": 51,
-        "150": 100,
-        "-5": 0,
-        "": None,
-        "null": None,
-        "true": None,
-        "NaN": None,
-    }
-    # Below 50 the local model is asked first; a tie is the API's (§10.3).
-    assert answer["ends"] == {"0": "local", "49": "local", "50": "api", "100": "api"}
 
 
 STUB = r"""
@@ -120,23 +87,25 @@ STUB = r"""
     addEventListener(name, cb) { (this.events[name] ??= []).push(cb); }
     append(child) { this.children.push(child); if (child) child.parent = this; }
     replaceChildren() { this.children = []; }
-    // A browser's `textContent` replaces the node's children, and the follow path leans on that:
-    // `followEnds` rewrites the sentence beside the thumb without a redraw. Stored as a plain
-    // field, the stub kept reporting the words the card was first built with, so the one thing a
-    // description must do — change with the value — could not be seen.
+    // A browser's `textContent` replaces the node's children, and the observation refresh leans on
+    // that: it rewrites a sentence without a redraw. Stored as a plain field, the stub kept
+    // reporting the words the card was first built with.
     get textContent() { return this.children.map((child) => child.text ?? "").join(""); }
     set textContent(value) {
       this.children = [];
       if (value === "" || value === undefined || value === null) return;
       this.append(new StubText(String(value)));
     }
-    // The tree matters as much as the nodes: a thumb that follows itself looks up the card around
-    // it (`closest`) and rewrites the ends and the summary beside it, so the stub answers both
-    // lookups a browser would. Until the drag path had a test, nothing ever called them.
+    // The stub is shared by every card that renders itself here, and the tree lookups are what a
+    // browser gives all of them: `model.js` asks whether its root is hidden (`closest`), the
+    // proactivity dial and the filters walk their own nodes (`querySelectorAll`). Answered here
+    // once, so a module test never has to restub the parts of the DOM it is not asking about.
     closest(selector) {
-      const name = selector.replace(/^\./, "");
+      const cls = selector.startsWith(".") ? selector.slice(1) : null;
+      const attr = selector.startsWith("[") ? selector.replace(/^\[|\]$/g, "") : null;
       for (let node = this; node; node = node.parent) {
-        if (String(node.className).split(/\s+/).includes(name)) return node;
+        if (cls && String(node.className).split(/\s+/).includes(cls)) return node;
+        if (attr && attr in node.attrs) return node;
       }
       return null;
     }
@@ -174,50 +143,42 @@ STUB = r"""
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
-def test_the_card_shows_the_engine_the_dial_asks_for_first() -> None:
-    """At 0 the card says local first, at 100 the API; both ends keep the other engine."""
+def test_the_card_shows_whether_the_local_model_goes_first() -> None:
+    """§8.3.1: on says local-first, off says API only, and the box reports the saved value."""
     module = (ASSET / "local.js").as_uri()
     script = f"""
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
-      const view = (strictness) => ({{
-        settings: {{ enabled: true, strictness, policy_version: "dual-fallback-v1" }},
+      const view = (enabled) => ({{
+        settings: {{ enabled, policy_version: "local-first-switch-v4" }},
         local: {{ deployment_mode: "none", status: "not_installed" }},
         api_ready: true,
       }});
-      const shown = (strictness) => {{
-        const card = localCard(view(strictness), {{}});
-        const nodes = walk(card);
-        const range = nodes.find((node) => node.attrs.type === "range");
-        const summary = nodes.find((node) => "data-preference-summary" in node.attrs);
-        const ends = nodes.filter((node) => "data-preference-end" in node.attrs);
+      const shown = (enabled) => {{
+        const nodes = walk(localCard(view(enabled), {{}}));
+        const box = nodes.find((node) => "data-routing-enabled" in node.attrs);
         return {{
-          value: range.attrs.value,
-          fill: range.attrs["style:--fill"],
-          spoken: range.attrs["aria-valuetext"],
-          summary: text(summary),
-          marked: ends.filter((node) => node.className.includes("is-current"))
-            .map((node) => node.attrs["data-preference-end"]),
-          ends: ends.map((node) => text(node)),
+          type: box.attrs.type,
+          checked: "checked" in box.attrs,
+          // The words a reader hears: a checkbox takes its name from the label wrapping it.
+          name: text(box.parent),
         }};
       }};
-      console.log(JSON.stringify({{ local: shown(0), middle: shown(50), api: shown(100) }}));
+      console.log(JSON.stringify({{ on: shown(true), off: shown(false) }}));
     """
     answer = _run_node(script)
-    local, middle, api = answer["local"], answer["middle"], answer["api"]
-    assert local["value"] == "0"
-    assert local["fill"] == "0%"
-    assert local["spoken"] == "Local first"
-    assert local["summary"] == "Local first. If the local model fails, PPMA goes to the API engine."
-    assert local["marked"] == ["0"]
-    assert local["ends"] == ["Local first", "API only"]
-    # A tie goes to the API, so the middle already reads as the API's.
-    assert middle["spoken"] == "API first"
-    assert middle["marked"] == ["100"]
-    assert middle["summary"] == "API first. If the API engine fails, PPMA goes to the local model."
-    assert api["value"] == "100"
-    assert api["fill"] == "100%"
-    assert api["marked"] == ["100"]
+    assert answer["on"] == {
+        "type": "checkbox",
+        "checked": True,
+        "name": (
+            "Local first Tries the local model first; if it fails, PPMA goes to the API engine."
+        ),
+    }
+    assert answer["off"] == {
+        "type": "checkbox",
+        "checked": False,
+        "name": "Local first Off: PPMA answers from the API engine only.",
+    }
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
@@ -232,7 +193,7 @@ def test_one_engine_in_both_slots_is_not_shown_as_a_fallback() -> None:
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
       const view = (shared) => ({{
-        settings: {{ enabled: true, strictness: 100, policy_version: "dual-fallback-v1" }},
+        settings: {{ enabled: true, policy_version: "local-first-switch-v4" }},
         local: {{ deployment_mode: "external", base_url: "http://127.0.0.1:11434/v1",
                   model: "qwen3:4b", status: "works" }},
         api_ready: true,
@@ -254,33 +215,26 @@ def test_one_engine_in_both_slots_is_not_shown_as_a_fallback() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
-def test_the_card_saves_the_whole_number_and_the_switch() -> None:
-    """The dial saves an integer position, the switch a flag, and an end jumps the thumb to it."""
+def test_the_card_saves_the_switch() -> None:
+    """§8.3.1: the one control saves one flag, and the local model's state is a fact beside it."""
     module = (ASSET / "local.js").as_uri()
     script = f"""
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
       const changes = [];
       const card = localCard({{
-        settings: {{ enabled: false, strictness: 20 }},
+        settings: {{ enabled: false }},
         local: {{ deployment_mode: "managed", status: "works", model: "qwen3:4b" }},
         api_ready: true,
       }}, {{ onChange: (change) => changes.push(change) }});
       const nodes = walk(card);
-      const range = nodes.find((node) => node.attrs.type === "range");
-      range.events.change[0]({{ target: {{ value: "73" }} }});
       nodes.find((node) => "data-routing-enabled" in node.attrs)
         .events.change[0]({{ target: {{ checked: true }} }});
-      nodes.find((node) => node.attrs["data-preference-end"] === "100").events.click[0]();
       const state = nodes.find((node) => "data-local-state" in node.attrs);
-      console.log(JSON.stringify({{ changes, state: text(state), checked: false }}));
+      console.log(JSON.stringify({{ changes, state: text(state) }}));
     """
     answer = _run_node(script)
-    assert answer["changes"] == [
-        {"strictness": 73},
-        {"enabled": True},
-        {"strictness": 100},
-    ]
+    assert answer["changes"] == [{"enabled": True}]
     # The local model's state is a technical fact, in the owner's words.
     assert answer["state"] == (
         "Current local model Installed by PPMA: Connected, answering as qwen3:4b. Refresh status"
@@ -288,178 +242,104 @@ def test_the_card_saves_the_whole_number_and_the_switch() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
-def test_the_dial_is_a_native_control_a_keyboard_and_a_reader_can_use() -> None:
-    """#773 §20 A07: the keys and the announcement are the browser's, not PPMA's own.
+def test_the_switch_is_a_native_control_a_keyboard_and_a_reader_can_use() -> None:
+    """#773 §20 A07: the key, the state and the words are the browser's, not PPMA's own.
 
-    A07 asks that the dial be usable from the keyboard and readable by a screen reader, and that
-    moving it stay a draft until the saved value comes back. The row recorded the second half and
-    said the first was inherited rather than tested: the thumb is a native range, so it answers
-    arrows, Home and End without a handler, and it carries its own announced value — but nothing
-    checked either claim, and nothing checked the draft at all. The eager-follow path
-    (``oninput`` ⇒ ``followEnds``) had no test: its only reason to exist is the comment above it,
-    that rebuilding the input mid-drag would end the drag and lose the ``change`` that saves.
-
-    So this drives the two events a browser sends for one key press: ``input`` while the thumb
-    moves and one ``change`` when it stops. Nothing is saved while only ``input`` has arrived, the
-    ended value is shown and announced as it moves, and the single ``change`` saves one integer —
-    the same path a pointer drag takes, because a keyboard user must not need a second one.
+    A07 asks that the preference be usable from the keyboard and readable by a screen reader. The
+    checkbox inherits both: Space toggles it, its checked state is announced, and its name is the
+    label wrapping it. One save per toggle is also the whole story now — a checkbox has no
+    midpoint, so the intermediate redraw the old range needed has nothing left to do and is gone,
+    which is why this asserts the *only* handler is ``change``.
     """
     module = (ASSET / "local.js").as_uri()
     script = f"""
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
       const view = {{
-        settings: {{ enabled: true, strictness: 100, policy_version: "dual-fallback-v1" }},
+        settings: {{ enabled: true, policy_version: "local-first-switch-v4" }},
         local: {{ deployment_mode: "none", status: "not_installed" }},
         api_ready: true,
       }};
       const changes = [];
-      const card = localCard(view, {{ onChange: (change) => changes.push(change) }});
-      const nodes = walk(card);
-      const range = nodes.find((node) => node.attrs.type === "range");
-      const ends = nodes.filter((node) => "data-preference-end" in node.attrs);
-      const summary = nodes.find((node) => "data-preference-summary" in node.attrs);
-      const strong = walk(summary).find((node) => node.tagName === "strong");
-      const shown = () => ({{
-        spoken: range.attrs["aria-valuetext"],
-        fill: range.attrs["style:--fill"],
-        end: strong.textContent,
-      }});
-      const before = shown();
-      // One key press on a range: `input` while the thumb moves, one `change` when it settles.
-      range.value = "0";
-      range.events.input[0]({{ target: range }});
-      const moving = shown();
-      const savedWhileMoving = changes.length;
-      range.events.change[0]({{ target: range }});
-      const settled = changes.slice();
-
-      const busyCard = localCard(
-        {{ ...view, settings: {{ ...view.settings, strictness: 0 }} }},
+      const nodes = walk(localCard(view, {{ onChange: (change) => changes.push(change) }}));
+      const box = nodes.find((node) => "data-routing-enabled" in node.attrs);
+      const busyNodes = walk(localCard(
+        {{ ...view, settings: {{ ...view.settings, enabled: false }} }},
         {{ busy: true }},
-      );
-      const busyNodes = walk(busyCard);
-      const busyRange = busyNodes.find((node) => node.attrs.type === "range");
-      const busyEnds = busyNodes.filter((node) => "data-preference-end" in node.attrs);
-
+      ));
+      const busy = busyNodes.find((node) => "data-routing-enabled" in node.attrs);
+      box.events.change[0]({{ target: {{ checked: false }} }});
       console.log(JSON.stringify({{
         control: {{
-          tag: range.tagName,
-          type: range.attrs.type,
-          min: range.attrs.min,
-          max: range.attrs.max,
-          step: range.attrs.step,
-          keyHandlers: Object.keys(range.events).filter((name) => name.startsWith("key")),
-          disabledWhenIdle: "disabled" in range.attrs,
-          label: range.attrs["aria-label"],
-          ends: ends.map((node) => [node.tagName, node.attrs.type, "click" in node.events]),
+          tag: box.tagName,
+          type: box.attrs.type,
+          handlers: Object.keys(box.events).sort(),
+          keyHandlers: Object.keys(box.events).filter((name) => name.startsWith("key")),
+          disabledWhenIdle: "disabled" in box.attrs,
+          inLabel: box.parent?.tagName ?? null,
+          ariaLabel: box.attrs["aria-label"] ?? null,
         }},
-        before,
-        moving,
-        savedWhileMoving,
-        settled,
-        busy: {{ thumb: "disabled" in busyRange.attrs,
-                 ends: busyEnds.map((node) => "disabled" in node.attrs) }},
+        saved: changes,
+        busy: "disabled" in busy.attrs,
       }}));
     """
     answer = _run_node(script)
-
-    # The control the browser already knows how to work from a keyboard: a whole-number range.
     assert answer["control"] == {
         "tag": "input",
-        "type": "range",
-        "min": "0",
-        "max": "100",
-        "step": "1",
-        # No key handler of PPMA's own, so arrows, Home and End stay the browser's behaviour.
+        "type": "checkbox",
+        # One save per toggle, and no key handler of PPMA's own: Space stays the browser's.
+        "handlers": ["change"],
         "keyHandlers": [],
         "disabledWhenIdle": False,
-        "label": "Which engine PPMA tries first",
-        # Both ends are buttons, so Tab plus Enter reaches what a pointer can click.
-        "ends": [["button", "button", True], ["button", "button", True]],
+        # Its name comes from the wrapping label, not from a label attribute to keep in step.
+        "inLabel": "label",
+        "ariaLabel": None,
     }
-
-    # A screen reader hears the end the thumb asks for, never the bare number.
-    assert answer["before"]["spoken"] == "API only"
-
-    # Moving the thumb is a draft: the ends and the announcement follow it, and nothing is saved.
-    assert answer["moving"] == {
-        "spoken": "Local first",
-        "fill": "0%",
-        "end": "Local first. ",
-    }
-    assert answer["savedWhileMoving"] == 0, "a thumb that moves is not a setting yet"
-
-    # The one `change` a key press ends with saves one integer — the pointer's path, not a second.
-    assert answer["settled"] == [{"strictness": 0}]
-
-    # While a save is in flight the dial is off for the keyboard too: no second move is queued.
-    assert answer["busy"] == {"thumb": True, "ends": [True, True]}
+    assert answer["saved"] == [{"enabled": False}]
+    # While a save is in flight the switch is off for the keyboard too: no second toggle is queued.
+    assert answer["busy"] is True
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
-def test_a_reader_reaches_the_sentence_that_says_what_happens_when_the_engine_fails() -> None:
-    """#773 §20 A07: the sentence beside the thumb is announced with it, and only the new half.
+def test_a_reader_hears_what_the_switch_does_in_both_states() -> None:
+    """#773 §20 A07: the consequence is in the name the control already has, in both states.
 
-    The dial announces its value — "API first" — and says nothing about what follows when that
-    engine fails, which is the point of the preference. The sentence that says it sits in the
-    ``<p>`` under the thumb, so until now only someone browsing the page could read it: a reader
-    who tabbed to the control heard the label, the value, and then nothing. Two other ways were
-    rejected before this one — a live region (``role="status"``) would read the whole sentence
-    again on every arrow key, and folding the sentence into ``aria-valuetext`` would turn every
-    value into a paragraph. A description is read once, when the control takes focus.
-
-    So this checks that the reference resolves and that what it carries is the consequence alone:
-    the end's name is already the value, and hearing it twice is the noise the other two designs
-    were rejected for. It moves the thumb afterwards because the same node has to stay the one the
-    description names — ``followEnds`` rewrites the text without a redraw, so a description bound
-    to a stale node would keep announcing the old direction.
+    The old dial pushed the sentence beside the thumb through ``aria-describedby``: a range's
+    value can only name an end. A checkbox takes its name from the label wrapping it, so the same
+    sentence is part of that name — and the reference the old control needed must be gone rather
+    than left pointing at a node nothing renders.
     """
     module = (ASSET / "local.js").as_uri()
     script = f"""
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
-      const card = localCard(
-        {{
-          settings: {{ enabled: true, strictness: 100, policy_version: "dual-fallback-v1" }},
-          local: {{ deployment_mode: "none", status: "not_installed" }},
-          api_ready: true,
-        }},
-        {{}},
-      );
-      const nodes = walk(card);
-      const range = nodes.find((node) => node.attrs.type === "range");
-      const summary = nodes.find((node) => "data-preference-summary" in node.attrs);
-      // A reader follows the reference by id, so a name that resolves to nothing is the defect.
-      const described = () =>
-        nodes.find((node) => node.attrs.id === range.attrs["aria-describedby"]);
-      const read = () => ({{
-        value: range.attrs["aria-valuetext"],
-        id: range.attrs["aria-describedby"],
-        described: described() ? text(described()) : null,
+      const view = (enabled) => ({{
+        settings: {{ enabled, policy_version: "local-first-switch-v4" }},
+        local: {{ deployment_mode: "none", status: "not_installed" }},
+        api_ready: true,
       }});
-      const api = read();
-      range.value = "0";
-      range.events.input[0]({{ target: range }});
-      const moved = read();
-      console.log(JSON.stringify({{ api, moved, live: "role" in summary.attrs }}));
+      const read = (enabled) => {{
+        const nodes = walk(localCard(view(enabled), {{}}));
+        const box = nodes.find((node) => "data-routing-enabled" in node.attrs);
+        // A reader follows a reference by id, so an id that resolves to nothing is the defect.
+        const id = box.attrs["aria-describedby"] ?? null;
+        return {{
+          id,
+          resolves: id === null || nodes.some((node) => node.attrs.id === id),
+          name: text(box.parent),
+        }};
+      }};
+      console.log(JSON.stringify({{ on: read(true), off: read(false) }}));
     """
     answer = _run_node(script)
-    api, moved = answer["api"], answer["moved"]
-
-    # The value names the end; the description names what happens when that end fails.
-    assert api["value"] == "API only"
-    assert api["id"] == "engine-preference-help"
-    assert api["described"] == "The local model is not used, even if the API fails."
-
-    # A thumb that moves keeps the same described node, and the description turns with it.
-    assert moved["id"] == api["id"]
-    assert moved["value"] == "Local first"
-    assert moved["described"] == "If the local model fails, PPMA goes to the API engine."
-    assert "Local first" not in moved["described"]
-
-    # Not a live region: the sentence is read once on focus, not again on every arrow key.
-    assert answer["live"] is False
+    on, off = answer["on"], answer["off"]
+    assert on["id"] is None, "no reference to a node the card no longer draws"
+    assert off["id"] is None, "no reference to a node the card no longer draws"
+    assert on["name"].endswith(
+        "Tries the local model first; if it fails, PPMA goes to the API engine."
+    )
+    assert off["name"].endswith("Off: PPMA answers from the API engine only.")
+    assert on["name"] != off["name"], "the two states must not sound the same"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
@@ -491,26 +371,26 @@ def test_the_counts_become_sentences_in_order() -> None:
     """#773 §16: what routing did, as counts — no ids, no labels, and nothing invented."""
     module = (ASSET / "preference.js").as_uri()
     script = f"""
-      const dial = await import({json.dumps(module)});
-      const full = dial.activityItems({{
+      const rules = await import({json.dumps(module)});
+      const full = rules.activityItems({{
         asks: 4, first_api: 3, first_local: 1, answered_api: 2, answered_local: 2,
         switched: 2, not_asked: 1, failed: 0, reasons: {{ timeout: 2 }}, last_reason: "timeout",
       }});
       console.log(JSON.stringify({{
         full: full.map((item) => [item.key, item.vars]),
-        quiet: dial.activityItems({{ asks: 0, switched: 0, failed: 0 }}),
-        missing: dial.activityItems(null),
-        unanswered: dial.activityItems({{ asks: 1, failed: 1, last_reason: "error" }})
+        quiet: rules.activityItems({{ asks: 0, switched: 0, failed: 0 }}),
+        missing: rules.activityItems(null),
+        unanswered: rules.activityItems({{ asks: 1, failed: 1, last_reason: "error" }})
           .map((item) => [item.key, item.vars]),
-        unknown: dial.activityItems({{ asks: 1, last_reason: "something-new" }})
+        unknown: rules.activityItems({{ asks: 1, last_reason: "something-new" }})
           .map((item) => [item.key, item.vars]),
-        skipped: dial.activityItems({{ asks: 2, first_local: 2, answered_api: 2, switched: 2,
+        skipped: rules.activityItems({{ asks: 2, first_local: 2, answered_api: 2, switched: 2,
           not_asked: 2, failed: 0, reasons: {{ "text-dropped": 2 }}, last_reason: "text-dropped" }})
           .map((item) => [item.key, item.vars]),
-        filtered_failure: dial.activityItems({{ asks: 1, first_local: 1, answered_api: 0,
+        filtered_failure: rules.activityItems({{ asks: 1, first_local: 1, answered_api: 0,
           switched: 0, not_asked: 1, failed: 1, reasons: {{ error: 1 }}, last_reason: "error" }})
           .map((item) => [item.key, item.vars]),
-        timed: dial.activityItems({{ asks: 1, answered_local: 1, last_latency_ms: 2400 }})
+        timed: rules.activityItems({{ asks: 1, answered_local: 1, last_latency_ms: 2400 }})
           .map((item) => [item.key, item.vars]),
       }}));
     """
@@ -543,7 +423,7 @@ def test_the_counts_become_sentences_in_order() -> None:
         ["Since PPMA started: {n} went through routing.", {"n": 1}],
         ["Unknown routing reason: something-new.", {}],
     ]
-    # The counts a filter really produces: `first` is the dial's target, so the API answering it is
+    # The counts a filter really produces: `first` is the local target, so the API answering it is
     # a switch and nothing failed, and the local model was never handed the ask — the line says
     # that rather than "Last failure" (§16, §20 R13).
     assert answer["skipped"] == [
@@ -573,8 +453,8 @@ def test_the_first_line_counts_asks_and_not_answers() -> None:
     """
     module = (ASSET / "preference.js").as_uri()
     script = f"""
-      const dial = await import({json.dumps(module)});
-      const render = (counts) => dial.activityItems(counts)
+      const rules = await import({json.dumps(module)});
+      const render = (counts) => rules.activityItems(counts)
         .map((item) => Object.entries(item.vars).reduce(
           (line, pair) => line.split("{{" + pair[0] + "}}").join(String(pair[1])), item.key));
       console.log(JSON.stringify({{
@@ -605,14 +485,14 @@ def test_the_first_line_counts_asks_and_not_answers() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
-def test_the_card_shows_what_routing_did_beside_the_dial() -> None:
+def test_the_card_shows_what_routing_did_beside_the_switch() -> None:
     """The card says both what it is set to do and what it actually did since PPMA started."""
     module = (ASSET / "local.js").as_uri()
     script = f"""
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
       const view = {{
-        settings: {{ enabled: true, strictness: 30 }},
+        settings: {{ enabled: true }},
         local: {{ deployment_mode: "managed", status: "works", model: "qwen3:4b" }},
         api_ready: true,
       }};
@@ -659,12 +539,12 @@ def test_every_switch_reason_has_words_and_only_a_failure_is_called_one() -> Non
     """#773 §16: all nine reasons are worded, in the two buckets the counters already keep."""
     module = (ASSET / "preference.js").as_uri()
     script = f"""
-      const dial = await import({json.dumps(module)});
-      const names = [...Object.keys(dial.FAILURE_WORDS), ...Object.keys(dial.FILTER_WORDS)];
+      const rules = await import({json.dumps(module)});
+      const names = [...Object.keys(rules.FAILURE_WORDS), ...Object.keys(rules.FILTER_WORDS)];
       console.log(JSON.stringify({{
-        failures: Object.keys(dial.FAILURE_WORDS).sort(),
-        filters: Object.keys(dial.FILTER_WORDS).sort(),
-        sentences: Object.fromEntries(names.map((name) => [name, dial.reasonSentence(name)])),
+        failures: Object.keys(rules.FAILURE_WORDS).sort(),
+        filters: Object.keys(rules.FILTER_WORDS).sort(),
+        sentences: Object.fromEntries(names.map((name) => [name, rules.reasonSentence(name)])),
       }}));
     """
     answer = _run_node(script)
@@ -823,7 +703,7 @@ def _job(**changes: Any) -> dict[str, Any]:
 
 VIEW = """
   const view = {
-    settings: { enabled: true, strictness: 100 },
+    settings: { enabled: true },
     local: { deployment_mode: "none", status: "not_installed" },
     api_ready: true,
   };
@@ -997,7 +877,7 @@ def test_a_running_install_says_its_phase_and_its_bytes() -> None:
 # The view as it looks once this model is the local engine (§8.5's last step has happened).
 ATTACHED_VIEW = """
   const attachedView = {
-    settings: { enabled: true, strictness: 100 },
+    settings: { enabled: true },
     local: { deployment_mode: "external", model: "qwen3:8b", base_url: "http://127.0.0.1:11434" },
     api_ready: true,
   };
@@ -1079,7 +959,7 @@ def test_an_installed_model_is_still_offered_after_the_page_is_reopened() -> Non
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
       const viewOf = (model) => ({{
-        settings: {{ enabled: true, strictness: 100 }},
+        settings: {{ enabled: true }},
         local: {{ deployment_mode: "external", model }},
         api_ready: true,
       }});
@@ -1148,7 +1028,7 @@ def test_a_paused_download_stays_visible_while_another_model_is_current() -> Non
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
       const viewOf = (model) => ({{
-        settings: {{ enabled: true, strictness: 100 }},
+        settings: {{ enabled: true }},
         local: {{ deployment_mode: "external", model }},
         api_ready: true,
       }});
@@ -1396,7 +1276,7 @@ def test_a_stopped_local_runtime_offers_one_way_to_start_it_again() -> None:
       const {{ localCard }} = await import({json.dumps(module)});
       const started = [];
       const card = (local) => localCard({{
-        settings: {{ enabled: true, strictness: 0 }},
+        settings: {{ enabled: true }},
         local,
         api_ready: true,
       }}, {{ onStart: () => started.push(true) }});
@@ -1463,7 +1343,7 @@ def test_deleting_the_model_takes_two_clicks_and_says_what_it_costs() -> None:
       const deleted = [];
       const kept = [];
       const card = (local, options = {{}}) => localCard({{
-        settings: {{ enabled: true, strictness: 0 }},
+        settings: {{ enabled: true }},
         local,
         api_ready: true,
       }}, {{
@@ -1544,7 +1424,7 @@ def test_the_card_says_when_no_api_engine_can_answer() -> None:
         return node ? text(node) : null;
       }};
       const base = {{
-        settings: {{ enabled: true, strictness: 0 }},
+        settings: {{ enabled: true }},
         local: {{ deployment_mode: "none", status: "not_installed" }},
       }};
       console.log(JSON.stringify({{
@@ -1575,7 +1455,7 @@ def test_a_preference_saved_by_an_older_ppma_is_shown_and_can_be_saved_again() -
       const {{ localCard }} = await import({json.dumps(module)});
       const changes = [];
       const base = {{
-        settings: {{ enabled: true, strictness: 20 }},
+        settings: {{ enabled: true }},
         local: {{ deployment_mode: "none", status: "not_installed" }},
         api_ready: true,
       }};

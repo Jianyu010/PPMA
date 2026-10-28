@@ -43,7 +43,6 @@ import pytest
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
-from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma.hyper_agent.ports.harness import (
     Budget,
@@ -51,7 +50,7 @@ from ppma.hyper_agent.ports.harness import (
     DispatchEnvelope,
     DispatchOutcome,
 )
-from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate, ShadowUpdate
+from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from tests.bootstrap.test_local_flow_end_to_end import _installed, _router_of
 from tests.hyper_agent.test_engine_runtime import MemorySecrets
@@ -154,12 +153,10 @@ def _envelope(tmp_path: Path, *, deadline: datetime) -> DispatchEnvelope:
 
 
 def _local_first(settings: Path, monkeypatch: pytest.MonkeyPatch, api: Agent, local: Agent) -> None:
-    """Save the main slot, the dial at 0 and the shadow switch, then stand in for both legs."""
+    """Save the main slot and the switch, then stand in for both legs."""
     manager = EngineManager(path=settings, secrets=MemorySecrets())
     manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model="api-model"))
-    manager.set_routing(
-        RoutingUpdate(enabled=True, strictness=0, shadow=ShadowUpdate(enabled=True))
-    )
+    manager.set_routing(RoutingUpdate(enabled=True))
     monkeypatch.setattr(
         EngineManager,
         "_build",
@@ -193,7 +190,7 @@ def test_a_mission_keeps_its_own_engine_while_the_dial_is_on(
     view = router._state()
     # The preference under test is live: the feature is on, the dial is at local-first, and there
     # is a bound local engine the dial could have chosen.
-    assert (view.settings.enabled, view.settings.strictness) == (True, 0)
+    assert view.settings.enabled is True
     assert view.local.deployment_mode == "external"
     assert view.local.base_url == runtime.base_url, "the dial would have had a real engine to pick"
 
@@ -227,10 +224,10 @@ def test_a_mission_keeps_its_own_engine_while_the_dial_is_on(
     # its own ten-minute budget instead of being cut to the fifteen-second interactive slice.
     assert mission.budget.max_seconds > MISSION_SECONDS - 5.0, "and the budget it was given"
 
-    # Stage 4: nothing was measured about it, and no routed ask inflates the dial's statistics.
-    store = router._shadow
-    assert isinstance(store, ShadowPairs), "the built chain carries the store it was told to"
-    assert store.counts().skips == {"other-task": 1}, "the reason no pair was drawn is recorded"
+    # Stage 4: nothing was measured about it. §8.3.4 cancels the local/API comparison in both
+    # states, so there is no store that could tell this task apart by a skip: the routed counters
+    # below are the whole record, and no routed ask inflates them.
+    assert not hasattr(router, "_shadow"), "no comparison store is wired in either state"
     counts = router._stats.snapshot() if router._stats is not None else None
     assert counts is not None
     assert (counts.asks, counts.switched, counts.failed) == (0, 0, 0), (

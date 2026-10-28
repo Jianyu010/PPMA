@@ -32,6 +32,7 @@ import json
 import re
 import shutil
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -52,8 +53,10 @@ from tests.hyper_agent.test_engine_runtime import MemorySecrets
 ASSETS = Path(__file__).resolve().parents[2] / "src/ppma/api/gui_assets/js"
 
 # The floors are the reads that exist today; they are here so a refactor of the card that defeats
-# the parse below fails loudly instead of passing with nothing checked.
-_READ_FLOOR = {"view": 5, "settings": 2, "local": 7, "job": 10}
+# the parse below fails loudly instead of passing with nothing checked. `settings` is one because
+# §8.3.1 left the switch as the only routing setting the card reads - the two floors it had were
+# `enabled` and the removed `strictness`, and a floor of two would now fail on a correct card.
+_READ_FLOOR = {"view": 5, "settings": 1, "local": 7, "job": 10}
 
 
 def _reads(alias: str) -> set[str]:
@@ -154,14 +157,12 @@ def test_the_install_row_reads_only_fields_the_job_response_carries(
     )
 
 
-@pytest.fixture
-def migrating_client(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
-    """A composed app whose saved preference was written by an older PPMA (A09).
+@contextmanager
+def _older_file_client(tmp_path: Path, strictness: int) -> Iterator[tuple[TestClient, Path]]:
+    """A composed app whose saved preference was written by an older PPMA at one dial position.
 
     The file is the point: the migration state does not exist in a fresh install, so a client built
-    the ordinary way can only ever serve ``migration_required: false``. The dial was saved at 0
-    under ``strict-two-end-v0``, whose ends forbade one target, and it was saved switched on -
-    exactly the configuration that must not be reinterpreted silently.
+    the ordinary way can only ever serve ``migration_required: false``.
     """
     path = tmp_path / "engine-settings.json"
     path.write_text(
@@ -172,7 +173,7 @@ def migrating_client(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
                 "routing": {
                     "enabled": True,
                     "policy_version": "strict-two-end-v0",
-                    "strictness": 0,
+                    "strictness": strictness,
                 },
             }
         ),
@@ -189,6 +190,13 @@ def migrating_client(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
     with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
         client.headers.update({"X-PPMA-Setup-Token": token})
         yield client, path
+
+
+@pytest.fixture
+def migrating_client(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
+    """A composed app whose saved preference was written by an older PPMA at the left end (A09)."""
+    with _older_file_client(tmp_path, 0) as served:
+        yield served
 
 
 def _render_migration(served: dict[str, Any]) -> dict[str, Any]:
@@ -216,39 +224,58 @@ def _render_migration(served: dict[str, Any]) -> dict[str, Any]:
     return _run_node(script)
 
 
+@pytest.mark.parametrize(
+    ("strictness", "expected"),
+    [
+        (0, True),  # the left end: local-first (§8.3.2)
+        (50, True),  # an old middle tier: local-first, and no tier left behind
+        (100, False),  # the right end: API only
+    ],
+)
 def test_an_older_preference_is_served_as_a_migration_and_saving_it_is_durable(
-    migrating_client: tuple[TestClient, Path],
+    tmp_path: Path, strictness: int, expected: bool
 ) -> None:
-    """A09: an old preference is shown, kept off, and made today's by an explicit save.
+    """A09: an old preference is shown, mapped by §8.3.2, and made today's by an explicit save.
 
     The migration state exists in ``EngineManager`` and was proved there, but no test had carried it
     across the wire, and a ``response_model`` can drop a field the model holds. What must hold is
-    narrower and more important than the flag being present: the old file must not switch routing on
-    (its ends forbade one target, so switching it on silently would widen what leaves the machine),
-    the dial position must survive for the owner to look at, and the save must reach the disk - a
-    migration that lived only in this process would be asked again on the next start.
-    """
-    client, path = migrating_client
-    served = client.get("/_local/routing").json()
-    assert served["migration_required"] is True, (
-        "a preference written by an older PPMA is served as a migration, not reinterpreted"
-    )
-    assert served["legacy_policy_version"] == "strict-two-end-v0"
-    assert served["settings"]["enabled"] is False, (
-        "the old ends forbade one target, so an old config never switches routing on"
-    )
-    assert served["settings"]["strictness"] == 0, "the dial position is kept for the review"
+    narrower and more important than the flag being present: the old file's meaning must reach the
+    owner as today's switch (§8.3.2: the left end and the old middle tiers become local-first, the
+    right end and a disabled router become API-only), the removed graded value must not survive
+    beside it - §8.3.2 refuses "hide the slider but keep the middle tiers in the background" - and
+    the save must reach the disk, because a migration that lived only in this process would be asked
+    again on the next start.
 
-    saved = client.put("/_local/routing", json={})
-    assert saved.status_code == 200
-    body = saved.json()
-    assert (body["migration_required"], body["legacy_policy_version"]) == (False, None)
-    on_disk = json.loads(path.read_text(encoding="utf-8"))["routing"]
-    assert on_disk["policy_version"] == POLICY_VERSION, "the save is written, not just remembered"
-    reloaded = EngineManager(path=path, secrets=MemorySecrets()).routing()
-    assert reloaded.migration_required is False, (
-        "the next start does not ask the same question again"
-    )
+    The positions are asked separately because the right end is the case that tells a migrated
+    answer from an untouched one: every old file here is saved with routing on, so only ``100``
+    distinguishes "the mapping ran" from "the old value was served as if it were today's".
+    """
+    with _older_file_client(tmp_path, strictness) as (client, path):
+        served = client.get("/_local/routing").json()
+        assert served["migration_required"] is True, (
+            "a preference written by an older PPMA is served as a migration, not reinterpreted"
+        )
+        assert served["legacy_policy_version"] == "strict-two-end-v0"
+        assert served["settings"]["enabled"] is expected, (
+            f"§8.3.2 maps the old position {strictness} to enabled={expected}"
+        )
+        assert "strictness" not in served["settings"], (
+            "the graded value is gone, not hidden: the answer must not carry a tier for the card"
+        )
+
+        saved = client.put("/_local/routing", json={})
+        assert saved.status_code == 200
+        body = saved.json()
+        assert (body["migration_required"], body["legacy_policy_version"]) == (False, None)
+        assert body["settings"]["enabled"] is expected, "the save keeps the migrated meaning"
+        on_disk = json.loads(path.read_text(encoding="utf-8"))["routing"]
+        assert on_disk["policy_version"] == POLICY_VERSION, "the save is written, not just kept"
+        assert "strictness" not in on_disk, "and the old tier does not outlive the save"
+        reloaded = EngineManager(path=path, secrets=MemorySecrets()).routing()
+        assert reloaded.migration_required is False, (
+            "the next start does not ask the same question again"
+        )
+        assert reloaded.settings.enabled is expected, "and it starts as the owner's file said"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")

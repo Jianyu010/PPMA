@@ -13,13 +13,6 @@ Slot = Literal["main", "system1"]
 DeploymentMode = Literal["none", "managed", "external"]
 """Where a local model comes from (#773): none, PPMA's own install, or a service the owner runs."""
 
-StrictPercentage = Annotated[int, Field(strict=True, ge=0, le=100)]
-"""The preference dial's position: an integer 0-100, never a bool, a float or a string.
-
-The owner's saved value never grants a data clearance (#773, ADR-0033). Zero is local-first
-with API backup; 100 prohibits local inference, fallback and shadow (ADR-0050).
-``strict=True`` refuses ``True``/``50.0``/``"50"`` outright; nothing is clamped silently.
-"""
 StrictFlag = Annotated[bool, Field(strict=True)]
 """A switch: ``true`` or ``false`` only. ``"yes"``, ``1`` and ``"on"`` are refused, not guessed.
 
@@ -204,11 +197,14 @@ class DispatchCheckIn(BaseModel):
     """Explicit CLI mission model; omitted preserves it, null restores tier-based selection."""
 
 
-POLICY_VERSION = "local-first-core-v3"
-"""The routing policy this build implements (#773).
+POLICY_VERSION = "local-first-switch-v4"
+"""The routing policy this build implements (#773, handoff §8.3).
 
-A saved configuration naming another version is not reinterpreted silently: an older feature
-config is shown for an explicit save, because task scope, timing and the API-only end changed.
+A saved configuration naming another version is not reinterpreted silently: it is migrated onto
+the one switch (``RoutingSettings.enabled``) and flagged for an explicit save, because v4 dropped
+the participation dial. The migration keeps what the old dial meant at its ends *and* in between
+(§8.3.2): routing off or the API-only end become off, local-first and every old middle position
+become on. An older config is therefore never turned off merely for being old.
 """
 
 
@@ -233,51 +229,43 @@ class ShadowSettings(BaseModel):
 class RoutingSettings(BaseModel):
     """The engine preference and routing bounds (#773 §9); not a data clearance.
 
-    ``strictness`` is the preference dial: 0 tries local first; 100 is API-only and forbids
-    local inference, including fallback/shadow. The dial never grants a data clearance
-    (ADR-0033). ``interactive_deadline_seconds`` is the owner-confirmed hard bound for one
-    interactive reply (120 s at most), counted from the server accepting the request.
+    ``enabled`` is the one "local first" switch (handoff §8.3.1): on tries the local engine first
+    and keeps the API as its serial fallback; off is API-only and forbids local inference,
+    fallback, comparison and background generation. There is no participation dial and no middle
+    position, so no percentage can leave the local engine half-used — the switch never grants a
+    data clearance either way (ADR-0033). ``interactive_deadline_seconds`` is the owner-confirmed
+    hard bound for one interactive reply (120 s at most), counted from the server accepting the
+    request; ``local_background_deadline_seconds`` is an optional bound for a background local ask
+    whose caller named no deadline of its own.
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     enabled: StrictFlag = False
     policy_version: str = POLICY_VERSION
-    strictness: StrictPercentage = 100
     interactive_deadline_seconds: float = Field(default=120.0, gt=0.0, le=120.0)
     local_background_deadline_seconds: float | None = Field(default=None, gt=0.0, le=1800.0)
     max_target_switches: StrictSwitchCount = 1
     shadow: ShadowSettings = Field(default_factory=ShadowSettings)
-
-
-class ShadowUpdate(BaseModel):
-    """A partial change to the shadow-learning settings; omitted keys keep their value."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-    enabled: StrictFlag | None = None
-    warmup_sample_rate: float | None = Field(default=None, ge=0.0, le=1.0)
-    steady_sample_rate: float | None = Field(default=None, ge=0.0, le=1.0)
-
-    @field_validator("warmup_sample_rate", "steady_sample_rate", mode="before")
-    @classmethod
-    def _rate_is_a_number(cls, value: object) -> object:
-        if isinstance(value, bool):
-            raise ValueError("a shadow sample rate must be a number, not a boolean")
-        return value
+    """Read-only legacy (#773 §18): v4 cancels local/API parallel comparison in both states, so
+    nothing reads this switch to start a pair and every load forces it off (handoff §8.3.4). The
+    field stays only so a saved file that carries it is read, never rejected."""
 
 
 class RoutingUpdate(BaseModel):
-    """A partial change to the routing settings; omitted keys keep their saved value."""
+    """A partial change to the routing settings; omitted keys keep their saved value.
+
+    ``shadow`` is not here: v4 cancels local/API parallel comparison, so no save can ask for it
+    (handoff §8.3.4). ``strictness`` is not here either — the participation dial is gone, and a
+    caller that still sends it is refused rather than silently mapped to an end.
+    """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     enabled: StrictFlag | None = None
-    strictness: StrictPercentage | None = None
     interactive_deadline_seconds: float | None = Field(default=None, gt=0.0, le=120.0)
     local_background_deadline_seconds: float | None = Field(default=None, gt=0.0, le=1800.0)
     max_target_switches: StrictSwitchCount | None = None
-    shadow: ShadowUpdate | None = None
 
 
 class CatalogSelection(BaseModel):

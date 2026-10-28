@@ -18,8 +18,13 @@ CORE_TASKS = frozenset(task.value for task in Task if task is not Task.MISSION_R
 
 
 def local_allowed(view: RoutingView) -> bool:
-    """API-only is a send prohibition, independent of data clearances."""
-    return view.settings.enabled and view.settings.strictness < 100
+    """API-only is a send prohibition, independent of data clearances.
+
+    One switch is the whole rule (handoff §8.3.1): off forbids every local send, including a
+    fallback, a comparison leg and a background generation, so no second field can leave a local
+    call alive after the owner turned it off.
+    """
+    return view.settings.enabled
 
 
 def routed_task(task: str) -> bool:

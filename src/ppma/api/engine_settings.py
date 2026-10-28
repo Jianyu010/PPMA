@@ -113,7 +113,7 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
 
     @router.get("/_local/routing", response_model=RoutingView)
     def routing(response: Response) -> RoutingView:
-        """The preference dial, the local engine and whether an API target is usable (#773 §9)."""
+        """The local-first switch, the local engine and API readiness (#773 §9)."""
         response.headers["Cache-Control"] = "no-store"
         return manager.routing()
 
@@ -125,7 +125,7 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
 
     @router.put("/_local/routing", response_model=RoutingView)
     def update_routing(payload: RoutingUpdate, response: Response) -> RoutingView:
-        """Save the dial, the interactive bound and the shadow switch; never a clearance."""
+        """Save the switch and the bounds; never a clearance, and never the old comparison."""
         response.headers["Cache-Control"] = "no-store"
         try:
             return manager.set_routing(payload)

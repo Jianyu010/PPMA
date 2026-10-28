@@ -719,17 +719,61 @@ def _local_payload(
 
 
 def _routing_settings(raw: object) -> tuple[RoutingSettings, bool, str | None]:
-    """The saved routing settings, and whether an older feature config needs a save (A09)."""
+    """The saved routing settings, and whether an older feature config needs a save (A09, §8.3.2).
+
+    v4 replaced the participation dial with one switch, so a saved file may still carry the old
+    shape: ``strictness`` (the dial), a ``shadow`` block, or a ``policy_version`` this build no
+    longer implements. Reading it never refuses the file and never loses the owner's choice —
+    the old values are *translated*, and the result is flagged so the settings page can say that
+    saving is what rewrites the file in today's shape.
+
+    The translation is the handoff's table (§8.3.2), and it applies to any file whose
+    ``policy_version`` is not this build's: routing off or the API-only end become off; local-first
+    and every old middle position become on. A file this build wrote keeps its switch value even
+    if an older field is still lying beside it, which is the table's own first rule ("a saved new
+    value is never overwritten by an old number").
+
+    The shadow block is forced off on *every* load, current version included (§8.3.4): v4 cancels
+    local/API parallel comparison, so an old enable value must not survive as a live feature even
+    when nothing else about the file is old.
+    """
     if raw is None:
         return RoutingSettings(), False, None
     if not isinstance(raw, dict):
         raise ValueError("Invalid routing settings")
-    saved = RoutingSettings.model_validate(raw)
-    if saved.policy_version == POLICY_VERSION:
-        return saved, False, None
-    # An older dial meant something else (its ends forbade one target), so it is shown to the
-    # owner and stays off until an explicit save rewrites it under the current policy.
-    return saved.model_copy(update={"enabled": False}), True, saved.policy_version
+    saved = dict(raw)
+    version = saved.get("policy_version")
+    # The dial is gone from the model. Popping it before validation keeps a saved file readable
+    # instead of letting `extra="forbid"` throw the owner's whole config away.
+    dial = saved.pop("strictness", None)
+    shadow = saved.get("shadow")
+    if isinstance(shadow, dict):
+        saved["shadow"] = {**shadow, "enabled": False}
+    elif shadow is not None:
+        saved.pop("shadow", None)
+    if version != POLICY_VERSION:
+        # A pre-v4 file names the old pair, not the switch. `enabled` was the feature gate and the
+        # dial only described how an enabled feature routed, so both decide together; a file with
+        # neither is a fresh install and keeps the default, off (§8.3.2's last rule).
+        saved["enabled"] = saved.get("enabled") is True and _dial_allowed_local(dial)
+    settings = RoutingSettings.model_validate(saved)
+    if version == POLICY_VERSION:
+        return settings, False, None
+    legacy = version if isinstance(version, str) else None
+    return settings, True, legacy
+
+
+def _dial_allowed_local(dial: object) -> bool:
+    """Whether a pre-v4 ``strictness`` let a request reach the local engine (§8.3.2).
+
+    Every old middle position (1-99) asked the API first but still allowed the local engine as the
+    fallback, which v4's single switch can only express as on. The API-only end (100) is off, and
+    so is an absent dial — the predecessor's field defaulted to 100 — or any value it would have
+    refused (`strict=True` took integers only), none of which routed a request locally.
+    """
+    if isinstance(dial, bool) or not isinstance(dial, int):
+        return False
+    return dial < 100
 
 
 def _local_trust(raw: object) -> EngineTrust:
@@ -2205,34 +2249,26 @@ class EngineManager:
             return self._routing_view()
 
     def set_routing(self, change: RoutingUpdate) -> RoutingView:
-        """Save the owner's preference, the deadline bound and the shadow switch (§9)."""
+        """Save the owner's local-first switch and deadline bounds (§9).
+
+        There is no shadow switch to save any more (§8.3.4): the comparison is cancelled in both
+        states, so this model has no field for it and a caller that sends one is refused.
+        """
         with self._guard, self._update_lock:
             saved = self._routing.model_dump(mode="json")
-            update = change.model_dump(exclude={"shadow"}, exclude_none=True)
+            update = change.model_dump(exclude_none=True)
             if "local_background_deadline_seconds" in change.model_fields_set:
                 update["local_background_deadline_seconds"] = (
                     change.local_background_deadline_seconds
                 )
-            if change.shadow is not None:
-                shadow = dict(saved["shadow"])
-                shadow.update(change.shadow.model_dump(exclude_none=True))
-                update["shadow"] = shadow
-            # Saving under this build is exactly what resolves an older config (A09): the dial
-            # the owner sees is written in today's semantics, and the feature stays as they left it.
+            # Saving under this build is exactly what resolves an older config (A09): the switch
+            # the owner sees is written in today's semantics, and it stays as they left it.
             next_settings = RoutingSettings.model_validate(
-                {**saved, **update, "policy_version": POLICY_VERSION}
+                {**saved, **update, "policy_version": POLICY_VERSION, "shadow": saved["shadow"]}
             )
             if next_settings != self._routing:
                 self._persist(self._config, self._dispatch, routing=next_settings)
             self._routing = next_settings
-            if (
-                not next_settings.shadow.enabled
-                or not next_settings.enabled
-                or next_settings.strictness == 100
-            ):
-                # Turning the switch off stops the comparison in flight too, not just new ones
-                # (§8.2, H08); an already-answered pair is dropped with the rest of the store.
-                self.shadow_pairs.cancel_pending()
             self._migration_required = False
             self._legacy_policy_version = None
             return self._routing_view()

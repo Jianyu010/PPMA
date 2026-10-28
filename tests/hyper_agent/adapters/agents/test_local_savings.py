@@ -37,7 +37,7 @@ class PricedLocal(Leg):
 def test_direct_local_answers_count_once_using_reported_tokens() -> None:
     stats = SwitchStats()
     api = Leg("api")
-    router = _router(api, PricedLocal(), _view(strictness=0), stats=stats)
+    router = _router(api, PricedLocal(), _view(enabled=True), stats=stats)
     _run(router)
     _run(router)
     assert not api.seen
@@ -51,25 +51,30 @@ def test_direct_local_answers_count_once_using_reported_tokens() -> None:
 def test_a_cli_main_is_not_an_api_savings_baseline() -> None:
     """api_ready also names CLI/A2A main; only an actual HTTP API peer supplies a baseline."""
     stats = SwitchStats()
-    router = _router(Leg("cli"), PricedLocal(), _view(strictness=0), stats=stats, peer=lambda: None)
+    router = _router(Leg("cli"), PricedLocal(), _view(enabled=True), stats=stats, peer=lambda: None)
     _run(router)
     assert stats.savings()["local_only_answers"] == 0
 
 
-@pytest.mark.parametrize("scenario", ["api-first", "api-failed", "local-failed", "off", "no-api"])
+@pytest.mark.parametrize("scenario", ["local-failed", "off", "no-api"])
 def test_no_savings_for_api_sends_or_absent_api_baseline(scenario: str) -> None:
+    """No estimate unless a local answer replaced an API one that never happened.
+
+    The dial's api-first and api-failed scenarios are gone with it: with two states the API is never
+    the first target while the switch is on (§8.3.1), so "the API answered although local was
+    healthy" is not a case to have a number for. What remains is the API answering because the
+    switch is off, because there is no API baseline to have saved against, or because local failed.
+    """
     stats = SwitchStats()
-    api = Leg("api", error=TransientInferenceError("offline") if scenario == "api-failed" else None)
+    api = Leg("api")
     local = (
         Leg("local", error=TransientInferenceError("broken"))
         if scenario == "local-failed"
         else PricedLocal()
     )
     view = _view(
-        strictness=99 if scenario in {"api-first", "api-failed"} else 0,
         enabled=scenario != "off",
         api_ready=scenario != "no-api",
-        shadow=scenario == "api-first",
     )
     _run(_router(api, local, view, stats=stats))
     assert stats.savings()["estimated_api_tokens_saved"] == 0
@@ -85,7 +90,7 @@ def test_repair_unknown_usage_and_replay_never_inflate_the_estimate(
 ) -> None:
     stats = SwitchStats()
     local = PricedLocal(calls=calls, tokens=tokens, replay=replay)
-    _run(_router(Leg("api"), local, _view(strictness=0), stats=stats))
+    _run(_router(Leg("api"), local, _view(enabled=True), stats=stats))
     counts = stats.savings()
     assert counts["estimated_api_tokens_saved"] == 0
     assert counts["unestimated_answers"] == unestimated

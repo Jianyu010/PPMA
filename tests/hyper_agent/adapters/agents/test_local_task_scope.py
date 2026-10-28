@@ -5,7 +5,6 @@ from datetime import timedelta
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents.local_policy import LocalRoutingDisabled
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.ports import (
@@ -16,13 +15,12 @@ from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
 )
-from ppma.hyper_agent.ports.settings import RoutingSettings
+from ppma.hyper_agent.ports.settings import RoutingSettings, RoutingView
 from tests.hyper_agent.adapters.agents.test_local_router import (
     NOW,
     ApiLeg,
     Clock,
     Leg,
-    Sink,
     Spends,
     _ask,
     _router,
@@ -42,20 +40,22 @@ from tests.hyper_agent.adapters.agents.test_local_router import (
 )
 def test_qualified_background_asks_can_use_the_local_engine(task: str) -> None:
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=0, window=32768), stats=stats)
+    router = _router(api, local, _view(enabled=True, window=32768), stats=stats)
     answer = _run(router, replace(_ask(), task=task))
     assert answer.provenance.adapter == "local"
     assert not api.seen
     assert stats.snapshot().answered_local == 1
 
 
-def test_api_only_never_calls_local_or_collects_shadow_on_an_api_failure() -> None:
-    api, local, sink = Leg("api", error=TransientInferenceError("offline")), Leg("local"), Sink()
-    router = _router(api, local, _view(strictness=100, shadow=True), shadow=sink)
+def test_api_only_never_calls_local_on_an_api_failure() -> None:
+    # SW05/§8.3.1: with the switch off, an API failure is answered by the API's own error. The
+    # local engine is attached and ready, and is still not a rescue — and with no comparison in
+    # either state (§8.3.4) there is no sample this branch could have collected instead.
+    api, local = Leg("api", error=TransientInferenceError("offline")), Leg("local")
+    router = _router(api, local, _view(enabled=False))
     with pytest.raises(TransientInferenceError, match="offline"):
         _run(router)
     assert not local.seen
-    assert not sink.offers
 
 
 def test_interactive_replies_can_wait_up_to_120_seconds() -> None:
@@ -65,7 +65,7 @@ def test_interactive_replies_can_wait_up_to_120_seconds() -> None:
 
 def test_background_asks_keep_their_own_longer_budget() -> None:
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, window=32768))
+    router = _router(api, local, _view(enabled=True, window=32768))
     request = replace(_ask(), task="ingest.extract")
     request = replace(request, budget=replace(request.budget, max_seconds=240))
     _run(router, request)
@@ -80,7 +80,7 @@ def test_a_local_reply_over_15_seconds_finishes_without_an_api_attempt() -> None
     clock = Clock()
     api = ApiLeg("api")
     local = Spends("local", clock=clock, seconds=20)
-    router = _router(api, local, _view(strictness=0, seconds=120), clock=clock)
+    router = _router(api, local, _view(enabled=True, seconds=120), clock=clock)
     answer = _run(router)
     assert answer.provenance.adapter == "local"
     assert not api.seen
@@ -92,23 +92,37 @@ def test_api_only_does_not_even_resolve_a_local_target() -> None:
     def forbidden() -> None:
         pytest.fail("API-only resolved a local target")
 
-    router = LocalRouterAgent(Leg("api"), forbidden, state=lambda: _view(strictness=100))
+    router = LocalRouterAgent(Leg("api"), forbidden, state=lambda: _view(enabled=False))
     assert _run(router).provenance.adapter == "api"
 
 
-def test_a_mode_change_revokes_a_not_yet_started_fallback() -> None:
-    state = {"view": _view(strictness=99)}
+def test_a_switch_that_moves_before_a_leg_starts_sends_the_ask_to_the_api() -> None:
+    """SW08/§8.3.1: the switch is read again before a chosen leg is asked, not only when planned.
 
-    class SwitchMode(Leg):
-        async def ask(self, request: AskRequest) -> AskAnswer:
-            state["view"] = _view(strictness=100)
-            return await super().ask(request)
+    The owner can turn the switch off while an ask is in flight, and the plan built at the ask's
+    start then names a leg the owner has already taken away. Reading the saved state once per ask
+    would run the local model anyway, so the loop re-reads it immediately before asking the local
+    leg and refuses there (``local_router.py`` raises ``LocalRoutingDisabled``, which is switchable:
+    the ask moves on rather than dying). The dial's old API-first position made this reachable
+    through a failed API ask, and the earlier fixture asserted the refusal as an exception because
+    local was the *last* leg there; with the two-state switch local is first, so the refusal has a
+    leg behind it and §8.3.1's "an unstarted request re-reads the switch and goes to the API" is
+    what can be pinned.
+    """
+    reads = {"n": 0}
 
-    api, local = SwitchMode("api", error=TransientInferenceError("offline")), Leg("local")
-    router = LocalRouterAgent(api, lambda: local, state=lambda: state["view"], clock=Clock())
-    with pytest.raises(LocalRoutingDisabled):
-        _run(router)
-    assert not local.seen
+    def state() -> RoutingView:
+        reads["n"] += 1
+        # Planned local-first, then the switch is off by the time the leg is about to start.
+        return _view(enabled=reads["n"] <= 1)
+
+    api, local = Leg("api"), Leg("local")
+    router = LocalRouterAgent(api, lambda: local, state=state, clock=Clock())
+    answer = _run(router)
+    assert local.seen == [], "the local leg never started after the owner turned it off"
+    assert answer.provenance.adapter == "api", "the unstarted request went to the API instead"
+    assert len(api.seen) == 1, "and it was asked once"
+    assert reads["n"] == 2, "the guard read the state again rather than trusting the plan"
 
 
 def test_remaining_shape_failure_uses_one_backup_and_retains_reported_usage() -> None:
@@ -116,7 +130,7 @@ def test_remaining_shape_failure_uses_one_backup_and_retains_reported_usage() ->
     failed.calls = 2
     failed.usage = Usage(input_tokens=20, output_tokens=10, cache_read_tokens=5)
     api, local = Leg("api"), Leg("local", error=failed)
-    answer = _run(_router(api, local, _view(strictness=0)))
+    answer = _run(_router(api, local, _view(enabled=True)))
     assert answer.provenance.adapter == "api"
     assert answer.calls == 3
     assert (answer.usage.input_tokens, answer.usage.output_tokens) == (21, 11)
@@ -130,7 +144,7 @@ def test_a_backup_budget_refusal_preserves_the_first_legs_reported_spend() -> No
     refused = BudgetExhaustedError("hard budget refused before backup send")
     refused.calls = 0
     with pytest.raises(BudgetExhaustedError) as caught:
-        _run(_router(Leg("api", error=refused), Leg("local", error=malformed), _view(strictness=0)))
+        _run(_router(Leg("api", error=refused), Leg("local", error=malformed), _view(enabled=True)))
     assert caught.value.calls == 2
     assert caught.value.usage == malformed.usage
 
@@ -142,7 +156,7 @@ def test_a_direct_answer_keeps_known_cost_and_cache_counters() -> None:
         async def ask(self, request: AskRequest) -> AskAnswer:
             return replace(await super().ask(request), usage=expected)
 
-    answer = _run(_router(Leg("api"), KnownUsage("local"), _view(strictness=0)))
+    answer = _run(_router(Leg("api"), KnownUsage("local"), _view(enabled=True)))
     assert answer.usage == expected
 
 
@@ -150,7 +164,7 @@ def test_a_direct_answer_keeps_known_cost_and_cache_counters() -> None:
 def test_background_window_admission_keeps_output_room(window: int | None) -> None:
     api, local = Leg("api"), Leg("local")
     request = replace(_ask(), task="ingest.extract", question="x" * 20_000)
-    answer = _run(_router(api, local, _view(strictness=0, window=window)), request)
+    answer = _run(_router(api, local, _view(enabled=True, window=window)), request)
     assert answer.provenance.adapter == "api"
     assert not local.seen
 
@@ -161,7 +175,7 @@ def test_background_without_an_admissible_local_or_api_preserves_the_failure() -
         Leg("unused"),
         lambda: local,
         api_peer=lambda: None,
-        state=lambda: _view(strictness=0, window=4096),
+        state=lambda: _view(enabled=True, window=4096),
         clock=Clock(),
     )
     with pytest.raises(BudgetExhaustedError) as caught:
@@ -175,7 +189,7 @@ def test_background_without_an_explicit_budget_uses_the_deployment_limit() -> No
     router = LocalRouterAgent(
         api,
         lambda: local,
-        state=lambda: _view(strictness=0, window=32768),
+        state=lambda: _view(enabled=True, window=32768),
         clock=Clock(),
         ask_seconds=300,
     )
@@ -201,7 +215,7 @@ def test_tasks_without_sufficient_context_quality_evidence_keep_the_original_cha
 ) -> None:
     api, local = Leg("api"), Leg("local")
     answer = _run(
-        _router(api, local, _view(strictness=0, window=32768)), replace(_ask(), task=task)
+        _router(api, local, _view(enabled=True, window=32768)), replace(_ask(), task=task)
     )
     assert answer.provenance.adapter == "api"
     assert not local.seen
@@ -209,7 +223,7 @@ def test_tasks_without_sufficient_context_quality_evidence_keep_the_original_cha
 
 def test_an_unqualified_core_task_is_counted_in_the_real_api_share() -> None:
     api, local, stats = Leg("api"), Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=0, window=40960), stats=stats)
+    router = _router(api, local, _view(enabled=True, window=40960), stats=stats)
     answer = _run(router, replace(_ask(), task="ingest.jurisdiction"))
     assert answer.provenance.adapter == "api"
     assert not local.seen
@@ -219,7 +233,7 @@ def test_an_unqualified_core_task_is_counted_in_the_real_api_share() -> None:
 
 
 def test_the_local_background_wait_is_explicit_and_cannot_extend_a_caller_bound() -> None:
-    view = _view(strictness=0, seconds=120, window=40960)
+    view = _view(enabled=True, seconds=120, window=40960)
     view = view.model_copy(
         update={
             "settings": view.settings.model_copy(update={"local_background_deadline_seconds": 300})

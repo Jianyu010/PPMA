@@ -1,8 +1,6 @@
-// Settings → Configure your model: the engine preference (#773). One card that says which engine
-// PPMA tries first, whether it may switch to the other, what the local model's technical state is
-// right now, and — when there is none — what this machine could install. It reuses the proactivity
-// page's dial (.dial, styles.css) so the two settings a thumb moves look and behave the same,
-// keyboard included.
+// Settings → Configure your model: the engine preference (#773). One card with one switch that says
+// whether PPMA tries the local model first, what the local model's technical state is right now,
+// and — when there is none — what this machine could install (#773 §8.3.1).
 //
 // The card renders; it never calls PPMA. model.js owns the state, the saves and the messages.
 
@@ -10,30 +8,12 @@ import { fill, h } from "./dom.js";
 import { localModelChoices, selectedLocalModel } from "./local-model-choice.js";
 import { t } from "./i18n.js";
 import {
-  DIAL_MAX,
-  DIAL_MIN,
   activityItems,
-  dialPosition,
   installPercent,
   installResumable,
   installRunning,
   installSize,
-  preferredEngine,
 } from "./preference.js";
-
-/** The two named ends of the dial; the thumb may sit anywhere between them. */
-const ENDS = [
-  { position: DIAL_MIN, engine: "local", label: t("Local first") },
-  { position: DIAL_MAX, engine: "api", label: t("API only") },
-];
-
-const END_LABEL = { local: t("Local first"), api: t("API first") };
-
-// The fixed sentence every preference control carries (#773 §9): the dial decides the normal first
-// pick, and it is not a permission. Never reword it per page: it is the same promise everywhere.
-const SWITCH_NOTE = t(
-  "If one engine fails or its answer isn't good enough, PPMA may switch to the other one. What each engine may see is set separately.",
-);
 
 const LOCAL_STATUS = {
   not_installed: t("Not set up"),
@@ -181,19 +161,19 @@ export function localCard(
   }
 
   const settings = view.settings ?? {};
-  // A saved position the backend later refuses (a float, >100) shows at its nearest end here; the
-  // save path still sends the owner's own integer, so the display never invents one.
-  const position = dialPosition(settings.strictness) ?? DIAL_MAX;
-  body.push(dialRow({ position, busy, onChange }));
-  body.push(h("p", { class: "hint", "data-preference-note": "" },
-    position === DIAL_MAX ? t("API only: no local inference, fallback or comparison.") : SWITCH_NOTE));
+  // One switch, no slider and no middle tiers (#773 §8.3.1): on tries the local model first and
+  // falls back to the API engine only on an explicit failure; off is pure API — no local main
+  // answer, fallback, comparison or scoring, even when the API connection itself fails (§8.3.2).
+  // It is a routing preference, never a permission: what each engine may see is set separately
+  // (ADR-0033).
+  const enabled = Boolean(settings.enabled);
   body.push(
     h(
       "label",
       { class: "check" },
       h("input", {
         type: "checkbox",
-        checked: Boolean(settings.enabled),
+        checked: enabled,
         disabled: busy,
         "data-routing-enabled": "",
         onchange: (event) => onChange({ enabled: Boolean(event.target.checked) }),
@@ -201,8 +181,10 @@ export function localCard(
       h(
         "span",
         {},
-        h("span", { class: "slot-title" }, t("Also use the local model")),
-        h("span", { class: "slot-sub block" }, t("Off: PPMA answers from the API engine only.")),
+        h("span", { class: "slot-title" }, t("Local first")),
+        h("span", { class: "slot-sub block" }, enabled
+          ? t("Tries the local model first; if it fails, PPMA goes to the API engine.")
+          : t("Off: PPMA answers from the API engine only.")),
       ),
     ),
   );
@@ -249,103 +231,6 @@ export function localCard(
   return fill(card, body);
 }
 
-/** The thumb, its two named ends and the sentence saying what the current position means. */
-function dialRow({ position, busy, onChange }) {
-  const thumb = h("input", {
-    type: "range",
-    id: "engine-preference",
-    class: "dial-range",
-    min: String(DIAL_MIN),
-    max: String(DIAL_MAX),
-    step: "1",
-    value: String(position),
-    "aria-label": t("Which engine PPMA tries first"),
-    "aria-valuetext": ariaText(position),
-    // The value says which end the thumb asks for; the sentence beside it says what happens when
-    // that engine fails, which is the half a reader cannot get from the value. Named rather than
-    // announced as a live region: `role="status"` would read the whole sentence again on every
-    // arrow key, while a description is read once when the control takes focus.
-    "aria-describedby": "engine-preference-help",
-    disabled: busy,
-    // While the thumb moves only the shown end follows it: rebuilding the input mid-drag would
-    // end the drag and lose the `change` that saves (the proactivity dial's rule, #820).
-    oninput: (event) => followEnds(event.target.value, event.target),
-    // A range input moves by arrow keys, Home and End as well as the pointer, so the dial keeps
-    // whole numbers in 0-100 without a key handler of its own.
-    onchange: (event) => {
-      const saved = dialPosition(event.target.value);
-      if (saved !== null) onChange({ strictness: saved });
-    },
-  });
-  // Through the CSSOM: the page's CSP refuses inline style attributes.
-  thumb.style.setProperty("--fill", `${position}%`);
-  return h(
-    "div",
-    { class: "dial", "data-routing-dial": "" },
-    thumb,
-    h(
-      "div",
-      { class: "dial-stops is-pair" },
-      ENDS.map((end) =>
-        h("button", {
-          type: "button",
-          // The end the dial asks for is marked even from the middle: the summary beside it says
-          // the same thing, and a thumb at 50 already reads as the API's (§10.3).
-          class: `dial-stop${end.engine === preferredEngine(position) ? " is-current" : ""}`,
-          "data-preference-end": String(end.position),
-          "data-preference-engine": end.engine,
-          disabled: busy,
-          onclick: () => onChange({ strictness: end.position }),
-        }, end.label)),
-    ),
-    h(
-      "p",
-      { class: "dial-summary", "data-preference-summary": "" },
-      h("strong", {}, summaryEnd(position)),
-      // What the thumb's description points at. The end's own name stays out of it, because
-      // `aria-valuetext` already speaks that: the description carries only the consequence.
-      h("span", { id: "engine-preference-help" }, summarySwitch(position)),
-    ),
-  );
-}
-
-/** Keep the fill, the marked end and the summary with the thumb, without a redraw. */
-function followEnds(value, thumb) {
-  const position = dialPosition(value);
-  const scope = thumb?.closest?.(".dial");
-  if (position === null || !scope) return;
-  thumb.style.setProperty("--fill", `${position}%`);
-  thumb.setAttribute("aria-valuetext", ariaText(position));
-  scope.querySelectorAll?.("[data-preference-engine]").forEach((button) => {
-    button.classList?.toggle("is-current", button.dataset.preferenceEngine === preferredEngine(position));
-  });
-  const end = scope.querySelector?.("[data-preference-summary] strong");
-  if (end) end.textContent = summaryEnd(position);
-  const rest = scope.querySelector?.("[data-preference-summary] span");
-  if (rest) rest.textContent = summarySwitch(position);
-}
-
-/** The end the dial asks for, read aloud: "Local first", with no sentence punctuation. */
-function ariaText(position) {
-  if (position === DIAL_MAX) return t("API only");
-  const engine = preferredEngine(position);
-  return engine === null ? String(position) : END_LABEL[engine];
-}
-
-/** "Local first." — the end the dial asks for, or the position when it has no engine. */
-function summaryEnd(position) {
-  const engine = preferredEngine(position);
-  return engine === null ? "" : t("{end}. ", { end: ariaText(position) });
-}
-
-/** Which engine answers when the preferred one fails. */
-function summarySwitch(position) {
-  if (position === DIAL_MAX) return t("The local model is not used, even if the API fails.");
-  return preferredEngine(position) === "local"
-    ? t("If the local model fails, PPMA goes to the API engine.")
-    : t("If the API engine fails, PPMA goes to the local model.");
-}
-
 /** The local model's state in the owner's words: a technical fact, never a verdict on quality. */
 function localSentence(local) {
   const status = LOCAL_STATUS[local.status] ?? local.status;
@@ -357,7 +242,7 @@ function localSentence(local) {
   return sentence;
 }
 
-/** Update observations only: the dial, chooser, credentials and unsaved edits stay in place. */
+/** Update observations only: the switch, chooser, credentials and unsaved edits stay in place. */
 export function updateLocalObservations(root, view, diagnostics) {
   const summary = root.querySelector?.("[data-local-summary]");
   if (summary && view?.local) summary.textContent = localSentence(view.local);
@@ -728,7 +613,7 @@ function tenths(seconds) {
   return Math.round(seconds * 10) / 10;
 }
 
-/** A read-only bar for the download's own progress: the dial's look, without a thumb to move. */
+/** A read-only bar for the download's own progress: the same fill, with nothing to move. */
 function progressBar(percent) {
   const bar = h("div", {
     class: "install-progress",
@@ -738,7 +623,7 @@ function progressBar(percent) {
     "aria-valuenow": String(percent),
     "data-install-progress": String(percent),
   });
-  // Through the CSSOM: the page's CSP refuses inline style attributes (the dial's rule).
+  // Through the CSSOM: the page's CSP refuses inline style attributes.
   bar.style.setProperty("--fill", `${percent}%`);
   return bar;
 }
