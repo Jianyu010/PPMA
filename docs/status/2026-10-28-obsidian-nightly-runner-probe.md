@@ -1,0 +1,1 @@
+- 2026-10-28 — **Obsidian Nightly capability preflight (#1708)**: the separate trusted-main `live-app-e2e` lane now records a redacted, read-only dedicated-Vault/Obsidian/GUI prerequisite diagnosis; absent actual external event, PPMA command, app acknowledgment and independent readback it remains BLOCKED or NOT_RUN, never PASS.

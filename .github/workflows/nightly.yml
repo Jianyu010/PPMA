@@ -349,20 +349,21 @@ jobs:
   #1708: distinct E2E lane. The existing live job submits synthetic fixtures to a real
   # model, which is NOT a real app-origin event or a verified app execution receipt.
   # This report-only lane stays NOT_RUN/BLOCKED until #988 provides a trusted-main,
-  # bounded connector executor with event + app ACK + readback evidence. No model calls
-  # or external app writes happen here, regardless of LIVE_APP_E2E_ENABLED. It is not in
+  # bounded connector executor with event + app ACK + readback evidence. The isolated
+  # Obsidian test Vault probe is read-only; it cannot authorize a receipt or PASS.
+  # No model calls or external app writes happen here, regardless of the enable flag. It is not in
   # the report/tag/release needs set, and does not run on PR/push/ordinary hand dispatch.
   live-app-e2e:
     name: Live app E2E (external connector; report-only)
     needs: [night]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
-    runs-on: [self-hosted, ppma-gate]
+    runs-on: ${{ fromJSON(vars.LIVE_APP_E2E_RUNNER || '["self-hosted","ppma-gate"]') }}
     timeout-minutes: 8
     continue-on-error: true
     permissions:
       contents: read
     steps:
-      - name: Fetch SHA-pinned evidence classifier (no git)
+      - name: Fetch SHA-pinned evidence classifier and Obsidian probe (no git)
         timeout-minutes: 3
         continue-on-error: true
         env:
@@ -372,16 +373,33 @@ jobs:
           # transfer cut off mid-body leaves a non-empty but truncated script, and running that
           # would die with a SyntaxError instead of reaching the step's BLOCKED fallback (F1).
           set -euo pipefail
-          target="$RUNNER_TEMP/live-app-e2e/ci_live_app_e2e.py"
-          partial="$target.part"
-          mkdir -p "$(dirname "$target")"
-          rm -f "$target" "$partial"
-          curl -sSfL --connect-timeout 10 --max-time 45 --retry 3 --retry-all-errors \
-            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" \
-            -o "$partial" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_live_app_e2e.py?ref=$GITHUB_SHA"
-          python3 -m py_compile "$partial"
-          mv "$partial" "$target"
+          for file in ci_live_app_e2e.py ci_obsidian_e2e_probe.py; do
+            target="$RUNNER_TEMP/live-app-e2e/$file"
+            partial="$target.part"
+            mkdir -p "$(dirname "$target")"
+            rm -f "$target" "$partial"
+            curl -sSfL --connect-timeout 10 --max-time 45 --retry 3 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" \
+              -o "$partial" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$file?ref=$GITHUB_SHA"
+            python3 -m py_compile "$partial"
+            mv "$partial" "$target"
+          done
+
+      - name: Probe explicitly authorized Obsidian test Vault (read-only)
+        if: always()
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          APP_ENABLED: ${{ vars.LIVE_APP_E2E_ENABLED || 'false' }}
+          OBSIDIAN_TEST_VAULT: ${{ vars.LIVE_APP_E2E_OBSIDIAN_VAULT || '' }}
+        run: |
+          set -euo pipefail
+          probe="$RUNNER_TEMP/live-app-e2e/ci_obsidian_e2e_probe.py"
+          if [ -s "$probe" ]; then
+            python3 "$probe" --enabled "$APP_ENABLED" --vault "$OBSIDIAN_TEST_VAULT" \
+              --out "$RUNNER_TEMP/live-app-e2e/preflight.json"
+          fi
 
       - name: Publish independent real-app E2E status and pass rate
         if: always()
@@ -399,6 +417,7 @@ jobs:
           if [ -s "$script" ]; then
             python3 "$script" --enabled "$APP_ENABLED" --sha "$TESTED_SHA" \
               --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" --runner "$RUNNER_ID" \
+              --obsidian-preflight "$RUNNER_TEMP/live-app-e2e/preflight.json" \
               --out "$report" --summary "$GITHUB_STEP_SUMMARY"
           else
             echo "## Live-app E2E — BLOCKED" >> "$GITHUB_STEP_SUMMARY"
@@ -407,12 +426,14 @@ jobs:
             python3 -c 'import json,os,sys; json.dump({"lane":"live-app-e2e","status":"BLOCKED","reason":"trusted classifier unavailable","tested_sha":os.environ["TESTED_SHA"],"pass_rate_pct":None,"executed":0,"passed":0},open(sys.argv[1],"w",encoding="utf-8"))' "$report"
           fi
 
-      - name: Publish machine-readable real-app status (not a PASS receipt)
+      - name: Publish machine-readable real-app status and redacted preflight (not a PASS receipt)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: live-app-e2e-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/live-app-e2e/report.json
+          path: |
+            ${{ runner.temp }}/live-app-e2e/report.json
+            ${{ runner.temp }}/live-app-e2e/preflight.json
           if-no-files-found: warn
           retention-days: 30
 
