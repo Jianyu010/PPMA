@@ -6,10 +6,10 @@ scenario is the nightly's four-app night, played by ``tests/soak/driver.py``, so
 through ``build`` — once with ``PPMA_SHADOW`` unset and once on — over the same scripted engine.
 
 Two nights are not bit-identical: which event a folding wake takes, and so how many surface
-``update_state`` decisions it commits, follows the lanes' interleaving (the same scheduling
-nondeterminism ``test_replay_night_158`` names). So the comparison is on the night's business
-story — the same import, the same one issued command into the same app — while the shadow's own
-records are read back from the night's store.
+``update_state`` decisions and known scheduling NOOPs it commits, follows the lanes'
+interleaving (the same scheduling nondeterminism ``test_replay_night_158`` names). The
+comparison is on the night's business story — the same import and issued command into the same
+app — while the shadow's own records are read back from the night's store.
 """
 
 from pathlib import Path
@@ -20,6 +20,7 @@ import pytest
 import ppma.bootstrap.wiring as wiring
 from ppma.bootstrap import build
 from ppma.bootstrap.shadow import ShadowRecords
+from ppma.core.facade import SCHEDULING_NOOPS
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest
 from ppma.storage.adapters.shadow_log import SqliteShadowLog
@@ -111,12 +112,26 @@ async def _night(
 
 
 def _issued(decisions: dict[str, dict[str, Any]]) -> list[tuple[str, str]]:
-    """The night's business decision: which command, into which app, from which about-entries."""
+    """Business decisions, excluding surface bookkeeping and known scheduling-only NOOPs."""
     return sorted(
         (str(value["kind"]), str(value.get("target")))
         for value in decisions.values()
         if str(value["kind"]) != "update_state"
+        and not (value["kind"] == "noop" and value.get("rationale") in SCHEDULING_NOOPS)
     )
+
+
+@pytest.mark.parametrize("rationale", sorted(SCHEDULING_NOOPS))
+def test_business_comparison_ignores_only_known_scheduling_noops(rationale: str) -> None:
+    command = {"kind": "issue_command", "target": "diet", "rationale": rationale}
+    semantic = {"kind": "noop", "rationale": "The user chose not to act."}
+    business = {"command": command, "semantic": semantic}
+    with_scheduling = {**business, "wake": {"kind": "noop", "rationale": rationale}}
+    assert _issued(with_scheduling) == _issued(business)
+    assert _issued(business) != _issued({"command": command})
+    assert _issued(business) != _issued({"semantic": semantic})
+    assert _issued({"command": command}) != _issued({"command": {**command, "target": "calendar"}})
+    assert _issued({"command": command}) != _issued({"command": command, "duplicate": command})
 
 
 @pytest.mark.anyio
