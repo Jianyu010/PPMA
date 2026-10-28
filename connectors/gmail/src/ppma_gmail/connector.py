@@ -101,6 +101,30 @@ def _when(payload: dict[str, Any]) -> datetime | None:
     return moment if moment.tzinfo is not None else None
 
 
+def _refines(previous: dict[str, Any], content: dict[str, Any]) -> bool:
+    """Whether an older mail settles a day the stored state only names, and nothing else.
+
+    A snapshot lists newer mail first, so a terse reminder can be stored before the complete
+    notice it repeats. That older notice may fill in the day the later one left open, but it never
+    moves a deadline and never overrides an instant already settled (#1886).
+    """
+    settled, current = _due_at(previous), _due_at(content)
+    if current is None:
+        return False  # An older mail that settles nothing has nothing to add.
+    if settled is not None and (len(settled) != 10 or not current.startswith(settled)):
+        # A stored instant is as precise as this assignment gets, and another day is not a
+        # refinement: the older mail is history the newer one has already replaced.
+        return False
+    days = _days(previous)
+    if days and (int(current[5:7]), int(current[8:10])) not in days:
+        return False
+    return (
+        previous.get("thread_id"),
+        previous.get("course"),
+        previous.get("task"),
+    ) == (content.get("thread_id"), content.get("course"), content.get("task"))
+
+
 def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
     """Whether ``content`` says the same assignment, the same day, as ``previous`` said."""
     if _assignment_state(previous) == _assignment_state(content):
@@ -364,14 +388,20 @@ class GmailConnector:
         if row is None:
             row = self._same_task(conn, notice)
         previous = _stored(row[1]) if row is not None else None
+        content = notice.fact()
         if previous is not None:
             sent = _when(previous)
             arrived = notice.received_at
-            if sent is not None and arrived.tzinfo is not None and sent > arrived:
+            if (
+                sent is not None
+                and arrived.tzinfo is not None
+                and sent > arrived
+                and not _refines(previous, content)
+            ):
                 # A snapshot lists newer mail first, so an older notice than the one already
                 # stored must not overwrite a deadline that was moved after it was written (#1886).
+                # It may still settle a day the newer mail only named, which is a refinement.
                 return
-        content = notice.fact()
         key = str(row[0]) if row is not None else notice.key
         if previous is not None and _restates(previous, content):
             # The same assignment and day stated again (a reminder, a reply carrying the same

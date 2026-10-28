@@ -638,6 +638,40 @@ async def test_an_older_notice_in_one_snapshot_never_overwrites_a_newer_one(
 
 
 @pytest.mark.anyio
+async def test_an_older_notice_still_settles_a_day_a_newer_one_only_named(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    # The snapshot lists the terse reminder first; the complete notice it repeats comes second.
+    receive(
+        upstream,
+        "reminder",
+        "Re: CS 101 Problem Set 3 due Nov 3",
+        "Reminder: due Nov 3.",
+        thread="ps3",
+        received_at=upstream.now - timedelta(days=1),
+    )
+    receive(
+        upstream,
+        "original",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="ps3",
+        received_at=upstream.now - timedelta(days=2),
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert [message["payload"]["change"] for message in found] == ["new", "changed"]
+    assert found[0]["payload"]["due"] is None
+    assert found[1]["payload"]["due"]["at"] == "2026-11-03T23:59:00-08:00"
+
+
+@pytest.mark.anyio
 async def test_a_same_day_correction_without_a_zone_is_reported(tmp_path: Path) -> None:
     upstream = FakeGmail()
     messages: dict[str, Any] = {}

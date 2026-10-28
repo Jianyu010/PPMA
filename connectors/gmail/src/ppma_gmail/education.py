@@ -572,7 +572,7 @@ def _dated(sentence: str, parsed: _Parsed) -> Candidate:
             tzinfo=_tzinfo(zone.name),
         )
     except (ValueError, ZoneInfoNotFoundError):
-        return Candidate(written, evidence, None, None, zone.name, "timezone", days)
+        return Candidate(written, evidence, None, None, zone.name, "timezone", days, clock.text)
     return Candidate(
         written, evidence, moment.isoformat(), "datetime", zone.name, None, days, clock.text
     )
