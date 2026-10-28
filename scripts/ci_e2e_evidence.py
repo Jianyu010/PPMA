@@ -526,6 +526,44 @@ def verify_current(
     return str(result)
 
 
+_CAPABILITY_KEYS = ("schema", "platform", "session", "display", "method", "probed_at")
+_CAPABILITY_LIMITS = {
+    "schema": 64,
+    "platform": 16,
+    "session": 32,
+    "display": 0,
+    "method": 160,
+    "probed_at": 64,
+}
+
+
+def _capabilities(path: Path | None) -> dict[str, Any] | None:
+    """Project the executor's session probe onto its six bounded keys, or drop it entirely.
+
+    The projection is the boundary: only a scalar of the documented shape and length survives, so
+    a hand-written or oversized file cannot reach the receipt, and a probe that cannot be read or
+    is incomplete leaves the key absent so the matrix refuses the row instead of trusting an
+    unproven session (#1288, review F4).
+    """
+    if path is None:
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    projected: dict[str, Any] = {}
+    for key in _CAPABILITY_KEYS:
+        value = record.get(key)
+        if key == "display":
+            if isinstance(value, bool):
+                projected[key] = value
+        elif isinstance(value, str) and 0 < len(value) <= _CAPABILITY_LIMITS[key]:
+            projected[key] = value
+    return projected if len(projected) == len(_CAPABILITY_KEYS) else None
+
+
 def _write_receipt(
     args: argparse.Namespace,
     *,
@@ -574,6 +612,9 @@ def _write_receipt(
         "artifact_files": artifact_map,
         "artifact_digest": _digest_bytes(_canonical(artifact_map)),
         "issue_acceptance_verified": False,
+        # Captured before the routed run: the target writes into the artifact directory, so a file
+        # read at the end could be the run's output rather than the executor's probe (review F3).
+        "capabilities": args.capabilities,
         # ``timezone.utc``, not the ``datetime.UTC`` alias: this module also runs on the
         # executor's system python3 before the locked venv exists, which may be 3.10 (#988 F20).
         "created_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
@@ -813,6 +854,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout-seconds", type=int, default=9000)
     parser.add_argument("--confirm", default="")
     parser.add_argument("--blocked-reason", default="")
+    # #1288: the executor's own session probe (``scripts/ci_capability_probe.py``), read into
+    # memory before the routed run. It is optional here and absent on the single-file bootstrap
+    # path, which only writes a blocked receipt; the release matrix refuses a row it cannot prove.
+    parser.add_argument("--capabilities", type=Path, default=None)
     return parser
 
 
@@ -830,6 +875,9 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--issue must be positive and --max-calls must be between 1 and 60")
     if not 60 <= args.timeout_seconds <= 10_800:
         raise SystemExit("--timeout-seconds must be between 60 and 10800")
+    # Read before anything runs: the routed target writes into the artifact directory, so a probe
+    # read at receipt time could be its output instead of the executor's own record (review F3).
+    args.capabilities = _capabilities(args.capabilities)
     return _run(args)
 
 
