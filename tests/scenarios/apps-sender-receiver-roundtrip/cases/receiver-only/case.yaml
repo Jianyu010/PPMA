@@ -6,8 +6,9 @@ implementation: automated
 differs_by: state
 platforms: [linux, macos, windows]
 backends: [openai-compat]
-# Measured: the first paid Weekly runs (40652595351/1, /2) spent 3–4 calls on this one request and
-# the engine's reservation refused the next one, which §7.2 makes a hard invariant failure (#1284).
+# Tuning hypothesis from paid Weekly (40652595351/1, /2): 3–4 calls were observed,
+# but the retained evidence cannot distinguish a cap refusal from a driver/step failure.
+# Verify on the next physical run before claiming this change unblocks the case (#1284).
 budget: {calls: 8, minutes: 2}
 setup: {apps: [{id: fakereceiver, role: receiver, tools: [fakereceiver.act], outcome: executed}]}
 steps:
