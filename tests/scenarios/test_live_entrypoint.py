@@ -23,6 +23,7 @@ import pytest
 from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest
+from tests.api import helpers as api_helpers
 from tests.api import system_helpers as v0
 from tests.scenarios import case_checks, runner
 from tests.scenarios import live_entrypoint as live
@@ -141,7 +142,7 @@ def test_optional_flow_read_failure_is_unverified_not_a_failed_attempt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """#1287 F1: optional flow evidence cannot turn a healthy attempt red."""
-    original_request = live.helpers.request
+    original_request = api_helpers.request
 
     async def request(*args: Any, **kwargs: Any) -> Any:
         if len(args) >= 3 and args[1] == "GET" and str(args[2]).endswith("/flow"):
@@ -152,7 +153,7 @@ def test_optional_flow_read_failure_is_unverified_not_a_failed_attempt(
             raise httpx.RequestError("flow endpoint unavailable")
         return await original_request(*args, **kwargs)
 
-    monkeypatch.setattr(live.helpers, "request", request)
+    monkeypatch.setattr(api_helpers, "request", request)
     receipt = _attempt(tmp_path, _case(), _acting())
     evidence = tmp_path / "evidence"
     assert receipt["steps"] == [True] * 4
