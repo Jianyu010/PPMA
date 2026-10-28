@@ -152,6 +152,14 @@ def test_a_policy_without_the_hold_tally_is_still_unverified(tmp_path: Path) -> 
     assert "flow_policy" not in verdicts.decided
 
 
+def test_a_partial_hold_tally_is_unverified_not_green(tmp_path: Path) -> None:
+    """An empty or half-written tally must not read as "nothing was held" (#1287 F2)."""
+    for holds in ({}, {"total": 1}, {"total": 1, "pairs": []}):
+        verdicts = assess(_attempt(tmp_path, policy=POLICY, flow={"holds": holds}))
+        assert verdicts.unverified == ("flow_policy",), holds
+        assert "flow_policy" not in verdicts.decided
+
+
 def test_a_log_without_the_settle_count_decides_neither_errors_nor_settles(
     tmp_path: Path,
 ) -> None:

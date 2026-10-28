@@ -293,9 +293,25 @@ def test_a_tally_that_is_not_the_sum_of_its_rows_fails_flow_policy() -> None:
     assert _flow(seen) == ("the tally says 5 holds, its rows say 2",)
 
 
+def test_a_level_sum_that_is_not_the_sum_of_its_rows_fails_flow_policy() -> None:
+    """``FlowHolds.snapshot`` totals the levels; a level sum that disagrees is truncated too."""
+    seen = _with_flow(
+        POLICY,
+        {"total": 2, "ask": 0, "deny": 3, "limited": 0, "pairs": [_held("health", "diet", deny=2)]},
+    )
+    assert _flow(seen) == ("the level totals say 3 holds, its rows say 2",)
+
+
+def test_a_partial_tally_decides_nothing_rather_than_holding_nothing() -> None:
+    """An empty or half-written tally is not evidence that nothing was held (#1287 F2)."""
+    partial = ("the status carries no complete flow hold tally",)
+    for holds in ({}, {"total": 0}, {"total": "0", "pairs": []}, {"total": 0, "pairs": []}):
+        assert _flow(_with_flow(POLICY, holds)) == partial, holds
+
+
 def test_an_attempt_that_recorded_no_policy_never_passes_flow_policy() -> None:
     """Without ``flow.json`` the holds have nothing to be checked against (#1287)."""
     seen = _healthy()
     seen.status["flow"] = {"holds": {"total": 0, "pairs": []}}
     assert _flow(seen) == ("the attempt recorded no flow policy",)
-    assert _flow(_with_flow(POLICY, None)) == ("the status carries no flow hold tally",)
+    assert _flow(_with_flow(POLICY, None)) == ("the status carries no complete flow hold tally",)

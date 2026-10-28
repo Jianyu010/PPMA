@@ -357,8 +357,9 @@ class _Attempt:
                     self.feed = response.json()
                 else:
                     self.night.seen.problems.append(f"could not read the feed: {response.status}")
-                # The policy the server publishes, for the flow_policy invariant (#1287): an
-                # unread policy stays absent, so that name is unverified rather than passed.
+                # The policy the server publishes, for the flow_policy invariant (#1287). This
+                # read is optional evidence, so a miss is neither a driver problem nor a failed
+                # attempt: an absent policy simply leaves that name unverified (#1287 F1).
                 policy = await helpers.request(
                     self.app,
                     "GET",
@@ -367,10 +368,6 @@ class _Attempt:
                 )
                 if policy.status == 200 and isinstance(policy.json(), dict):
                     self.flow = policy.json()
-                else:
-                    self.night.seen.problems.append(
-                        f"could not read the flow policy: {policy.status}"
-                    )
 
         return await driver.observed(lambda: self.night.session(play))
 

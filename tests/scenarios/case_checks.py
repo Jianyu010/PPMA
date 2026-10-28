@@ -133,9 +133,11 @@ def _cap_recorded(status: dict[str, object]) -> bool:
 
 
 def _holds_recorded(status: dict[str, object]) -> bool:
-    """Whether ``status.json`` carries the rule-13 hold tally ``flow_policy`` is a verdict about."""
-    flow = status.get("flow")
-    return isinstance(flow, dict) and isinstance(flow.get("holds"), dict)
+    """Whether ``status.json`` carries the rule-13 hold tally ``flow_policy`` is a verdict about.
+
+    The whole tally, not any dict: a partial one never held nothing (#1287 F2).
+    """
+    return checks.holds_recorded(status)
 
 
 def _undecidable(observed: Observed) -> set[str]:

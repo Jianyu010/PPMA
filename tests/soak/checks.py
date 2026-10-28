@@ -23,7 +23,7 @@ it decided. Each check is a pure function of an ``Observation``.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from tests.soak import ledger
 from tests.soak.driver import Observation
@@ -143,14 +143,34 @@ def _clearances(policy: dict[str, Any]) -> dict[tuple[str, str], str]:
     return levels
 
 
+def is_tally(holds: Any) -> bool:
+    """Whether ``holds`` is a whole rule-13 tally (``FlowHolds.snapshot``): a ``pairs`` list, an
+    integer ``total`` and an integer count for every level. A partial one is not a tally that held
+    nothing, so it must never pass (#1287 F2)."""
+    return (
+        isinstance(holds, dict)
+        and isinstance(holds.get("pairs"), list)
+        and type(holds.get("total")) is int
+        and all(type(holds.get(level)) is int for level in LEVELS)
+    )
+
+
+def holds_recorded(status: dict[str, Any]) -> bool:
+    """Whether ``status`` carries a whole rule-13 hold tally (``status.flow.holds``): the field
+    ``flow_policy`` is a verdict about."""
+    flow = status.get("flow")
+    return isinstance(flow, dict) and is_tally(flow.get("holds"))
+
+
 def flow_policy_holds(seen: Observation) -> Check:
     """(c) The policy the server published and the rule-13 holds it recorded agree (ADR-0033).
 
     A hold says PPMA withheld a command carrying ``label`` from ``target`` at one clearance level
     (``runtime/observe/flow.py``). The policy it serves says what that pair's level was. The two
     must not disagree: a hold at ``deny`` for a pair the policy pins ``full`` — or at a level other
-    than the pinned one — is the server enforcing a rule it does not publish, and a ``total`` that
-    is not the sum of its rows is a truncated tally. What this cannot decide is whether a command
+    than the pinned one — is the server enforcing a rule it does not publish, and a ``total`` (or
+    a level sum) that is not the sum of the rows is a truncated tally. A tally missing any of
+    those fields decides nothing and fails closed. What this cannot decide is whether a command
     that *was* sent carried a label its target was not cleared for: the ledger records a
     command's target and type but not the labels of its provenance, so the check reports only
     what both artifacts can show.
@@ -158,13 +178,14 @@ def flow_policy_holds(seen: Observation) -> Check:
     if not isinstance(seen.flow, dict) or not seen.flow:
         return _check("flow_policy", "silent", ["the attempt recorded no flow policy"])
     status = seen.status.get("flow")
-    holds = status.get("holds") if isinstance(status, dict) else None
-    if not isinstance(holds, dict):
-        return _check("flow_policy", "silent", ["the status carries no flow hold tally"])
+    raw = status.get("holds") if isinstance(status, dict) else None
+    if not is_tally(raw):
+        return _check("flow_policy", "silent", ["the status carries no complete flow hold tally"])
+    holds = cast(dict[str, Any], raw)
     pinned = _clearances(seen.flow)
     failures: list[str] = []
     counted = 0
-    for row in holds.get("pairs") or ():
+    for row in holds["pairs"]:
         if not isinstance(row, dict):
             failures.append("a hold row is not an object")
             continue
@@ -178,9 +199,11 @@ def flow_policy_holds(seen: Observation) -> Check:
             counted += count
             if level != want:
                 failures.append(f"{label} -> {target}: a {level} hold, but the policy pins {want}")
-    total = holds.get("total")
-    if type(total) is int and total != counted:
-        failures.append(f"the tally says {total} holds, its rows say {counted}")
+    if holds["total"] != counted:
+        failures.append(f"the tally says {holds['total']} holds, its rows say {counted}")
+    top = sum(holds[level] for level in LEVELS)
+    if top != counted:
+        failures.append(f"the level totals say {top} holds, its rows say {counted}")
     return _check("flow_policy", "silent", failures)
 
 
