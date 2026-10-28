@@ -55,10 +55,12 @@ exit_code=$?
 set -e
 
 outcome="FAIL"
-if (( exit_code == 0 )); then
-  outcome="PASS"
-elif "$overrule"; then
+if "$overrule"; then
+  # Explicit human OVERRULE must never silently become PASS merely because
+  # the limited local checks passed while the full Weekly is still red.
   outcome="OVERRULE"
+elif (( exit_code == 0 )); then
+  outcome="PASS"
 fi
 mode="make check"
 if "$full"; then
