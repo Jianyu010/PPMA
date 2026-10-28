@@ -308,9 +308,27 @@ def test_a_short_budget_kills_the_installer_at_its_floor(
     assert "install.sh did not finish within 1 s" in log
 
 
+def _wait_for_file(path: Path) -> str:
+    """The text ``path`` holds, waiting out the shell's own startup rather than racing it."""
+    deadline = time.monotonic() + 5.0
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path.name} was never written"
+        time.sleep(0.05)
+    return path.read_text()
+
+
+def _running(pid: int) -> bool:
+    """Whether ``pid`` is live; a zombie ``/proc`` still lists counts as gone (#1284 F3)."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return False
+    return bool(fields) and fields[0] != "Z"
+
+
 @LINUX_ONLY
 def test_a_timed_out_installer_takes_its_children_with_it(tmp_path: Path) -> None:
-    """The window kills the installer's whole group, so no ``uv`` outlives it (#1284 F1)."""
+    """The window stops the installer's whole tree, so no ``uv`` outlives it (#1284)."""
     src = tmp_path / "src"
     (src / "scripts").mkdir(parents=True)
     (src / "scripts" / "install.sh").write_text(
@@ -326,15 +344,37 @@ def test_a_timed_out_installer_takes_its_children_with_it(tmp_path: Path) -> Non
     log = tmp_path / "install.log"
     assert install_entrypoint._install(src, TAG, env, log, 1.0) is False
     assert "did not finish within 1 s" in log.read_text()
-    child = int(pid_file.read_text())
+    child = int(_wait_for_file(pid_file))
     deadline = time.monotonic() + 5.0
-    while True:
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            break
+    while _running(child):
         assert time.monotonic() < deadline, "the installer's child outlived the window"
         time.sleep(0.05)
+
+
+@LINUX_ONLY
+def test_the_installer_is_not_detached_from_the_workers_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner ends a timed-out case with ``killpg`` on the worker's group (#1284 F1).
+
+    An installer in a session of its own would survive that kill, so the entrypoint must not ask
+    for one; the tree below the installer is stopped by :func:`_stop_installer` instead.
+    """
+    spawned: dict[str, Any] = {}
+    real = install_entrypoint.subprocess.Popen
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        spawned.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(install_entrypoint.subprocess, "Popen", spy)
+    src = tmp_path / "src"
+    (src / "scripts").mkdir(parents=True)
+    (src / "scripts" / "install.sh").write_text("#!/bin/sh\nexit 1\n")
+    log = tmp_path / "install.log"
+    assert install_entrypoint._install(src, TAG, {"PATH": "/usr/bin:/bin"}, log, 10.0) is False
+    assert spawned.get("start_new_session") is not True
+    assert spawned.get("process_group") is not True
 
 
 @pytest.mark.usefixtures("loopback_only")
