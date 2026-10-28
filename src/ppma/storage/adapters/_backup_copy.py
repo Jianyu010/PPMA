@@ -196,17 +196,33 @@ def _spaces(connection: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(sorted(spaces))
 
 
-def _copy_database(store: Path, target: Path) -> tuple[str, tuple[str, ...]]:
-    """Online-backup ``store`` into ``target`` as one self-contained file; its fingerprint and
-    spaces, read from the copy, so they describe exactly what was copied."""
+def _copy_database(store: Path, target: Path) -> tuple[str, tuple[str, ...], int]:
+    """Online-backup ``store`` into ``target`` as one self-contained file.
+
+    The fingerprint, spaces and layout version are read from the copy, so a manifest describes
+    exactly what it holds rather than what this build would have written (#157 B4, F3). A store
+    whose layout is newer than this build's is refused before it is copied: such a file is not
+    this build's to hand out as a backup, and a manifest naming this build's version would let
+    the restore appear to succeed and leave a data directory this build cannot open.
+    """
     source = sqlite3.connect(str(store), timeout=30.0)
     try:
+        written = int(source.execute("PRAGMA user_version").fetchone()[0])
+        if written > SCHEMA_VERSION:
+            raise BackupError(
+                f"{store} was written with storage schema {written}; this PPMA reads up to "
+                f"{SCHEMA_VERSION} — back it up with the PPMA that wrote it, or a later one"
+            )
         copy = sqlite3.connect(str(target))
         try:
             source.backup(copy)
             # The copy is one file: no -wal next to it to lose.
             copy.execute("PRAGMA journal_mode = DELETE")
-            result = (fingerprint(copy), _spaces(copy))
+            result = (
+                fingerprint(copy),
+                _spaces(copy),
+                int(copy.execute("PRAGMA user_version").fetchone()[0]),
+            )
         finally:
             copy.close()
     finally:
@@ -241,13 +257,15 @@ def write_copy(
     """Write a complete copy of ``store`` and ``files`` into the new directory ``target``.
 
     ``previous`` is the current copy, whose unchanged blobs are hard-linked. Returns the
-    relative paths that were linked (already checked when ``previous`` was made).
+    relative paths that were linked (already checked when ``previous`` was made). The manifest's
+    ``schema`` is the version the copied file itself records, so a restore refuses the copy by
+    what it holds, not by what this build assumes it holds (#157 B4, F3).
     """
     target.mkdir(mode=0o700)
     if not store.is_file():
         raise BackupError(f"no store at {store}")
     database = target / DATABASE
-    marker, spaces = _copy_database(store, database)
+    marker, spaces, schema = _copy_database(store, database)
     linked: set[str] = set()
     hashes: dict[str, str] = {}
     if files.is_dir():
@@ -276,7 +294,7 @@ def write_copy(
     manifest = {
         "format": FORMAT,
         "ppma_version": ppma_version,
-        "schema": SCHEMA_VERSION,
+        "schema": schema,
         "created_at": now.isoformat(),
         "spaces": list(spaces),
         "fingerprint": marker,
@@ -335,7 +353,12 @@ def read_manifest(copy: Path) -> Manifest:
 def check_copy(copy: Path, *, trusted: Collection[str] = frozenset()) -> Manifest:
     """Check ``copy`` against its manifest: ``PRAGMA integrity_check``, the database's hash,
     every listed file present and its hash. Files in ``trusted`` (hard links to a copy already
-    checked) are only checked for presence. ``BackupError`` on any mismatch."""
+    checked) are only checked for presence. ``BackupError`` on any mismatch.
+
+    The layout is checked twice — the manifest's ``schema`` and the database's own
+    ``user_version`` — and a copy is refused when either is newer than this build reads, or when
+    the manifest understates the database it describes (#157 B4, F3).
+    """
     manifest = read_manifest(copy)
     database = copy / DATABASE
     if not database.is_file():
@@ -345,12 +368,23 @@ def check_copy(copy: Path, *, trusted: Collection[str] = frozenset()) -> Manifes
     connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
         verdict = [str(row[0]) for row in connection.execute("PRAGMA integrity_check")]
+        written = int(connection.execute("PRAGMA user_version").fetchone()[0])
     except sqlite3.DatabaseError as exc:
         raise BackupError(f"{copy}/{DATABASE} is not a readable database: {exc}") from exc
     finally:
         connection.close()
     if verdict != ["ok"]:
         raise BackupError(f"{copy}/{DATABASE} failed its integrity check: {verdict[:3]}")
+    if written > SCHEMA_VERSION:
+        raise BackupError(
+            f"{copy} was written with storage schema {written}; this PPMA reads up to "
+            f"{SCHEMA_VERSION} — restore it with the PPMA that wrote it, or a later one"
+        )
+    if manifest.schema < written:
+        raise BackupError(
+            f"{copy}/{MANIFEST} names storage schema {manifest.schema}, but the database in it "
+            f"is {written}"
+        )
     for relative, expected in manifest.files.items():
         path = copy / FILES / relative
         if not path.is_file():

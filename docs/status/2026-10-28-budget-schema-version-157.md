@@ -4,7 +4,10 @@
   (`budget_days`, `budget_dispatches`, `budget_reservations`) a backup must carry. Opening a file
   a newer PPMA wrote now raises `StorageSchemaError` instead of applying older DDL over it, and a
   backup carrying obligations names layout 2, so a build that reads only layout 1 refuses the
-  restore (`BackupError`) rather than restoring promised money it cannot see. A file from an older
-  build reads 0, is upgraded by the idempotent schema, and keeps every unknown, pending and
-  settled obligation as it was; tests cover the upgrade in place, the refused newer file and the
-  refused newer backup.
+  restore (`BackupError`) rather than restoring promised money it cannot see. That number is read
+  from the copied file rather than taken from the copying build, and backing up or checking a
+  file whose own layout is newer is refused too, so a manifest cannot describe a layout the
+  database inside it does not have. A file from an older build reads 0, is upgraded by the
+  idempotent schema, and keeps every unknown, pending and settled obligation as it was; tests
+  cover the upgrade in place, the refused newer file (whose journal mode a refused open leaves
+  alone) and the refused newer backup on both the copy and the check.

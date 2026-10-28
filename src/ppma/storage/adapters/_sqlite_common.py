@@ -51,8 +51,9 @@ a build that knows only 1: the obligations in it are money already promised, and
 would read the file happily while spending as if nothing had been promised.
 
 The version lives in the file itself (``PRAGMA user_version``), is stamped transactionally with
-the schema, and is recorded in a backup's manifest. A file that reads 0 predates the stamp: its
-schema is this build's older layout, which the idempotent DDL below brings up to date.
+the schema, and a backup records the version of the copy it holds (read from that copy, not from
+this constant). A file that reads 0 predates the stamp: its schema is this build's older layout,
+which the idempotent DDL below brings up to date.
 """
 
 
@@ -160,6 +161,10 @@ class SqliteStoreBase:
             with self._db_lock:
                 self._conn.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
                 self._conn.execute("PRAGMA foreign_keys = ON")
+                # A newer layout is refused before anything writes to the file (#157 B4, F1):
+                # the WAL switch below persists in the header, so a refused open must not get
+                # that far. `_create_schema` re-checks inside its transaction to close the race.
+                self._refuse_newer_schema()
                 self._switch_to_wal(busy_timeout)
                 try:
                     self._create_schema(deadline)
@@ -252,9 +257,11 @@ class SqliteStoreBase:
     def _refuse_newer_schema(self) -> int:
         """The file's layout version, refusing one this build cannot read (#157 B4).
 
-        Read inside the schema transaction, before any DDL: a newer layout is not something this
-        build may touch, and refusing here says which versions are involved instead of failing
-        later on a statement it does not recognise.
+        Read once before the journal-mode switch — the first thing that writes to the file — so
+        a refused open leaves a newer file exactly as it was, then again inside the schema
+        transaction, so a file replaced between the two reads is still caught. A newer layout is
+        not something this build may touch, and refusing here says which versions are involved
+        instead of failing later on a statement it cannot parse.
         """
         written = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
         if written > SCHEMA_VERSION:

@@ -85,6 +85,14 @@ def _set_version(path: Path, version: int) -> None:
         connection.close()
 
 
+def _journal_mode(path: Path) -> str:
+    connection = sqlite3.connect(path)
+    try:
+        return str(connection.execute("PRAGMA journal_mode").fetchone()[0])
+    finally:
+        connection.close()
+
+
 def _tables(path: Path) -> set[str]:
     connection = sqlite3.connect(path)
     try:
@@ -148,6 +156,23 @@ def test_a_file_from_a_newer_build_is_refused(tmp_path: Path) -> None:
         SqliteStateStore(path)
 
     assert _version(path) == SCHEMA_VERSION + 1, "a refused open changes nothing"
+
+
+def test_a_refused_open_does_not_switch_the_journal_mode(tmp_path: Path) -> None:
+    """F1: the WAL switch persists in the file, so the refusal must come before it.
+
+    ``PRAGMA journal_mode = WAL`` rewrites the header. A refused open that ran it first would
+    leave a newer build's file in a journal mode that build never chose.
+    """
+    path = tmp_path / "ppma.sqlite"
+    _legacy_file(path)
+    _set_version(path, SCHEMA_VERSION + 1)
+    assert _journal_mode(path) == "delete"
+
+    with pytest.raises(StorageSchemaError):
+        SqliteStateStore(path)
+
+    assert _journal_mode(path) == "delete", "a refused open leaves a newer file as it was"
 
 
 def test_the_budget_ledger_refuses_a_newer_file_before_creating_anything(
