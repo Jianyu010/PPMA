@@ -148,8 +148,9 @@ class CheckoutHarness:
     cancelled once started, so a slow export finishes on its own after the dispatch has ended.
 
     With ``code`` the export is a shallow clone with its own ``.git`` and no remote, and after
-    the run the harness collects the mission's local commits and working-tree diff as artifacts.
-    The mission still holds no credentials: it cannot push or open a pull request.
+    the run the harness collects the mission's local commits, its working-tree diff and the base
+    revision it started from as artifacts. The mission still holds no credentials: it cannot push
+    or open a pull request.
     """
 
     def __init__(
@@ -237,7 +238,7 @@ def _collect_code_result(workspace: Path, result: DispatchResult, branch: str) -
             check=True,
             timeout=MAX_STAGE_SECONDS,
         )
-        patch = _git(repository, "diff", "--cached", base[0])
+        patch = _git(repository, "diff", "--cached", "--binary", base[0])
         commits = _git(repository, "log", "--oneline", "--no-decorate", f"{base[0]}..HEAD")
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         return replace(
@@ -246,6 +247,14 @@ def _collect_code_result(workspace: Path, result: DispatchResult, branch: str) -
         )
     artifacts = list(result.artifacts)
     evidence = list(result.evidence)
+    artifacts.append(
+        Artifact(
+            path=Path("mission-base.txt"),
+            mime_type="text/plain",
+            description="The commit the mission's changes apply to, collected by PPMA",
+        )
+    )
+    _write_bounded(workspace / "mission-base.txt", f"{base[0]}\n")
     if patch.strip():
         artifacts.append(
             Artifact(

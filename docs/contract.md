@@ -736,9 +736,9 @@ on both the managed and the legacy path; an unusable setting refuses to start.
 identity and a `mission/<dispatch>` branch, and the harness tool scope gains `Bash` for a
 workspace that holds a `.git`. The clone has no remote and no credentials: the mission may run
 commands and commit locally, but cannot push or open a pull request. After the run PPMA collects
-`mission.patch` (the work tree against the clone's base, untracked files included) and
-`mission-commits.txt` as artifacts, so the result stays a proposal the Core reviews. An
-unreadable value refuses to start.
+`mission.patch` (the work tree against the clone's base, untracked files included),
+`mission-base.txt` (the base commit) and `mission-commits.txt` as artifacts, so the result stays a
+proposal the Core reviews. An unreadable value refuses to start.
 
 The default server exposes owner-only loopback endpoints (these are not app contract commands):
 `GET /_local/missions?space=me`,
@@ -771,6 +771,30 @@ in that space. Paths on the owner's filesystem are not accepted. Request-box ans
 these links; the GUI downloads them with the owner header and never puts credentials in a URL.
 Feed accepts both plain and Markdown-escaped artifact links and renders a download button.
 Use that button: opening the internal URL directly does not supply the owner header.
+
+### Local outbound delivery
+
+After a mission's result is committed, the owner may deliver it to a target. This is
+owner-triggered and never autonomous:
+
+- `POST /_local/deliveries?space=me` with
+  `{dispatch_id, target, title, body?}` confirms one delivery. `target` is a target URI
+  (`github://<owner>/<repo>[?base=<branch>]` today). PPMA reads the completed dispatch's
+  `mission.patch` and `mission-base.txt`, applies the patch to its base, pushes
+  `ppma/mission/<dispatch>` and opens a **draft** pull request. It never merges or force-pushes.
+  The response is the committed delivery record, `200` on success. `409` names a refusal (the
+  dispatch did not complete, produced no patch, or the target names another repository); `503`
+  means delivery is not wired in this build. `PPMA_GITHUB_TOKEN` must be set for the GitHub
+  target; without it the request is refused, not retried blindly.
+- `GET /_local/deliveries?space=me` → the committed records, newest first. A record under
+  `deliveries/` carries `state` (`requested`, `succeeded`, `failed`), the repository, base,
+  branch, attempts, and on success the pull-request `url` and `commit`; on failure the `error`
+  and whether `retryable`.
+
+The delivery id is derived from `(dispatch_id, target)`: repeating the same request returns the
+recorded success instead of opening a second pull request, and a retry after a failure reuses the
+same branch and commit date. See ADR-0049. The routes require loopback plus owner
+authentication and are outside the published `/v0` contract.
 
 Blocked Mission route observations are retained as reference/reason only, without unauthorized
 content. They do not consume the 1,000 pending-input capacity or eligible delivery batch (#1477).

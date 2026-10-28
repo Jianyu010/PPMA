@@ -466,12 +466,13 @@ async def test_code_harness_collects_commits_and_diff(repository: Path, tmp_path
     )
     result = await wrapper.run(_envelope(workspace))
     paths = {artifact.path for artifact in result.artifacts}
-    assert paths == {Path("mission.patch"), Path("mission-commits.txt")}
+    assert paths == {Path("mission.patch"), Path("mission-commits.txt"), Path("mission-base.txt")}
     patch = (workspace / "mission.patch").read_text(encoding="utf-8")
     assert "-approved" in patch
     assert "+fixed" in patch
     assert "new-file.txt" in patch, "untracked work is part of the collected diff"
     assert "fix the lock" in (workspace / "mission-commits.txt").read_text(encoding="utf-8")
+    assert (workspace / "mission-base.txt").read_text(encoding="utf-8").strip()
     assert any("local commit" in item for item in result.evidence)
 
 
@@ -483,7 +484,10 @@ async def test_code_harness_collects_an_uncommitted_diff(repository: Path, tmp_p
         _EditingHarness(commit=False), {"owner/repo": repository}, clock=lambda: _NOW, code=True
     )
     result = await wrapper.run(_envelope(workspace))
-    assert {artifact.path for artifact in result.artifacts} == {Path("mission.patch")}
+    assert {artifact.path for artifact in result.artifacts} == {
+        Path("mission.patch"),
+        Path("mission-base.txt"),
+    }
     assert "+fixed" in (workspace / "mission.patch").read_text(encoding="utf-8")
 
 
