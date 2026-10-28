@@ -86,3 +86,28 @@ def test_mission_environment_does_not_mutate_input() -> None:
         "const config = Object.freeze({mission_code:true}); "
         "missionEnv(config, env); console.log(JSON.stringify(env));"
     ) == {"PATH": "existing"}
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_environment_override_respects_platform_case_rules(platform: str) -> None:
+    seen = _node(
+        f"Object.defineProperty(process, 'platform', {{value: {json.dumps(platform)}}}); "
+        "console.log(JSON.stringify(missionEnv({mission_code: true, mission_repos: null}, "
+        "{ppma_mission_code: 'off', ppma_mission_repos: '{}', "
+        "PPMA_MISSION_REPOS: '{}'})));"
+    )
+    assert isinstance(seen, dict)
+    if platform == "win32":
+        assert "PPMA_MISSION_CODE" not in seen
+    else:
+        assert seen["PPMA_MISSION_CODE"] == "on"
+    assert seen["ppma_mission_code"] == "off"
+
+
+def test_windows_lowercase_repo_override_bypasses_invalid_saved_mapping() -> None:
+    seen = _node(
+        "Object.defineProperty(process, 'platform', {value:'win32'}); "
+        "console.log(JSON.stringify(missionEnv({mission_repos:null}, "
+        "{ppma_mission_repos:'{}'})));"
+    )
+    assert seen == {"ppma_mission_repos": "{}"}

@@ -7,13 +7,19 @@ const REPOSITORY = new RegExp(`^${PART}/${PART}$`);
 
 function missionEnv(config, env) {
   const result = { ...env };
-  if (env.PPMA_MISSION_CODE === undefined && Object.hasOwn(config, "mission_code")) {
+  // Copying process.env drops Windows' case-insensitive property lookup.
+  const inherited = (key) => env[key] !== undefined || (
+    process.platform === "win32" && Object.keys(env).some(
+      (name) => name.toUpperCase() === key && env[name] !== undefined
+    )
+  );
+  if (!inherited("PPMA_MISSION_CODE") && Object.hasOwn(config, "mission_code")) {
     if (typeof config.mission_code !== "boolean") {
       throw new Error("desktop.json mission_code must be a boolean");
     }
     result.PPMA_MISSION_CODE = config.mission_code ? "on" : "off";
   }
-  if (env.PPMA_MISSION_REPOS === undefined && Object.hasOwn(config, "mission_repos")) {
+  if (!inherited("PPMA_MISSION_REPOS") && Object.hasOwn(config, "mission_repos")) {
     const repos = config.mission_repos;
     if (repos === null || typeof repos !== "object" || Array.isArray(repos)) {
       throw new Error("desktop.json mission_repos must be a repository-to-absolute-path object");

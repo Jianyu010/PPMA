@@ -92,8 +92,9 @@ merge these fields into the existing file, keeping its other settings:
 Quit PPMA from its tray and reopen it after editing. This approves execution only in the named
 repositories; it does not switch on the experimental managed Missions stack. With no fields,
 no repository is approved and code execution stays off. `PPMA_MISSION_REPOS` and
-`PPMA_MISSION_CODE` override the saved fields independently, including `off` and `{}`. Invalid
-saved field types or nonabsolute paths produce a startup error; the backend validates that each
+`PPMA_MISSION_CODE` override the saved fields independently, including `off` and `{}`. Windows
+environment names match without case sensitivity; other platforms keep their native case rules.
+Invalid saved field types or nonabsolute paths produce a startup error; the backend validates that each
 approved path is a Git worktree. An already-running backend must be restarted separately: attaching
 the desktop does not reconfigure it.
 
