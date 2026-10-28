@@ -20,8 +20,16 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
-from scripts.ci_weekly_proof import ARTIFACTS, JOBS, _zip_json, inspect, write_proof_atomic
+from scripts.ci_weekly_proof import (
+    ARTIFACTS,
+    JOBS,
+    WEEKLY_VERDICT_STEPS,
+    _zip_json,
+    inspect,
+    write_proof_atomic,
+)
 
 A = "a" * 40
 B = "b" * 40
@@ -78,12 +86,7 @@ def fake_data() -> tuple[
     jobs = []
     for name, steps in JOBS.items():
         steps_data = [
-            {
-                "name": step + (" Weekly cases" if step == "Execute zero-model-call" else ""),
-                "status": "completed",
-                "conclusion": "success",
-            }
-            for step in steps
+            {"name": step, "status": "completed", "conclusion": "success"} for step in steps
         ]
         jobs.append(
             {
@@ -188,6 +191,23 @@ class MockGH:
         return self.archives[artifact_id]
 
 
+def test_the_proof_pins_the_step_labels_the_workflow_really_uses() -> None:
+    """A renamed step must fail here, not silently refuse every real Weekly lane (#1907)."""
+    workflow = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    def step_names(job_name: str) -> set[str]:
+        steps = workflow["jobs"][job_name]["steps"]
+        return {step["name"] for step in steps if "name" in step}
+
+    for job_name, required_steps in JOBS.items():
+        assert set(required_steps) <= step_names(job_name), job_name
+    assert set(WEEKLY_VERDICT_STEPS.values()) <= step_names("weekly")
+
+
 class WeeklyProofTests(unittest.TestCase):
     def assess(self, gh: MockGH) -> dict[str, Any]:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
@@ -239,6 +259,14 @@ class WeeklyProofTests(unittest.TestCase):
         gh = MockGH()
         gh.jobs[2]["conclusion"] = "skipped"
         assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_a_renamed_step_is_never_read_as_proven(self) -> None:
+        """The fake lane's real label carries a suffix; a shortened one is a different step."""
+        gh = MockGH()
+        gh.jobs[2]["steps"][-1]["name"] = "Publish redacted fake observations"
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert "mandatory step not proven" in report["reason"]
 
     def test_missing_step_and_partial_scenario_never_pass(self) -> None:
         gh = MockGH()
