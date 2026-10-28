@@ -3,12 +3,13 @@
 This is advisory evidence, not a new required gate. Missing or invalid XML
 emits no output; it must not turn a passing `make check` red or invent zeros.
 """
+
 from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
