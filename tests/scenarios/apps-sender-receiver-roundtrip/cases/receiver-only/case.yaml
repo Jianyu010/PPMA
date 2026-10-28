@@ -6,7 +6,10 @@ implementation: automated
 differs_by: state
 platforms: [linux, macos, windows]
 backends: [openai-compat]
-budget: {calls: 4, minutes: 2}
+# A physical call may reserve one extra shape re-ask before I/O; the prior 4-call
+# cap exhausted with only 3 calls sent, blocking this real Weekly case (#1284).
+# Keep a bounded per-attempt ceiling while allowing the request to settle.
+budget: {calls: 8, minutes: 2}
 setup: {apps: [{id: fakereceiver, role: receiver, tools: [fakereceiver.act], outcome: executed}]}
 steps:
   - request: "Ask the fictional receiver to do its test operation."
