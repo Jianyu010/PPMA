@@ -133,7 +133,10 @@ that spend, and an omitted count stays unaccounted (#1284). A reason that matche
 attempt's child — either provider key or the base URL it was pointed at, which may carry a
 query secret — is never republished: the row says `reason withheld: secret-shaped text` and
 still records the spend, so a live child cannot hand a provider key or transcript excerpt to the
-public artifact (#1284 F1, F2). Each boolean corresponds to
+public artifact (#1284 F1, F2). A receipt outside that form is refused as `incomplete or over-budget
+executable evidence` followed by the first check that failed — a field name, one of our counts,
+or one of the case's declared numbers, never the child's text or field names — so a BLOCKED row
+in the weekly artifact names its own cause. Each boolean corresponds to
 one declared manifest step/predicate. The child cannot print raw prompts or
 transcripts into the redacted report. A successful local assertion is only
 `OBSERVED_PASS`: it is **not** trusted physical-request accounting, a

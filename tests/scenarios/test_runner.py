@@ -930,7 +930,7 @@ def test_non_predicate_declared_failures_keep_their_own_reason(
         (
             "private prompt: secret token",
             "BLOCKED",
-            "incomplete or over-budget executable evidence",
+            f"{runner.REFUSED}: failure_code is not an allowlisted kind",
         ),
     ],
 )
@@ -979,7 +979,9 @@ def test_failure_code_cannot_be_published_on_a_green_receipt(
     monkeypatch.setattr(subprocess, "Popen", launch)
     result = _attempt(tmp_path, _executable_case())
     assert result["state"] == "BLOCKED"
-    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert result["reason"] == (
+        f"{runner.REFUSED}: failure_code accompanies passing hard invariants"
+    )
     assert "failure_code" not in result
 
 
@@ -1106,7 +1108,10 @@ def test_a_malformed_decline_is_never_read_as_evidence(
     monkeypatch.setattr(subprocess, "Popen", _decliner(payload))
     result = _attempt(tmp_path, _executable_case())
     assert result["state"] == "BLOCKED"
-    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert result["reason"] == (
+        f"{runner.REFUSED}: the reviewed form has four or five fields; "
+        f"this receipt names {len(payload)}"
+    )
     assert "calls_used" not in result
 
 
@@ -1125,7 +1130,95 @@ def test_a_fake_attempt_cannot_decline_with_a_spend(
         backend="fake",
         platform="linux",
     )
-    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert result["reason"] == (
+        f"{runner.REFUSED}: the reviewed form has four or five fields; this receipt names 2"
+    )
+    assert "calls_used" not in result
+
+
+@pytest.mark.parametrize(
+    ("receipt", "detail"),
+    [
+        ([True], "the receipt is not an object"),
+        (
+            {"steps": [True], "predicates": [True], "hard_invariants": True, "spend": 0},
+            "the receipt's fields are not the reviewed ones",
+        ),
+        (
+            {"steps": [1], "predicates": [True], "hard_invariants": True, "calls_used": 0},
+            "the step verdicts are not a boolean list",
+        ),
+        (
+            {
+                "steps": [True, False],
+                "predicates": [True],
+                "hard_invariants": True,
+                "calls_used": 0,
+            },
+            "2 step verdicts, 1 declared steps",
+        ),
+        (
+            {
+                "steps": [True],
+                "predicates": [True, False],
+                "hard_invariants": True,
+                "calls_used": 0,
+            },
+            "2 predicate verdicts, 1 declared",
+        ),
+        (
+            {"steps": [True], "predicates": ["x"], "hard_invariants": True, "calls_used": 0},
+            "the predicate verdicts are not a boolean list",
+        ),
+        (
+            {"steps": [True], "predicates": [True], "hard_invariants": 1, "calls_used": 0},
+            "hard_invariants is not a boolean",
+        ),
+        (
+            {"steps": [True], "predicates": [True], "hard_invariants": True, "calls_used": "2"},
+            "calls_used is not an integer",
+        ),
+        (
+            {"steps": [True], "predicates": [True], "hard_invariants": True, "calls_used": 3},
+            "calls_used 3 is outside the case budget 2",
+        ),
+        (
+            {"steps": [True], "predicates": [True], "hard_invariants": True, "calls_used": 10**9},
+            "calls_used is outside the case budget 2",
+        ),
+    ],
+)
+def test_a_refused_receipt_names_the_field_and_bound_that_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, receipt: Any, detail: str
+) -> None:
+    """#1284: the artifact is the only place a refused row's cause is read, so it must say one.
+
+    The detail is the runner's own words and one of our counts; nothing the child wrote is copied.
+    """
+    monkeypatch.setattr(subprocess, "Popen", _decliner(receipt))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"{runner.REFUSED}: {detail}"
+    assert "calls_used" not in result
+
+
+def test_a_well_formed_fake_receipt_cannot_spend_a_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The zero-call row's claim is checked on the accepted form, not only on a decline."""
+    receipt = {"steps": [True], "predicates": [True], "hard_invariants": True, "calls_used": 1}
+    monkeypatch.setattr(subprocess, "Popen", _decliner(receipt))
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        _executable_case(),
+        "a" * 64,
+        agent="fake",
+        model="fake",
+        backend="fake",
+        platform="linux",
+    )
+    assert result["reason"] == f"{runner.REFUSED}: the fake row cannot spend a call"
     assert "calls_used" not in result
 
 
