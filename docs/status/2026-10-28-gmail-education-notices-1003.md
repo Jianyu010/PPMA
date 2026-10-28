@@ -4,18 +4,21 @@
   deadline, inside the import window it already had (`newer_than:30d`, `gmail.readonly`, no new
   scope and still `tools=[]`). The payload carries the thread's work URI, the course, the task and
   its evidence sentence, and every deadline candidate with the sentence it came from, the days it
-  can name and the time of day it wrote, when it wrote one. A date the mail does not settle is never invented: a relative expression, a missing
-  year, a clock time without a zone, an ambiguous numeric order, `CST`/`IST`/`BST`, `midnight`, no
-  date, two different deadlines, an unresolved statement naming another day than the one the mail
-  also states, or one naming a clock it never turns into an instant are reported as candidates with
-  a `reason` and `due: null`, so PPMA asks the user or waits for a later mail. A statement that can
-  only name the day already settled is that day restated, not a move. Quoted reply text is dropped
-  and an assignment is keyed by thread and task, so a restart, a re-read, a forwarded copy or a
-  reminder repeats nothing — even one that names only the day, and even when the deadline it
-  repeats was never settled — while a later mail that moves the deadline, settled or not, is one
-  `change: "changed"` report carrying `previous_due`. A snapshot lists newer mail first, so a mail
-  older than the state already stored never overwrites it: it may fill in a day the newer mail
-  left open, but never the instant a newer move or clock correction superseded. Marketing mail
+  can name and the time of day it wrote, when it wrote one. A date the mail does not settle is
+  never invented: a relative expression, a missing year, a clock time without a zone, an ambiguous
+  numeric order, `CST`/`IST`/`BST`, `midnight`, no date, two different deadlines, an unresolved
+  statement naming another day than the one the mail also states, or one naming a clock it never
+  turns into an instant are reported as candidates with a `reason` and `due: null`, so PPMA asks
+  the user or waits for a later mail. A reply that writes the move as "from <old date> to <new
+  date>" dates the deadline the new day, never the day it left, and a move to a relative
+  expression is reported as unresolved. A statement that can only name the day already settled is
+  that day restated, not a move. Quoted reply text is dropped and an assignment is keyed by thread
+  and task, so a restart, a re-read, a forwarded copy or a reminder repeats nothing — even one
+  that names only the day, and even when the deadline it repeats was never settled — while a later
+  mail that moves the deadline, settled or not, is one `change: "changed"` report carrying
+  `previous_due`. A snapshot lists newer mail first, so a mail older than the state already stored
+  never overwrites it: it may fill in a day the newer mail left open, but never the instant a newer
+  move or clock correction superseded. Marketing mail
   (`CATEGORY_PROMOTIONS`/`CATEGORY_SOCIAL`, `List-Unsubscribe`, `Precedence: bulk`) and non-course
   mail report nothing, and a sentence or subject that reads like an instruction is never evidence
   for a task, a course or a date — apps report facts, PPMA decides.

@@ -117,6 +117,13 @@ _RELATIVE = re.compile(
     re.I,
 )
 """Expressions that need a reference date, a clock or a locale to become an instant."""
+_MOVE = re.compile(
+    r"\bfrom\b|\bmoved?\b|\bmoving\b|\bextended?\b|\bpostponed?\b|\brescheduled?\b|\bpushed?\b",
+    re.I,
+)
+"""A word that says a deadline is not being one date but moving off one."""
+_BETWEEN = re.compile(r"^\s*(?:,\s*)?(?:to|until|till|through|→|->)\b", re.I)
+"""The range connector between the day a deadline moved from and the day it moved to."""
 _ZONE = re.compile(
     r"\b(UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|IST|BST)\b"
     r"|\b([A-Z][A-Za-z]+/[A-Za-z_]+)\b"
@@ -512,8 +519,16 @@ def _candidates(texts: list[str]) -> list[Candidate]:
         cue = DUE.search(text)
         if cue is None:
             continue
-        parsed = _nearest(_dates(text), cue.start())
-        candidate = _dated(text, parsed) if parsed is not None else _relative(text)
+        dates = _dates(text)
+        target, relative = _moved_to(text, dates)
+        candidate: Candidate | None
+        if relative is not None:
+            candidate = Candidate(relative, text[:CHUNK], None, None, None, "relative")
+        elif target is not None:
+            candidate = _dated(text, target)
+        else:
+            parsed = _nearest(dates, cue.start())
+            candidate = _dated(text, parsed) if parsed is not None else _relative(text)
         if candidate is None:
             continue
         identity = (candidate.at, candidate.text, candidate.reason)
@@ -529,6 +544,27 @@ def _nearest(parsed: list[_Parsed], cue: int) -> _Parsed | None:
     if not parsed:
         return None
     return min(parsed, key=lambda value: (abs(value.start - cue), value.start))
+
+
+def _moved_to(text: str, dates: list[_Parsed]) -> tuple[_Parsed | None, str | None]:
+    """Where a "moved from X to Y" statement puts the deadline: Y, not the day it left.
+
+    Instructors write the superseded day and the new one in one sentence. The date nearest the cue
+    is then the day the mail replaced, and when that day carries no year the move reads as an
+    unresolved statement of it, so a movement word before a "from ... to" range makes the target
+    the deadline (#1886 F21). The target may also be a relative expression, which is reported as
+    the thing PPMA must ask about rather than as the day it left.
+    """
+    for index, before in enumerate(dates):
+        end = dates[index + 1].start if index + 1 < len(dates) else len(text)
+        between = text[before.end : end]
+        if not _BETWEEN.match(between) or not _MOVE.search(text[: before.start]):
+            continue
+        if index + 1 < len(dates):
+            return dates[index + 1], None
+        target = _RELATIVE.search(between)
+        return None, target.group(0) if target is not None else None
+    return None, None
 
 
 def _relative(text: str) -> Candidate | None:

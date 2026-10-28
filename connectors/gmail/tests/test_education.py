@@ -203,6 +203,36 @@ def test_a_statement_naming_the_settled_day_is_not_a_move() -> None:
     assert numeric.due.at == "2026-11-03"
 
 
+def test_a_moved_from_to_statement_reports_the_day_it_moved_to() -> None:
+    # "moved from X to Y" names the day it left first, and the cue is before both: the deadline is
+    # Y, never the superseded X (#1886 F21).
+    moved = education.extract(
+        mail(
+            "Re: CS 101 Problem Set 3",
+            "The deadline was moved from November 3, 2026 to November 10, 2026.",
+        )
+    )
+    assert moved is not None
+    assert moved.due is not None
+    assert moved.due.at == "2026-11-10"
+    # Without a year on the day it left, the old day must not become the statement either.
+    yearless = education.extract(
+        mail(
+            "Re: CS 101 Problem Set 3", "The deadline was extended from Nov 3 to November 10, 2026."
+        )
+    )
+    assert yearless is not None
+    assert yearless.due is not None
+    assert yearless.due.at == "2026-11-10"
+    # A relative target is what PPMA has to ask about, not the day it moved from.
+    relative = education.extract(
+        mail("Re: CS 101 Problem Set 3", "The deadline moved from November 3, 2026 to next Friday.")
+    )
+    assert relative is not None
+    assert relative.due is None
+    assert relative.ambiguous == {"reason": "relative"}
+
+
 def test_an_unresolved_statement_of_another_day_is_not_overridden() -> None:
     # A correction whose clock has no zone still names another day (#1886 F2).
     notice = education.extract(
@@ -508,6 +538,42 @@ async def test_a_reply_that_moves_the_deadline_is_one_change(tmp_path: Path) -> 
     assert second["payload"]["change"] == "changed"
     assert second["payload"]["previous_due"] == "2026-11-03T23:59:00-08:00"
     assert second["payload"]["due"]["at"] == "2026-11-10T23:59:00-08:00"
+
+
+@pytest.mark.anyio
+async def test_a_reply_that_moves_the_deadline_from_a_day_to_a_day_is_one_change(
+    tmp_path: Path,
+) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(
+        upstream,
+        "hw1",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="ps3",
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        # The reply names the day it left and the day it moved to: the day it left must neither be
+        # reported as the deadline nor make the mail a restatement (#1886 F21).
+        receive(
+            upstream,
+            "hw2",
+            "Re: CS 101 Problem Set 3",
+            "The deadline was moved from November 3, 2026 to November 10, 2026 at 11:59 pm PST.",
+            thread="ps3",
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert [message["payload"]["change"] for message in found] == ["new", "changed"]
+    assert found[1]["payload"]["previous_due"] == "2026-11-03T23:59:00-08:00"
+    assert found[1]["payload"]["due"]["at"] == "2026-11-10T23:59:00-08:00"
 
 
 @pytest.mark.anyio
