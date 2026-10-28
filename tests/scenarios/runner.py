@@ -114,8 +114,11 @@ def _case_verdict(
 
     §1283 D4 sets the Weekly bar at two of three repeats, so a single bad sample leaves the case
     passing while a case that failed twice does not. §13 still refuses a counted pass that came
-    with a hard-invariant failure, whatever the rate says: the run's ``counted_passes`` excludes
-    a case carrying one.
+    with a hard-invariant failure, whatever the rate says: ``hard_invariant_failed`` marks the
+    verdict for every consumer and the run's ``counted_passes`` excludes it (#1897 F2).
+
+    ``decided`` is the number of planned repeats this verdict decides, not every attempt row: a
+    nightly retry replaces its slot's decision and its own row stays in ``cases`` (#1897 F3).
     """
     if decided == 0:
         state = "NOT_RUN"
@@ -124,9 +127,10 @@ def _case_verdict(
     else:
         state = "PASS" if passes == decided else "FAIL"
     return {
-        "attempts": decided,
+        "decided": decided,
         "passes": passes,
         "hard_failures": hard_failures,
+        "hard_invariant_failed": hard_failures > 0,
         "state": state,
     }
 
@@ -341,13 +345,17 @@ def _case_result(
         return result
     if "calls_used" not in result:
         return result
+    # The §13 marker is recorded from the declared invariant alone, before the reason is
+    # chosen: a repeat that failed a step *and* a hard invariant must still never count as a
+    # pass, and the step branch would otherwise hide it (#1897 F1).
+    if not receipt["hard_invariants"]:
+        result["hard_invariant_failed"] = True
     # Keep the failure kinds apart: only a predicate-only failure may earn the nightly retry
     # (spec §7.2), and a step or declared hard assertion must never look retryable.
     if not all(receipt["steps"]):
         result["state"], result["reason"] = "FAIL", "declared step failed"
     elif not receipt["hard_invariants"]:
         result["state"], result["reason"] = "FAIL", "declared hard invariant failed"
-        result["hard_invariant_failed"] = True
     elif not all(receipt["predicates"]):
         result["state"], result["reason"] = "FAIL", "declared predicate failed"
     else:
@@ -693,7 +701,7 @@ def run(
         report["counted_cases"] = len(counted)
         # §13: a counted pass that came with a hard-invariant failure is not a counted pass.
         report["counted_passes"] = sum(
-            1 for item in counted if item["state"] == "PASS" and item["hard_failures"] == 0
+            1 for item in counted if item["state"] == "PASS" and not item["hard_invariant_failed"]
         )
         report["pass_rate"] = report["counted_passes"] / len(counted) if counted else None
         # D4 reports the rate and warns below two thirds; a warning never rewrites a red row.

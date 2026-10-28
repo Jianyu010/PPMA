@@ -362,9 +362,10 @@ def test_a_failing_repeat_costs_its_slot_and_the_rate_still_counts_the_case(
             "scenario_id": "synthetic-family",
             "case_id": "synthetic",
             "counts": True,
-            "attempts": 3,
+            "decided": 3,
             "passes": 2,
             "hard_failures": 0,
+            "hard_invariant_failed": False,
             "state": "PASS",
         }
     ]
@@ -409,7 +410,9 @@ def test_a_counted_pass_that_came_with_a_hard_failure_is_not_a_counted_pass(
     monkeypatch.setattr(runner, "_case_result", lambda *args, **kwargs: dict(next(samples)))
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
     assert report["case_verdicts"][0]["state"] == "PASS"
+    assert report["case_verdicts"][0]["decided"] == 3
     assert report["case_verdicts"][0]["hard_failures"] == 1
+    assert report["case_verdicts"][0]["hard_invariant_failed"] is True
     assert report["counted_passes"] == 0
     assert report["pass_rate"] == 0.0
 
@@ -913,6 +916,22 @@ def test_non_predicate_declared_failures_keep_their_own_reason(
     result = _attempt(tmp_path, _executable_case())
     assert result["state"] == "FAIL"
     assert result["reason"] == reason
+
+
+def test_a_step_failure_cannot_hide_a_hard_invariant_that_also_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§13 refuses the counted pass wherever a hard invariant failed, whatever the reason."""
+
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        receipt = {"steps": [False], "predicates": [True], "hard_invariants": False}
+        Path(args[0][-1]).write_text(json.dumps({**receipt, "calls_used": 1}), encoding="utf-8")
+        return _Reaped()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = _attempt(tmp_path, _executable_case())
+    assert result["reason"] == "declared step failed"
+    assert result["hard_invariant_failed"] is True
 
 
 def test_a_single_attempt_hard_failure_cannot_leave_the_run_verified(
