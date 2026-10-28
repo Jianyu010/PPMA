@@ -26,8 +26,10 @@
   a whole task word, so a move of Problem Set 4 is never this Problem Set 3 deadline and
   "paperwork" or "projected" is never a paper or a project. That task must be the clause's
   subject, not a mention or a modifier — "a review session for Problem Set 3 was moved to December
-  10" moves the session, and so does "Problem Set 3's review session" — and a determiner does not
-  hide it ("this problem set", "our problem set", "the problem set's deadline"). A clock after a
+  10" moves the session, and so do "Problem Set 3's review session" and "the Problem Set 3 review
+  session", because what follows the task there is another noun, not its own verb — and a
+  determiner does not hide it ("this problem set", "our problem set", "the problem set's
+  deadline"). A clock after a
   semicolon is that clause's clock, not the deadline's; `Nov. 3` or `Problem Set No. 3` keep the
   date the period would otherwise cut off, while `etc.` and `vs.` still end a statement. "Due to"
   gives a reason, not a deadline.

@@ -435,6 +435,11 @@ def test_an_abbreviated_month_keeps_its_date() -> None:
         "The deadline is November 3, 2026; office hours for Problem Set 3 run from 2:00 to 3:00.",
         "The deadline is November 3, 2026, but Problem Set 3's review session was moved to "
         "December 10, 2026.",
+        # The task names the session without a possessive too (#1886 F43).
+        "The deadline is November 3, 2026, but the Problem Set 3 review session was moved to "
+        "December 10, 2026.",
+        "The deadline is November 3, 2026; the problem set help session was moved to "
+        "December 10, 2026.",
     ],
 )
 def test_a_task_another_clause_only_mentions_is_not_its_subject(body: str) -> None:

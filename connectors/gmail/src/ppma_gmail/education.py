@@ -159,11 +159,43 @@ _LEAD = re.compile(
     re.I,
 )
 """Separators and the determiner in front of the subject a clause after a break writes."""
+_WORD = re.compile(r"\s*([a-z]+)", re.I)
+"""The first word after a task a clause writes as its subject."""
 _POSSESSIVE = re.compile(r"\s*(?:'s|\u2019s)\s*(\w+)", re.I)
 """A task written as a modifier of another subject ("Problem Set 3's review session"), which is
 that subject's, not the deadline's \u2014 unless what it modifies is the deadline itself ("the
 problem set's deadline") (#1886 F40, F41)."""
 _DEADLINE_NOUN = frozenset({"deadline", "deadlines", "due", "date", "submission", "submissions"})
+_FOLLOW = frozenset(
+    {
+        "has",
+        "have",
+        "had",
+        "is",
+        "are",
+        "was",
+        "were",
+        "will",
+        "be",
+        "been",
+        "gets",
+        "got",
+        "moved",
+        "move",
+        "moves",
+        "moving",
+        "extended",
+        "postponed",
+        "rescheduled",
+        "pushed",
+        "now",
+        "also",
+        "however",
+    }
+)
+"""What may follow the task when it is a clause's subject: a verb of its own, or the deadline it
+names. "the Problem Set 3 review session was moved" follows the task with another noun, so that
+clause moves the session (#1886 F43)."""
 _BETWEEN = re.compile(r"\b(?:to|until|till|through)\b|→|->", re.I)
 """The range connector between the day a deadline moved from and the day it moved to."""
 _SOURCE = re.compile(r"\bfrom\W*$", re.I)
@@ -631,8 +663,13 @@ def _own_clause(text: str, start: int, prefix: str, subject: str) -> bool:
     if named is None:
         return False
     possessive = _POSSESSIVE.match(lead[named.end() :])
-    if possessive is not None and possessive.group(1).lower() not in _DEADLINE_NOUN:
-        return False
+    if possessive is not None:
+        if possessive.group(1).lower() not in _DEADLINE_NOUN:
+            return False
+    else:
+        word = _WORD.match(lead[named.end() :])
+        if word is not None and word.group(1).lower() not in _FOLLOW | _DEADLINE_NOUN:
+            return False
     return _names(named.group(0), f"{subject}\n{text[:start]}")
 
 
