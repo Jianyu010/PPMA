@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -361,13 +362,13 @@ def test_the_installer_is_not_detached_from_the_workers_group(
     for one; the tree below the installer is stopped by :func:`_stop_installer` instead.
     """
     spawned: dict[str, Any] = {}
-    real = install_entrypoint.subprocess.Popen
+    real = subprocess.Popen
 
     def spy(*args: Any, **kwargs: Any) -> Any:
         spawned.update(kwargs)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(install_entrypoint.subprocess, "Popen", spy)
+    monkeypatch.setattr(subprocess, "Popen", spy)
     src = tmp_path / "src"
     (src / "scripts").mkdir(parents=True)
     (src / "scripts" / "install.sh").write_text("#!/bin/sh\nexit 1\n")
