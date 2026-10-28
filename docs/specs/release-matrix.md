@@ -106,12 +106,41 @@ redaction and refusal paths before any release gate is enabled.
 `tests/ci/test_ci_release_matrix.py::DemonstrationTests` reruns it and fails if the report or the
 evidence drifts; that directory's `README.md` has the reproduce command and the refusal table.
 
+## Capability probes
+
+`executor.session` and the route state a **capability**, and a route name is not a machine. The
+executor that will carry the receipt therefore records what it can actually prove
+(`scripts/ci_capability_probe.py`), and the receipt carries that record under `capabilities`:
+
+| Key | Rule |
+| --- | --- |
+| `schema` | exactly `ppma-executor-capability-v1` |
+| `platform` | `linux`, `macos` or `windows`; it must be the row's platform |
+| `session` | `interactive-desktop` only when a desktop is attached and positively confirmed |
+| `display` | `true` only for a proven desktop; a probe that fails is `false` |
+| `method` | how the session was proved (`x11 session with an attached display`, …) |
+| `probed_at` | when the probe ran, with a zone |
+
+The probe is positively-confirmed or absent: a Linux x11/wayland session with a display, a Windows
+window station with a monitor, or a macOS main display is a desktop; everything else — an unknown
+session type, a missing display, a failed probe, an unknown platform — is `headless`. Nothing is
+inferred from a runner label, an environment guess or a workflow input, so a hosted shim cannot
+claim a desktop by naming one (§13 D10). `tests/ci/test_capability_probe.py` fixes each of those
+answers against a faked environment, including the Windows and macOS failure paths.
+
+The matrix refuses a receipt whose probe is absent, names another schema, another platform or
+another session than its row, proves no display for a desktop row, or carries no method or
+timestamp: the row is `BLOCKED` with that reason, never `PASS`. An unknown key in the probe is a
+refusal too. `e2e-evidence.yml` writes the probe next to the receipt, so a candidate's evidence says
+which session it was collected in rather than which one it was asked for.
+
 ## How a row is judged
 
 An automated row is proved only by an accepted #988 receipt that names the **same route and the
 exact candidate SHA**, ran on the row's platform, came from the self-hosted executor, carries an
-artifact digest, and stayed inside the row's call and time budget. A receipt for another SHA,
-platform or route is `STALE`; a missing one is `NOT_RUN`.
+artifact digest, carries a **capability probe that proves the row's session**, and stayed inside the
+row's call and time budget. A receipt for another SHA, platform or route is `STALE`; a missing one
+is `NOT_RUN`.
 
 A manual row is proved only by a §6 sign-off that names the same case, `case_hash`, candidate
 SHA, platform, backend, agent and model, carries a `@tester`, ticks its boxes, names its recording

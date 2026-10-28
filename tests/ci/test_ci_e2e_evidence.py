@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import http.client
 import json
 import os
@@ -11,6 +12,7 @@ import urllib.request
 from email.message import Message
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -20,11 +22,13 @@ from scripts.ci_e2e_evidence import (
     INPUT_FILES,
     INPUT_ROOTS,
     SCHEMA,
+    _capabilities,
     _drain_tail,
     _new_soak_reports,
     _redact_json,
     _signal_process_group,
     _soak_assertions,
+    _write_receipt,
     gateway_problem,
     redact,
     route_problem,
@@ -566,3 +570,72 @@ def test_report_details_are_redacted_before_publication() -> None:
 def test_receipt_shape_is_json_serializable() -> None:
     item = {"schema": SCHEMA, "result": "NOT_RUN", "tested_sha": SHA, "source_digest": None}
     assert json.loads(json.dumps(item))["result"] == "NOT_RUN"
+
+
+PROBE = {
+    "schema": "ppma-executor-capability-v1",
+    "platform": "linux",
+    "session": "headless",
+    "display": False,
+    "method": "no x11 or wayland session in the environment",
+    "probed_at": "2026-11-02T09:00:00+00:00",
+}
+
+
+def receipt_args(tmp_path: Path, capabilities: Path | None) -> argparse.Namespace:
+    return argparse.Namespace(
+        root=tmp_path,
+        artifact=tmp_path,
+        receipt=tmp_path / "receipt.json",
+        issue=1288,
+        route="offline-check",
+        sha=SHA,
+        acceptance_fingerprint=FINGERPRINT,
+        runner_name="ppma-gate",
+        runner_os="linux",
+        runner_arch="X64",
+        runner_environment="self-hosted",
+        workflow_url="https://example.invalid/ppma/actions/runs/0",
+        max_calls=0,
+        timeout_seconds=3600,
+        capabilities=capabilities,
+    )
+
+
+def write_receipt(tmp_path: Path, capabilities: Path | None) -> dict[str, Any]:
+    return _write_receipt(
+        receipt_args(tmp_path, capabilities),
+        result="PASS",
+        reason="make check passed",
+        source=None,
+        assertions=[],
+        report=None,
+        log=None,
+        exit_code=0,
+    )
+
+
+def test_the_receipt_carries_the_executor_probe_projected_onto_its_known_keys(
+    tmp_path: Path,
+) -> None:
+    """#1288: the row's session is proved by the executor's probe, not by the route's name."""
+    probe = tmp_path / "capabilities.json"
+    probe.write_text(json.dumps({**PROBE, "trusted": True, "notes": "x" * 500}), encoding="utf-8")
+    receipt = write_receipt(tmp_path, probe)
+    assert receipt["capabilities"] == PROBE
+    on_disk = json.loads((tmp_path / "receipt.json").read_text(encoding="utf-8"))
+    assert on_disk["capabilities"] == PROBE
+    assert "trusted" not in json.dumps(on_disk["capabilities"])
+
+
+def test_an_absent_or_malformed_probe_leaves_the_key_empty_not_guessed(tmp_path: Path) -> None:
+    assert _capabilities(None) is None
+    assert _capabilities(tmp_path / "absent.json") is None
+    listed = tmp_path / "list.json"
+    listed.write_text("[1, 2, 3]", encoding="utf-8")
+    assert _capabilities(listed) is None
+    empty = tmp_path / "empty.json"
+    empty.write_text("{}", encoding="utf-8")
+    assert _capabilities(empty) is None
+    # The receipt still carries the key, so the matrix sees "no probe" instead of a missing field.
+    assert write_receipt(tmp_path, None)["capabilities"] is None

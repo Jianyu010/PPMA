@@ -526,6 +526,28 @@ def verify_current(
     return str(result)
 
 
+_CAPABILITY_KEYS = ("schema", "platform", "session", "display", "method", "probed_at")
+
+
+def _capabilities(path: Path | None) -> dict[str, Any] | None:
+    """Project the executor's session probe onto its six known keys, or drop it entirely.
+
+    The projection is the boundary: a hand-written or oversized file cannot reach the receipt,
+    and a probe that cannot be read leaves the key absent so the matrix refuses the row instead
+    of trusting an unproven session (#1288).
+    """
+    if path is None:
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    projected = {key: record[key] for key in _CAPABILITY_KEYS if key in record}
+    return projected if projected else None
+
+
 def _write_receipt(
     args: argparse.Namespace,
     *,
@@ -574,6 +596,7 @@ def _write_receipt(
         "artifact_files": artifact_map,
         "artifact_digest": _digest_bytes(_canonical(artifact_map)),
         "issue_acceptance_verified": False,
+        "capabilities": _capabilities(args.capabilities),
         # ``timezone.utc``, not the ``datetime.UTC`` alias: this module also runs on the
         # executor's system python3 before the locked venv exists, which may be 3.10 (#988 F20).
         "created_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
@@ -813,6 +836,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout-seconds", type=int, default=9000)
     parser.add_argument("--confirm", default="")
     parser.add_argument("--blocked-reason", default="")
+    # #1288: the executor's own session probe (``scripts/ci_capability_probe.py``). It is
+    # optional here and absent on the single-file bootstrap path, which only writes a blocked
+    # receipt; the release matrix refuses a receipt whose row it cannot prove.
+    parser.add_argument("--capabilities", type=Path, default=None)
     return parser
 
 

@@ -24,6 +24,14 @@
     "retries": 0,
     "timeout_seconds": 3600
   },
+  "capabilities": {
+    "display": false,
+    "method": "no x11 or wayland session in the environment",
+    "platform": "linux",
+    "probed_at": "2026-11-02T09:05:00+00:00",
+    "schema": "ppma-executor-capability-v1",
+    "session": "headless"
+  },
   "check_digest": "2000ad21ccd8dea62d6d70e313b91a80a496131d2fda1de29779906bcc0fd21c",
   "created_at": "2026-11-02T09:10:00+00:00",
   "dependency_refs": {

@@ -24,6 +24,11 @@ from typing import Any, TypeGuard
 
 import yaml  # type: ignore[import-untyped]  # The dev toolchain provides PyYAML (§6 sign-offs).
 
+try:  # imported by the tests as ``scripts.ci_release_matrix``
+    from scripts.ci_capability_probe import session_problem
+except ImportError:  # ``python3 scripts/ci_release_matrix.py``: scripts/ is then sys.path[0]
+    from ci_capability_probe import session_problem  # type: ignore[import-not-found,no-redef]
+
 SCHEMA = "ppma-release-matrix-v1"
 REPORT_SCHEMA = "ppma-release-matrix-report-v1"
 RECEIPT_SCHEMA = "ppma-e2e-evidence-v1"
@@ -364,6 +369,12 @@ def _receipt_status(row: Row, receipt: Mapping[str, Any], sha: str) -> RowResult
     if runner.get("environment") != "self-hosted":
         # #988 already refuses this, and a rerun is never evidence from a hosted shim.
         return result("BLOCKED", "evidence did not come from the self-hosted executor")
+    # A route name and ``executor.session`` state a required capability; only the executor's own
+    # probe shows it had one. An absent or contradictory probe is BLOCKED, never inferred from
+    # the runner label, so a hosted or headless shim cannot prove a desktop row (#1288).
+    problem = session_problem(row.session, receipt.get("capabilities"), row.platform)
+    if problem is not None:
+        return result("BLOCKED", problem)
     if not _digest_text(receipt.get("artifact_digest")):
         return result("BLOCKED", "evidence has no artifact digest")
     budget = receipt.get("budget")

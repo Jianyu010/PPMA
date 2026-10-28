@@ -58,6 +58,7 @@ RECEIPT_KEYS = frozenset(
         "artifact_files",
         "artifact_digest",
         "issue_acceptance_verified",
+        "capabilities",
         "created_at",
     }
 )
@@ -119,6 +120,19 @@ def matrix(*rows: dict[str, Any], **changes: Any) -> dict[str, Any]:
     return document
 
 
+def capability(**changes: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "schema": "ppma-executor-capability-v1",
+        "platform": "linux",
+        "session": "headless",
+        "display": False,
+        "method": "no x11 or wayland session in the environment",
+        "probed_at": "2026-11-02T09:00:00+00:00",
+    }
+    body.update(changes)
+    return body
+
+
 def receipt(**changes: Any) -> dict[str, Any]:
     body: dict[str, Any] = {
         "schema": "ppma-e2e-evidence-v1",
@@ -136,6 +150,7 @@ def receipt(**changes: Any) -> dict[str, Any]:
         },
         "budget": {"max_calls": 0, "timeout_seconds": 3600, "retries": 0},
         "artifact_digest": DIGEST,
+        "capabilities": capability(),
     }
     body.update(changes)
     return body
@@ -456,6 +471,76 @@ class EvidenceTests(unittest.TestCase):
                 )
                 assert statuses(report)["linux-offline-check"] == "BLOCKED"
 
+    def test_a_receipt_must_carry_the_probe_for_the_session_its_row_names(self) -> None:
+        """#1288: a route name states a capability; only the executor's probe proves it."""
+        cases: dict[str, tuple[dict[str, Any], str]] = {
+            "no probe": (receipt(capabilities=None), "carries no executor capability probe"),
+            "another schema": (
+                receipt(capabilities=capability(schema="ppma-executor-capability-v0")),
+                "not ppma-executor-capability-v1",
+            ),
+            "another platform": (
+                receipt(capabilities=capability(platform="windows")),
+                "ran on 'windows', not linux",
+            ),
+            "desktop on a headless row": (
+                receipt(capabilities=capability(session="interactive-desktop", display=True)),
+                "proves a interactive-desktop session, not headless",
+            ),
+            "no proof method": (
+                receipt(capabilities=capability(method=" ")),
+                "does not say how it proved the session",
+            ),
+            "no timestamp": (
+                receipt(capabilities=capability(probed_at="yesterday")),
+                "no usable timestamp",
+            ),
+        }
+        for name, (body, reason) in cases.items():
+            with self.subTest(case=name):
+                report = judge(
+                    matrix(e2e_row(), manual_row()), receipts=[body], signoffs=[signoff()]
+                )
+                assert statuses(report)["linux-offline-check"] == "BLOCKED"
+                assert reason in report.rows[0].reason
+                assert report.verdict != "PASS"
+
+    def test_a_windows_receipt_proves_its_desktop_row_only_with_a_desktop_probe(self) -> None:
+        """A desktop row is green only when the probe found a display on the same platform."""
+        window_row = e2e_row(
+            id="windows-native-check",
+            platform="windows",
+            native_display=True,
+            evidence={"kind": "e2e-receipt", "route": "windows-native"},
+            executor={"session": "interactive-desktop"},
+        )
+        windows_receipt = receipt(
+            route="windows-native",
+            runner={**receipt()["runner"], "os": "windows"},
+            capabilities=capability(platform="windows"),
+        )
+        # A headless probe on the same machine never proves a desktop row.
+        report = judge(matrix(window_row), receipts=[windows_receipt])
+        assert statuses(report)["windows-native-check"] == "BLOCKED"
+        assert report.rows[0].reason == (
+            "the capability probe proves a headless session, not interactive-desktop"
+        )
+        desktop = receipt(
+            route="windows-native",
+            runner={**receipt()["runner"], "os": "windows"},
+            capabilities=capability(
+                platform="windows", session="interactive-desktop", display=True
+            ),
+        )
+        report = judge(matrix(window_row), receipts=[desktop])
+        assert statuses(report)["windows-native-check"] == "PASS"
+
+    def test_an_unknown_key_in_a_probe_is_refused_not_ignored(self) -> None:
+        body = receipt(capabilities={**capability(), "trusted": True})
+        report = judge(matrix(e2e_row(), manual_row()), receipts=[body], signoffs=[signoff()])
+        assert statuses(report)["linux-offline-check"] == "BLOCKED"
+        assert report.rows[0].reason == "the capability probe names unknown keys"
+
     def test_an_absent_receipt_is_not_run_and_never_pass(self) -> None:
         report = judge(matrix(e2e_row(), manual_row()), signoffs=[signoff()])
         assert statuses(report) == {
@@ -674,11 +759,20 @@ class DemonstrationTests(unittest.TestCase):
         receipts = sorted(DEMO.glob("receipts/**/*.json")) + sorted(
             DEMO.glob("refusals/receipt-*.json")
         )
-        assert len(receipts) == 3
+        assert len(receipts) == 4
         for path in receipts:
             with self.subTest(receipt=path.name):
                 document = json.loads(path.read_text(encoding="utf-8"))
-                assert set(document) == RECEIPT_KEYS
+                if path.name == "receipt-without-probe.json":
+                    # This one deliberately omits the probe, so it is one key short by design.
+                    assert set(document) == RECEIPT_KEYS - {"capabilities"}
+                else:
+                    assert set(document) == RECEIPT_KEYS
+                    # #1288: a row's session is only proved by the executor's own probe.
+                    capabilities = document["capabilities"]
+                    assert capabilities["schema"] == "ppma-executor-capability-v1"
+                    assert capabilities["platform"] == document["runner"]["os"]
+                    assert capabilities["session"] == "headless"
                 assert document["schema"] == "ppma-e2e-evidence-v1"
                 assert document["runner"]["environment"] == "self-hosted"
                 assert document["artifact_digest"] == demo_digest(document["artifact_files"])
@@ -715,6 +809,14 @@ class DemonstrationTests(unittest.TestCase):
                 "linux-synthetic-soak",
                 "STALE",
                 "another candidate SHA",
+            ),
+            # #1288: a receipt with no capability probe cannot prove the session its row needs.
+            (
+                "receipt-without-probe.json",
+                "receipts/offline-check/offline-check.json",
+                "linux-offline-check",
+                "BLOCKED",
+                "carries no executor capability probe",
             ),
             (
                 "signoff-before-freeze.yaml",
