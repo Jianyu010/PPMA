@@ -20,11 +20,15 @@ or change anything.
 
 ## CI test-case totals (pytest only)
 
-The Tier-1 `CI` workflow's existing `Tests (make test)` step exports a JUnit XML report using
-`PYTEST_ADDOPTS` and uploads `ut-junit-<run_id>-<attempt>` as a short-retention Actions artifact,
-also when pytest fails. The artifact upload is advisory and cannot turn a red test gate green or
-mask a failed step. This is evidence for **pytest cases only**, not a count of the other `make
-check` targets (reviewer tool, dashboard, conformance, contract checks and so on).
+The Tier-1 `CI` workflow's existing `Tests (make test)` step exports a JUnit XML report — through
+`PYTEST_JUNIT_XML`, which `make test` turns into `--junitxml`, so the job's pinned
+`PYTEST_ADDOPTS` stays exactly the tee-sys capture — and uploads `ut-junit-<run_id>-<attempt>` as
+a short-retention Actions artifact, also when pytest fails. The upload cannot turn a red test gate
+green or mask a failed step, and it is not allowed to fail silently either: tier-1 carries no
+`continue-on-error` step, so an upload error makes the run red like any other dependency failure,
+while a run that never wrote the report is tolerated (`if-no-files-found: ignore`) and simply
+becomes unknown evidence. This is evidence for **pytest cases only**, not a count of the other
+`make check` targets (reviewer tool, dashboard, conformance, contract checks and so on).
 
 The dashboard reads that structured report through its existing ZIP/JUnit parser and displays the
 latest `CI` push to the default branch, latest `CI` pull request and the canonical latest

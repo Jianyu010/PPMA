@@ -4,7 +4,11 @@ Status: implementation proposed for PR review on 2026-10-28; live verification r
 until the first post-merge CI artifact is observed.
 
 - The existing Tier-1 `make test` step now emits a pytest/JUnit XML artifact per Actions run and
-  attempt, with an advisory upload that also runs after a failed test step.
+  attempt, with an upload that also runs after a failed test step. The report path travels as
+  `PYTEST_JUNIT_XML` (added to `make test`) rather than inside `PYTEST_ADDOPTS`, so the check
+  job's addopts stay the pinned tee-sys capture, and the upload carries no `continue-on-error`:
+  tier-1 may not contain a step allowed to fail silently, so an upload error is red like any
+  other dependency failure while a missing report stays mere unknown evidence.
 - A read-only collector picks the exact newest default-branch CI push, newest PR CI run and
   canonical latest Nightly; totals, failures, skips, SHA, attempt and source links appear on
   Overview, CI and Tests, with the three scopes kept distinct.

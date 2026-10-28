@@ -86,14 +86,22 @@ jobs:
         # tee-sys keeps the watchdog's stderr visible even when pytest exits via os._exit.
         env:
           PPMA_TEST_TIMEOUT_SECONDS: "180"
-          PYTEST_ADDOPTS: "--capture=tee-sys --junitxml=${{ runner.temp }}/ppma-pytest.xml"
+          PYTEST_ADDOPTS: "--capture=tee-sys"
+          # The report path is a separate variable, not another PYTEST_ADDOPTS flag: the check
+          # job's addopts are pinned to exactly the tee-sys capture (ADR-0010), and `make test`
+          # adds the flag only when a report was asked for (#1837).
+          PYTEST_JUNIT_XML: ${{ runner.temp }}/ppma-pytest.xml
         run: make test
 
-      # Advisory test-case evidence for the private read-only dashboard (#1837).
-      # Always upload after a failed test step; upload failure never masks the gate.
       - name: Upload pytest JUnit report
+        # Test-case evidence for the private read-only dashboard (#1837). Uploaded even after a
+        # failed test step so a red run still carries its report.
+        #
+        # Deliberately not allowed to fail: tier-1 may not carry a step that is permitted to fail
+        # silently, and the action runs in the same job as `astral-sh/setup-uv`, so an upload
+        # error is the same class of failure as a failed dependency install — red, visible and
+        # rerun. A run that never wrote the file is tolerated by `if-no-files-found: ignore`.
         if: ${{ always() }}
-        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: ut-junit-${{ github.run_id }}-${{ github.run_attempt }}
