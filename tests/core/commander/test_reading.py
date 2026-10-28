@@ -620,6 +620,32 @@ def test_two_entries_one_name_stay_two_objects_with_their_own_app() -> None:
     assert part.coverage.read_in_full("alex_here") is False, "a namesake is not a read"
 
 
+def test_two_entries_alike_in_category_app_and_preview_stay_two_records() -> None:
+    # ID01: identity is the ID, not the content. Two entries that agree in category, app and the
+    # preview the menu shows are still two records - the menu carries both lines, and a wake naming
+    # both reads both back. Collapsing them (by digest, by rendered text, by "the same claim")
+    # would drop one of the two things the space holds without anything saying so, and A04 above
+    # cannot see it because there the two entries differ in the app, which keeps them apart.
+    claim = "Resting heart rate 92 bpm, above the usual 60"
+    first = _plain(entry("same_a", claim))
+    second = _plain(entry("same_b", claim))
+    assert (first.category, first.source_app) == (second.category, second.source_app), (
+        "the fixture has to agree in category and app, or it is A04 again"
+    )
+    view = _view([first, second])
+
+    part = _read(view, _wake("same_a", "same_b"))
+
+    listed = cast(list[dict[str, object]], _menu(part)["entries"])
+    assert [item["id"] for item in listed] == ["same_a", "same_b"], "two records, two lines"
+    assert listed[0]["preview"] == listed[1]["preview"], "the previews really are identical"
+    assert [item["id"] for item in _details(part)] == ["same_a", "same_b"], (
+        "naming both ids must read both records, not one record twice"
+    )
+    assert part.coverage.read_in_full("same_a"), "the first is a read, not a mention"
+    assert part.coverage.read_in_full("same_b"), "and so is the second"
+
+
 def test_a_defeated_claim_is_carried_beside_the_entry_that_prevails_over_it() -> None:
     # A05: a contradicted record is not deleted (rule 10), so the record and the correction have to
     # reach the model together. The mark is rendered on the entry that lost, naming the one that
