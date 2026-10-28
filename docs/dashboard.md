@@ -20,22 +20,19 @@ or change anything.
 
 ## CI test-case totals (pytest only)
 
-The Tier-1 `CI` workflow's existing `Tests (make test)` step exports a JUnit XML report — through
-`PYTEST_JUNIT_XML`, which `make test` turns into `--junitxml`, so the job's pinned
-`PYTEST_ADDOPTS` stays exactly the tee-sys capture — and uploads `ut-junit-<run_id>-<attempt>` as
-a short-retention Actions artifact, also when pytest fails. The report file itself is named per run
-and attempt (`ppma-pytest-<run_id>-<attempt>.xml`), so an upload can only ever carry the file that
-exact attempt wrote.
+The Tier-1 `CI` workflow's existing `Tests (make test)` step writes a unique run/attempt
+JUnit XML report through `PYTEST_JUNIT_XML`. A small local, read-only summary step exports
+only validated case counts as a job output. A **separate, non-required** `pytest-report`
+job turns those counts into `dashboard-summary.json` and uploads
+`ut-junit-<run_id>-<attempt>` (14-day retention). The reporter can fail without changing
+the required `check` status or skipping any remaining Tier-1 checks; when the test
+step did not produce valid XML, no counts are emitted or uploaded. The pinned
+`PYTEST_ADDOPTS` and the `make check` gate remain unchanged.
 
-The upload cannot turn a red test gate green or mask a failed step, and it is not advisory either:
-tier-1 may not carry a step that is permitted to fail silently, so an upload error makes the run red
-like any other dependency failure and is fixed by rerunning. Because it runs *after* every other
-gate in the job, such a rerun is the only cost — the checks that would have run still ran, and the
-step cannot skip them. A run that never wrote the report is tolerated (`if-no-files-found: ignore`)
-and simply becomes unknown evidence. This is evidence for **pytest cases only**, not a count of the other
+This is evidence for **pytest cases only**, not a count of the other
 `make check` targets (reviewer tool, dashboard, conformance, contract checks and so on).
 
-The dashboard reads that structured report through its existing ZIP/JUnit parser and displays the
+The dashboard reads the structured count artifact through its existing ZIP/summary parser and displays the
 latest `CI` push to the default branch, latest `CI` pull request and the canonical latest
 default-branch Nightly's nested CI **separately** (when that Nightly emits the report). It shows
 passed, failed, skipped, flaky/retry-passed, total, and *executed pass rate* defined as

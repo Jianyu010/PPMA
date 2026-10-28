@@ -76,7 +76,13 @@ def test_required_check_and_all_entrypoints_are_preserved() -> None:
     assert "workflow_call:" in source
     assert "!github.event.pull_request.draft" in source
     assert "cancel-in-progress: true" in source
-    assert "continue-on-error: true" not in source
+    # Only the required `check` job must fail closed. The separate, non-required
+    # pytest-report telemetry job may tolerate artifact-service outages (#1837).
+    check = source.split("\n  check:\n", 1)[1].split("\n  pytest-report:\n", 1)[0]
+    assert "continue-on-error: true" not in check
+    report = source.split("\n  pytest-report:\n", 1)[1]
+    assert report.count("continue-on-error: true") == 1
+    assert "needs: [check]" in report
 
     # Early failure must still revoke the merge gate; hygiene stays a required check.
     gate = (ROOT / ".github/workflows/gate-queue.yml").read_text(encoding="utf-8")

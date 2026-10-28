@@ -1,11 +1,13 @@
 """PPMA's exact-run CI case totals must fail closed without a JUnit artifact."""
 import io
+import json
 import unittest
 import zipfile
 
 from gsb.ci_pytest import summarize
 from gsb.config import Config
 from gsb.project import run_details, select_detailed_runs, slim_run
+from gsb.reports import parse_report_zip
 
 
 SHA = "a" * 40
@@ -34,6 +36,15 @@ def artifact(r, passed=8, failed=1, skipped=2, flaky=0, *, status="available", e
 
 
 class PytestCountTests(unittest.TestCase):
+    def test_bounded_summary_zip_is_an_existing_supported_report(self):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr("dashboard-summary.json", json.dumps(
+                dict(tests=11, passed=8, failed=1, skipped=2, flaky=0)))
+        parsed = parse_report_zip(stream.getvalue())
+        self.assertEqual(parsed["format"], "summary")
+        self.assertEqual(parsed["passed"], 8)
+
     def test_exact_main_and_pr_scopes(self):
         main = run(20)
         main["tests"].append(artifact(main))

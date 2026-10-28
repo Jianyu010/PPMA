@@ -89,9 +89,10 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 
 17. `gsb/ci_pytest.py` (new), `gsb/project.py`, `static/app.js`, `static/index.html`, and
     `tests/test_ci_pytest.py`: #1837 exposes only exact-attempt JUnit pytest counts from the
-    existing CI run (main and PR separately). CI now uploads a read-only JUnit artifact even
-    when tests fail; missed, expired, malformed, wrong-attempt and zero-execution records
-    cannot produce a green case count. This is not the sum of all `make check` targets or
+    existing CI run (main, PR and Nightly separately). CI derives a bounded count
+    summary from run/attempt-scoped JUnit XML in the required check, then uploads it from
+    a separate non-required reporter job. Missing, expired, malformed,
+    wrong-attempt and zero-execution records cannot produce a green case count. This is not the sum of all `make check` targets or
     an attestation of real external-App E2E.
 
 ## Added, not patched
