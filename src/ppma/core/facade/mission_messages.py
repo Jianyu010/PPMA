@@ -880,10 +880,17 @@ class MissionMessages:
         targets = _targets(control)
         if targets:
             return named <= targets
-        # A task-wide control names no attempt either, so the task's own attempts are its fence.
+        # A task-wide control names no attempt either, so the task's own attempts are its fence —
+        # under the same epoch rule the answer path applies (F3, F4): a disposition can name the
+        # execution that took over after the fence while the envelope still echoes the fenced
+        # epoch, and counting that would spend the budget on an execution the control never saw.
         for attempt_id in named:
             attempt = await self._attempt(space, attempt_id)
-            if attempt is None or attempt.task_id != task.task_id:
+            if (
+                attempt is None
+                or attempt.task_id != task.task_id
+                or attempt.owner_epoch != control.target_epoch
+            ):
                 return False
         return True
 
