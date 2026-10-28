@@ -1560,3 +1560,60 @@ def test_attempt_os_error_keeps_unknown_cost_without_fictitious_wall_time(
     # run is red because no counted case passed.
     assert report["attempts_skipped"] == 0
     assert report["counted_passes"] == 0
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "auth failed for opaque/query+secret",
+        "auth failed for opaque%2Fquery%2Bsecret",
+        "auth failed for https://GATEWAY.EXAMPLE/v1?key=opaque%2Fquery%2Bsecret",
+    ],
+)
+def test_a_decline_quoting_only_parsed_or_normalized_query_credentials_is_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """#1915 F1: a rewritten endpoint need not contain the original URL string."""
+    endpoint = "https://gateway.example/v1?key=opaque%2Fquery%2Bsecret"
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", endpoint)
+    monkeypatch.setattr(subprocess, "Popen", _decliner({"blocked": reason, "calls_used": 0}))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"entrypoint blocked: {runner.WITHHELD}"
+    assert "opaque/query+secret" not in json.dumps(result)
+    assert "opaque%2Fquery%2Bsecret" not in json.dumps(result)
+
+
+def test_endpoint_query_credential_is_also_scanned_in_d9_attempt_evidence() -> None:
+    """#1915 F2: an endpoint query credential in a log is a secret leak."""
+    endpoint = "https://gateway.example/v1?key=opaque%2Fquery%2Bsecret"
+    secrets = runner._endpoint_secret_values(endpoint)
+    assert "opaque/query+secret" in secrets
+    assert "opaque%2Fquery%2Bsecret" in secrets
+    observed = invariants.Observation(
+        logs=["provider rejected opaque/query+secret"], secrets=secrets
+    )
+    assert invariants.no_secrets(observed).ok is False
+    # A credential-free endpoint is configuration, not an automatic D9 failure.
+    assert runner._endpoint_secret_values("https://gateway.example/v1") == ()
+    assert invariants.no_secrets(
+        invariants.Observation(logs=["https://gateway.example/v1"], secrets=())
+    ).ok is True
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["https://gateway.example/v1?key=x", "https://[broken/v1?key=opaque-secret"],
+)
+def test_an_unscreenable_endpoint_is_refused_before_starting_a_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, endpoint: str
+) -> None:
+    """Fail closed rather than let an ambiguous query credential reach an artifact."""
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", endpoint)
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *args, **kwargs: pytest.fail("unsafe endpoint reached child")
+    )
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "endpoint configuration could not be screened"
+    assert endpoint not in json.dumps(result)
