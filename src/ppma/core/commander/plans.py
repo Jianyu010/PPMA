@@ -217,10 +217,19 @@ def install(plan: Plan, *, now: datetime) -> tuple[Delta, ...]:
 
 
 def amend(
-    plan: Plan, op: PlanOp, *, now: datetime, pending: Sequence[StateRecord]
+    plan: Plan,
+    op: PlanOp,
+    *,
+    now: datetime,
+    pending: Sequence[StateRecord],
+    proposed_by: tuple[str, ...] = (),
 ) -> tuple[Plan, tuple[Delta, ...]]:
     """The next version of ``plan`` with ``op``'s steps, the old version's pending timers
-    discarded and the new steps armed."""
+    discarded and the new steps armed.
+
+    ``proposed_by`` joins the missions the plan already names: an ``install`` over an active plan
+    is a mission's update, and the plan keeps every mission that proposed it (#774).
+    """
     amended = Plan(
         plan_id=plan.plan_id,
         version=plan.version + 1,
@@ -232,7 +241,7 @@ def amend(
         installed_by=plan.installed_by,
         installed_at=plan.installed_at,
         updated_at=now,
-        proposed_by=plan.proposed_by,
+        proposed_by=tuple(dict.fromkeys((*plan.proposed_by, *proposed_by))),
     )
     deltas = (
         amended.delta(),

@@ -43,11 +43,11 @@ from ppma.core.commander.wakes import (
     PLAN_CHECK,
     WAKE_PREFIX,
     WokeBy,
-    mission_report_ids,
+    dispatch_proposers,
     wake_key,
     woke_by_from,
 )
-from ppma.core.commander.work import WORK_PREFIX, WorkRecord, closed
+from ppma.core.commander.work import WORK_PREFIX, WorkRecord, closed, parse_all
 from ppma.core.commit import (
     ASK_REFUSALS_PREFIX,
     CONVERSE_TURN,
@@ -730,13 +730,13 @@ class Wake:
         stale_missions: frozenset[str] = frozenset(),
     ) -> Handled:
         consumed = tuple(Delta(key=record.key, value=None) for record in wakes)
-        # The missions whose reports this decision answered: read off the wake records, never off
-        # what the model wrote, so an effect names its proposer by construction (#774). Only refs
-        # naming a work record are the answered dispatch; the rest are entries and events.
-        work_ids = {
-            key.removeprefix(WORK_PREFIX) for key in snapshot if key.startswith(WORK_PREFIX)
-        }
-        proposed_by = mission_report_ids(wakes, work_ids)
+        # The missions whose reports this decision answered: read off the wake records and the
+        # work records they name, never off what the model wrote, so an effect names its proposer
+        # by construction (#774). The work is read fresh rather than off the ask's snapshot: a
+        # dispatch another commit settled while the ask was in flight still proposed the effect
+        # (#1813 F1), and only a dispatch is a mission (#1813 F2).
+        work = parse_all(await self._commit.state.list(space, prefix=WORK_PREFIX))
+        proposed_by = dispatch_proposers(wakes, work)
         # A failed ask decided nothing, so the finished work it read stays open: the next decision
         # that sees it settles it (#377), instead of the silence or answer vanishing unseen.
         if proposal.skipped is not None:
@@ -1039,6 +1039,7 @@ class Wake:
                             decision_id=decision_id,
                             expires_at=run.deadline,
                             answers_to=run.answers_to,
+                            proposed_by=proposed_by,
                             phase=phase,
                         )
                     )

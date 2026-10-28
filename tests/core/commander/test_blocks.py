@@ -8,10 +8,12 @@ from ppma.core.commander.plans import Plan, Step, StepCommand, install
 from ppma.core.commander.wakes import (
     APP_REF_PREFIX,
     WokeBy,
+    dispatch_proposers,
     mission_report_ids,
     render_woke_by,
     woke_by_from,
 )
+from ppma.core.commander.work import parse_all
 from ppma.core.surface.entry import Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -199,6 +201,32 @@ def test_mission_report_ids_names_only_the_dispatch_work_it_answered() -> None:
         records = await state.list(SPACE, prefix="surface/wake/")
         assert mission_report_ids(records, {"w1", "w2", "w3"}) == ("w1", "w2", "w3")
         assert mission_report_ids(records, ()) == ()
+
+    asyncio.run(scenario())
+
+
+def test_dispatch_proposers_read_settled_dispatches_and_never_a_command() -> None:
+    """#774 review F1, F2: the fresh work read, settled dispatches included, dispatches only."""
+
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed(
+            state,
+            SPACE,
+            [
+                # A report's wake and an outcome folded into one record: both ids are refs, and
+                # only the dispatch is a mission.
+                wake_delta("d1", ["mission_report", "outcome"], ["w1", "c9", "e1"]),
+                # The dispatch settled between the ask and the commit: it is still the mission
+                # that proposed the effect, so it is still found.
+                work_delta("w1", about=("s1",), kind="dispatch", status="settled"),
+                work_delta("c9", about=("s1",)),
+            ],
+        )
+        records = await state.list(SPACE, prefix="surface/wake/")
+        work = parse_all(await state.list(SPACE, prefix="surface/work/"))
+        assert dispatch_proposers(records, work) == ("w1",)
+        assert dispatch_proposers(records, {}) == ()
 
     asyncio.run(scenario())
 

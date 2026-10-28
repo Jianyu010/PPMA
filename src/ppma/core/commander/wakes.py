@@ -187,6 +187,21 @@ def mission_report_ids(records: Iterable[StateRecord], work_ids: Iterable[str]) 
     return tuple(found)
 
 
+def dispatch_proposers(
+    records: Iterable[StateRecord], work: Mapping[str, WorkRecord]
+) -> tuple[str, ...]:
+    """The dispatch work ids whose reports ``records`` answered (#774, #1808).
+
+    Read from ``work`` — every work record, settled ones included — never from what a decision
+    happened to hold in view when it asked: the Core wrote the wake's ref, so a ref naming a
+    dispatch record is enough (§8.1). Only ``kind == "dispatch"`` counts: a folded wake also
+    carries the ids of command records, and a command is not a mission.
+    """
+    return mission_report_ids(
+        records, (record.id for record in work.values() if record.kind == "dispatch")
+    )
+
+
 def render_woke_by(
     woke_by: WokeBy,
     *,

@@ -181,7 +181,15 @@ async def apply_ops(
                 continue
             plan, new = stop(existing, now=now, pending=pending)
         elif existing is not None and existing.active:
-            plan, new = amend(existing, op, now=now, pending=pending)
+            # An install over an active plan amends it; only an install took a mission's report
+            # (a plain amend keeps the missions the plan already names, #774).
+            plan, new = amend(
+                existing,
+                op,
+                now=now,
+                pending=pending,
+                proposed_by=proposed_by if op.op == "install" else (),
+            )
             if op.op == "install":
                 notes.append(f"plan {op.plan_id} exists: installed as version {plan.version}")
         elif op.op == "amend":

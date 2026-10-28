@@ -188,3 +188,128 @@ async def test_a_command_issued_on_a_wake_no_mission_woke_names_no_proposer(tmp_
 
         (command,) = await v0.wait_for(issued)
         assert command["proposed_by"] == []
+
+
+@pytest.mark.anyio
+async def test_a_dispatch_issued_on_a_mission_report_names_that_mission(tmp_path: Path) -> None:
+    # #1813 review F4: the dispatch the Commander starts while answering a report is attributed
+    # to the report's mission too, like the commands of the same decision.
+    def follow_up(request: AskRequest) -> dict[str, Any]:
+        return v0.decide(
+            dispatch={
+                "goal": "Close the gap the first mission found",
+                "context": "The plan has no deadline.",
+                "tools": [ADD_BLOCK],
+                "about": v0.external_ids(request)[:1],
+                "deadline": None,
+            },
+            review="The first mission found a gap; another can close it.",
+        )
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "command.decide": [_dispatch, follow_up],
+            "mission.run": _mission("The plan has no deadline."),
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        await v0.wait_for(lambda: _reported(app))
+        first = await _dispatch_id(app)
+
+        async def follow_up_dispatches() -> list[dict[str, Any]]:
+            found = await v0.records(app, "surface/work/")
+            return [
+                record
+                for key, record in found.items()
+                if record["kind"] == "dispatch" and key != f"surface/work/{first}"
+            ]
+
+        (second,) = await v0.wait_for(follow_up_dispatches)
+        assert second["proposed_by"] == [first]
+
+
+@pytest.mark.anyio
+async def test_installing_an_active_plan_on_a_report_joins_the_missions_it_names(
+    tmp_path: Path,
+) -> None:
+    # #1813 review F3: an install over an active plan amends it, and still names the mission
+    # whose report this decision answered.
+    def first(request: AskRequest) -> dict[str, Any]:
+        return v0.decide(
+            dispatch={
+                "goal": "Check the plan for gaps",
+                "context": "The user keeps a plan page.",
+                "tools": [ADD_BLOCK],
+                "about": v0.external_ids(request)[:1],
+                "deadline": None,
+            },
+            plans=[
+                {
+                    "op": "install",
+                    "plan_id": "p1",
+                    "about": v0.external_ids(request)[:1],
+                    "ends": None,
+                    "steps": [
+                        {
+                            "step_id": "s1",
+                            "kind": "effect",
+                            "at": _iso(timedelta(hours=1)),
+                            "command": {"target": "notes", "type": ADD_BLOCK, "args": {"n": 1}},
+                        }
+                    ],
+                }
+            ],
+            review="A mission can review the plan; keep one reminder.",
+        )
+
+    def again(request: AskRequest) -> dict[str, Any]:
+        return v0.decide(
+            plans=[
+                {
+                    "op": "install",
+                    "plan_id": "p1",
+                    "about": v0.external_ids(request)[:1],
+                    "ends": None,
+                    "steps": [
+                        {
+                            "step_id": "s2",
+                            "kind": "effect",
+                            "at": _iso(timedelta(hours=2)),
+                            "command": {"target": "notes", "type": ADD_BLOCK, "args": {"n": 2}},
+                        }
+                    ],
+                }
+            ],
+            review="The mission found more; update the plan.",
+        )
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "command.decide": [first, again],
+            "mission.run": _mission("The plan has no deadline."),
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+
+        async def installed() -> dict[str, Any] | None:
+            return (await v0.records(app, "surface/plans/")).get("surface/plans/p1")
+
+        await v0.wait_for(installed)
+        await v0.wait_for(lambda: _reported(app))
+        dispatch_id = await _dispatch_id(app)
+
+        async def amended() -> dict[str, Any] | None:
+            plan = await installed()
+            return plan if plan is not None and plan["version"] == 2 else None
+
+        plan = await v0.wait_for(amended)
+        assert plan["proposed_by"] == [dispatch_id]
+        assert [step["step_id"] for step in plan["steps"]] == ["s2"]
