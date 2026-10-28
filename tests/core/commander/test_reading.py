@@ -647,7 +647,9 @@ def test_two_entries_one_name_stay_two_objects_with_their_own_app() -> None:
 
     listed = cast(list[dict[str, object]], _menu(part)["entries"])
     assert [item["id"] for item in listed] == ["alex_here", "alex_there"]
-    assert [item["app"] for item in listed] == [HEALTH, "megaentrance"], "each keeps its own app"
+    assert [item["app"] for item in listed] == [[HEALTH], ["megaentrance"]], (
+        "each keeps its own app"
+    )
     assert [item["id"] for item in _details(part)] == ["alex_there"]
     assert part.coverage.read_in_full("alex_here") is False, "a namesake is not a read"
 
