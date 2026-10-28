@@ -69,9 +69,14 @@ class Unsupported(ValueError):
     """A case this entrypoint cannot execute as declared: the attempt is BLOCKED, never run."""
 
 
-def blocked(reason: str) -> dict[str, Any]:
-    """A receipt outside the runner's contract: it records the attempt BLOCKED, never a pass."""
-    return {"blocked": reason}
+def blocked(reason: str, *, calls: int | None = None) -> dict[str, Any]:
+    """The runner's declined form: the attempt is BLOCKED, never a pass.
+
+    ``calls`` is passed only when the attempt really spent nothing before it declined;
+    an attempt that may have played the case leaves it out so its spend stays unaccounted
+    rather than guessed (#1284).
+    """
+    return {"blocked": reason} if calls is None else {"blocked": reason, "calls_used": calls}
 
 
 # ---------------------------------------------------------------- admission
@@ -462,7 +467,7 @@ async def attempt(
             await stack.enter_async_context(app.router.lifespan_context(app))
         except Exception as exc:  # nothing ran yet: a row that cannot start is BLOCKED
             # Only the class: a configuration error's text may carry an endpoint or a key.
-            return blocked(f"the row could not be built: {type(exc).__name__}")
+            return blocked(f"the row could not be built: {type(exc).__name__}", calls=0)
         seen = await run.run()
     with contextlib.suppress(OSError, TypeError, ValueError):  # the check below blocks it
         run.write(seen)
@@ -505,12 +510,12 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("a live attempt needs a call budget within the case's own")
         agent, cap = str(context.get("agent")), max_calls
     else:
-        return blocked(f"no live entrypoint for backend {backend!r}")
+        return blocked(f"no live entrypoint for backend {backend!r}", calls=0)
     try:
         _admit(checked, str(backend))
         files = fixtures(checked)
     except Unsupported as exc:
-        return blocked(f"unsupported case: {exc}")
+        return blocked(f"unsupported case: {exc}", calls=0)
     with tempfile.TemporaryDirectory(prefix="ppma-live-case-") as data:
         return asyncio.run(
             attempt(
