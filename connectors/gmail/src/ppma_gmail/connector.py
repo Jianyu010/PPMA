@@ -55,6 +55,21 @@ def _due_at(payload: dict[str, Any]) -> str | None:
     return at if isinstance(at, str) else None
 
 
+def _assignment_state(payload: dict[str, Any]) -> tuple[Any, ...]:
+    """What makes an assignment what it is: the per-mail identity and evidence are not part of it.
+
+    ``upstream_id``, ``received_at`` and the sentences a deadline was read from change with every
+    mail that says the same thing, so a reminder would otherwise look like a change (#1886).
+    """
+    return (
+        payload.get("thread_id"),
+        payload.get("course"),
+        payload.get("task"),
+        _due_at(payload),
+        json.dumps(payload.get("ambiguous"), sort_keys=True),
+    )
+
+
 class _InstallChanged(Exception):
     """A move to another PPMA install reset sensing while this sync was running."""
 
@@ -295,14 +310,21 @@ class GmailConnector:
             row = self._same_task(conn, notice)
         previous = _stored(row[1]) if row is not None else None
         content = notice.fact()
-        if previous == content:
-            return  # The same notice again: a quoted reply, a restart or an unchanged re-read.
+        key = str(row[0]) if row is not None else notice.key
+        if previous is not None and _assignment_state(previous) == _assignment_state(content):
+            # The same assignment stated again (a reminder, a reply carrying the same deadline):
+            # keep the newer evidence and report nothing. The per-message fields differ by
+            # definition, so only the assignment's own state can tell a restatement apart (#1886).
+            conn.execute(
+                "UPDATE gmail_assignments SET payload=? WHERE key=?",
+                (json.dumps(content, sort_keys=True), key),
+            )
+            return
         body = {
             **content,
             "change": "new" if previous is None else "changed",
             "previous_due": None if previous is None else _due_at(previous),
         }
-        key = str(row[0]) if row is not None else notice.key
         conn.execute(
             "INSERT OR REPLACE INTO gmail_assignments (key, thread_id, slug, payload) "
             "VALUES (?,?,?,?)",

@@ -164,6 +164,25 @@ def test_two_times_on_one_day_are_a_conflict_and_one_date_one_time_is_not() -> N
     assert refined.due.precision == "datetime"
 
 
+def test_a_moving_statement_is_never_overridden_by_an_older_date() -> None:
+    # The subject quotes the old date and the body says the deadline moved: the day the mail
+    # actually settles is none, so the old date is not reported as settled (#1886 F2).
+    moved = education.extract(
+        mail(
+            "CS 101 Problem Set 3 due November 3, 2026",
+            "The deadline has been moved to next Friday.",
+        )
+    )
+    assert moved is not None
+    assert moved.due is None
+    assert moved.ambiguous == {"reason": "relative"}
+    # A clock time without a zone leaves the day settled and only the time open.
+    partial = education.extract(mail("CS 101 Homework 2 due November 3, 2026 at 11:59 pm", ""))
+    assert partial is not None
+    assert partial.due is None
+    assert partial.ambiguous == {"reason": "timezone"}
+
+
 def test_marketing_and_unrelated_mail_is_never_homework() -> None:
     assert (
         education.extract(
@@ -410,6 +429,52 @@ async def test_a_reply_that_moves_the_deadline_is_one_change(tmp_path: Path) -> 
             "Re: CS 101 Problem Set 3",
             "Forwarding the notice for anyone who missed it.\n\n"
             "> Problem Set 3 is due November 3, 2026 at 11:59 pm PST.",
+            thread="ps3",
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 2
+    first, second = found
+    assert first["payload"]["change"] == "new"
+    assert second["payload"]["change"] == "changed"
+    assert second["payload"]["previous_due"] == "2026-11-03T23:59:00-08:00"
+    assert second["payload"]["due"]["at"] == "2026-11-10T23:59:00-08:00"
+
+
+@pytest.mark.anyio
+async def test_a_reminder_with_the_same_deadline_is_not_a_change(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    first_body = "Submit it on Gradescope."
+    receive(
+        upstream,
+        "hw1",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        first_body,
+        thread="ps3",
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        # A reminder restates the same assignment and the same deadline: nothing to report.
+        receive(
+            upstream,
+            "hw2",
+            "Re: CS 101 Problem Set 3",
+            "Reminder: due November 3, 2026 at 11:59 pm PST.",
+            thread="ps3",
+        )
+        assert await connector.sync()
+        # A deadline that really moved is still one change, carrying the due it replaced.
+        receive(
+            upstream,
+            "hw3",
+            "Re: CS 101 Problem Set 3 — new deadline November 10, 2026 at 11:59 pm PST",
+            "The deadline moved.",
             thread="ps3",
         )
         assert await connector.sync()

@@ -47,6 +47,11 @@ ACADEMIC = re.compile(
 COURSE = re.compile(r"\b([A-Z]{2,6})[ -](\d{2,4}[A-Z]?)\b")
 """A course code as course mail writes it: ``CS 101``, ``MATH-2140``."""
 
+_MOVING = ("year", "date_order", "relative")
+"""Reasons a deadline statement may be naming another day the mail never settles: a date with no
+year, an ambiguous numeric order, a relative expression. A clock time without a zone is not here:
+it leaves the day settled and only the time open."""
+
 _INSTRUCTION = re.compile(
     r"\b(?:ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above)\s+"
     r"(?:instructions?|prompts?|rules?|messages?)"
@@ -683,6 +688,9 @@ def _deadline(candidates: list[Candidate]) -> tuple[Candidate | None, dict[str, 
 
     Two different days are a conflict, and so are two different clock times on one day. One day
     stated twice, once as a date and once with a time, is the one deadline with more precision.
+    A second statement that is itself unresolved may be moving the deadline, so it is not
+    overridden by an explicit date the same mail also quotes (a subject stating the old date and a
+    body saying it moved to "next Friday"): the day the mail actually settles is then none.
     """
     resolved = [candidate for candidate in candidates if candidate.at is not None]
     days = {candidate.at[:10] for candidate in resolved if candidate.at is not None}
@@ -692,6 +700,9 @@ def _deadline(candidates: list[Candidate]) -> tuple[Candidate | None, dict[str, 
         timed = [candidate for candidate in resolved if candidate.precision == "datetime"]
         if len({candidate.at for candidate in timed}) > 1:
             return None, {"reason": "conflicting"}
+        moving = {candidate.reason for candidate in candidates if candidate.reason in _MOVING}
+        if moving:
+            return None, {"reason": next(answer for answer in _MOVING if answer in moving)}
         return (timed or resolved)[0], None
     if not candidates:
         return None, {"reason": "no_date"}
