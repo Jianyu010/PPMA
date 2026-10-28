@@ -1487,7 +1487,7 @@ independent of token/status polling. Measurements cover the listener's process t
 work included), not model file size or isolated GPU allocations; unknown/stale gauges stay unknown.
 No new ask port, Core state, model call or durable write is involved.
 
-Local routing details are recorded in [ADR-0050](docs/adr/0050-optional-local-model-task-routing.md):
+Local routing details are recorded in [ADR-0051](docs/adr/0051-optional-local-model-task-routing.md):
 HyperAgent admits conversation, event gating and extraction; exit checks, jurisdiction, intake,
 Commander decisions and mission execution retain their existing chain. Native Ollama uses bounded
 async streaming, a RAM-sized per-request context, and runtime generation counters for tokens/s.
@@ -1531,12 +1531,12 @@ and explicit/linked/oversized relevant sources remain complete. The framing mark
 broad/temporal/unmatched turns retain the full view. Selection changes neither stored memory nor
 action authority. HyperAgent only admits the complete
 result against its model window, now up to the reviewed 40,960 native choice when RAM permits.
-See ADR-0050 Amendment 1 for evidence, privacy/deadline constraints and test requirements.
+See ADR-0051 Amendment 1 for evidence, privacy/deadline constraints and test requirements.
 
 ### Local-first coverage and live observation (#1672)
 
 `local-first-switch-v4` replaces the participation dial with one **本地优先 / Local first**
-switch (ADR-0050 Amendment 3): on attempts the qualified local engine first for conversation,
+switch (ADR-0051 Amendment 3): on attempts the qualified local engine first for conversation,
 gate, extraction, user intake and Commander decide, and off is pure API. Off prohibits local
 inference entirely — no local answer, fallback, shadow, scoring sample or generative warm-up,
 including when the API fails. Attribution,

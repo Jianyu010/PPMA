@@ -1,4 +1,4 @@
-"""Technical local-task admission and hard API-only egress policy (ADR-0050)."""
+"""Technical local-task admission and hard API-only egress policy (ADR-0051)."""
 
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma.hyper_agent.ports.settings import RoutingView

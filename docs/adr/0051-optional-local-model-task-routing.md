@@ -1,4 +1,4 @@
-# ADR-0050: Optional local models, task admission, API-only control and measured performance
+# ADR-0051: Optional local models, task admission, API-only control and measured performance
 
 - Status: Proposed; owner-confirmed operating requirements are identified below. This document does not claim the owner accepted every implementation detail.
 - Date: 2026-10-27

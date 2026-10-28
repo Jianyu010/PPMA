@@ -372,7 +372,7 @@ def test_a_save_cannot_ask_for_the_removed_dial_or_comparison(field: dict[str, o
 def test_the_interactive_bound_accepts_at_most_120_seconds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: float
 ) -> None:
-    """The owner-confirmed bound cannot exceed 120 seconds from acceptance (ADR-0050)."""
+    """The owner-confirmed bound cannot exceed 120 seconds from acceptance (ADR-0051)."""
     with pytest.raises(ValidationError):
         RoutingUpdate(interactive_deadline_seconds=value)
 
