@@ -214,19 +214,25 @@ def _stall_seconds(deadline: float) -> float:
 
 def _settle(
     owner: httpx.Client, app_id: str, kind: str, deadline: float
-) -> tuple[bool, dict[str, Any] | None]:
+) -> tuple[bool, list[dict[str, Any]]]:
     """Wait for the App's fact in the ledger, then for an idle PPMA whose ledger stopped growing.
 
-    Returns whether the barrier settled before ``deadline`` and, when it did not, the stall it saw
-    first: no movement of the ledger head, the status head or the state for
-    :func:`_stall_seconds` while PPMA was not idle. A wait that runs out of deadline without a
-    stall is a give-up too; the caller records both as an unsettled barrier, never a settlement.
+    Returns whether the barrier settled before ``deadline`` and every stall it saw: no movement of
+    the ledger head, the status head or the state for :func:`_stall_seconds` while PPMA was not
+    idle. A stall is kept when progress resumes after it — ``checks.no_stall`` fails ``settles`` on
+    any stall, so a wait that stalled and then recovered is still not settled evidence (#1287 F1).
+    A wait that runs out of deadline without a stall is a give-up too; the caller records both as an
+    unsettled barrier, never a settlement.
     """
     previous: Any = None
     stable = 0
-    last_marks: tuple[Any, ...] = ()
-    last_progress = time.monotonic()
-    stall: dict[str, Any] | None = None
+    # The window is fixed when a no-progress stretch starts: recomputing it each poll would shrink
+    # the threshold under the wait and trip it a third of the budget in (#1287 F2).
+    window = _stall_seconds(deadline)
+    since: float | None = None
+    recorded = False
+    last_marks: tuple[Any, ...] | None = None
+    stalls: list[dict[str, Any]] = []
     while time.monotonic() < deadline:
         ledger = _ledger(owner)
         seen = any(
@@ -238,21 +244,29 @@ def _settle(
         previous = ledger.get("head")
         status = _status(owner)
         if stable >= STABLE_POLLS and status.get("state") == "idle":
-            return True, None
+            return True, stalls
         marks = (ledger.get("head"), status.get("head"), status.get("state"))
         now = time.monotonic()
         if marks != last_marks:
-            last_marks, last_progress, stall = marks, now, None
-        elif stall is None and now - last_progress >= _stall_seconds(deadline):
-            stall = {
-                "phase": kind,
-                "state": status.get("state"),
-                "waiting_for": status.get("waiting_for"),
-                "current": status.get("current"),
-                "seconds": round(now - last_progress, 1),
-            }
+            last_marks, since, recorded = marks, now, False
+        elif (
+            since is not None
+            and not recorded
+            and status.get("state") != "idle"
+            and now - since >= window
+        ):
+            recorded = True
+            stalls.append(
+                {
+                    "phase": kind,
+                    "state": status.get("state"),
+                    "waiting_for": status.get("waiting_for"),
+                    "current": status.get("current"),
+                    "seconds": round(now - since, 1),
+                }
+            )
         time.sleep(POLL_SECONDS)
-    return False, stall
+    return False, stalls
 
 
 def _evidence(owner: httpx.Client) -> dict[str, Any] | None:
@@ -327,7 +341,7 @@ def _steps(
                 log.write(f"event {index}: app answered {sent.status_code}\n".encode())
         if all(steps):
             settle["ran"] = True
-            settle["settled"], settle["stall"] = _settle(owner, app_id, f"{app_id}.note", deadline)
+            settle["settled"], settle["stalls"] = _settle(owner, app_id, f"{app_id}.note", deadline)
             log.write(f"link: settle {'reached' if settle['settled'] else 'gave up'}\n".encode())
     except BaseException:
         conformance_linking.stop(child)
@@ -386,7 +400,7 @@ def _serve(
 
 
 def _tail(seen: dict[str, Any]) -> str:
-    """The driver-side tail of ``log.txt``: the attempt's errors, stall and settle outcome (#1287).
+    """The driver-side tail of ``log.txt``: the attempt's errors, stalls and settle outcome (#1287).
 
     ``tests/scenarios/case_checks.py`` decides ``no_errors`` and ``settles`` from the trailing
     ``unsettled: <n>`` line and the ``error:``/``stall:`` lines above it, so a barrier that ran is
@@ -397,8 +411,7 @@ def _tail(seen: dict[str, Any]) -> str:
     settle = seen.get("settle")
     if not isinstance(settle, dict) or not settle.get("ran"):
         return "".join(f"{line}\n" for line in lines)
-    stall = settle.get("stall")
-    if isinstance(stall, dict):
+    for stall in settle.get("stalls") or ():
         lines.append(f"stall: {json.dumps(stall, sort_keys=True)}")
     lines.append(f"unsettled: {0 if settle.get('settled') else 1}")
     return "".join(f"{line}\n" for line in lines)

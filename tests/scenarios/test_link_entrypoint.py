@@ -222,8 +222,8 @@ def test_a_barrier_that_gives_up_is_recorded_never_passed(
 ) -> None:
     """A deadline that runs out with PPMA never idle is an unsettled barrier, not a settlement."""
 
-    def stalled(*args: Any, **kwargs: Any) -> tuple[bool, dict[str, Any]]:
-        return False, {"phase": "fake.note", "state": "working", "seconds": 140.0}
+    def stalled(*args: Any, **kwargs: Any) -> tuple[bool, list[dict[str, Any]]]:
+        return False, [{"phase": "fake.note", "state": "working", "seconds": 140.0}]
 
     monkeypatch.setattr(link_entrypoint, "_settle", stalled)
     evidence = tmp_path / "attempt"
@@ -233,6 +233,25 @@ def test_a_barrier_that_gives_up_is_recorded_never_passed(
     assert log.splitlines()[-1] == "unsettled: 1"
     assert receipt["hard_invariants"] is False
     assert case_checks.assess(evidence).decided["settles"] is False
+
+
+def test_a_stall_that_recovered_is_still_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Progress after a stall does not undo it: `checks.no_stall` fails `settles` on any stall."""
+
+    def recovered(*args: Any, **kwargs: Any) -> tuple[bool, list[dict[str, Any]]]:
+        return True, [{"phase": "fake.note", "state": "working", "seconds": 140.0}]
+
+    monkeypatch.setattr(link_entrypoint, "_settle", recovered)
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    log = (evidence / "log.txt").read_text(encoding="utf-8")
+    assert "stall: " in log
+    assert log.splitlines()[-1] == "unsettled: 0"
+    assert receipt["hard_invariants"] is True
+    verdicts = case_checks.assess(evidence)
+    assert verdicts.decided["settles"] is False, "a stall is never a settled barrier"
 
 
 def test_an_attempt_that_never_reached_its_barrier_claims_no_settlement(
@@ -254,7 +273,7 @@ def test_an_error_line_from_the_attempt_fails_no_errors(
     logger = logging.getLogger("ppma.runtime.synthetic")
     original = link_entrypoint._settle
 
-    def with_error(*args: Any, **kwargs: Any) -> tuple[bool, dict[str, Any] | None]:
+    def with_error(*args: Any, **kwargs: Any) -> tuple[bool, list[dict[str, Any]]]:
         logger.error("synthetic failure")
         return original(*args, **kwargs)
 
