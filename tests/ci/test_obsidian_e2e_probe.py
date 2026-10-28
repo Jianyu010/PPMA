@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 import socket
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -103,12 +105,18 @@ def test_a_symlinked_ancestor_is_a_layout_not_a_redirect(tmp_path: Path) -> None
 
 
 def test_a_live_display_socket_is_proof_even_without_a_display_variable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # A Unix-domain socket path is capped at ~104 bytes on macOS, and pytest's ``tmp_path`` embeds
+    # this test's 71-character name - ``pytest-of-edge/pytest-N/<name>0/X7`` - so the bind fails
+    # with ``OSError: AF_UNIX path too long`` before anything about the probe is exercised. The
+    # proof needs no per-test directory, only a short one to point the probe at: ``mkdtemp`` in
+    # TMPDIR is ~55 bytes here, well inside the cap.
+    short = Path(tempfile.mkdtemp(prefix="x11-"))
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        server.bind(str(tmp_path / "X7"))
-        monkeypatch.setattr(probe, "X11_SOCKET_DIR", str(tmp_path))
+        server.bind(str(short / "X7"))
+        monkeypatch.setattr(probe, "X11_SOCKET_DIR", str(short))
         monkeypatch.setenv("DISPLAY", ":7")
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         assert probe._display() == "ready"
@@ -116,6 +124,7 @@ def test_a_live_display_socket_is_proof_even_without_a_display_variable(
         assert probe._display() == "elsewhere"
     finally:
         server.close()
+        shutil.rmtree(short, ignore_errors=True)
 
 
 def test_the_probe_says_why_a_live_display_is_not_in_the_runner_environment(
