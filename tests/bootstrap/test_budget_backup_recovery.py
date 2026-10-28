@@ -11,7 +11,8 @@ import pytest
 from ppma.bootstrap import build
 from ppma.bootstrap.backups import BackupError, backup_once, restore_into
 from ppma.storage.adapters import backup as backup_module
-from ppma.storage.adapters.backup import find_copy, read_manifest
+from ppma.storage.adapters._backup_copy import read_manifest
+from ppma.storage.adapters.backup import find_copy
 from ppma.storage.adapters.monetary_budget import (
     MonetaryBudgetConflict,
     MonetaryBudgetExhausted,
