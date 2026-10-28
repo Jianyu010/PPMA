@@ -162,13 +162,24 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
     """
     if not base_url:
         return ()
+    if len(base_url) > 2048:
+        raise ValueError("endpoint is too large to screen")
     parsed = urlsplit(base_url)
     values = [parsed.username, parsed.password]
-    values.extend(value for _key, value in parse_qsl(parsed.query, keep_blank_values=True))
+    values.extend(
+        value for _key, value in parse_qsl(
+            parsed.query, keep_blank_values=True, max_num_fields=64
+        )
+    )
     candidates: list[str] = []
     for value in values:
         if not value:
             continue
+        # A one-character query credential would match almost every JSON
+        # artifact. Refuse that endpoint rather than publish an unscanned leak
+        # or declare unrelated evidence to be secret.
+        if len(value) < 4:
+            raise ValueError("endpoint query value too short for reliable screening")
         for variant in (value, unquote(value), quote(value, safe=""), quote_plus(value)):
             if variant and variant not in candidates:
                 candidates.append(variant)
