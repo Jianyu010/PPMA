@@ -22,7 +22,7 @@ from ppma.missions.executor import (
     MissionExecutor,
     PendingResultOverflowError,
 )
-from ppma.missions.task_manager import ExecutionBinding
+from ppma.missions.task_manager import ExecutionBinding, TaskInput
 
 
 class WaitingHarness:
@@ -87,6 +87,63 @@ def _result(dispatch_id: str) -> DispatchResult:
         usage=Usage(),
         provenance=ModelProvenance(adapter="fake", model=None, at=datetime.now(UTC)),
     )
+
+
+def _input() -> TaskInput:
+    return TaskInput(
+        task_id="task-1",
+        owner_epoch=1,
+        event_id="event-1",
+        ledger_sequence=1,
+        input_kind="event",
+        content_ref="assignment-1",
+        dispatch_id="dispatch-1",
+        attempt_id="attempt-1",
+    )
+
+
+def test_inject_hands_input_to_the_sink_only_while_running(tmp_path: Path) -> None:
+    """ADR-0044 §6.2 (#279): a live input reaches the injected channel during the attempt."""
+
+    async def run() -> None:
+        harness = WaitingHarness()
+        delivered: list[tuple[str, tuple[str, str, str]]] = []
+
+        async def report(_: ExecutionBinding, __: DispatchResult) -> None:
+            return None
+
+        async def sink(binding: ExecutionBinding, message: TaskInput) -> bool:
+            delivered.append((binding.dispatch_id, message.delivery_key))
+            return True
+
+        executor = MissionExecutor(harness, report, input_sink=sink, stop_timeout=1)
+        await executor.start(_binding(tmp_path))
+        await asyncio.wait_for(harness.started.wait(), timeout=1)
+        assert await executor.inject("dispatch-1", "attempt-1", _input())
+        assert delivered == [("dispatch-1", ("task-1", "event-1", "event"))]
+        await executor.close()
+
+    asyncio.run(run())
+
+
+def test_inject_is_refused_once_the_attempt_has_stopped(tmp_path: Path) -> None:
+    """A finished attempt takes no live input; the event waits for the next turn (§6.2)."""
+
+    async def run() -> None:
+        reported = asyncio.Event()
+
+        async def report(_: ExecutionBinding, __: DispatchResult) -> None:
+            reported.set()
+
+        async def sink(_: ExecutionBinding, __: TaskInput) -> bool:
+            raise AssertionError("a stopped attempt must not be offered input")
+
+        executor = MissionExecutor(ImmediateHarness(), report, input_sink=sink)
+        await executor.start(_binding(tmp_path))
+        await asyncio.wait_for(reported.wait(), timeout=1)
+        assert not await executor.inject("dispatch-1", "attempt-1", _input())
+
+    asyncio.run(run())
 
 
 def test_confirmed_stop_cancels_run_and_stages_stopped_proposal(tmp_path: Path) -> None:

@@ -21,7 +21,13 @@ from ppma.core.triggers import TimerTrigger
 from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
 from ppma.hyper_agent.ports.ask import HistoryMessage
-from ppma.hyper_agent.ports.harness import ContextItem, DispatchEnvelope, DispatchResult, Harness
+from ppma.hyper_agent.ports.harness import (
+    ContextItem,
+    DispatchEnvelope,
+    DispatchResult,
+    Harness,
+    LiveInput,
+)
 from ppma.missions.checkout import CheckoutHarness
 from ppma.missions.execution import StopRequest
 from ppma.missions.executor import MissionExecutor
@@ -33,6 +39,7 @@ from ppma.missions.task_manager import (
     AttemptReference,
     ExecutionBinding,
     TaskControlResult,
+    TaskInput,
     TaskManager,
     TaskSnapshot,
 )
@@ -88,15 +95,19 @@ class MissionHost:
         self.on_change: Callable[[], None] = lambda: None
         # The checkout is prepared inside the dispatch, so an export that cannot be made reaches
         # ``run_dispatch`` and becomes a FAILED proposal the Core reviews (#1661 F1).
+        self._harness = CheckoutHarness(
+            harness,
+            mission_repos or {},
+            clock=clock,
+            code=mission_code,
+            profiling=self._profiling,
+        )
         self.executor = MissionExecutor(
-            CheckoutHarness(
-                harness,
-                mission_repos or {},
-                clock=clock,
-                code=mission_code,
-                profiling=self._profiling,
-            ),
+            self._harness,
             self._result,
+            # A harness that declares live input gets the mailbox (ADR-0029 point 5); every
+            # other engine keeps the input pending for its next turn (ADR-0044 §6.2).
+            input_sink=(self._inject if self._harness.supports_live_input else None),
             clock=clock,
             on_finished=lambda: self.on_change(),
             profiling=self._profiling,
@@ -159,7 +170,12 @@ class MissionHost:
             async def report(result: TaskControlResult) -> None:
                 await self._control_result(space, result)
 
-            manager = TaskManager(self.executor, report=report, profiling=self._profiling)
+            manager = TaskManager(
+                self.executor,
+                report=report,
+                input_injector=self.executor if self._harness.supports_live_input else None,
+                profiling=self._profiling,
+            )
             proxy = MissionProxy(manager, profiling=self._profiling)
             self.peers[space] = MissionPeer(
                 manager,
@@ -330,6 +346,39 @@ class MissionHost:
         if record is None or record.value.get("task_id") != message.task_id:
             raise ValueError("input assignment is unavailable")
         return payload.delivery_key
+
+    async def _inject(self, binding: ExecutionBinding, message: TaskInput) -> bool:
+        """Resolve one committed input and hand it to a running attempt's harness (#279).
+
+        The harness never reads PPMA state: the Host resolves the ``content_ref`` assignment to
+        the input's committed content, exactly as it resolves the context envelope. A content
+        that is no longer committed is refused rather than invented, so the Core keeps the input
+        pending for the next authorized turn (ADR-0044 §6.2).
+        """
+        space = binding.envelope.space
+        assignment = await self.state.get(space, message.content_ref)
+        if assignment is None or assignment.value.get("task_id") != message.task_id:
+            return False
+        input_key = assignment.value.get("input_key")
+        if not input_key:
+            return False
+        item = await self.state.get(
+            space, keys.input_record_key_of(message.task_id, str(input_key))
+        )
+        if item is None or not item.value.get("content"):
+            return False
+        content = wire.ContentRef.model_validate(item.value["content"])
+        text = content.text or content.ref
+        if not text:
+            return False
+        return await self._harness.deliver(
+            binding.dispatch_id,
+            LiveInput(
+                message.delivery_key,
+                text,
+                frozenset(label.value for label in content.labels),
+            ),
+        )
 
     async def _route_result(self, message: wire.CoreToMission) -> None:
         await self._snapshot(message)

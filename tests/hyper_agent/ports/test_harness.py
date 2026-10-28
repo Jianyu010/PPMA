@@ -10,9 +10,11 @@ from ppma.hyper_agent.ports import (
     DispatchOutcome,
     DispatchResult,
     Harness,
+    LiveInput,
     ModelProvenance,
     Usage,
 )
+from ppma.hyper_agent.ports.harness import live_input_of
 
 
 class _StubHarness:
@@ -91,6 +93,24 @@ def test_the_cores_framing_and_answer_shape_ride_on_the_envelope(tmp_path: Path)
     )
     assert bare.instructions == ""
     assert bare.answer_schema is None
+
+
+def test_live_input_is_declared_never_inferred() -> None:
+    """ADR-0044 §6.5 (#279): a harness must say it takes live input; having ``run()`` is not it."""
+
+    class _Plain(_StubHarness):
+        pass
+
+    class _Live(_StubHarness):
+        supports_live_input = True
+
+        async def deliver(self, dispatch_id: str, message: LiveInput) -> bool:
+            return dispatch_id == "j1" and message.content == "hello"
+
+    assert live_input_of(_Plain()) is None
+    live = live_input_of(_Live())
+    assert live is not None
+    assert asyncio.run(live.deliver("j1", LiveInput(("task", "event", "event"), "hello")))
 
 
 def test_a_result_without_the_worker_fields_has_none() -> None:

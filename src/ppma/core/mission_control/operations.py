@@ -162,9 +162,13 @@ class MissionOperations:
         *,
         ids: Callable[[], str],
         clock: Callable[[], datetime],
+        live_input: bool = False,
     ) -> None:
         self.committer, self.state = committer, state
         self.ids, self.clock = ids, clock
+        # Declared by the deployment, never inferred per attempt (ADR-0044 §6.2): a harness
+        # that cannot take live input leaves every event pending for the next turn.
+        self._live_input = live_input
         self.scanner = MissionScanner(state, ledger, ids=ids, clock=clock)
         self.evidence = MissionEvidence(state, ledger)
         self._locks: dict[str, asyncio.Lock] = {}
@@ -341,7 +345,9 @@ class MissionOperations:
                 owner_epoch=1,
                 lifecycle=wire.TaskLifecycle.READY,
                 execution=wire.ExecutionCondition.STOPPED,
-                capabilities=wire.ExecutionCapabilities(inspect=True, stop=True),
+                capabilities=wire.ExecutionCapabilities(
+                    inspect=True, stop=True, inject=self._live_input
+                ),
                 managed=True,
                 source_dispatch_id=op.dispatch_id,
                 deadline_at=request.deadline,
