@@ -87,6 +87,13 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
     completed, exact-workflow `workflow_dispatch` result. Real cancellations stay visible;
     the morning brief, E2E panel and Nightly trends use the same canonical result (#1829).
 
+17. `gsb/ci_pytest.py` (new), `gsb/project.py`, `static/app.js`, `static/index.html`, and
+    `tests/test_ci_pytest.py`: #1837 exposes only exact-attempt JUnit pytest counts from the
+    existing CI run (main and PR separately). CI now uploads a read-only JUnit artifact even
+    when tests fail; missed, expired, malformed, wrong-attempt and zero-execution records
+    cannot produce a green case count. This is not the sum of all `make check` targets or
+    an attestation of real external-App E2E.
+
 ## Added, not patched
 
 - `board-config.ppma.json`: PPMA's workflows, branch line and self-deployment mapping. The
@@ -107,6 +114,8 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
   PR/Issue tabs (patch 14).
 - `gsb/ppma_e2e.py`, `tests/test_ppma_e2e.py`: read-only Nightly E2E execution/evidence matrix
   and strict offline negative tests (patch 15).
+- `gsb/ci_pytest.py`, `tests/test_ci_pytest.py`: verified, scoped CI pytest case-count
+  projection and its negative tests (patch 17).
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
   this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 

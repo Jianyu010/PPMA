@@ -44,8 +44,14 @@ arch: ## Import boundaries (AGENTS.md §4 invariants 3-7, layer order)
 # watchdog's os._exit(124), so a stalled test would hang instead of failing closed. Never auto.
 XDIST_ARGS ?= $(if $(filter Linux,$(shell uname -s)),-n 2)
 
+# Where a machine-readable JUnit report goes, when someone asks for one: CI sets it so the
+# dashboard can read the run's verified case counts (#1837). A local `make test` leaves it empty
+# and writes nothing extra, and the flag stays out of PYTEST_ADDOPTS so the check job's addopts
+# remain the pinned tee-sys capture (ADR-0010).
+PYTEST_JUNIT_XML ?=
+
 test: scenarios-check ## Unit + integration tests, fake adapters only; the tested xdist count; emit 30 slowest
-	$(RUN) pytest --durations=30 $(XDIST_ARGS)
+	$(RUN) pytest --durations=30 $(XDIST_ARGS) $(if $(PYTEST_JUNIT_XML),--junitxml=$(PYTEST_JUNIT_XML))
 
 review-tool-test: ## Unit tests of the OpenCode PR reviewer (tools/opencode-review, stdlib only)
 	cd tools/opencode-review && python3 -m unittest discover -q tests

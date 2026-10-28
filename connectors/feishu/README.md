@@ -59,6 +59,19 @@ the credential; it sends nothing. `--no-dialogs` never opens a dialog (every sen
 PPMA's Inbox instead). On macOS, `--login on|off|refresh` keeps it running at login; elsewhere,
 start it yourself.
 
+## Read an explicitly shared document
+
+The read-only `feishu.read_document` tool accepts an HTTPS `/docx/<token>` link in the
+configured region and returns up to 20,000 characters of plain text with its source URL and a
+`truncated` flag. It does not read wiki links, spreadsheets, rich formatting or attachments. It
+never discovers or imports a drive automatically. Ask PPMA to read a specific link.
+
+The app needs Feishu's document-read API scope and access to the specific document as an
+application; the owner's own access does not grant the application access. Publish the app's
+updated permissions and use the document's **Add document app** control to share it. The provider
+may refuse access according to the document's settings. See [Feishu's document API](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/raw_content).
+This feature has offline coverage; an actual tenant access check is still needed.
+
 ## What it sends, and what it never sends
 
 `feishu.send_text` has `effect: send`: **PPMA always asks before running it**, and no learned or
