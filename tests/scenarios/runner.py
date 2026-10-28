@@ -231,9 +231,7 @@ def _opaque_userinfo_token(value: str) -> bool:
     mixed-case alphanumeric bearer values are not (#1931 F5/F6).
     """
     decoded = unquote(value)
-    jwt = re.fullmatch(
-        r"[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", decoded
-    )
+    jwt = re.fullmatch(r"[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", decoded)
     return jwt is not None or (
         _opaque_token(decoded)
         and any(char.islower() for char in decoded)
@@ -279,9 +277,8 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
         if _credential_query_name(raw_name):
             # Azure Functions' "code" is ambiguous with ordinary configuration.
             # Require a long token shape, unlike explicit key/token names (F4).
-            if (
-                re.sub(r"[^a-z0-9]", "", unquote(raw_name).lower()) == "code"
-                and not _opaque_token(raw_value)
+            if re.sub(r"[^a-z0-9]", "", unquote(raw_name).lower()) == "code" and not _opaque_token(
+                raw_value
             ):
                 continue
             values.extend(_configured_forms((raw_value,)))
