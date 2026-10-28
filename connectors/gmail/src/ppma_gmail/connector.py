@@ -55,19 +55,54 @@ def _due_at(payload: dict[str, Any]) -> str | None:
     return at if isinstance(at, str) else None
 
 
+def _days(payload: dict[str, Any]) -> tuple[tuple[int, int], ...]:
+    """Every month/day the payload's deadline statements can name, whatever they left open.
+
+    An unresolved statement still names a day (``Nov 3``, ``03/11/2026``), so a later mail that
+    moves it is a change even though neither mail settles an instant (#1886).
+    """
+    days: set[tuple[int, int]] = set()
+    for candidate in payload.get("due_candidates") or ():
+        if not isinstance(candidate, dict):
+            continue
+        for day in candidate.get("days") or ():
+            if isinstance(day, list) and len(day) == 2:
+                days.add((int(day[0]), int(day[1])))
+    return tuple(sorted(days))
+
+
 def _assignment_state(payload: dict[str, Any]) -> tuple[Any, ...]:
     """What makes an assignment what it is: the per-mail identity and evidence are not part of it.
 
     ``upstream_id``, ``received_at`` and the sentences a deadline was read from change with every
-    mail that says the same thing, so a reminder would otherwise look like a change (#1886).
+    mail that says the same thing, so a reminder would otherwise look like a change (#1886). The
+    days come with the instant, so a mail that names a day without settling a time still differs
+    from one that names another day.
     """
     return (
         payload.get("thread_id"),
         payload.get("course"),
         payload.get("task"),
+        _days(payload),
         _due_at(payload),
-        json.dumps(payload.get("ambiguous"), sort_keys=True),
     )
+
+
+def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
+    """Whether ``content`` says the same assignment, the same day, as ``previous`` said."""
+    if _assignment_state(previous) == _assignment_state(content):
+        return True
+    settled = previous.get("due")
+    if not isinstance(settled, dict):
+        return False
+    # The same day with less precision: a reminder naming only the day, or one that leaves the
+    # year, zone or numeric order open. A mail that settles another instant, or another day, is a
+    # move, and keeping the earlier instant must never swallow it.
+    at = _due_at(content)
+    earlier = _due_at(previous)
+    if at is not None and not (len(at) == 10 and earlier is not None and earlier.startswith(at)):
+        return False
+    return _assignment_state(previous) == _assignment_state({**content, "due": settled})
 
 
 class _InstallChanged(Exception):
@@ -311,13 +346,17 @@ class GmailConnector:
         previous = _stored(row[1]) if row is not None else None
         content = notice.fact()
         key = str(row[0]) if row is not None else notice.key
-        if previous is not None and _assignment_state(previous) == _assignment_state(content):
-            # The same assignment stated again (a reminder, a reply carrying the same deadline):
-            # keep the newer evidence and report nothing. The per-message fields differ by
-            # definition, so only the assignment's own state can tell a restatement apart (#1886).
+        if previous is not None and _restates(previous, content):
+            # The same assignment and day stated again (a reminder, a reply carrying the same
+            # deadline): keep the newer evidence, keep the instant the earlier mail settled when
+            # this one only names the day, and report nothing (#1886).
+            kept = content
+            current = _due_at(content)
+            if isinstance(previous.get("due"), dict) and (current is None or len(current) == 10):
+                kept = {**content, "due": previous["due"], "ambiguous": previous.get("ambiguous")}
             conn.execute(
                 "UPDATE gmail_assignments SET payload=? WHERE key=?",
-                (json.dumps(content, sort_keys=True), key),
+                (json.dumps(kept, sort_keys=True), key),
             )
             return
         body = {

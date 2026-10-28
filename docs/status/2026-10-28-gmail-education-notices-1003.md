@@ -3,13 +3,17 @@
   names a course (a code such as `CS 101`, or an assignment/homework/problem-set/quiz noun) and a
   deadline, inside the import window it already had (`newer_than:30d`, `gmail.readonly`, no new
   scope and still `tools=[]`). The payload carries the thread's work URI, the course, the task and
-  its evidence sentence, and every deadline candidate with the sentence it came from. A date the
-  mail does not settle is never invented: a relative expression, a missing year, a clock time
-  without a zone, an ambiguous numeric order, `CST`/`IST`/`BST`, `midnight`, no date, or two
-  different deadlines are reported as candidates with a `reason` and `due: null`, so PPMA asks the
-  user or waits for a later mail. Quoted reply text is dropped and an assignment is keyed by
-  thread and task, so a restart, a re-read or a forwarded copy repeats nothing, while a later mail
-  that moves the deadline is one `change: "changed"` report carrying `previous_due`. Marketing
+  its evidence sentence, and every deadline candidate with the sentence it came from and the days
+  it can name. A date the mail does not settle is never invented: a relative expression, a missing
+  year, a clock time without a zone, an ambiguous numeric order, `CST`/`IST`/`BST`, `midnight`, no
+  date, two different deadlines, or an unresolved statement naming another day than the one the
+  mail also states are reported as candidates with a `reason` and `due: null`, so PPMA asks the
+  user or waits for a later mail. A statement that can only name the day already settled is that
+  day restated, not a move. Quoted reply text is dropped and an assignment is keyed by thread and
+  task, so a restart, a re-read, a forwarded copy or a reminder repeats nothing — even one that
+  names only the day, and even when the deadline it repeats was never settled — while a later mail
+  that moves the deadline, settled or not, is one `change: "changed"` report carrying
+  `previous_due`. Marketing
   mail (`CATEGORY_PROMOTIONS`/`CATEGORY_SOCIAL`, `List-Unsubscribe`, `Precedence: bulk`) and
   non-course mail report nothing, and a sentence or subject that reads like an instruction is
   never evidence for a task, a course or a date — apps report facts, PPMA decides.

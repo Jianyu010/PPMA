@@ -47,10 +47,11 @@ ACADEMIC = re.compile(
 COURSE = re.compile(r"\b([A-Z]{2,6})[ -](\d{2,4}[A-Z]?)\b")
 """A course code as course mail writes it: ``CS 101``, ``MATH-2140``."""
 
-_MOVING = ("year", "date_order", "relative")
-"""Reasons a deadline statement may be naming another day the mail never settles: a date with no
-year, an ambiguous numeric order, a relative expression. A clock time without a zone is not here:
-it leaves the day settled and only the time open."""
+_MOVING = ("year", "date_order", "timezone", "relative")
+"""Reasons an unresolved deadline statement may be naming another day the mail never settles: a
+date with no year, an ambiguous numeric order, a clock time without a zone, a relative expression.
+One of them only moves a deadline when the days it can name exclude the day the mail settles:
+``due Nov 3`` beside ``November 3, 2026`` is the same day, while ``moved to Nov 10`` is not."""
 
 _INSTRUCTION = re.compile(
     r"\b(?:ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above)\s+"
@@ -235,7 +236,12 @@ CHUNK = 160
 
 @dataclass(frozen=True)
 class Candidate:
-    """One deadline candidate: what the mail wrote, its sentence, and what could not be decided."""
+    """One deadline candidate: what the mail wrote, its sentence, and what could not be decided.
+
+    ``days`` is every month/day the statement can name, even when the year, the zone or the order
+    of a numeric date is open. It is what lets a restatement of the same day stay one assignment
+    while a statement naming another day is a move (#1886).
+    """
 
     text: str
     evidence: str
@@ -243,6 +249,7 @@ class Candidate:
     precision: str | None
     timezone: str | None
     reason: str | None
+    days: tuple[tuple[int, int], ...] = ()
 
     def fact(self) -> dict[str, Any]:
         return {
@@ -252,6 +259,7 @@ class Candidate:
             "precision": self.precision,
             "timezone": self.timezone,
             "reason": self.reason,
+            "days": [[month, day] for month, day in self.days],
         }
 
 
@@ -329,6 +337,7 @@ class _Parsed:
     day: int | None
     year: int | None
     reason: str | None
+    days: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -530,22 +539,25 @@ def _relative(text: str) -> Candidate | None:
 def _dated(sentence: str, parsed: _Parsed) -> Candidate:
     """One explicit date, with its time and zone when the sentence gives one."""
     evidence = sentence[:CHUNK]
+    days = parsed.days
     if parsed.year is None:
-        return Candidate(parsed.text, evidence, None, None, None, "year")
+        return Candidate(parsed.text, evidence, None, None, None, "year", days)
     if parsed.month is None or parsed.day is None:
-        return Candidate(parsed.text, evidence, None, None, None, parsed.reason or "date_order")
+        return Candidate(
+            parsed.text, evidence, None, None, None, parsed.reason or "date_order", days
+        )
     day = f"{parsed.year:04d}-{parsed.month:02d}-{parsed.day:02d}"
     clock = _clock_near(sentence, parsed)
     if clock is None:
-        return Candidate(parsed.text, evidence, day, "date", None, None)
+        return Candidate(parsed.text, evidence, day, "date", None, None, days)
     written = sentence[min(parsed.start, clock.start) : max(parsed.end, clock.end)].strip()
     if clock.hour is None:
-        return Candidate(written, evidence, None, None, None, clock.reason or "relative")
+        return Candidate(written, evidence, None, None, None, clock.reason or "relative", days)
     zone = _zone_near(sentence, clock)
     if zone is None:
-        return Candidate(written, evidence, None, None, None, "timezone")
+        return Candidate(written, evidence, None, None, None, "timezone", days)
     if zone.name in _AMBIGUOUS_ZONES:
-        return Candidate(written, evidence, None, None, zone.name, "timezone")
+        return Candidate(written, evidence, None, None, zone.name, "timezone", days)
     try:
         moment = datetime(
             parsed.year,
@@ -556,8 +568,8 @@ def _dated(sentence: str, parsed: _Parsed) -> Candidate:
             tzinfo=_tzinfo(zone.name),
         )
     except (ValueError, ZoneInfoNotFoundError):
-        return Candidate(written, evidence, None, None, zone.name, "timezone")
-    return Candidate(written, evidence, moment.isoformat(), "datetime", zone.name, None)
+        return Candidate(written, evidence, None, None, zone.name, "timezone", days)
+    return Candidate(written, evidence, moment.isoformat(), "datetime", zone.name, None, days)
 
 
 def _clock_near(sentence: str, parsed: _Parsed) -> _Clock | None:
@@ -651,6 +663,7 @@ def _parse(match: re.Match[str], kind: str) -> _Parsed | None:
     month: int | None
     day: int | None
     year: int | None
+    days: tuple[tuple[int, int], ...] = ()
     if kind == "iso":
         year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
     elif kind == "numeric":
@@ -663,8 +676,10 @@ def _parse(match: re.Match[str], kind: str) -> _Parsed | None:
         elif first == second:
             month = day = first
         else:
-            # 03/11/2026 is either March 11 or 3 November: PPMA asks, it does not pick.
+            # 03/11/2026 is either March 11 or 3 November: PPMA asks, it does not pick. Both days
+            # stay known, so the same day written out elsewhere is still a restatement.
             month, day, reason = None, None, "date_order"
+            days = ((first, second), (second, first))
     else:
         if kind == "month":
             month = _MONTHS[match.group(1).rstrip(".").lower()]
@@ -680,7 +695,8 @@ def _parse(match: re.Match[str], kind: str) -> _Parsed | None:
             date(2000 if year is None else year, month, day)
         except ValueError:
             return None
-    return _Parsed(match.start(), match.end(), text, month, day, year, reason)
+        days = ((month, day),)
+    return _Parsed(match.start(), match.end(), text, month, day, year, reason, days)
 
 
 def _deadline(candidates: list[Candidate]) -> tuple[Candidate | None, dict[str, str] | None]:
@@ -690,7 +706,8 @@ def _deadline(candidates: list[Candidate]) -> tuple[Candidate | None, dict[str, 
     stated twice, once as a date and once with a time, is the one deadline with more precision.
     A second statement that is itself unresolved may be moving the deadline, so it is not
     overridden by an explicit date the same mail also quotes (a subject stating the old date and a
-    body saying it moved to "next Friday"): the day the mail actually settles is then none.
+    body saying it moved to "next Friday"): the day the mail actually settles is then none. A
+    statement that can only name the day already settled is that same day restated, not a move.
     """
     resolved = [candidate for candidate in candidates if candidate.at is not None]
     days = {candidate.at[:10] for candidate in resolved if candidate.at is not None}
@@ -700,10 +717,19 @@ def _deadline(candidates: list[Candidate]) -> tuple[Candidate | None, dict[str, 
         timed = [candidate for candidate in resolved if candidate.precision == "datetime"]
         if len({candidate.at for candidate in timed}) > 1:
             return None, {"reason": "conflicting"}
-        moving = {candidate.reason for candidate in candidates if candidate.reason in _MOVING}
+        first = (timed or resolved)[0]
+        assert first.at is not None
+        settled = (int(first.at[5:7]), int(first.at[8:10]))
+        moving = {
+            candidate.reason
+            for candidate in candidates
+            if candidate.at is None
+            and candidate.reason in _MOVING
+            and settled not in candidate.days
+        }
         if moving:
             return None, {"reason": next(answer for answer in _MOVING if answer in moving)}
-        return (timed or resolved)[0], None
+        return first, None
     if not candidates:
         return None, {"reason": "no_date"}
     reasons = {candidate.reason for candidate in candidates if candidate.reason}

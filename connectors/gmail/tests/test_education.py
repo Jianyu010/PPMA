@@ -183,6 +183,40 @@ def test_a_moving_statement_is_never_overridden_by_an_older_date() -> None:
     assert partial.ambiguous == {"reason": "timezone"}
 
 
+def test_a_statement_naming_the_settled_day_is_not_a_move() -> None:
+    # A terse subject without a year beside a complete body is the same day twice (#1886 F7).
+    terse = education.extract(
+        mail(
+            "CS 101 Problem Set 3 due Nov 3",
+            "Problem Set 3 is due November 3, 2026 at 11:59 pm PST.",
+        )
+    )
+    assert terse is not None
+    assert terse.due is not None
+    assert terse.due.at == "2026-11-03T23:59:00-08:00"
+    # 03/11/2026 is either order; one of them is the day the body settles.
+    numeric = education.extract(
+        mail("CS 101 Assignment 2 due 03/11/2026", "The deadline is November 3, 2026.")
+    )
+    assert numeric is not None
+    assert numeric.due is not None
+    assert numeric.due.at == "2026-11-03"
+
+
+def test_an_unresolved_statement_of_another_day_is_not_overridden() -> None:
+    # A correction whose clock has no zone still names another day (#1886 F2).
+    notice = education.extract(
+        mail(
+            "CS 101 Assignment 2 due November 3, 2026",
+            "Correction: the deadline is November 10, 2026 at 11:59 pm",
+        )
+    )
+    assert notice is not None
+    assert notice.due is None
+    assert notice.ambiguous == {"reason": "timezone"}
+    assert notice.candidates[-1].days == ((11, 10),)
+
+
 def test_marketing_and_unrelated_mail_is_never_homework() -> None:
     assert (
         education.extract(
@@ -489,6 +523,67 @@ async def test_a_reminder_with_the_same_deadline_is_not_a_change(tmp_path: Path)
     assert second["payload"]["change"] == "changed"
     assert second["payload"]["previous_due"] == "2026-11-03T23:59:00-08:00"
     assert second["payload"]["due"]["at"] == "2026-11-10T23:59:00-08:00"
+
+
+@pytest.mark.anyio
+async def test_a_reminder_naming_only_the_day_is_not_a_change(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(
+        upstream,
+        "hw1",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="ps3",
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        # The day alone, then the yearless form: both restate a deadline already settled.
+        for identifier, body in (
+            ("hw2", "Reminder: the deadline is November 3, 2026."),
+            ("hw3", "Reminder: due Nov 3."),
+        ):
+            receive(upstream, identifier, "Re: CS 101 Problem Set 3", body, thread="ps3")
+            assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 1
+    assert found[0]["payload"]["due"]["at"] == "2026-11-03T23:59:00-08:00"
+
+
+@pytest.mark.anyio
+async def test_a_moved_unresolved_deadline_is_still_a_change(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(upstream, "hw1", "CS 101 Problem Set 3 due Nov 3", "One page.", thread="ps3")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        receive(
+            upstream,
+            "hw2",
+            "Re: CS 101 Problem Set 3",
+            "The deadline is now Nov 10.",
+            thread="ps3",
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 2
+    first, second = found
+    assert first["payload"]["due"] is None
+    assert first["payload"]["change"] == "new"
+    assert second["payload"]["change"] == "changed"
+    assert second["payload"]["previous_due"] is None
+    assert second["payload"]["due"] is None
+    assert second["payload"]["due_candidates"][0]["days"] == [[11, 10]]
 
 
 @pytest.mark.anyio

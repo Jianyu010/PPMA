@@ -99,7 +99,7 @@ class Mail(BaseModel):
 _CANDIDATE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["text", "evidence", "at", "precision", "timezone", "reason"],
+    "required": ["text", "evidence", "at", "precision", "timezone", "reason", "days"],
     "properties": {
         "text": {"type": "string", "description": "The date expression as the mail wrote it."},
         "evidence": {"type": "string", "description": "The sentence the expression came from."},
@@ -112,6 +112,14 @@ _CANDIDATE_SCHEMA = {
         "reason": {
             "enum": ["year", "date_order", "timezone", "relative", None],
             "description": "Why this candidate is unresolved; null once it is an instant.",
+        },
+        "days": {
+            "type": "array",
+            "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+            "description": (
+                "Every month/day this statement can name, as ``[month, day]``, even when the year, "
+                "the zone or a numeric date's order is open; empty when it names no day."
+            ),
         },
     },
 }
