@@ -133,9 +133,14 @@ that spend, and an omitted count stays unaccounted (#1284). A reason that matche
 attempt's child — either provider key, the base URL it was pointed at, or the URL's
 parsed query/userinfo credential values (including percent-encoded forms) — is never
 republished: the row says `reason withheld: secret-shaped text` and still records the
-spend. The same credential values enter D9's `no_secrets` scan of attempt evidence,
-without treating an ordinary credential-free endpoint path as a secret. An endpoint with
-an ambiguous short query value or malformed URL is refused before the child starts.
+spend. Only credential-named query parameters (e.g. `api_key`, `access_token`,
+`signature`), bare query tokens and userinfo passwords become D9 needles. Ordinary
+routing/version/model query values and the basic-auth username are not secret needles
+merely because they appear in the URL. Configured, decoded, canonical and lower-case
+percent-escape spellings of credential values are screened. The complete URL remains
+a declined-reason needle, and token-shaped leaks have an independent D9 screen.
+An endpoint with an ambiguous short **credential** value or malformed URL is
+refused before the child starts.
 This is local fail-closed evidence screening, not authorization to upload raw attempt
 directories or claim an authenticated regression baseline (#1284 F1/F2, #1915 F1/F2).
 A receipt outside that form is refused as `incomplete or over-budget
