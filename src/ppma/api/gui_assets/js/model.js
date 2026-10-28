@@ -1198,6 +1198,14 @@ export function renderModel(root) {
   const keyHint = (slot) =>
     hasSavedKey(slot) ? t("Saved in keychain (leave blank to keep)") : "sk-…";
 
+  // #1861: the three price boxes, in the order the form shows them, so a refusal names the one
+  // that is wrong instead of pointing at all three. The labels match the fields above.
+  const PRICE_FIELDS = [
+    ["price_input", "Input price (USD per 1M tokens)"],
+    ["price_output", "Output price (USD per 1M tokens)"],
+    ["price_cache_read", "Cache-read price (USD per 1M tokens)"],
+  ];
+
   // #1861: a blank price means "not priced"; a typed 0 is a real answer ("this endpoint is
   // free"), so the two never collapse into each other on the way to the server.
   const parsePrice = (raw) => {
@@ -1360,14 +1368,14 @@ export function renderModel(root) {
 
   const save = (slot) => {
     const change = changeFor(slot);
-    // #1861: a price is a number of 0 or more, or blank for "not priced". Refused here so the
-    // owner reads which box is wrong instead of a server validation error.
-    if (form[slot].kind === "openai"
-      && ["price_input", "price_output", "price_cache_read"]
-        .some((name) => parsePrice(form[slot][name]) === undefined)) {
+    // #1861: a price is a number of 0 or more, or blank for "not priced". Refused here, naming
+    // the box, so the owner reads which one to fix instead of a server validation error.
+    const wrongPrice = PRICE_FIELDS.find(([name]) => parsePrice(form[slot][name]) === undefined);
+    if (form[slot].kind === "openai" && wrongPrice) {
       state.message = {
         slot, tone: "error",
-        text: t("Enter a price of 0 or more, or leave it blank."),
+        text: t("Enter a price of 0 or more for {field}, or leave it blank.",
+          { field: t(wrongPrice[1]) }),
       };
       draw();
       return;

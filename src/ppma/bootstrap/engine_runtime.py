@@ -630,14 +630,19 @@ def _remembered(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _engine_settings(config: dict[str, Any]) -> dict[str, Any]:
-    """``config`` without its trust pin, with only the prices this build can read."""
+    """``config`` without its trust pin, with only the prices this build can read.
+
+    Every value stays JSON-shaped: this dict is handed to ``_persist``, which writes the document
+    with ``json.dump``, so a ``prices`` entry is the stored object, never the model (a trust save
+    on a priced slot used to raise ``TypeError`` here).
+    """
     settings = {key: item for key, item in config.items() if key not in PIN_KEYS}
     if "prices" in settings:
         priced = _stored_prices(settings["prices"])
         if priced is None:
             settings.pop("prices")
         else:
-            settings["prices"] = priced
+            settings["prices"] = priced.model_dump(exclude_none=True)
     return settings
 
 
@@ -1835,13 +1840,19 @@ class EngineManager:
             settings_changed = (
                 any(old.get(key) != config.get(key) for key in SETTINGS_KEYS) or changed_key
             )
+            # The owner's prices are part of the slot's settings, so they move the revision: a
+            # second window's ``expected_revision`` must not accept a save that would clear what
+            # this one just wrote. They are not in SETTINGS_KEYS, which also clears the
+            # saved-connection marker: pricing a provider does not make the slot stop running the
+            # connection the owner picked (#1861).
+            prices_changed = old.get("prices") != config.get("prices")
             trust_changed = (
                 old.get("trust") != config.get("trust")
                 or sorted(old.get("cleared", ())) != sorted(config.get("cleared", ()))
                 or old.get("trust_kept_from") != config.get("trust_kept_from")
             )
             revisions = dict(self._slot_revisions)
-            if settings_changed or trust_changed:
+            if settings_changed or trust_changed or prices_changed:
                 revisions[slot] = self._slot_revisions[slot] + 1
             active = dict(self._active)
             if settings_changed:
@@ -2244,6 +2255,11 @@ class EngineManager:
                         )
                     self._credential_states[record.credential_ref] = ("present", self._clock())
                 old = dict(self._config[slot])
+                if old.get("base_url") == config["base_url"] and old.get("prices"):
+                    # A connection at the endpoint the slot already prices keeps the prices the
+                    # owner typed for it (#1861): the saved-connection row has no price boxes to
+                    # resend them, so dropping them here would lose the numbers silently.
+                    config = {**config, "prices": dict(old["prices"])}
                 config |= _carried_pin(old, config, self._pins[slot])
                 next_config = dict(self._config)
                 next_config[slot] = config

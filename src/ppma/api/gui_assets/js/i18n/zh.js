@@ -720,7 +720,7 @@ export default {
   "Input price (USD per 1M tokens)": "输入价格（美元/百万 token）",
   "Output price (USD per 1M tokens)": "输出价格（美元/百万 token）",
   "Cache-read price (USD per 1M tokens)": "缓存读取价格（美元/百万 token）",
-  "Enter a price of 0 or more, or leave it blank.": "请填写 0 或更大的价格，或留空。",
+  "Enter a price of 0 or more for {field}, or leave it blank.": "请为「{field}」填写 0 或更大的价格，或留空。",
   "Usage warning: billable token usage (uncached input + output, cached excluded) passed threshold of {limit}": "用量提醒：计费 token 用量（未缓存输入 + 输出，不含缓存）已超过 {limit}",
   "Warn on the home screen when this session's completed live model calls use this many billable tokens: uncached input plus output. Input read from the provider's prompt cache is excluded. A session starts when you save a change to the main Backend.": "本次会话中已完成的模型调用用到这么多计费 token（未缓存的输入加输出，不含从服务商提示缓存读取的输入）时，在主屏幕上提醒你。每次保存对主智能体接入方式的修改，都会开始一次新会话。",
   "Billable tokens this session": "本次会话的计费 token",

@@ -29,6 +29,11 @@ from ppma.hyper_agent.ports.ask import (
     OptionsShape,
     TextShape,
 )
+from ppma.hyper_agent.ports.engine_profiles import (
+    ProfileActivation,
+    ProfileCreate,
+    ProvidedCredential,
+)
 from ppma.hyper_agent.ports.errors import (
     EngineUnavailableError,
     NotClearedError,
@@ -38,8 +43,10 @@ from ppma.hyper_agent.ports.settings import (
     DispatchCheckIn,
     EngineUpdate,
     Kind,
+    SettingsConflict,
     Slot,
     TokenPrices,
+    TrustUpdate,
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -2643,3 +2650,88 @@ def test_unreadable_prices_in_the_file_read_as_not_priced(tmp_path: Path) -> Non
     document["slots"]["main"]["prices"] = {"input_usd_per_million": "a lot"}
     path.write_text(json.dumps(document), encoding="utf-8")
     assert EngineManager(path=path, secrets=MemorySecrets()).views()[0].prices is None
+
+
+def test_a_priced_slot_can_still_save_its_trust(tmp_path: Path) -> None:
+    """#1861 F1: a price model must never reach the JSON writer a trust save uses."""
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://models.example.test/v1",
+            model="m",
+            prices=TokenPrices(input_usd_per_million=1.25),
+        ),
+    )
+    view = manager.set_trust("main", TrustUpdate(trust="local"))
+    assert view.trust == "local"
+    # The write is JSON-shaped, so the pin lands in the file and the prices survive it.
+    stored = json.loads(path.read_text(encoding="utf-8"))["slots"]["main"]
+    assert stored["trust"] == "local"
+    assert stored["prices"] == {"input_usd_per_million": 1.25}
+    assert EngineManager(path=path, secrets=MemorySecrets()).views()[0].prices is not None
+
+
+def test_a_saved_connection_at_the_same_endpoint_keeps_the_prices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1861 F2: activation has no price boxes, so it must not drop what the slot already priced."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("stub"))
+    url = "https://models.example.test/v1"
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url=url,
+            model="m",
+            prices=TokenPrices(input_usd_per_million=2, output_usd_per_million=8),
+        ),
+    )
+    profile = manager.create_profile(
+        ProfileCreate(
+            name="Work",
+            base_url=url,
+            model="m",
+            credential=ProvidedCredential(kind="provided", api_key="key-1"),
+        )
+    )
+    view = manager.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=profile.id,
+            expected_profile_revision=profile.revision,
+            expected_slot_revision=manager.views()[0].settings_revision,
+        ),
+    )
+    assert view.prices is not None
+    assert view.prices.output_usd_per_million == 8
+    assert view.remembered["openai"].prices is not None
+    assert view.remembered["openai"].prices.output_usd_per_million == 8
+
+
+def test_a_price_only_save_moves_the_settings_revision(tmp_path: Path) -> None:
+    """#1861 F3: a save that only changes prices is still a settings change to another window."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    url = "https://models.example.test/v1"
+    first = manager.update("main", EngineUpdate(kind="openai", base_url=url, model="m"))
+    priced = manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url=url,
+            model="m",
+            prices=TokenPrices(input_usd_per_million=3),
+        ),
+    )
+    assert priced.settings_revision > first.settings_revision
+    # A save based on the pre-price revision is refused rather than silently clearing them.
+    with pytest.raises(SettingsConflict):
+        manager.update(
+            "main",
+            EngineUpdate(
+                kind="openai", base_url=url, model="m", expected_revision=first.settings_revision
+            ),
+        )
