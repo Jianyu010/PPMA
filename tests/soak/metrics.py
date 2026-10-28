@@ -69,6 +69,33 @@ def _ratio(numerator: float, denominator: float) -> float:
     return round(numerator / denominator, 4) if denominator else 0.0
 
 
+def _cache_usage(live: dict, asks: int, input_tokens: int) -> dict[str, int | float | None]:
+    """Cache *read* is a subset of prompt input; unreported is not a miss.
+
+    ``hits`` in inference status are cassette replay answers, unrelated to the
+    provider's prompt cache. Missing fields in older engines/reports stay unknown.
+    """
+    unreported = live.get("cache_unreported")
+    unreported = unreported if isinstance(unreported, dict) else {}
+
+    def count(value, *, ceiling: int) -> int | None:
+        return value if type(value) is int and 0 <= value <= ceiling else None
+
+    read = count(live.get("cache_read_tokens"), ceiling=input_tokens)
+    write = count(live.get("cache_write_tokens"), ceiling=input_tokens)
+    missing_read = count(unreported.get("read"), ceiling=asks)
+    missing_write = count(unreported.get("write"), ceiling=asks)
+    complete = read is not None and missing_read == 0 and asks > 0 and input_tokens > 0
+    return {
+        "cache_read_tokens": read,
+        "cache_write_tokens": write,
+        "cache_read_unreported": missing_read,
+        "cache_write_unreported": missing_write,
+        "cache_miss_tokens": input_tokens - read if complete else None,
+        "cache_hit_ratio": _ratio(read, input_tokens) if complete else None,
+    }
+
+
 def measure(seen: Observation) -> dict[str, Any]:
     """The night's metrics, from its ledger and its ``/_local/status.inference`` tally."""
     tally = seen.status.get("inference") or {}
@@ -85,6 +112,8 @@ def measure(seen: Observation) -> dict[str, Any]:
     # counts a single retry alone would read as a large failed-ask rate (#1553 review F1).
     exhausted = max(0, int(failures.get("permanent") or 0) - int(failures.get("not_cleared") or 0))
     asks = int(live.get("asks") or 0)
+    input_tokens = int(live.get("input_tokens") or 0)
+    output_tokens = int(live.get("output_tokens") or 0)
     kinds = [entry.get("kind") for entry in seen.ledger]
     events = sum(
         1
@@ -119,15 +148,16 @@ def measure(seen: Observation) -> dict[str, Any]:
         "commands": kinds.count("command"),
         "events": events,
         "asks_per_event": _ratio(asks, events),
-        "input_tokens": int(live.get("input_tokens") or 0),
-        "output_tokens": int(live.get("output_tokens") or 0),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        **_cache_usage(live, asks, input_tokens),
         "model_latency_p95_s": p95,
         "model_latency_samples": len(sample),
         # Token cost proxy: normalize across small variations in the number of events. USD is
         # intentionally not inferred from an untrusted or stale model price table.
         "tokens_per_ask": (
             round(
-                (int(live.get("input_tokens") or 0) + int(live.get("output_tokens") or 0)) / asks,
+                (input_tokens + output_tokens) / asks,
                 3,
             )
             if asks

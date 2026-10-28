@@ -73,11 +73,29 @@ still uses the morning brief's actual CI, soak/live, release-candidate and upgra
    changed model/config records remain in the evidence table but are excluded from that line.
    Each Nightly and artifact has an Actions/SHA link. The alert list links to any existing
    watchdog issue; missing results require inspecting the corresponding soak job/artifact.
+4. **Read the prompt-cache split within the token card.** For newly produced soak reports,
+   the live `/_local/status.inference.live` tally provides `cache_read_tokens`,
+   `cache_write_tokens` and per-side `cache_unreported` request counts. When every completed
+   ask reported cache-read usage, the card displays `cache hit input`, `cache miss input`, and
+   `output` as a stacked token bar and per-completed-ask amounts, with
+   `hit rate = cache_read_tokens / input_tokens`. The breakdown is an explanation of the
+   existing `tokens_per_ask` watchdog metric, **not** a fourth watchdog gate.
+   `input = hit + miss`, `total = input + output`; cache-write tokens are already included
+   in input and are displayed separately (never added to total). The historical table shows
+   a cache-hit percentage only for nights with complete read usage reporting.
+
+   **Missing/partial provider usage is not a cache miss.** A legacy soak report, absent read
+   count, missing coverage count, or zero input is shown as `未采集`; if some asks did not
+   report their cache-read usage the card says `部分上报`, retains the known read count,
+   but suppresses miss and hit-rate calculations. A fully reported zero read count *is*
+   genuinely `0%`. The tally's separate `hits` metric counts cassette replay answers,
+   not prompt-cache hit tokens. Cache writes may be unavailable independently of reads.
 
 The P95 is **physical model-request duration**, not time-to-first-token, entire PPMA task or
-GUI E2E duration. Token volume is a **cost proxy**, not a USD bill. Accuracy/judge, cache
-read/write, real USD cost, CPU/RSS and cross-scenario/release baselines are **not present** in
-this tab: the full release metrics work remains #1287, with cadence evidence tracked by #1284
+GUI E2E duration. Token volume is a **cost proxy**, not a USD bill; cache hit-rate does not
+imply a particular dollar saving. Accuracy/judge, provider USD cost, CPU/RSS and
+cross-scenario/release baselines are **not present** in this tab: the full release metrics
+work remains #1287, with cadence evidence tracked by #1284
 and GUI evidence by #1293. Never synthesize those figures, infer a trend from two points or
 promote a performance warning into a release gate without the #1283 policy decision.
 

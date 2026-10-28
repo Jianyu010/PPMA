@@ -167,6 +167,24 @@ def _observed(report) -> dict:
             observed[key] = round(value, 4)
     if "failed_ask_rate" in observed and observed["failed_ask_rate"] > 1:
         observed.pop("failed_ask_rate")
+    # Provider prompt cache is not cassette replay. Only the raw tallied integers
+    # cross this boundary; derived miss and rate are recalculated, never trusted.
+    # A legacy/missing ``cache_read_unreported`` is unknown, not a zero miss.
+    asks = observed.get("asks")
+    prompt = observed.get("input_tokens")
+    if asks is not None and prompt is not None and asks == int(asks) and prompt == int(prompt):
+        for name in ("cache_read_tokens", "cache_write_tokens"):
+            count = _count(raw.get(name), maximum=int(prompt))
+            if count is not None:
+                observed[name] = count
+        for name in ("cache_read_unreported", "cache_write_unreported"):
+            count = _count(raw.get(name), maximum=int(asks))
+            if count is not None:
+                observed[name] = count
+        read = observed.get("cache_read_tokens")
+        if asks > 0 and prompt > 0 and read is not None and observed.get("cache_read_unreported") == 0:
+            observed["cache_miss_tokens"] = int(prompt) - read
+            observed["cache_hit_ratio"] = round(read / prompt, 4)
     return observed
 
 
