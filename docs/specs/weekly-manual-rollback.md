@@ -29,8 +29,9 @@ cannot create a tag. This is a short local verification, **not** a full Weekly.
   says `Outcome: FAIL` and the workflow **refuses** it.
 - Only when the owner intentionally accepts a known failure for a **manual
   rollback, not release**: add `--overrule`. The receipt then says
-  `Outcome: OVERRULE` with the nonzero exit code. Explain the decision in the
-  workflow's reason field. The failed automated Weekly is still failed.
+  `Outcome: OVERRULE` even if the limited local checks happen to pass; it keeps
+  the actual exit code. Explain the decision in the workflow's reason field.
+  The failed automated Weekly is still failed.
 
 If `--publish` cannot work, post the receipt manually as an Issue #1893
 comment while signed in as `Jianyu010`. Copy the **permalink to that specific
