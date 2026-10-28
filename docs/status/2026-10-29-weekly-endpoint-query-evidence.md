@@ -14,4 +14,6 @@
   nameless token it is rather than contributing nothing (#1918 F5). The offline tests cover a
   `%2f`/`%2b` endpoint logged verbatim, with lowercase escapes, in canonical form and decoded,
   a percent-encoded userinfo password kept as configured, a colon-bearing password kept whole
-  and a nameless query token failing `no_secrets` when a log quotes it.
+  and a nameless query token failing `no_secrets` when a log quotes it. The configured
+  userinfo tokens carry the lowered-escape form as well, because `quote` can only
+  double-encode a value that already holds escapes (#1918 F6).

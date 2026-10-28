@@ -194,8 +194,10 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
     if "@" in parsed.netloc:
         # RFC 7617 bars a colon only from the user-id, so the password is everything
         # after the first one; splitting on every colon would refuse a valid endpoint
-        # and screen fragments that are no secret (#1918 F4).
-        values.extend(parsed.netloc.rpartition("@")[0].partition(":")[::2])
+        # and screen fragments that are no secret (#1918 F4). The raw tokens get the
+        # lowered-escape form too, since ``quote`` would only double-encode them
+        # (#1918 F6).
+        values.extend(_configured_forms(parsed.netloc.rpartition("@")[0].partition(":")[::2]))
     # A segment without ``=`` is a nameless token, and the token itself is the value:
     # nothing else would screen it (#1918 F5).
     values.extend(

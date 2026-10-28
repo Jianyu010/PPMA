@@ -1719,6 +1719,11 @@ def test_the_raw_userinfo_is_screened_in_its_configured_form() -> None:
     secrets = runner._endpoint_secret_values("https://user:p%2fss@gateway.example/v1")
     assert "p%2fss" in secrets
     assert "p/ss" in secrets
+    # The canonical escape is ``quote``'s answer to the decoded value, the lowered one
+    # is the configured token with its escapes downcased (#1918 F6).
+    configured = runner._endpoint_secret_values("https://user:p%2Fss@gateway.example/v1")
+    assert "p%2Fss" in configured
+    assert "p%2fss" in configured
 
 
 def test_a_password_containing_colons_is_one_secret_not_a_refusal() -> None:
