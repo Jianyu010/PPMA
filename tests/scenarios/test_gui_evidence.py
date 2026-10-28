@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+
 from tests.scenarios.gui_evidence import EvidenceError, verify
 
 SHA = "a" * 40
