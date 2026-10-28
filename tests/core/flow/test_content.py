@@ -8,6 +8,7 @@ import pytest
 
 from ppma.core.asking import Cost
 from ppma.core.commander.answers import CommandAnswer, CommanderAnswer, DispatchAnswer
+from ppma.core.commander.asked import PastAsk
 from ppma.core.commander.assemble import Settings, assemble
 from ppma.core.commander.call import SpaceView
 from ppma.core.commander.plans import PlanOp
@@ -426,6 +427,48 @@ def test_work_parts_are_the_reporting_apps_uris_and_their_parts() -> None:
     parts = work_parts(code_view().entries.values(), "code")
     assert {"jianyu010", "gameswarm", normalize(OWN_WORK)} <= parts
     assert work_parts(code_view().entries.values(), "calendar") == frozenset()
+
+
+WHO_FIXES = "Who should fix the GameSwarm crash?"
+
+
+@pytest.mark.parametrize(
+    ("past_answer", "offered"),
+    [(f"{HANDLE}/GameSwarm#627, me", True), ("Alice Brown", False)],
+)
+def test_a_past_answer_naming_the_owners_work_is_offered_to_the_reporting_app(
+    past_answer: str, offered: bool
+) -> None:
+    """#1782: the suggested-answer filter reads the same own-work exemption as the args (#1764).
+    The handle in the user's earlier answer is ``code``'s own information; a real health fact in
+    one is still not offered."""
+    past = PastAsk(
+        id="a0",
+        target="code",
+        question=WHO_FIXES,
+        about=("work",),
+        asked_at=NOW - timedelta(days=1),
+        ended="answered",
+        answer=past_answer,
+        answered_at=NOW - timedelta(days=1),
+    )
+    result = assemble(
+        replace(code_view(), asked=(past,)),
+        WokeBy(kinds=("surface",), refs=("work",)),
+        CommanderAnswer(
+            commands=[
+                CommandAnswer(
+                    target="code", type="ui.ask", args={"question": WHO_FIXES}, about=["work"]
+                )
+            ]
+        ),
+        cost=Cost(),
+        settings=Settings(
+            now=NOW, ids=ids(), default_deadline=timedelta(hours=1), mission_seconds=60
+        ),
+    )
+    (ask,) = result.commands
+    assert (past_answer in ask.args.get("options", [])) is offered
 
 
 @pytest.mark.parametrize(("space", "target"), [("me", "inbox"), ("space1", "code")])
