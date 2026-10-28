@@ -315,6 +315,13 @@ def test_the_owner_token_never_reaches_an_agent_process() -> None:
     assert scrub_env({"ppma_bridge_token": "secret", "X": "y"}) == {"X": "y"}
 
 
+def test_the_delivery_token_never_reaches_an_agent_process() -> None:
+    # ADR-0049: the token pushes a mission branch and opens its PR; only PPMA does that, and a
+    # mission agent must not be able to push at all.
+    assert scrub_env({"PPMA_GITHUB_TOKEN": "secret", "X": "y"}) == {"X": "y"}
+    assert scrub_env({"ppma_github_token": "secret", "X": "y"}) == {"X": "y"}
+
+
 def test_explicit_cwd_is_kept(tmp_path: Path) -> None:
     runner = StubRunner([_ok(_result(text="fine"))])
     asyncio.run(_agent(runner, cwd=tmp_path).ask(_request(TextShape())))

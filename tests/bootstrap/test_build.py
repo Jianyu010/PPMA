@@ -230,6 +230,78 @@ def test_cli_passes_the_agent_timeout_to_build(
     assert seen["agent_timeout"] == 600.0
 
 
+def test_build_refuses_a_fake_script_outside_the_fake_profiles_fake_agent(tmp_path: Path) -> None:
+    """Only the fake profile's fake agent is scripted (#1293): a real engine answers from the
+    model, a handed-in agent is the caller's own, and replay asks no engine at all."""
+    script = {"command.decide": {"review": "nothing to do", "commands": []}}
+    with pytest.raises(ValueError, match="fake profile"):
+        build("default", data_dir=tmp_path, fake_script=script)
+    with pytest.raises(ValueError, match="fake profile"):
+        build("fake", agent="claude-code", fake_script=script)
+    with pytest.raises(ValueError, match="fake profile"):
+        build("fake", agent_instance=FakeAgent(), fake_script=script)
+    cassette = _cassette_with_one_record(tmp_path / "take.json")
+    with pytest.raises(ValueError, match="replay"):
+        build("fake", inference="replay", cassette=cassette, fake_script=script)
+
+
+def test_cli_passes_the_fake_script_to_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    script = tmp_path / "fake-script.json"
+    script.write_text('{"command.decide": {"review": "nothing to do", "commands": []}}', "utf-8")
+    seen: dict[str, object] = {}
+
+    def fake_build(profile: str, **kwargs: object) -> object:
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ppma.cli.build", fake_build)
+    monkeypatch.setattr("ppma.cli._run_server", lambda *args, **kwargs: None)
+    main(["serve", "--profile", "fake", "--fake-script", str(script)])
+    assert seen["fake_script"] == {"command.decide": {"review": "nothing to do", "commands": []}}
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--fake-script", "script.json"],
+        ["--profile", "fake", "--agent", "claude-code", "--fake-script", "script.json"],
+        [
+            "--profile",
+            "fake",
+            "--inference",
+            "replay",
+            "--cassette",
+            "take.json",
+            "--fake-script",
+            "script.json",
+        ],
+    ],
+)
+def test_cli_rejects_a_fake_script_out_of_place(argv: list[str], tmp_path: Path) -> None:
+    script = tmp_path / "script.json"
+    script.write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit) as info:
+        main(["serve", *(str(tmp_path / a) if a == "script.json" else a for a in argv)])
+    assert info.value.code == 2
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"": {}}'])
+def test_cli_rejects_a_fake_script_that_is_not_a_task_object(content: str, tmp_path: Path) -> None:
+    script = tmp_path / "script.json"
+    script.write_text(content, encoding="utf-8")
+    with pytest.raises(SystemExit) as info:
+        main(["serve", "--profile", "fake", "--fake-script", str(script)])
+    assert info.value.code == 2
+
+
+def test_cli_rejects_a_missing_fake_script(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["serve", "--profile", "fake", "--fake-script", str(tmp_path / "absent.json")])
+    assert info.value.code == 2
+
+
 def test_build_refuses_a_non_positive_agent_timeout() -> None:
     with pytest.raises(ValueError, match="agent_timeout"):
         build("fake", agent_timeout=0)

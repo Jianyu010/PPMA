@@ -79,6 +79,9 @@ class Observation:
     """Every log line of the run (``log.txt``)."""
     state: dict[str, dict[str, Any]] = field(default_factory=dict)
     """The space's state records at the end, key → value (cold history inlined); optional."""
+    flow: dict[str, Any] | None = None
+    """``GET /v0/spaces/{space}/flow`` as the server published it (``flow.json``); optional, and
+    ``None`` when the attempt did not record it — which leaves ``flow_policy`` undecided."""
     manifests: dict[str, AppManifest] = field(default_factory=dict)
     """Each linked app's manifest; optional."""
     artifacts: Path | None = None
@@ -92,7 +95,8 @@ class Observation:
         cls, directory: Path, *, secrets: Iterable[str] = (), manifests: Iterable[Any] = ()
     ) -> "Observation":
         """An attempt's directory (spec §7.3): ``ledger.json``, ``feed.json``, ``status.json``,
-        ``log.txt`` and, when the runner wrote them, ``state.json`` and ``manifests.json``.
+        ``log.txt`` and, when the runner wrote them, ``state.json``, ``manifests.json`` and the
+        flow policy the server published (``flow.json``).
 
         Raises :class:`MissingEvidence` when one of the four every attempt writes is absent: an
         empty observation would let every invariant pass on nothing (#1508 F2)."""
@@ -110,12 +114,14 @@ class Observation:
             entries = entries.get("entries") or []
         parsed = [AppManifest.model_validate(item) for item in load("manifests.json", [])]
         parsed += [AppManifest.model_validate(item) for item in manifests]
+        policy = load("flow.json", None)
         return cls(
             ledger=list(entries),
             feed=list(load("feed.json", [])),
             status=dict(load("status.json", {})),
             logs=(directory / "log.txt").read_text(encoding="utf-8").splitlines(),
             state=dict(load("state.json", {})),
+            flow=dict(policy) if isinstance(policy, dict) else None,
             manifests={manifest.app: manifest for manifest in parsed},
             artifacts=directory,
             secrets=tuple(value for value in secrets if value),

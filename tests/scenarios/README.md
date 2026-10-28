@@ -77,7 +77,9 @@ The runner calls `invariants.check` on every attempt whose entrypoint wrote the 
 recorded in that attempt's `d9_invariants` entry as `Result.render()`. That entry is `VERIFIED`,
 `FAILED` (a failure past its report-only window) or `NOT_VERIFIED`; a `FAILED` attempt fails the
 case with `hard invariant failed: <name>` even when every declared step and predicate passed, and
-the run stops further paid attempts. An attempt without that evidence stays `NOT_VERIFIED` —
+the row is marked `hard_invariant_failed` so a counted case carrying one is never counted as a
+pass (§13). On the nightly bar that stops further paid attempts; on the Weekly rate bar it costs
+its own repeat and shows up in the reported rate. An attempt without that evidence stays `NOT_VERIFIED` —
 never scored as an empty pass — and the run-level `d9_invariants` is `VERIFIED` only when every
 planned attempt ran and every one was `VERIFIED`, so a hard failure can never leave the run
 looking D9-clean. Two entrypoints write that evidence. `live_entrypoint.py` (below) does so for
@@ -98,8 +100,10 @@ fixtures, `POST /_local/imports`) and `wait: settled`, and evaluates `ledger` an
 predicates (spec §8.2). Stand-ins, the inbox user (`first_option`, `dismiss`, `silent`) and the
 settle barrier with its stall watch are the soak's (`tests/soak/apps.py`, `driver.Night`), shared,
 not copied. `budget.minutes` bounds the steps, keeping `RESERVE_SECONDS` for the evidence: each
-attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.json` and
-`apps.json`. An unsupported step, predicate or setup key, a row it cannot build, or an attempt
+attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.json`,
+`apps.json` and, when its server answered the read, the flow policy it published as
+`flow.json` (spec §7.3; `flow_policy` is decided only with it). An unsupported step, predicate or
+setup key, a row it cannot build, or an attempt
 whose four required files are missing returns `{"blocked": reason}`, which the runner records as
 `BLOCKED`; a refused or over-budget call fails the hard invariants. Offline tests:
 `test_live_entrypoint.py`; its one `@pytest.mark.live` smoke runs `core-confidence/clear-command`
@@ -124,10 +128,15 @@ calls `function(case_dict, context_dict)` and expects exactly
 one declared manifest step/predicate. The child cannot print raw prompts or
 transcripts into the redacted report. A successful local assertion is only
 `OBSERVED_PASS`: it is **not** trusted physical-request accounting, a
-verified Actions artifact, or a Weekly PASS. The command exits **0** only
-when every selected scenario returned a validated `OBSERVED_PASS`, so the
-separate `make soak` and `make live` steps can run; any failed or missing
-case still exits nonzero.
+verified Actions artifact, or a Weekly PASS. On the weekly and biweekly tiers
+the run decides every planned repeat and reports D4's bar in `case_verdicts`
+(two of three repeats per case), `counted_cases`, `counted_passes`, `pass_rate`
+and `pass_rate_warning`; it exits **0** when every planned slot was decided and
+at least one counted case passed, or when the lane has no counted case at all
+(it runs, but can never authorize a checkpoint). A lane whose counted cases all
+failed exits nonzero with `no counted case passed`. The nightly tier keeps its
+all-green bar: every selected case must return a validated `OBSERVED_PASS`, and
+a failure stops the remaining paid attempts.
 
 The nightly lane reserves spec §7.2's single retry per case before any child
 starts, and spends it only when an attempt failed **only** on declared
@@ -175,7 +184,11 @@ plus the checksum-verified Electron zip; the runner forwards only the directory
 (`PPMA_SCENARIO_STABLE_RELEASE`). The entrypoint hands that tree to its installer through the
 installer's own hand-over, so `desktop.json` must record `channel: stable` and the tag. No
 pre-fetch, or one without `release.json`, is BLOCKED; a failed install fails the step and a
-`ppma` that does not start fails the predicate.
+`ppma` that does not start fails the predicate. When the installed server answers
+`GET /v0/spaces/me/flow` (ADR-0033), that policy is written as `flow.json` beside the four §7.3
+files — optional evidence, so a stable release that predates the route records no policy and
+`flow_policy` stays unverified rather than failing the install (#1287). `link_entrypoint.py`
+reads the same route from its own PPMA and writes it the same way.
 
 ### Missions cadence bridge (#1477, #1492 J/L)
 

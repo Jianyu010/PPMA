@@ -25,12 +25,17 @@ _OBS_PROBE_REASONS = {
     "vault_unconfigured": "set LIVE_APP_E2E_OBSIDIAN_VAULT on the Nightly runner",
     "vault_not_absolute": "configure an absolute test Vault path",
     "vault_missing": "provision an accessible Obsidian test Vault with .obsidian/",
-    "vault_symlink": "remove test Vault path symlinks",
+    "vault_symlink": "make the test Vault itself a real directory, not a symlink",
     "vault_not_marked": "authorize a dedicated test Vault with its marker file",
-    "obsidian_not_installed": "install Obsidian on the Nightly runner",
+    "obsidian_not_installed": (
+        "install Obsidian on the Nightly runner or set LIVE_APP_E2E_OBSIDIAN_BIN to its path"
+    ),
     "gui_unavailable": "provide a graphical Obsidian session on the Nightly runner",
+    "gui_not_in_environment": ("export DISPLAY/WAYLAND_DISPLAY into the Nightly runner service"),
     "prerequisites_present": "provide verified real app event, command, ACK and readback",
 }
+_NO_RECEIPT = "No authenticated external connector/app receipt was produced by Nightly"
+"""The one refusal a runner preflight may explain: the receipt is missing (#1708)."""
 _REQUIRED_PROOF = (
     "connector_id",
     "app_id",
@@ -108,9 +113,7 @@ def evaluate(
     if not _id(runner):
         return _blocked(result, "The execution runner identity is missing or invalid")
     if receipt is None:
-        return _blocked(
-            result, "No authenticated external connector/app receipt was produced by Nightly"
-        )
+        return _blocked(result, _NO_RECEIPT)
     if not isinstance(receipt, dict):
         return _blocked(result, "Malformed real-app evidence envelope")
     if receipt.get("tested_sha") != sha:
@@ -187,8 +190,12 @@ def render_summary(result: Report) -> str:
 
 
 def _explain_probe_blocker(result: Report, path: Path | None) -> None:
-    """Add a *blocking* runner diagnosis; no probe can grant real-app PASS."""
-    if path is None or result["status"] != "BLOCKED":
+    """Add a *blocking* runner diagnosis; no probe can grant real-app PASS.
+
+    Only the missing-receipt refusal is the runner's to explain. A BLOCKED for another reason (a
+    malformed run identity, a malformed evidence envelope) is a defect in this lane's own wiring,
+    and replacing it with a preflight hint would hide it (#1708 review)."""
+    if path is None or result["status"] != "BLOCKED" or result["reason"] != _NO_RECEIPT:
         return
     try:
         candidate = json.loads(path.read_text(encoding="utf-8"))

@@ -371,9 +371,13 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
                 assert record["type"] == message.type, (record, message.type)
                 assert record["target"] == message.target, (record, message.target)
         else:
-            # No command is legitimate only when the last decision chose silence.
-            assert last.value["kind"] == "noop", last.value
-            print("[live] commands on stream: 0 (last decision was noop)")
+            # No command is legitimate only when the last decision acted on nothing. `noop` and
+            # `update_state` both qualify: `decision_kind` maps a non-empty delta set to
+            # `update_state` (a silence that recorded the meal), and `CommandProposal.rationale`
+            # writes the `silence:` rationale only when nothing was issued or dispatched.
+            # `issue_command` and `dispatch` would mean the product acted off-stream.
+            assert last.value["kind"] in ("noop", "update_state"), last.value
+            print("[live] commands on stream: 0 (last decision acted on no app surface)")
 
         explained = await _request(
             app,

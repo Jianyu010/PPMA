@@ -54,6 +54,7 @@ const { askPage, explainText } = require("./askpage");
 const { buildStamp, clearSession, freshenGuiCache } = require("./guicache");
 const { LANGUAGES, fromSystem, htmlLang, language, readPick, t, use, writePick } = require("./i18n");
 const { rotatingLog } = require("./logfile");
+const { missionEnv } = require("./missions");
 const { startNotices } = require("./notices");
 const { watchInbox } = require("./inbox");
 const { watchAttention } = require("./attention");
@@ -196,7 +197,7 @@ async function ensurePpma() {
   try {
     log = rotatingLog(logPath);
     log.write(`\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
-    const env = { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) };
+    const env = missionEnv(config, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
     sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env, windowsHide: true });
   } catch (error) {
     log?.close();

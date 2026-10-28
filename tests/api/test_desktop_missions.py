@@ -1,0 +1,113 @@
+"""Desktop launches preserve explicit owner approvals for code missions."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+DESKTOP = Path(__file__).resolve().parents[2] / "desktop"
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+
+
+def _node(body: str) -> object:
+    result = subprocess.run(
+        ["node", "--input-type=commonjs"],
+        input=f"const {{ missionEnv }} = require({json.dumps(str(DESKTOP / 'missions.js'))});\n"
+        + body,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_ordinary_launch_passes_approved_repo_and_execution_to_backend(tmp_path: Path) -> None:
+    config = json.dumps({"mission_repos": {"Owner/Repo": str(tmp_path)}, "mission_code": True})
+    assert _node(f"console.log(JSON.stringify(missionEnv({config}, {{}})));") == {
+        "PPMA_MISSION_REPOS": json.dumps(
+            {"Owner/Repo": str(tmp_path)}, separators=(",", ":"), ensure_ascii=False
+        ),
+        "PPMA_MISSION_CODE": "on",
+    }
+
+
+def test_environment_override_can_disable_saved_code_execution(tmp_path: Path) -> None:
+    config = json.dumps({"mission_repos": {"owner/repo": str(tmp_path)}, "mission_code": True})
+    env = {"PPMA_MISSION_CODE": "off", "PPMA_MISSION_REPOS": "{}", "PPMA_AGENT_SANDBOX": "off"}
+    assert _node(f"console.log(JSON.stringify(missionEnv({config}, {json.dumps(env)})));") == env
+
+
+def test_defaults_approve_nothing_and_do_not_change_isolation() -> None:
+    assert _node("console.log(JSON.stringify(missionEnv({}, {PATH: 'existing'})));") == {
+        "PATH": "existing"
+    }
+    assert _node("console.log(JSON.stringify(missionEnv({mission_code: false}, {})));") == {
+        "PPMA_MISSION_CODE": "off"
+    }
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"mission_code": "on"},
+        {"mission_code": None},
+        {"mission_repos": []},
+        {"mission_repos": None},
+        {"mission_repos": {"not-a-repo": "/absolute"}},
+        {"mission_repos": {"owner/repo": "relative"}},
+        {"mission_repos": {"owner/repo": 42}},
+    ],
+)
+def test_invalid_approval_is_an_error_not_silent_fallback(config: object) -> None:
+    seen = _node(
+        f"try {{ missionEnv({json.dumps(config)}, {{}}); console.log('false'); }} "
+        "catch (e) { console.log(JSON.stringify(e.message)); }"
+    )
+    assert isinstance(seen, str)
+    assert "mission_" in seen
+
+
+def test_saved_config_is_ignored_when_environment_explicitly_overrides_it() -> None:
+    assert _node(
+        "console.log(JSON.stringify(missionEnv("
+        "{mission_code: 'invalid', mission_repos: null}, "
+        "{PPMA_MISSION_CODE: 'off', PPMA_MISSION_REPOS: '{}'})));"
+    ) == {"PPMA_MISSION_CODE": "off", "PPMA_MISSION_REPOS": "{}"}
+
+
+def test_mission_environment_does_not_mutate_input() -> None:
+    assert _node(
+        "const env = Object.freeze({PATH:'existing'}); "
+        "const config = Object.freeze({mission_code:true}); "
+        "missionEnv(config, env); console.log(JSON.stringify(env));"
+    ) == {"PATH": "existing"}
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_environment_override_respects_platform_case_rules(platform: str) -> None:
+    seen = _node(
+        f"Object.defineProperty(process, 'platform', {{value: {json.dumps(platform)}}}); "
+        "console.log(JSON.stringify(missionEnv({mission_code: true, mission_repos: null}, "
+        "{ppma_mission_code: 'off', ppma_mission_repos: '{}', "
+        "PPMA_MISSION_REPOS: '{}'})));"
+    )
+    assert isinstance(seen, dict)
+    if platform == "win32":
+        assert "PPMA_MISSION_CODE" not in seen
+    else:
+        assert seen["PPMA_MISSION_CODE"] == "on"
+    assert seen["ppma_mission_code"] == "off"
+
+
+def test_windows_lowercase_repo_override_bypasses_invalid_saved_mapping() -> None:
+    seen = _node(
+        "Object.defineProperty(process, 'platform', {value:'win32'}); "
+        "console.log(JSON.stringify(missionEnv({mission_repos:null}, "
+        "{ppma_mission_repos:'{}'})));"
+    )
+    assert seen == {"ppma_mission_repos": "{}"}

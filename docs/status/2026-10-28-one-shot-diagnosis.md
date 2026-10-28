@@ -1,0 +1,1 @@
+- 2026-10-28 — **Read-only one-shot Obsidian incident correlation (#1851)**: an owner-invoked, bounded SQLite diagnostic now distinguishes distinct write command IDs, repeated outcomes, new Feed notices and explicit recurring plans using metadata-only evidence; it makes no model or vault writes and does not claim to have established the incident's root cause.

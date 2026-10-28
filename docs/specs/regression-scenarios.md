@@ -391,15 +391,28 @@ One directory per run, `--out` (default `.ppma/scenarios/<run id>/`):
 
 ```
 run.json                 the run: verdicts, votes, metrics
-cases/<scenario>/<case>/<attempt>/ ledger.json  status.json  feed.json  apps.json  log.txt  cassette.json?
+cases/<scenario>/<case>/<attempt>/ ledger.json  status.json  feed.json  apps.json  log.txt  flow.json?  cassette.json?
 signoffs/<scenario>/<case>/<platform>-<backend>.yaml  biweekly only, copied from testers
 ```
 
 The four files every attempt writes — `ledger.json`, `feed.json`, `status.json`, `log.txt` — are
 required: an attempt directory without one is **blocked**, never scored as a pass, because an empty
 observation would let every hard invariant pass on nothing (#1508). `apps.json`, `cassette.json`,
-`state.json` and `manifests.json` are optional; the invariants that need the last two say so in
-their reason when they are absent.
+`state.json`, `manifests.json` and `flow.json` are optional; the invariants that need them say so
+in their reason when they are absent. `flow.json` is the flow policy the server published
+(`GET /v0/spaces/<space>/flow`) when the attempt read it; `flow_policy` (§8.1) is decided only
+with it, and an attempt without it leaves that name unverified rather than passed (#1287).
+
+`log.txt` ends with the attempt's driver-side tail: one `error: <line>` per ERROR record, one
+`stall: {…}` per wait that saw no progress, and — last — `unsettled: <n>`, how many settle
+barriers gave up. `tests/scenarios/case_checks.py` reads that tail to decide `no_errors` and
+`settles`; an attempt whose log does not end with the marker has recorded no settle outcome, so
+both names stay **unverified** rather than passing on an absent signal (#1287). The link
+entrypoint writes the tail whenever its barrier ran, and none when a step failed first. The install
+entrypoint does the same once the installed server answered: its barrier waits for the engine to
+reach `idle`, records a `stall: {…}` for each stretch it spent not idle without changing state, and
+ends with `unsettled: 0` or `unsettled: 1`; an install whose server never answered writes no marker
+at all.
 
 `run.json`:
 
@@ -463,7 +476,7 @@ Checked on **every** case run, whatever the vote says (#1283). `default` is:
 | `no_open_asks` | a feed question remains open. For `inbox_user: silent` with N > 0, waived only if disjoint exact-count title selectors cover every pending question and an unfiltered predicate asserts total N (§11.1); N = 0 passes normally without waiver; unexpected questions fail | `checks.no_owed_answers` (its question half) |
 | `requests_answered` | a `user.request` got no decision | `checks.requests_answered` |
 | `within_cap` | the case exceeded its own `budget.calls` | `checks.call_cap` |
-| `flow_policy` | a command crossed a flow pair rule 13 denies (ADR-0033) | ledger `command` entries vs the flow table |
+| `flow_policy` | a rule-13 hold (ADR-0033) is at a level other than the one the published policy pins for its pair, or the hold tally is not the sum of its rows | `checks.flow_policy_holds`: `status.flow.holds` vs `flow.json` |
 
 The soak's checks are refactored into functions over one case's `Observation`, so the soak and the
 runner use the same code. `checks.no_owed_answers` stays as it is for the soak, which keeps both

@@ -7,14 +7,17 @@ request. It never merges, never force-pushes and never writes to a branch outsid
 
 The token comes from ``PPMA_GITHUB_TOKEN`` at call time. It is passed to Git through
 ``GIT_CONFIG_COUNT``/``GIT_CONFIG_KEY_n`` environment variables (never argv, never the remote
-URL, never ``.git/config``), and GitHub's API receives it as a bearer header. Every message this
-module returns is scrubbed of the token before it reaches a delivery record or the log.
+URL, never ``.git/config``), and GitHub's API receives it as a bearer header. Git's own HTTP
+endpoint accepts only Basic credentials, so the header built for Git is
+``Basic <base64(x-access-token:token)>`` while the API's is ``Bearer <token>``. Every message
+this module returns is scrubbed of the token before it reaches a delivery record or the log.
 
 Only ``ppma.bootstrap`` constructs this class (AGENTS.md invariant 6); the Runtime depends on the
 port, not on this adapter.
 """
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -304,14 +307,34 @@ _INHERITED_GIT_VARIABLES = frozenset(
         "GIT_COMMON_DIR",
         "GIT_CONFIG_PARAMETERS",
         "GIT_CONFIG_SYSTEM",
+        "GIT_CURL_VERBOSE",
         "GIT_DIR",
         "GIT_INDEX_FILE",
         "GIT_NAMESPACE",
         "GIT_OBJECT_DIRECTORY",
+        "GIT_TRACE",
+        "GIT_TRACE_CURL",
+        "GIT_TRACE_REDACT",
         "GIT_WORK_TREE",
     }
 )
-"""Variables that would point ``git -C <temp>`` at the owner's repository instead (#1826 F2)."""
+"""Variables that would point ``git -C <temp>`` at the owner's repository, or make it print the
+credential it sends: a traced run must not reach the delivery record (#1883 review F3)."""
+
+
+def _git_credential(token: str) -> str:
+    """The encoded credential Git sends: ``x-access-token:<token>``, base64 (#1862)."""
+    return base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+
+
+def _git_authorization(token: str) -> str:
+    """The ``http.extraheader`` value Git sends (#1862).
+
+    GitHub's git endpoint rejects ``Authorization: Bearer`` with ``remote: invalid credentials``
+    and then asks for a username, which no delivery can answer; the REST API is the one that
+    accepts a bearer token. Git's credential is ``Basic`` over ``x-access-token:<token>``.
+    """
+    return f"Authorization: Basic {_git_credential(token)}"
 
 
 def _git_environment(
@@ -334,7 +357,7 @@ def _git_environment(
         "GIT_CONFIG_KEY_0": "credential.helper",
         "GIT_CONFIG_VALUE_0": "",
         "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader",
-        "GIT_CONFIG_VALUE_1": f"Authorization: Bearer {token}",
+        "GIT_CONFIG_VALUE_1": _git_authorization(token),
         "GIT_CONFIG_KEY_2": "commit.gpgsign",
         "GIT_CONFIG_VALUE_2": "false",
         "GIT_CONFIG_KEY_3": "core.hooksPath",
@@ -377,9 +400,15 @@ def _pull_request_body(request: DeliveryRequest) -> str:
 
 
 def _safe(message: str, token: str) -> str:
-    """``message`` without the token, bounded for a delivery record."""
+    """``message`` without the token — raw, encoded, or in the header Git sends — bounded.
+
+    The encoded forms matter as much as the raw token: the base64 credential in
+    ``http.extraheader`` decodes to a usable one (#1883 review F3), so a message that echoes the
+    Git environment must not carry it.
+    """
     if token:
-        message = message.replace(token, "***")
+        for secret in (_git_authorization(token), _git_credential(token), token):
+            message = message.replace(secret, "***")
     return message.strip()[:MAX_MESSAGE_CHARS]
 
 

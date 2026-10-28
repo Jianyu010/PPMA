@@ -17,14 +17,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 import pytest
 
 from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest
+from tests.api import helpers as api_helpers
 from tests.api import system_helpers as v0
+from tests.scenarios import case_checks, runner
 from tests.scenarios import live_entrypoint as live
-from tests.scenarios import runner
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, Scenario, load_reservoir
 from tests.soak import driver
@@ -130,6 +132,36 @@ def test_every_step_and_predicate_kind_runs_and_writes_its_evidence(tmp_path: Pa
     assert [command["type"] for command in commands] == ["fakerecv.act"]
     manifests = json.loads((evidence / "manifests.json").read_text())
     assert {manifest["app"] for manifest in manifests} == {"fakeboth", "fakerecv"}
+    policy = json.loads((evidence / "flow.json").read_text())
+    assert policy["space"] == "me", "the policy the attempt's own server published"
+    assert "flow_policy" in case_checks.assess(evidence).decided, "two artifacts decide the name"
+
+
+@pytest.mark.parametrize("failure", ["http_503", "malformed_json", "transport"])
+def test_optional_flow_read_failure_is_unverified_not_a_failed_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """#1287 F1: optional flow evidence cannot turn a healthy attempt red."""
+    original_request = api_helpers.request
+
+    async def request(*args: Any, **kwargs: Any) -> Any:
+        if len(args) >= 3 and args[1] == "GET" and str(args[2]).endswith("/flow"):
+            if failure == "http_503":
+                return SimpleNamespace(status=503, json=lambda: {})
+            if failure == "malformed_json":
+                return SimpleNamespace(status=200, json=lambda: json.loads("not-json"))
+            raise httpx.RequestError("flow endpoint unavailable")
+        return await original_request(*args, **kwargs)
+
+    monkeypatch.setattr(api_helpers, "request", request)
+    receipt = _attempt(tmp_path, _case(), _acting())
+    evidence = tmp_path / "evidence"
+    assert receipt["steps"] == [True] * 4
+    assert receipt["hard_invariants"] is True
+    assert not (evidence / "flow.json").exists()
+    verdicts = case_checks.assess(evidence)
+    assert "flow_policy" in verdicts.unverified
+    assert "flow_policy" not in verdicts.decided
 
 
 def test_a_failing_predicate_is_reported_false(tmp_path: Path) -> None:
@@ -142,6 +174,7 @@ def test_a_failing_predicate_is_reported_false(tmp_path: Path) -> None:
 def test_the_call_cap_refusal_fails_the_hard_invariants(tmp_path: Path) -> None:
     receipt = _attempt(tmp_path, _case(), _acting(), max_calls=1)
     assert receipt["hard_invariants"] is False
+    assert receipt["failure_code"] == "model_call_refused"
     assert receipt["calls_used"] <= 1
 
 
@@ -358,3 +391,29 @@ def test_an_unreadable_fixture_is_unsupported(
     monkeypatch.setattr(Path, "read_bytes", unreadable)
     with pytest.raises(live.Unsupported, match="unreadable"):
         live.fixtures(case)
+
+
+@pytest.mark.parametrize(
+    ("steps", "problems", "unsettled", "sent", "refused", "cap", "expected"),
+    [
+        ([True], [], 0, 1, 0, 4, None),
+        ([True], [], 1, 1, 0, 4, None),
+        ([True], ["driver failed"], 1, 1, 1, 4, "model_call_refused"),
+        ([True], ["driver failed"], 1, 1, 0, 4, "driver_problem"),
+        ([True], [], 1, 5, 0, 4, "call_cap_exceeded"),
+        ([False], ["driver failed"], 1, 1, 1, 4, "step_failed"),
+    ],
+)
+def test_redacted_failure_code_precedence_matches_hard_verdict(
+    steps: list[bool],
+    problems: list[str],
+    unsettled: int,
+    sent: int,
+    refused: int,
+    cap: int,
+    expected: str | None,
+) -> None:
+    seen = driver.Observation(problems=problems, unsettled=unsettled)
+    code = live._failure_code(steps, seen, sent, refused, cap)
+    assert code == expected
+    assert (code is None) == (all(steps) and not problems and not refused and sent <= cap)

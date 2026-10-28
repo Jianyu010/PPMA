@@ -652,6 +652,10 @@ holds everything the model saw, so with no `--cassette` `record` writes
 `<data dir>/cassettes/<UTC stamp>.json`, and a `--cassette` inside a git work tree is refused
 unless `--synthetic` says the run's data is made up (written in the cassette's `synthetic`
 header; PPMA#463, ADR-0035). `replay` always names its cassette.
+`--fake-script <file>` loads a JSON object of answers by task — the fake agent's own script — so
+a fake-profile run can decide and ask the user deterministically with no model; it applies to the
+fake profile's fake agent only, never beside a handed-in agent, and replay inference never takes
+one (#1293).
 
 At the HyperAgent `Agent.ask` boundary, a `TextShape` answer must contain visible non-blank text:
 blank results are re-asked once in plain text, then fail permanently. JSON arrays are checked
@@ -753,6 +757,12 @@ wall clock (300 s at most) and is refused past 512 MiB; it is moved into `repo/`
 complete, so a resumed attempt keeps the checkout it was working on and never adopts a torn tree.
 A staging failure — no such work tree, an unsafe entry, the bounds — is reviewed as a failed run
 on both the managed and the legacy path; an unusable setting refuses to start.
+
+The desktop can persist the same owner approvals as `mission_repos` (repository-to-absolute-path
+object) and `mission_code` (boolean) in `~/.config/ppma/desktop.json` (#1878). It passes them
+to the existing bootstrap settings when it starts a sidecar; explicit environment values win.
+These fields do not disable isolation, enable managed Missions or authorize publishing.
+The backend still validates the Git worktrees; restart it after editing desktop settings.
 
 `PPMA_MISSION_CODE` (`on|off`, default `off`) lets a mission execute in an approved checkout
 (#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git

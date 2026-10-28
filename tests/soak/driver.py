@@ -74,6 +74,9 @@ class Observation:
     """Each wait that saw no progress for ``stall_seconds``: phase, state, waiting_for."""
     problems: list[str] = field(default_factory=list)
     """Driver-side failures: a rejected post or upload, a phase that never settled."""
+    flow: dict[str, Any] | None = None
+    """The flow policy the server published (``GET /v0/spaces/<space>/flow``), when the attempt
+    recorded it; ``None`` leaves ``flow_policy`` undecided (#1287)."""
     phases: dict[str, float] = field(default_factory=dict)
     """Wall seconds per phase."""
     ask_wall_seconds: list[float] = field(default_factory=list)
@@ -137,7 +140,12 @@ def _capture_model_latency() -> Iterator[_Latency]:
 
 
 @contextmanager
-def _capture_errors() -> Iterator[_Errors]:
+def capture_errors() -> Iterator[_Errors]:
+    """Record every ERROR (and above) line from any logger while the block runs.
+
+    The driver's own ``errors`` come from here, and so does any other entrypoint that runs PPMA
+    in-process and wants the same evidence: one capture, never a copy (#1287).
+    """
     handler = _Errors()
     root = logging.getLogger()
     root.addHandler(handler)
@@ -446,7 +454,7 @@ async def play(
 
 async def observed(run: Callable[[], Awaitable[Observation]]) -> Observation:
     """``run()``'s observation with every ERROR log line and completed ask's wall time added."""
-    with _capture_errors() as errors, _capture_model_latency() as latencies:
+    with capture_errors() as errors, _capture_model_latency() as latencies:
         seen = await run()
     seen.errors = list(errors.lines)
     seen.ask_wall_seconds = list(latencies.samples)

@@ -17,30 +17,53 @@ from typing import Any
 
 import pytest
 
-from tests.scenarios import install_entrypoint, runner
+from tests.scenarios import case_checks, install_entrypoint, runner
 from tests.scenarios.schema import Case, _read_yaml
 
 REPO = Path(__file__).resolve().parents[2]
 CASE_YAML = Path(__file__).parent / "install-clean/cases/linux-stable/case.yaml"
 TAG = "ppma-v0.4.0"
 SHA = "c" * 40
+POLICY = {
+    "space": "me",
+    "clearances": [{"label": "health", "target": "diet", "level": "limited"}],
+    "labels": ["health", "financial", "personal"],
+    "pending": [],
+}
 LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="the worker runs the Linux-only case for real"
 )
 
 SERVE = """#!/usr/bin/env python3
-import http.server, json, sys
+import http.server, json, sys, time
 if sys.argv[1:2] != ["serve"] or {fail!r}:
     sys.exit(3)
 port = int(sys.argv[sys.argv.index("--port") + 1])
-BODIES = {{"/_local/status": {{"state": "idle"}}, "/_local/ledger": {{"entries": [], "head": 0}},
-          "/_local/feed": {{"items": []}}}}
+STATES = {states!r}
+FLOW = {flow!r}
+FLOW_DELAY = {flow_delay!r}
+NULL_AFTER = {null_after!r}
+seen = [0]
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = BODIES.get(self.path.split("?")[0])
-        self.send_response(200 if body is not None else 404)
+        path = self.path.split("?")[0]
+        text = None
+        if path == "/_local/status":
+            if NULL_AFTER is not None and seen[0] >= NULL_AFTER:
+                text = "null"
+            else:
+                text = json.dumps({{"state": STATES[min(seen[0], len(STATES) - 1)]}})
+                seen[0] += 1
+        elif path == "/_local/ledger":
+            text = json.dumps({{"entries": [], "head": 0}})
+        elif path == "/_local/feed":
+            text = json.dumps({{"items": []}})
+        elif path == "/v0/spaces/me/flow" and FLOW is not None:
+            time.sleep(FLOW_DELAY)
+            text = json.dumps(FLOW)
+        self.send_response(200 if text is not None else 404)
         self.end_headers()
-        self.wfile.write(json.dumps(body or {{}}).encode())
+        self.wfile.write((text or "{{}}").encode())
     def log_message(self, *args):
         pass
 http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
@@ -71,6 +94,10 @@ def _release(
     install_fails: bool = False,
     channel: str = "stable",
     record: dict[str, Any] | None = None,
+    states: tuple[str, ...] = ("idle",),
+    flow: dict[str, Any] | None = None,
+    flow_delay: float = 0.0,
+    null_after: int | None = None,
 ) -> Path:
     release = tmp_path / "release"
     (release / "src" / "scripts").mkdir(parents=True)
@@ -81,7 +108,15 @@ def _release(
             channel=channel,
         )
     )
-    (release / "src" / "ppma").write_text(SERVE.format(fail=serve_fails))
+    (release / "src" / "ppma").write_text(
+        SERVE.format(
+            fail=serve_fails,
+            states=list(states),
+            flow=flow,
+            flow_delay=flow_delay,
+            null_after=null_after,
+        )
+    )
     (release / "release.json").write_text(
         json.dumps(record or {"channel": "stable", "ref": TAG, "sha": SHA})
     )
@@ -107,13 +142,18 @@ def _context(tmp_path: Path) -> dict[str, Any]:
     return {"platform": "linux", "artifact_dir": str(tmp_path / "evidence")}
 
 
-def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: Path | None) -> dict[str, Any]:
+def _run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    release: Path | None,
+    case: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if release is None:
         monkeypatch.delenv(install_entrypoint.RELEASE_ENV, raising=False)
     else:
         monkeypatch.setenv(install_entrypoint.RELEASE_ENV, str(release))
     monkeypatch.setenv("OPENAI_API_KEY", "sk-live-row-key")
-    return install_entrypoint.run_case(_case(), _context(tmp_path))
+    return install_entrypoint.run_case(case or _case(), _context(tmp_path))
 
 
 @pytest.mark.usefixtures("loopback_only")
@@ -127,7 +167,127 @@ def test_clean_stable_install_that_starts_passes(
     for name in ("ledger.json", "feed.json", "status.json", "log.txt"):
         assert (evidence / name).is_file(), name
     assert json.loads((evidence / "status.json").read_text()) == {"state": "idle"}
-    assert TAG in (evidence / "log.txt").read_text()
+    log = (evidence / "log.txt").read_text()
+    assert TAG in log
+    # The settle outcome case_checks reads (§8.1, #1287) is the log's last line.
+    assert log.splitlines()[-1] == "unsettled: 0"
+    verdicts = case_checks.assess(evidence)
+    assert verdicts.decided["settles"] is True
+    assert verdicts.decided["no_errors"] is True
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_the_flow_policy_the_installed_server_publishes_is_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``flow.json`` is read from the installed server itself, not assumed (#1287)."""
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, flow=POLICY))
+    assert receipt["predicates"] == [True]
+    written = json.loads((tmp_path / "evidence" / "flow.json").read_text())
+    assert written == POLICY
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_release_without_the_flow_route_still_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older stable release answers 404 there: optional evidence, never a failed install."""
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path))
+    assert receipt["predicates"] == [True]
+    assert not (tmp_path / "evidence" / "flow.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_flow_read_that_hangs_never_costs_the_attempt_its_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The optional read is bounded, and its failure may not discard the reads that came before.
+
+    A route that is slow to answer used to run on the client's default timeout, past the case's
+    budget and the evidence's reserve: the worker killed the child and the attempt lost the three
+    §7.3 files it already held (#1908 F1).
+    """
+    monkeypatch.setattr(install_entrypoint, "FLOW_READ_S", 0.2)
+    release = _release(tmp_path, flow=POLICY, flow_delay=2.0)
+    receipt = _run(tmp_path, monkeypatch, release)
+    assert receipt["predicates"] == [True]
+    evidence = tmp_path / "evidence"
+    for name in ("ledger.json", "feed.json", "status.json", "log.txt"):
+        assert (evidence / name).is_file(), name
+    assert not (evidence / "flow.json").exists(), "a read that timed out recorded no policy"
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_status_read_that_answers_no_object_is_a_recorded_barrier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 200 whose body is JSON ``null`` must record an unsettled barrier, not crash (#1902 F1)."""
+    monkeypatch.setattr(install_entrypoint, "SETTLE_TIMEOUT_S", 0.4)
+    monkeypatch.setattr(install_entrypoint, "POLL_SECONDS", 0.05)
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, null_after=1))
+    assert receipt["predicates"] == [False]
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert '"state": null' in log, "the stall records the state it could not read"
+    assert log.splitlines()[-1] == "unsettled: 1"
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_server_that_never_reaches_idle_is_not_a_started_ppma(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answered port is not a settled engine: the barrier gives up and the attempt fails."""
+    monkeypatch.setattr(install_entrypoint, "SETTLE_TIMEOUT_S", 0.4)
+    monkeypatch.setattr(install_entrypoint, "POLL_SECONDS", 0.05)
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, states=("working",)))
+    assert receipt["steps"] == [True]
+    assert receipt["predicates"] == [False]
+    assert receipt["hard_invariants"] is False, "a server that never settled held nothing"
+    evidence = tmp_path / "evidence"
+    log = (evidence / "log.txt").read_text()
+    assert "stall: " in log
+    assert log.splitlines()[-1] == "unsettled: 1"
+    assert case_checks.assess(evidence).decided["settles"] is False
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_server_that_settles_after_starting_slowly_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The barrier waits for idle instead of reading the first state and moving on."""
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, states=("working", "idle")))
+    assert receipt["predicates"] == [True]
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert log.splitlines()[-1] == "unsettled: 0"
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_the_settle_wait_never_spends_the_evidence_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A case whose budget is spent still reads once: an idle server settles, a busy one is told."""
+    spent = _case()
+    spent["budget"]["minutes"] = 0.001
+    idle = _run(tmp_path / "idle", monkeypatch, _release(tmp_path / "idle"), spent)
+    assert idle["predicates"] == [True]
+    busy = _case()
+    busy["budget"]["minutes"] = 0.001
+    release = _release(tmp_path / "busy", states=("working",))
+    assert _run(tmp_path / "busy", monkeypatch, release, busy)["predicates"] == [False]
+    log = (tmp_path / "busy" / "evidence" / "log.txt").read_text()
+    assert log.splitlines()[-1] == "unsettled: 1"
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_server_that_never_answered_claims_no_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No barrier ran, so the log carries no outcome and case_checks decides nothing from it."""
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, serve_fails=True))
+    # Nothing contradicted the invariants: the barrier never ran, so it reports no outcome and
+    # the receipt keeps its predicate-only failure (spec §7.2 keeps that failure retryable).
+    assert receipt["hard_invariants"] is True
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert not any(line.startswith("unsettled: ") for line in log.splitlines())
 
 
 @pytest.mark.usefixtures("loopback_only")
@@ -170,6 +330,7 @@ def test_failed_installer_fails_the_step(tmp_path: Path, monkeypatch: pytest.Mon
     receipt = _run(tmp_path, monkeypatch, _release(tmp_path, install_fails=True))
     assert receipt["steps"] == [False]
     assert receipt["predicates"] == [False]
+    assert receipt["hard_invariants"] is False
     assert "calls_used" in receipt  # a real failure, not a missing release
     assert (tmp_path / "evidence" / "log.txt").is_file()
     assert not (tmp_path / "evidence" / "status.json").exists()

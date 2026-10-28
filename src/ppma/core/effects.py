@@ -190,6 +190,19 @@ def verdict_at(effect: Effect, now: datetime) -> Verdict | None:
     return UNCONFIRMED if now >= effect.window_ends_at else None
 
 
+def contradiction_text(effect: Effect) -> str:
+    """The Core's own sentence for a contradicted effect, naming the app's record (#1810).
+
+    It is the wake's text, so the Commander reads what the app reported without having to infer
+    it from refs, and the review's, so the transcript says the same to the next mission.
+    """
+    item = effect.evidence[-1].item_id if effect.evidence else ", ".join(effect.item_ids)
+    return (
+        f"The app reports {effect.target} {item} gone, so the {effect.type} a mission proposed "
+        "did not hold; the Commander decides what its outcome is."
+    )
+
+
 def parse(record: StateRecord) -> Effect:
     """The effect ``record`` holds."""
     return Effect.model_validate(record.value)

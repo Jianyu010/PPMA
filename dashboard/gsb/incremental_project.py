@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from .board import BoardStore
 from .ci_lanes import LANES, PR_EVENTS, build_lanes, window_start
 from .ci_gates import summary as gate_summary
-from .collectors import Context, collect_ci, summarize_issues, summarize_prs, days_between
+from .collectors import Context, collect_ci, summarize_issues, summarize_prs, days_between, stable_release
 from .coverage_store import CoverageStore
 from .history import read_json, encode
 from .lines import canonical_branch, configured_lines, line_of, target_of
@@ -162,6 +162,20 @@ def _executed(runs):
              "url": t.get("url"), "scores": t.get("scores", []),
              "totals": t.get("counts"), "duration_ms": None, "detail": {"files": [], "failures": [], "projects": [], "stats": {}}}
             for r, t in latest_reports.values()]
+
+
+def release_window(history, limit=30):
+    """The newest ``limit`` releases, plus the newest stable one when that window holds none.
+
+    A nightly publishes a prerelease every night (#1896), so a month of them can push the newest
+    stable release out of the window; ``gsb.morning`` would then owe one every night and name
+    none. The extra stable release is appended, not sorted in, so the window keeps its order.
+    """
+    releases = history.select("releases", limit=limit)
+    if any(stable_release(row.get("tag"), row.get("prerelease")) for row in releases):
+        return releases
+    return releases + history.select(
+        "releases", lambda row: stable_release(row.get("tag"), row.get("prerelease")), limit=1)
 
 
 def build_snapshot(sync):
@@ -355,7 +369,7 @@ def build_snapshot(sync):
         history.changed[".sync/supplements.json"] = encode(supplements)
     main = views[lines[0]["key"]]
     runs = main["runs"]
-    releases = history.select("releases", limit=30)
+    releases = release_window(history)
     for release in releases:
         release["validation_run_ids"] = [r["id"] for r in runs if r["sha"] == release["sha"] and r["channel"] == "release"]
     repo = {k: meta.get(k) for k in ("description", "default_branch", "language", "pushed_at")}

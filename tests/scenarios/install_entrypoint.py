@@ -14,8 +14,14 @@ The entrypoint hands the copied tree to its installer through the installer's ow
 (``PPMA_HANDOVER_SRC``/``CHANNEL``/``REF``, #659), exactly as an installer that fetched the source
 itself does, so the install records ``channel: stable`` and the tag. Then it starts the installed
 ``ppma`` that ``desktop.json`` names, on a fresh data directory with the fake agent (no model
-calls), through ``scripts/ci_upgrade.py``'s ``Server``, and writes the four evidence files; an
-attempt whose server never answered writes only ``log.txt``.
+calls), through ``scripts/ci_upgrade.py``'s ``Server``, waits for its engine to settle to ``idle``
+and writes the four evidence files plus, when the installed server answers that route, the flow
+policy as ``flow.json``; an attempt whose server never answered writes only ``log.txt``.
+
+The attempt records that settle outcome the way ``tests/scenarios/case_checks.py`` reads it
+(#1287): one ``stall: {…}`` line per stretch the server spent not idle without changing state, and
+``unsettled: <n>`` last. A server that answered but never reached idle is not a started PPMA, so it
+fails the predicate and the hard invariants instead of passing on a port that opened.
 
 A missing or incomplete pre-fetch is BLOCKED (a receipt without ``calls_used``), never a PASS.
 """
@@ -29,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +47,16 @@ STABLE_TAG = re.compile(r"ppma-v(\d+\.\d+\.0)\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 INSTALL_TIMEOUT_S = 240
 """Inside the case's five-minute budget, leaving the start and the evidence a minute."""
+SETTLE_TIMEOUT_S = 60.0
+"""How long the installed server has to reach ``idle`` once it answers: ``Server.start`` already
+waited for its HTTP surface, so what is left is the engine's own settling, not a slow boot."""
+POLL_SECONDS = 0.5
+FLOW_READ_S = 10.0
+"""How long the optional flow-policy read may take, itself capped by the case's deadline: an
+optional read that hangs must not spend the evidence's reserve or the case's budget (#1908 F1)."""
+EVIDENCE_RESERVE_S = 15.0
+"""Held back from the case's own budget for the three reads, the receipt and the server's stop:
+the barrier must not spend the evidence's share and be killed before it writes what it saw."""
 STEPS = [{"install": {"platform": "linux", "channel": "stable"}}]
 PREDICATES = [{"install": {"channel": "stable", "startup": "succeeds"}}]
 SETUP = {"profile": "clean-install", "channel": "stable"}
@@ -159,14 +176,121 @@ def _installed(home: Path, ref: str) -> tuple[Path | None, list[str]]:
     return ppma, problems
 
 
-def _evidence(server: Server) -> dict[str, Any]:
-    """The three reads every attempt keeps (spec §7.3), from the installed server."""
-    feed = server.get(f"/_local/feed?space={SPACE}")
+def _window(until: float) -> float:
+    """How long one read may take: what is left of the deadline, but never a hang.
+
+    A read left on the client's default timeout can still be waiting when the worker kills the
+    child, which throws away the evidence the attempt already holds; a short window turns a stuck
+    route into "this read said nothing". The floor keeps the first read of a spent budget alive,
+    since the barrier always reads once (#1908 F1).
+    """
+    return max(POLL_SECONDS, until - time.monotonic())
+
+
+def _object(server: Server, path: str, *, timeout: float) -> dict[str, Any] | None:
+    """The object ``GET path`` answered within ``timeout``, or ``None`` for anything else.
+
+    ``Server.get`` is the strict form: a non-200 or a body that is not an object is an
+    :class:`UpgradeError`. A poll or an optional read uses this instead, because a body it cannot
+    use is "that read said nothing", not a crash that loses the attempt (#1902 F1).
+    """
+    code, body = server.call("GET", path, timeout=timeout)
+    if code != 200:
+        return None
+    try:
+        value = json.loads(body)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _evidence(server: Server, until: float) -> dict[str, Any]:
+    """The three reads every attempt keeps (spec §7.3), from the installed server.
+
+    Each is bounded by what is left of the barrier's deadline, so a route that stops answering
+    fails one read rather than the whole reserve (#1908 F1).
+    """
+    feed = server.get(f"/_local/feed?space={SPACE}", timeout=_window(until))
     return {
-        "status.json": server.get(f"/_local/status?space={SPACE}"),
-        "ledger.json": server.get(f"/_local/ledger?space={SPACE}"),
+        "status.json": server.get(f"/_local/status?space={SPACE}", timeout=_window(until)),
+        "ledger.json": server.get(f"/_local/ledger?space={SPACE}", timeout=_window(until)),
         "feed.json": feed.get("items", []) if isinstance(feed, dict) else [],
     }
+
+
+def _flow(server: Server, until: float) -> dict[str, Any] | None:
+    """The flow policy the installed server publishes, or ``None`` when it answers none (#1287).
+
+    Optional evidence: §8.1's ``flow_policy`` needs this policy and the rule-13 holds
+    ``status.json`` carries, so a stable release that predates the route leaves that name
+    unverified instead of failing an install that otherwise started (ADR-0033). ``until`` is the
+    barrier's own deadline: the read may not spend the evidence's reserve, so a route that hangs
+    is skipped rather than run past the case's budget (#1908 F1).
+    """
+    left = until - time.monotonic()
+    if left <= 0:
+        return None
+    return _object(server, f"/v0/spaces/{SPACE}/flow", timeout=min(FLOW_READ_S, left)) or None
+
+
+def _deadline(case: dict[str, Any]) -> float:
+    """The case's own ``budget.minutes``, when it runs out, less the evidence's share.
+
+    The worker kills the child at that budget (#1287), so the barrier may only use what the
+    install and the start left over: an install that spent its installer window must still get
+    its three reads and its receipt written.
+    """
+    budget = case.get("budget")
+    minutes = budget.get("minutes") if isinstance(budget, dict) else None
+    seconds = float(minutes) * 60 if isinstance(minutes, (int, float)) and minutes > 0 else 300.0
+    return time.monotonic() + seconds - EVIDENCE_RESERVE_S
+
+
+def _settle(server: Server, stalls: list[dict[str, Any]], until: float) -> bool:
+    """Wait for the installed server's engine to reach ``idle``; the stalls it saw on the way.
+
+    ``Server.start`` returns when the server answers, which proves a port, not a working PPMA: a
+    fresh install whose state never becomes ``idle`` has not finished starting, and the case's
+    ``startup: succeeds`` is unproven. A stretch in which the state does not change while the
+    server is not idle is a stall; it stays recorded even if the state later moves, because §8.1's
+    ``settles`` fails on any stall (#1287). ``stalls`` belongs to the caller so a read that raises
+    after a stall still leaves that stall in the attempt's evidence, and ``until`` is the latest
+    moment the case's budget allows. The first read always happens: a server already idle settles
+    even when the install used the whole budget.
+    """
+    deadline = min(time.monotonic() + SETTLE_TIMEOUT_S, until)
+    # Fixed when a no-progress stretch starts: a window recomputed each poll would shrink under
+    # the wait and trip it early (#1287 F2).
+    window = max(POLL_SECONDS, SETTLE_TIMEOUT_S / 2)
+    state: Any = None
+    since = time.monotonic()
+    recorded = False
+    while True:
+        # A status read that answered no object is "no state", not a crashed barrier: the stall
+        # window judges it, and the attempt still writes what it saw (#1902 F1).
+        status: dict[str, Any] = (
+            _object(server, f"/_local/status?space={SPACE}", timeout=_window(deadline)) or {}
+        )
+        moved = status.get("state")
+        now = time.monotonic()
+        if moved == "idle":
+            return True
+        if moved != state:
+            state, since, recorded = moved, now, False
+        elif not recorded and now - since >= window:
+            recorded = True
+            stalls.append(
+                {
+                    "phase": "startup",
+                    "state": moved,
+                    "waiting_for": status.get("waiting_for"),
+                    "current": status.get("current"),
+                    "seconds": round(now - since, 1),
+                }
+            )
+        if now >= deadline:
+            return False
+        time.sleep(POLL_SECONDS)
 
 
 def _write(output: Path, files: dict[str, Any], log: str) -> None:
@@ -206,6 +330,7 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         (output / "blocked.txt").write_text(f"{exc}\n", encoding="utf-8")
         return blocked
 
+    until = _deadline(case)
     work = Path(tempfile.mkdtemp(prefix="ppma-install-"))
     try:
         home = work / "home"
@@ -226,14 +351,31 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         # observed PPMA writes no status/ledger/feed, so its D9 stays NOT_VERIFIED (#1508).
         files: dict[str, Any] = {}
         started = False
+        settled = False
+        entered = False
+        stalls: list[dict[str, Any]] = []
         server: Server | None = None
         if ppma is not None:
             server = _Installed(ppma, work, env)
             try:
                 server.start()
-                read = _evidence(server)
+                # From here the barrier ran: a read that raises before it returns is an unsettled
+                # barrier, never a settlement it cannot show.
+                entered = True
+                settled = _settle(server, stalls, until)
+                read = _evidence(server, until)
                 started = isinstance(read["status.json"], dict) and bool(read["status.json"])
                 files = read if started else {}
+                if files:
+                    # The policy is optional evidence, and the three reads it follows are not:
+                    # a flow read that fails or times out may never discard them (#1908 F1).
+                    try:
+                        if (policy := _flow(server, until)) is not None:
+                            files["flow.json"] = policy
+                    except (UpgradeError, OSError, ValueError):
+                        pass
+                if not settled:
+                    problems.append("the installed ppma did not settle to idle")
             except (UpgradeError, OSError, ValueError) as exc:
                 problems.append(f"the installed ppma did not start: {exc}")
             finally:
@@ -245,15 +387,22 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         if server is not None:
             log += "\n--- ppma serve ---\n" + _read(server.log)
         log += "".join(f"\nproblem: {problem}" for problem in problems)
+        log += "".join(f"\nstall: {json.dumps(stall, sort_keys=True)}" for stall in stalls)
+        if entered:
+            # Last line on purpose: case_checks only reads the outcome at the end (#1287).
+            log += f"\nunsettled: {0 if settled else 1}"
         try:
             _write(output, files, log)
         except OSError:
             return blocked
+        installed = ran and ppma is not None
         return {
-            "steps": [ran and ppma is not None],
-            "predicates": [ran and started and not problems],
-            # The fake agent made no model call and nothing outlived the attempt.
-            "hard_invariants": True,
+            "steps": [installed],
+            "predicates": [installed and started and settled and not problems],
+            # Only what this attempt could see: a barrier that ran settled, and none of its waits
+            # stalled. A barrier that never ran observed nothing, so it fails nothing here — the
+            # predicate and the log's missing marker carry that (#1287).
+            "hard_invariants": installed and not stalls and (settled or not entered),
             "calls_used": 0,
         }
     finally:

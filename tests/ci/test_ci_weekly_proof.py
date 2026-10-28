@@ -13,14 +13,23 @@ import tempfile
 import textwrap
 import unittest
 import zipfile
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
-from scripts.ci_weekly_proof import ARTIFACTS, JOBS, _zip_json, inspect, write_proof_atomic
+from scripts.ci_weekly_proof import (
+    ARTIFACTS,
+    JOBS,
+    WEEKLY_VERDICT_STEPS,
+    _zip_json,
+    inspect,
+    write_proof_atomic,
+)
 
 A = "a" * 40
 B = "b" * 40
@@ -35,6 +44,28 @@ def zipped(members: dict[str, object]) -> bytes:
         for path, value in members.items():
             archive.writestr(path, json.dumps(value, sort_keys=True))
     return raw.getvalue()
+
+
+ACTIVE = ("missions-delegation", "real-engine-request-to-review")
+PROBATION = ("apps-sender-receiver-roundtrip", "receiver-only")
+
+
+def attempt_rows(
+    scenario_id: str, case_id: str, repeats: int, *, counts: bool, **extra: Any
+) -> list[dict[str, Any]]:
+    """One case's attempt rows, shaped exactly as the runner publishes them."""
+    return [
+        {
+            "scenario_id": scenario_id,
+            "case_id": case_id,
+            "repeat": repeat,
+            "retry": 0,
+            "counts": counts,
+            "state": "OBSERVED_PASS",
+            **extra,
+        }
+        for repeat in range(1, repeats + 1)
+    ]
 
 
 def fake_data() -> tuple[
@@ -55,12 +86,7 @@ def fake_data() -> tuple[
     jobs = []
     for name, steps in JOBS.items():
         steps_data = [
-            {
-                "name": step + (" Weekly cases" if step == "Execute zero-model-call" else ""),
-                "status": "completed",
-                "conclusion": "success",
-            }
-            for step in steps
+            {"name": step, "status": "completed", "conclusion": "success"} for step in steps
         ]
         jobs.append(
             {
@@ -89,8 +115,11 @@ def fake_data() -> tuple[
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "backend": "fake",
         "repeats_per_case": 1,
-        "planned_attempts": 1,
-        "cases": [{"state": "OBSERVED_PASS", "counts": True}],
+        "planned_attempts": 2,
+        "cases": [
+            *attempt_rows(*ACTIVE, 1, counts=True),
+            *attempt_rows(*PROBATION, 1, counts=False),
+        ],
         "observed_calls_used": 0,
         "observed_calls_complete": True,
     }
@@ -98,9 +127,17 @@ def fake_data() -> tuple[
         **scenario,
         "backend": "openai-compat",
         "repeats_per_case": 3,
-        "planned_attempts": 3,
-        "cases": [{"state": "OBSERVED_PASS", "counts": True} for _ in range(3)],
-        "observed_calls_used": 3,
+        "planned_attempts": 6,
+        "cases": [
+            *attempt_rows(*ACTIVE, 3, counts=True),
+            *attempt_rows(*PROBATION, 3, counts=False),
+        ],
+        # The lane publishes its own D4 summary; the proof re-derives it from the rows.
+        "counted_cases": 1,
+        "counted_passes": 1,
+        "pass_rate": 1.0,
+        "pass_rate_warning": False,
+        "observed_calls_used": 6,
     }
     payloads: dict[str, dict[str, object]] = {
         "audit": {"audit.json": {"latest_proven_nightly": night}},
@@ -154,10 +191,38 @@ class MockGH:
         return self.archives[artifact_id]
 
 
+def test_the_proof_pins_the_step_labels_the_workflow_really_uses() -> None:
+    """A renamed step must fail here, not silently refuse every real Weekly lane (#1909)."""
+    workflow = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    def step_names(job_name: str) -> set[str]:
+        steps = workflow["jobs"][job_name]["steps"]
+        return {step["name"] for step in steps if "name" in step}
+
+    for job_name, required_steps in JOBS.items():
+        assert set(required_steps) <= step_names(job_name), job_name
+    assert set(WEEKLY_VERDICT_STEPS.values()) <= step_names("weekly")
+
+
 class WeeklyProofTests(unittest.TestCase):
     def assess(self, gh: MockGH) -> dict[str, Any]:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
             return inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
+
+    @staticmethod
+    def mutate(gh: MockGH, job: str, change: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+        """Rewrite one authenticated artifact, including the digest that authenticates it."""
+        index = list(ARTIFACTS).index(job) + 1
+        with zipfile.ZipFile(io.BytesIO(gh.archives[index])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        gh.archives[index] = zipped(change(payload))
+        gh.artifacts[index - 1]["digest"] = (
+            "sha256:" + hashlib.sha256(gh.archives[index]).hexdigest()
+        )
 
     def test_complete_evidence_is_observed_but_never_authorizes_tag(self) -> None:
         gh = MockGH()
@@ -169,9 +234,12 @@ class WeeklyProofTests(unittest.TestCase):
         # The verdict is derived from the authenticated job steps and case rows.
         assert report["weekly_verdict"] == {
             "steps": {"scenarios": "success", "soak": "success", "live": "success"},
-            "attempts": 3,
+            "attempts": 6,
             "counted_attempts": 3,
         }
+        # D4 reports the counted-case rate; nothing below two thirds is hidden.
+        assert report["pass_rate"] == 1.0
+        assert report["pass_rate_warning"] is False
         assert gh.calls == 2
         assert all(
             report[field] == "NOT_AUTHORIZED"
@@ -192,6 +260,14 @@ class WeeklyProofTests(unittest.TestCase):
         gh.jobs[2]["conclusion"] = "skipped"
         assert self.assess(gh)["state"] == "BLOCKED"
 
+    def test_a_renamed_step_is_never_read_as_proven(self) -> None:
+        """The fake lane's real label carries a suffix; a shortened one is a different step."""
+        gh = MockGH()
+        gh.jobs[2]["steps"][-1]["name"] = "Publish redacted fake observations"
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert "mandatory step not proven" in report["reason"]
+
     def test_missing_step_and_partial_scenario_never_pass(self) -> None:
         gh = MockGH()
         gh.jobs[1]["steps"][1]["conclusion"] = "skipped"
@@ -208,22 +284,180 @@ class WeeklyProofTests(unittest.TestCase):
     def test_probation_only_or_unlabelled_case_rows_never_count(self) -> None:
         """D4/F1: a lane of probation cases runs but cannot authorize a checkpoint."""
 
-        def probation(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            return [dict(row, counts=False) for row in rows]
+        def probation(live: dict[str, Any]) -> dict[str, Any]:
+            return {
+                **live,
+                "cases": [dict(row, counts=False) for row in live["cases"]],
+                "counted_cases": 0,
+                "counted_passes": 0,
+                "pass_rate": None,
+                "pass_rate_warning": False,
+            }
 
-        def unlabelled(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            return [{key: value for key, value in row.items() if key != "counts"} for row in rows]
+        def unlabelled(live: dict[str, Any]) -> dict[str, Any]:
+            return {
+                **live,
+                "cases": [
+                    {key: value for key, value in row.items() if key != "counts"}
+                    for row in live["cases"]
+                ],
+            }
 
-        for mutation in (probation, unlabelled):
+        expected = {
+            probation: "weekly: no counted (active) case passed",
+            unlabelled: "weekly: complete scenario attempts not proven",
+        }
+        for mutation, reason in expected.items():
             gh = MockGH()
             with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
                 payload = {name: json.loads(source.read(name)) for name in source.namelist()}
-            live = payload["weekly-scenarios/scenario-execution.json"]
-            live["cases"] = mutation(live["cases"])
+            key = "weekly-scenarios/scenario-execution.json"
+            payload[key] = mutation(payload[key])
             gh.archives[2] = zipped(payload)
             gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
             with self.subTest(mutation=mutation.__name__):
-                assert self.assess(gh)["state"] == "BLOCKED"
+                report = self.assess(gh)
+                assert report["state"] == "BLOCKED"
+                assert report["reason"] == reason
+                assert report["pass_rate"] is None
+
+    def test_an_empty_or_truncated_lane_is_never_a_complete_observation(self) -> None:
+        """F1: missing rows are missing evidence, not a vacuous ``all()`` pass."""
+
+        def empty_fake(payload: dict[str, Any]) -> dict[str, Any]:
+            fake = payload["weekly-fake/scenario-execution.json"]
+            fake["cases"] = []
+            fake["planned_attempts"] = 0
+            return payload
+
+        def truncated_weekly(payload: dict[str, Any]) -> dict[str, Any]:
+            # The probation case's rows vanish and the counted summary still looks right.
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            live["cases"] = live["cases"][:3]
+            return payload
+
+        for job, change in (("weekly_fake", empty_fake), ("weekly", truncated_weekly)):
+            gh = MockGH()
+            self.mutate(gh, job, change)
+            with self.subTest(job=job):
+                report = self.assess(gh)
+                assert report["state"] == "BLOCKED"
+                assert report["reason"] == f"{job}: complete scenario attempts not proven"
+
+    def test_the_weekly_bar_is_a_rate_not_every_repeat(self) -> None:
+        """D4: one red repeat costs its own sample, not the counted case's pass."""
+        gh = MockGH()
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        key = "weekly-scenarios/scenario-execution.json"
+        live = payload[key]
+        live["cases"][2]["state"] = "FAIL"
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        report = self.assess(gh)
+        assert report["state"] == "OBSERVED_PASS", report
+        assert report["pass_rate"] == 1.0
+        assert report["weekly_verdict"]["counted_attempts"] == 3
+
+    def test_a_counted_case_that_fails_two_repeats_never_passes(self) -> None:
+        gh = MockGH()
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        key = "weekly-scenarios/scenario-execution.json"
+        live = payload[key]
+        live["cases"][1]["state"] = "FAIL"
+        live["cases"][2]["state"] = "FAIL"
+        live["counted_passes"] = 0
+        live["pass_rate"] = 0.0
+        live["pass_rate_warning"] = True
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["reason"] == "weekly: no counted (active) case passed"
+
+    def test_a_counted_pass_carrying_a_hard_failure_is_no_counted_pass(self) -> None:
+        """§13: two green repeats do not outvote a hard-invariant failure on the third."""
+        gh = MockGH()
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        key = "weekly-scenarios/scenario-execution.json"
+        live = payload[key]
+        live["cases"][2].update(state="FAIL", hard_invariant_failed=True)
+        live["counted_passes"] = 0
+        live["pass_rate"] = 0.0
+        live["pass_rate_warning"] = True
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["reason"] == "weekly: no counted (active) case passed"
+
+    def test_a_probation_hard_failure_still_refuses_the_checkpoint(self) -> None:
+        """§13.1: a counted PASS plus any hard-invariant failure allows no checkpoint."""
+        gh = MockGH()
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        live = payload["weekly-scenarios/scenario-execution.json"]
+        # The probation case's second repeat hard-fails; the counted case and the reported
+        # rate stay green, so only the run-wide veto can refuse this lane.
+        live["cases"][4].update(state="FAIL", hard_invariant_failed=True)
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["reason"] == "weekly: a hard invariant failed; no checkpoint"
+
+    def test_a_rate_below_two_thirds_is_reported_with_a_warning(self) -> None:
+        """D4 reports the rate and warns below 2/3; the counted pass still stands."""
+        gh = MockGH()
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        key = "weekly-scenarios/scenario-execution.json"
+        live = payload[key]
+        second = ("core-confidence", "clear-command")
+        live["cases"] += attempt_rows(*second, 3, counts=True)
+        live["cases"][6]["state"] = "FAIL"
+        live["cases"][7]["state"] = "FAIL"
+        live["planned_attempts"] = 9
+        live["counted_cases"] = 2
+        live["counted_passes"] = 1
+        live["pass_rate"] = 0.5
+        live["pass_rate_warning"] = True
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        report = self.assess(gh)
+        assert report["state"] == "OBSERVED_PASS", report
+        assert report["pass_rate"] == 0.5
+        assert report["pass_rate_warning"] is True
+
+    def test_duplicated_repeats_or_a_rosy_rate_are_refused(self) -> None:
+        def duplicated(live: dict[str, Any]) -> dict[str, Any]:
+            live["cases"][2]["repeat"] = 2
+            return live
+
+        def rosy(live: dict[str, Any]) -> dict[str, Any]:
+            live["counted_passes"] = 0
+            live["pass_rate"] = 0.0
+            live["pass_rate_warning"] = True
+            return live
+
+        expected = {
+            duplicated: "weekly: complete scenario attempts not proven",
+            rosy: "weekly: reported rate disagrees with its own rows",
+        }
+        for mutation, reason in expected.items():
+            gh = MockGH()
+            with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+                payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+            key = "weekly-scenarios/scenario-execution.json"
+            payload[key] = mutation(payload[key])
+            gh.archives[2] = zipped(payload)
+            gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+            with self.subTest(mutation=mutation.__name__):
+                report = self.assess(gh)
+                assert report["state"] == "BLOCKED"
+                assert report["reason"] == reason
 
     def test_candidate_must_match_the_authenticated_nightly_not_workflow_main(self) -> None:
         gh = MockGH()

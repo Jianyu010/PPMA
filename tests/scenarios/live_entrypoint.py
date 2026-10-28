@@ -40,6 +40,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from ppma.bootstrap import build
 from ppma.hyper_agent.ports import Agent
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl
@@ -47,7 +49,7 @@ from tests.api import helpers
 from tests.scenarios.fake_entrypoint import COMPARE, COUNT, _message
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, _read_yaml, _within
-from tests.soak import driver
+from tests.soak import driver, scenario
 from tests.soak.apps import HEADERS, INBOX_MODES, OUTCOMES, InboxUser, StandInApp
 
 SCENARIOS = Path(__file__).resolve().parent
@@ -291,6 +293,7 @@ class _Attempt:
         )
         self.steps = [False] * len(case.steps)
         self.feed: list[dict[str, Any]] = []
+        self.flow: dict[str, Any] | None = None
         self.log: list[str] = []
 
     def _left(self) -> float:
@@ -356,6 +359,22 @@ class _Attempt:
                     self.feed = response.json()
                 else:
                     self.night.seen.problems.append(f"could not read the feed: {response.status}")
+                # The policy the server publishes, for the flow_policy invariant (#1287). This
+                # read is optional evidence, so a miss is neither a driver problem nor a failed
+                # attempt: an absent policy simply leaves that name unverified (#1287 F1).
+                # A transport failure or malformed optional JSON must not poison
+                # driver problems; absent flow.json leaves the verdict unverified.
+                with contextlib.suppress(ValueError, httpx.RequestError):
+                    policy = await helpers.request(
+                        self.app,
+                        "GET",
+                        f"/v0/spaces/{scenario.SPACE}/flow",
+                        headers=helpers.AUTH,
+                    )
+                    if policy.status == 200:
+                        body = policy.json()
+                        if isinstance(body, dict):
+                            self.flow = body
 
         return await driver.observed(lambda: self.night.session(play))
 
@@ -372,6 +391,8 @@ class _Attempt:
                 for name, stand_in in self.night.apps.items()
             },
         }
+        if self.flow is not None:
+            files["flow.json"] = self.flow
         for name, value in files.items():
             (self.directory / name).write_text(json.dumps(value, indent=1), encoding="utf-8")
         lines = [
@@ -389,6 +410,27 @@ def _calls(status: Mapping[str, Any]) -> tuple[int, int]:
     cap = (status.get("inference") or {}).get("cap") or {}
     sent, refused = cap.get("sent", 0), cap.get("refused", 0)
     return (sent if type(sent) is int else 0, refused if type(refused) is int else 0)
+
+
+def _failure_code(
+    steps: list[bool],
+    seen: driver.Observation,
+    sent: int,
+    refused: int,
+    max_calls: int | None,
+) -> str | None:
+    """Classify a failed attempt without publishing private model/driver details."""
+    if not all(steps):
+        return "step_failed"
+    if refused:
+        return "model_call_refused"
+    if max_calls is not None and sent > max_calls:
+        return "call_cap_exceeded"
+    if seen.problems:
+        return "driver_problem"
+    # An unsettled implicit final barrier is recorded in log.txt, but does not
+    # change the existing hard-invariant contract unless a step or driver failed.
+    return None
 
 
 async def attempt(
@@ -427,15 +469,22 @@ async def attempt(
     if missing := [name for name in REQUIRED_FILES if not (directory / name).is_file()]:
         return blocked(f"evidence missing: {', '.join(missing)}")
     sent, refused = _calls(seen.status)
+    # Classify only existing hard-invariant failures. An unsettled implicit
+    # final barrier alone remains diagnostic, not a new hard failure (OpenCode F3).
+    # D9 remains an independent report-only check.
+    failure_code = _failure_code(run.steps, seen, sent, refused, max_calls)
     clean = all(run.steps) and not seen.problems
-    return {
+    receipt = {
         "steps": run.steps,
         "predicates": evaluate(case.predicates, seen.ledger, run.feed),
-        "hard_invariants": clean and refused == 0 and (max_calls is None or sent <= max_calls),
+        "hard_invariants": failure_code is None,
         # An attempt that did not settle may still send asks while it shuts down, after the
         # status was read: report the cap, the most it can have spent, never an undercount.
         "calls_used": sent if clean or max_calls is None else max(sent, max_calls),
     }
+    if failure_code is not None:
+        receipt["failure_code"] = failure_code
+    return receipt
 
 
 def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:

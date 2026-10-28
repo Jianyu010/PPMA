@@ -3,6 +3,12 @@
 This entrypoint never talks to a live model, personal PPMA server, or an existing
 browser context. Each language gets its own disposable fake backend and artifacts.
 The scenario runner treats its receipt as an observation, not release evidence.
+
+Each backend boots with :data:`SEED_SCRIPT`, the fake agent's own script (#1293): its
+first decision answers the first thing the case submits with one fixed ``ui.ask``, so
+the feed shows a question a case can click, while every later decision is silent. The
+question and its option texts are that fixture, not localized GUI chrome — the case
+clicks the same option in both languages, exactly as it types the same request text.
 """
 
 from __future__ import annotations
@@ -13,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.scenarios import gui_browser
+from tests.scenarios.gui_seed import SEED_SCRIPT
 from tests.scenarios.schema import Case
 
 
@@ -64,7 +71,7 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     checked_case = checked.model_dump(mode="json", exclude_none=True)
     successful = True
     for language in ("en", "zh"):
-        with gui_browser.isolated_fake_server() as origin:
+        with gui_browser.isolated_fake_server(fake_script=SEED_SCRIPT) as origin:
             result = gui_browser.run(origin, checked_case, output / language, language=language)
         successful = _verified(result, checked_case, language) and successful
     # A PASS means gui_browser.run executed every declared action and checked all
