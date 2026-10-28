@@ -42,6 +42,7 @@ actual="$(git -C "$source_dir" rev-parse HEAD)"
 # scenario matrix and is never an automated-pass attestation.
 set +e
 (
+  set -e
   cd "$source_dir" || exit 2
   uv sync --locked
   make check
