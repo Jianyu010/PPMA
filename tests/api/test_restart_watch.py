@@ -119,11 +119,19 @@ async def test_a_kill_in_the_middle_of_a_watch_resumes_it_where_it_was(
 
         # The re-armed review timer: no observation arrives after the restart. Only the committed
         # review date passing wakes the watch, and it asks the Commander to decide what is next.
+        # The clock change is scoped to this block, so the observation below runs at real time and
+        # cannot be served by a review that was already due (#1781 review F8).
         assert (await v0.records(app, "surface/wake/")) == {}, "the due review is still ahead"
-        clock_now = datetime.fromisoformat(killed["review_at"]) + timedelta(seconds=1)
-        monkeypatch.setattr(app.state.core._mission_operations, "clock", lambda: clock_now)
-        await app.state.runtime.mission_host.operation(v0.SPACE, "watch_poll", "all")
-        reviewed = await _reviewed(app, task_id)
+        with monkeypatch.context() as review_clock:
+            review_clock.setattr(
+                app.state.core._mission_operations,
+                "clock",
+                lambda: datetime.fromisoformat(killed["review_at"]) + timedelta(seconds=1),
+            )
+            await app.state.runtime.mission_host.operation(v0.SPACE, "watch_poll", "all")
+            # Wait for the record rather than reading once: the commit may land after the poll
+            # returns (#1781 review F7).
+            reviewed = await v0.wait_for(lambda: _reviewed(app, task_id))
         assert reviewed is not None, "the committed review date woke the restarted watch"
         assert reviewed["watch_notified_sequence"] == 0, "the review woke on the clock, no event"
         wakes = await v0.records(app, "surface/wake/")
@@ -136,6 +144,11 @@ async def test_a_kill_in_the_middle_of_a_watch_resumes_it_where_it_was(
         await v0.post(app, episode)
         assert await v0.wait_for(lambda: _ingested(app, str(episode.id))) is not None
         app.state.runtime.mission_delivery.wake()
-        assert await v0.wait_for(lambda: _notified(app, task_id)) is not None
+        notified = await v0.wait_for(lambda: _notified(app, task_id))
+        assert notified is not None
+        assert notified["watch_notified_sequence"] > reviewed["watch_notified_sequence"], (
+            "the observation advanced the watch's sequence, not a second review"
+        )
+        assert notified["watch_notified_revision"] == notified["task_revision"], "review stays done"
         assert await app.state.runtime.settle(10)
         assert restarted.envelopes == [], "a wake about the watch is not a new analysis by itself"
