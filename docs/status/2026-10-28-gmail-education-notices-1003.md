@@ -24,8 +24,11 @@
   problem set was moved to December 10" under "Problem Set 3"). It has to be that task, number and
   all however the number is written (`Problem Set 4`, `Problem Set #4`, `Problem Set No. 4`), and
   a whole task word, so a move of Problem Set 4 is never this Problem Set 3 deadline and
-  "paperwork" or "projected" is never a paper or a project. A clock after a semicolon is that
-  clause's clock, not the deadline's. "Due to" gives a reason, not a deadline.
+  "paperwork" or "projected" is never a paper or a project. That task must be the clause's
+  subject, not a mention or a modifier: "a review session for Problem Set 3 was moved to December
+  10" moves the session, and so does "Problem Set 3's review session". A clock after a semicolon
+  is that clause's clock, not the deadline's, and `Nov. 3` or `Problem Set No. 3` keep the date the
+  period would otherwise cut off. "Due to" gives a reason, not a deadline.
   A statement that can only name the day already settled is that day restated, not a move. Quoted
   reply text is dropped and an assignment is keyed by thread and task, so a restart, a re-read, a
   forwarded copy or a reminder repeats nothing — even one that names only the day, and even when
@@ -33,7 +36,6 @@
   or not, is one `change: "changed"` report carrying `previous_due`. A snapshot lists newer mail
   first, so a mail older than the state already stored never overwrites it: it may fill in a day
   the newer mail left open, but never the instant a newer move or clock correction superseded.
-  Marketing mail
-  (`CATEGORY_PROMOTIONS`/`CATEGORY_SOCIAL`, `List-Unsubscribe`, `Precedence: bulk`) and non-course
-  mail report nothing, and a sentence or subject that reads like an instruction is never evidence
-  for a task, a course or a date — apps report facts, PPMA decides.
+  Marketing mail (`CATEGORY_PROMOTIONS`/`CATEGORY_SOCIAL`, `List-Unsubscribe`, `Precedence: bulk`)
+  and non-course mail report nothing, and a sentence or subject that reads like an instruction is
+  never evidence for a task, a course or a date — apps report facts, PPMA decides.

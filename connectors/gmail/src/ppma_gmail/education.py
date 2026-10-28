@@ -79,6 +79,11 @@ _INSTRUCTION = re.compile(
 """Sentences that read like a command: never evidence, never a task, never a date (invariant 1)."""
 
 _ORIGINAL = re.compile(r"^-{2,}\s*(?:original|forwarded)\s+message\s*-{2,}$", re.I)
+_ABBREVIATION = re.compile(
+    r"\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|no|nos|num|vs|etc|e\.g|i\.e)\.$",
+    re.I,
+)
+"""A word whose period is not the end of the sentence before it."""
 _ATTRIBUTION = re.compile(r"^On\s.+(?:wrote|writes):\s*$", re.I)
 
 _MONTHS = {
@@ -149,6 +154,10 @@ _TAIL = re.compile(
 """What may follow a clause break and still be about the same deadline: the deadline itself as the
 subject, its auxiliaries, or a parenthetical adverb. A new subject — "the final exam", "office
 hours" — is another event's move (#1886 F35, F36)."""
+_LEAD = re.compile(r"^[\s,;:.()\[\]|\-]*(?:(?:the|a|an)\s+)?", re.I)
+"""Separators and an article in front of the subject a clause after a break writes."""
+_POSSESSIVE = re.compile(r"\s*(?:'s|\u2019s)\b", re.I)
+"""A task written as a modifier of another subject ("Problem Set 3's review session")."""
 _BETWEEN = re.compile(r"\b(?:to|until|till|through)\b|→|->", re.I)
 """The range connector between the day a deadline moved from and the day it moved to."""
 _SOURCE = re.compile(r"\bfrom\W*$", re.I)
@@ -489,7 +498,11 @@ def _unquoted(text: str) -> str:
 
 
 def _sentences(text: str) -> list[str]:
-    """Lines and sentences, so evidence is one statement rather than a whole mail."""
+    """Lines and sentences, so evidence is one statement rather than a whole mail.
+
+    An abbreviation's period does not end a sentence: "Nov. 3" and "Problem Set No. 3" stay in the
+    statement that dates them (#1886 F9, F39).
+    """
     out: list[str] = []
     for block in re.split(r"\n+", text):
         block = block.strip()
@@ -497,7 +510,11 @@ def _sentences(text: str) -> list[str]:
             continue
         for part in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])", block):
             part = part.strip()
-            if part:
+            if not part:
+                continue
+            if out and _ABBREVIATION.search(out[-1]):
+                out[-1] = f"{out[-1]} {part}"
+            else:
                 out.append(part)
     return out
 
@@ -594,7 +611,8 @@ def _own_clause(text: str, start: int, prefix: str, subject: str) -> bool:
     that same subject however the clause is written ("…, but the problem set was moved to December
     10"), in this sentence or in the mail's subject, which names it just as well. Only that task,
     though: a clause naming Problem Set 4 moves Problem Set 4, not the Problem Set 3 this statement
-    dates (#1886 F37).
+    dates (#1886 F37), and the task has to be the clause's subject — "a review session for Problem
+    Set 3 was moved to December 10" moves the session (#1886 F40).
     """
     breaks = list(_BREAK.finditer(prefix))
     if not breaks:
@@ -602,18 +620,22 @@ def _own_clause(text: str, start: int, prefix: str, subject: str) -> bool:
     tail = prefix[breaks[-1].end() :]
     if _TAIL.match(tail):
         return True
-    named = _TASK.search(tail)
-    return named is not None and _names(named.group(0), f"{subject}\n{text[:start]}")
+    lead = _LEAD.sub("", tail)
+    named = _TASK.match(lead)
+    if named is None or _POSSESSIVE.match(lead[named.end() :]):
+        return False
+    return _names(named.group(0), f"{subject}\n{text[:start]}")
 
 
 def _names(task: str, before: str) -> bool:
     """Whether ``before`` names ``task``.
 
-    A numbered task is matched whole ("Problem Set 3" is not "Problem Set 30"); an unnumbered one
+    A numbered task is matched whole ("Problem Set 3" is not "Problem Set 30") and the number is
+    read the same however it is written ("Problem Set No. 3" is Problem Set 3); an unnumbered one
     ("the problem set") is the task however many of them the mail numbers.
     """
-    flat = re.sub(r"[^a-z0-9]+", "", before.lower())
-    wanted = re.sub(r"[^a-z0-9]+", "", task.lower())
+    flat = _number(before)
+    wanted = _number(task)
     numbered = wanted[-1:].isdigit()
     index = flat.find(wanted)
     while index >= 0:
@@ -622,6 +644,11 @@ def _names(task: str, before: str) -> bool:
             return True
         index = flat.find(wanted, index + 1)
     return False
+
+
+def _number(text: str) -> str:
+    """``text`` as letters and digits only, with "No."/"number" dropped before a task's number."""
+    return re.sub(r"[^a-z0-9]+", "", re.sub(r"\b(?:no|number|num)\.?\s*(?=\d)", "", text.lower()))
 
 
 def _nearest(parsed: list[_Parsed], cue: int) -> _Parsed | None:

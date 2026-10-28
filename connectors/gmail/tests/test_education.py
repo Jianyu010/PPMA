@@ -364,6 +364,11 @@ def test_another_numbered_tasks_move_is_not_this_deadlines(subject: str, body: s
         ),
         # A word that only starts with a task noun is not that task (#1886 F38).
         (
+            "Problem Set 3 is due November 3, 2026, but Problem Set No. 3 was moved to "
+            "December 10, 2026.",
+            "2026-12-10",
+        ),
+        (
             "Term Paper is due November 3, 2026, but the paperwork was moved to December 10, 2026.",
             "2026-11-03",
         ),
@@ -379,6 +384,32 @@ def test_a_move_is_the_task_the_mail_named_and_no_other(body: str, at: str) -> N
     assert notice is not None
     assert notice.due is not None
     assert notice.due.at == at
+
+
+def test_an_abbreviated_month_keeps_its_date() -> None:
+    # "Nov. 3" is a date, not a sentence that ends before its day (#1886 F9).
+    notice = education.extract(mail("CS 101 Problem Set 3", "The deadline is Nov. 3, 2026."))
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-11-03"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # The clause's subject is the session, not the task it mentions (#1886 F40).
+        "The deadline is November 3, 2026; a review session for Problem Set 3 was moved to "
+        "December 10, 2026.",
+        "The deadline is November 3, 2026; office hours for Problem Set 3 run from 2:00 to 3:00.",
+        "The deadline is November 3, 2026, but Problem Set 3's review session was moved to "
+        "December 10, 2026.",
+    ],
+)
+def test_a_task_another_clause_only_mentions_is_not_its_subject(body: str) -> None:
+    notice = education.extract(mail("CS 101 Problem Set 3", body))
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-11-03"
 
 
 @pytest.mark.parametrize(
