@@ -100,8 +100,10 @@ fixtures, `POST /_local/imports`) and `wait: settled`, and evaluates `ledger` an
 predicates (spec §8.2). Stand-ins, the inbox user (`first_option`, `dismiss`, `silent`) and the
 settle barrier with its stall watch are the soak's (`tests/soak/apps.py`, `driver.Night`), shared,
 not copied. `budget.minutes` bounds the steps, keeping `RESERVE_SECONDS` for the evidence: each
-attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.json` and
-`apps.json`. An unsupported step, predicate or setup key, a row it cannot build, or an attempt
+attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.json`,
+`apps.json` and, when its server answered the read, the flow policy it published as
+`flow.json` (spec §7.3; `flow_policy` is decided only with it). An unsupported step, predicate or
+setup key, a row it cannot build, or an attempt
 whose four required files are missing returns `{"blocked": reason}`, which the runner records as
 `BLOCKED`; a refused or over-budget call fails the hard invariants. Offline tests:
 `test_live_entrypoint.py`; its one `@pytest.mark.live` smoke runs `core-confidence/clear-command`

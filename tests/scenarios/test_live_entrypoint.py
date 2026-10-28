@@ -23,8 +23,8 @@ from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest
 from tests.api import system_helpers as v0
+from tests.scenarios import case_checks, runner
 from tests.scenarios import live_entrypoint as live
-from tests.scenarios import runner
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, Scenario, load_reservoir
 from tests.soak import driver
@@ -130,6 +130,9 @@ def test_every_step_and_predicate_kind_runs_and_writes_its_evidence(tmp_path: Pa
     assert [command["type"] for command in commands] == ["fakerecv.act"]
     manifests = json.loads((evidence / "manifests.json").read_text())
     assert {manifest["app"] for manifest in manifests} == {"fakeboth", "fakerecv"}
+    policy = json.loads((evidence / "flow.json").read_text())
+    assert policy["space"] == "me", "the policy the attempt's own server published"
+    assert "flow_policy" in case_checks.assess(evidence).decided, "two artifacts decide the name"
 
 
 def test_a_failing_predicate_is_reported_false(tmp_path: Path) -> None:

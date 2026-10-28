@@ -16,8 +16,10 @@ Two rules make the answer trustworthy rather than optimistic:
   them. Such a log ends with an ``unsettled: <n>`` line (``live_entrypoint.py`` and, once its
   barrier ran, ``link_entrypoint.py`` and ``install_entrypoint.py``), and only that last line is
   the marker: without it ``no_errors`` and ``settles`` are reported *unverified*, never passed.
-- ``flow_policy`` is always unverified: its stated source is the flow table, which no attempt
-  artifact carries yet (the decision is open on #1287).
+- ``flow_policy`` is decided only when the attempt recorded both the policy the server published
+  (``flow.json``, ``GET /v0/spaces/<space>/flow``) and the rule-13 hold tally the status carries
+  (``status.flow.holds``): the check compares the two, and an attempt missing either leaves the
+  name unverified rather than passing it (#1287).
 
 An unverified name is left out of the mapping rather than guessed, which is what ``vote.py``
 reads as ``partial_evidence`` (BLOCKED): an attempt whose evidence never covered a name cannot be
@@ -113,6 +115,7 @@ def observe(directory: Path) -> Observed:
             errors=_suffixes(seen.logs, ERROR),
             stalls=_stalls(seen.logs),
             problems=_suffixes(seen.logs, PROBLEM),
+            flow=dict(seen.flow) if isinstance(seen.flow, dict) else None,
         ),
         driver_signals=recorded is not None,
     )
@@ -129,6 +132,12 @@ def _cap_recorded(status: dict[str, object]) -> bool:
     )
 
 
+def _holds_recorded(status: dict[str, object]) -> bool:
+    """Whether ``status.json`` carries the rule-13 hold tally ``flow_policy`` is a verdict about."""
+    flow = status.get("flow")
+    return isinstance(flow, dict) and isinstance(flow.get("holds"), dict)
+
+
 def _undecidable(observed: Observed) -> set[str]:
     """The names this attempt cannot answer, by the field its check reads.
 
@@ -136,10 +145,18 @@ def _undecidable(observed: Observed) -> set[str]:
     field that stayed quiet: an artifact written before the dispatches list, a crash before the
     counters, or an older schema would otherwise read as "nothing failed". ``no_errors`` and
     ``settles`` read driver-side signals that only a log recording them carries; ``flow_policy``
-    has no evidence source at all yet.
+    needs both the policy the server published, which an attempt that never read it did not
+    record, and the hold tally it is compared with.
     """
     status = observed.seen.status
     missing: set[str] = set() if observed.driver_signals else {"no_errors", "settles"}
+    if (
+        not isinstance(observed.seen.flow, dict)
+        or not observed.seen.flow
+        or not _holds_recorded(status)
+    ):
+        # No published policy, or no tally to hold it against: nothing to compare.
+        missing.add("flow_policy")
     if not isinstance(status.get("failed_dispatches"), list):
         missing.add("no_failed_dispatches")
     if not isinstance(status.get("state"), str):

@@ -80,6 +80,7 @@ def _attempt(
     *,
     ledger: list[dict[str, Any]] | None = None,
     log: str = HEALTHY_LOG,
+    policy: dict[str, Any] | None = None,
     **status: Any,
 ) -> Path:
     (tmp_path / "ledger.json").write_text(
@@ -88,7 +89,26 @@ def _attempt(
     (tmp_path / "status.json").write_text(json.dumps(_status(**status)), encoding="utf-8")
     (tmp_path / "feed.json").write_text("[]", encoding="utf-8")
     (tmp_path / "log.txt").write_text(log, encoding="utf-8")
+    if policy is not None:
+        (tmp_path / "flow.json").write_text(json.dumps(policy), encoding="utf-8")
     return tmp_path
+
+
+POLICY = {
+    "space": "family",
+    "clearances": [{"label": "financial", "target": "ledger_app", "level": "limited"}],
+    "labels": ["health", "financial", "personal"],
+    "pending": [],
+}
+HOLDS: dict[str, Any] = {
+    "total": 1,
+    "ask": 0,
+    "deny": 0,
+    "limited": 1,
+    "pairs": [
+        {"label": "financial", "target": "ledger_app", "ask": 0, "deny": 0, "limited": 1},
+    ],
+}
 
 
 def test_a_recorded_log_decides_nine_names_and_leaves_only_the_flow_table(tmp_path: Path) -> None:
@@ -107,6 +127,29 @@ def test_a_recorded_log_decides_nine_names_and_leaves_only_the_flow_table(tmp_pa
     ]
     assert all(verdicts.decided.values()), verdicts.decided
     assert not verdicts.verified(), "an unverified name is not a green attempt"
+
+
+def test_a_recorded_flow_policy_decides_the_flow_table(tmp_path: Path) -> None:
+    verdicts = assess(_attempt(tmp_path, policy=POLICY, flow={"holds": HOLDS}))
+    assert verdicts.unverified == ()
+    assert verdicts.decided["flow_policy"] is True
+    assert verdicts.verified()
+
+
+def test_a_hold_off_the_published_level_fails_flow_policy(tmp_path: Path) -> None:
+    """The server held at ``deny`` a pair its own policy pins ``limited``: not green."""
+    rows = [{**HOLDS["pairs"][0], "limited": 0, "deny": 1}]
+    holds = {**HOLDS, "limited": 0, "deny": 1, "pairs": rows}
+    verdicts = assess(_attempt(tmp_path, policy=POLICY, flow={"holds": holds}))
+    assert verdicts.decided["flow_policy"] is False
+    assert "flow_policy" not in verdicts.unverified, "the evidence decides it, and it fails"
+
+
+def test_a_policy_without_the_hold_tally_is_still_unverified(tmp_path: Path) -> None:
+    """``flow.json`` alone is half the two artifacts ``flow_policy`` needs (#1287)."""
+    verdicts = assess(_attempt(tmp_path, policy=POLICY))
+    assert verdicts.unverified == ("flow_policy",)
+    assert "flow_policy" not in verdicts.decided
 
 
 def test_a_log_without_the_settle_count_decides_neither_errors_nor_settles(
