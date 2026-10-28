@@ -184,6 +184,65 @@ def _declined(
     return reason, spent
 
 
+REFUSED = "incomplete or over-budget executable evidence"
+"""The prefix of every refused receipt: nothing about the case was proven (spec §7.3)."""
+
+RECEIPT_KEYS = {"steps", "predicates", "hard_invariants", "calls_used"}
+"""The receipt's reviewed fields; ``failure_code`` is the one optional addition (spec §7.3)."""
+
+FAILURE_CODES = (
+    "step_failed",
+    "settle_incomplete",
+    "driver_problem",
+    "model_call_refused",
+    "call_cap_exceeded",
+)
+"""The child's allowlisted failure kinds: never a raw error, a prompt or model text."""
+
+
+def _receipt_problem(receipt: Any, case: Case, *, backend: str) -> str | None:
+    """Why a receipt is not the reviewed shape, or ``None``.
+
+    A refused receipt leaves the row BLOCKED with its spend unaccounted, and the weekly artifact
+    is the only place a developer reads why, so the detail names the field and the bound that
+    failed — ours, or a count of the child's — and never copies the child's text. Field names and
+    the reason are the child's to choose, so a wrong key set is reported only as a count (#1284).
+    """
+    if not isinstance(receipt, dict):
+        return "the receipt is not an object"
+    if set(receipt) not in (RECEIPT_KEYS, RECEIPT_KEYS | {"failure_code"}):
+        if len(receipt) in (4, 5):
+            return "the receipt's fields are not the reviewed ones"
+        return f"the reviewed form has four or five fields; this receipt names {len(receipt)}"
+    steps, predicates = receipt["steps"], receipt["predicates"]
+    if not isinstance(steps, list) or any(type(value) is not bool for value in steps):
+        return "the step verdicts are not a boolean list"
+    if len(steps) != len(case.steps):
+        return f"{len(steps)} step verdicts, {len(case.steps)} declared steps"
+    if not isinstance(predicates, list) or any(type(value) is not bool for value in predicates):
+        return "the predicate verdicts are not a boolean list"
+    if len(predicates) != len(case.predicates):
+        return f"{len(predicates)} predicate verdicts, {len(case.predicates)} declared"
+    if type(receipt["hard_invariants"]) is not bool:
+        return "hard_invariants is not a boolean"
+    spent = receipt["calls_used"]
+    if type(spent) is not int:
+        return "calls_used is not an integer"
+    if not 0 <= spent <= case.budget.calls:
+        if len(str(abs(spent))) > 6:
+            # A child may write any integer; echo one only while it reads as a call count.
+            return f"calls_used is outside the case budget {case.budget.calls}"
+        return f"calls_used {spent} is outside the case budget {case.budget.calls}"
+    if "failure_code" in receipt:
+        if receipt["hard_invariants"]:
+            return "failure_code accompanies passing hard invariants"
+        if receipt["failure_code"] not in FAILURE_CODES:
+            return "failure_code is not an allowlisted kind"
+    if backend == "fake" and spent != 0:
+        return "the fake row cannot spend a call"
+    return None
+
+
 def _nightly_retry_is_allowed(tier: str, observation: dict[str, Any]) -> bool:
     """Spec §7.2: only a predicate-only failure earns the one nightly retry.
 
@@ -385,39 +444,8 @@ def _case_result(
         result["state"], result["reason"] = "BLOCKED", f"entrypoint blocked: {reason}"
         if spent is not None:
             result["calls_used"] = spent
-    elif (
-        not isinstance(receipt, dict)
-        or set(receipt)
-        not in (
-            {"steps", "predicates", "hard_invariants", "calls_used"},
-            {"steps", "predicates", "hard_invariants", "calls_used", "failure_code"},
-        )
-        or not isinstance(receipt["steps"], list)
-        or len(receipt["steps"]) != len(case.steps)
-        or any(type(value) is not bool for value in receipt["steps"])
-        or not isinstance(receipt["predicates"], list)
-        or len(receipt["predicates"]) != len(case.predicates)
-        or any(type(value) is not bool for value in receipt["predicates"])
-        or type(receipt["hard_invariants"]) is not bool
-        or type(receipt["calls_used"]) is not int
-        or not 0 <= receipt["calls_used"] <= case.budget.calls
-        or (
-            "failure_code" in receipt
-            and (
-                receipt["hard_invariants"]
-                or receipt["failure_code"]
-                not in (
-                    "step_failed",
-                    "settle_incomplete",
-                    "driver_problem",
-                    "model_call_refused",
-                    "call_cap_exceeded",
-                )
-            )
-        )
-        or (backend == "fake" and receipt["calls_used"] != 0)
-    ):
-        result["reason"] = "incomplete or over-budget executable evidence"
+    elif (problem := _receipt_problem(receipt, case, backend=backend)) is not None:
+        result["reason"] = f"{REFUSED}: {problem}"
     else:
         result["calls_used"] = receipt["calls_used"]
         if "failure_code" in receipt:
