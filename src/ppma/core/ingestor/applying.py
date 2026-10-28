@@ -12,9 +12,12 @@ The pending applications are kept so the facade can replay them on fresh entries
 commit, without a new model call (``Ingestor.reapply``). One deterministic rule runs before a verb
 is applied: an ``observe`` whose record names an existing entry's identity is redirected to
 ``reinforce`` (#389), so the same thing is never observed twice; one naming held work (ADR-0039)
-always is, so the work keeps one entry and its holder (#792). An entry id that is a near miss of
-exactly one existing entry (a stripped ``:n`` suffix, case, or edit distance at most two) is
-repaired before the verb applies and the repair is named in the rationale (#961). A user's
+always is, so the work keeps one entry and its holder (#792). An ``observe`` of an item the app's
+handle already names on an active entry, which is not a restatement of that entry, becomes that
+entry's update (``replace``, or ``supersede`` for a profile entry) instead of a second entry for
+one item (#697). An entry id that is a near miss of exactly one existing entry (a stripped ``:n``
+suffix, case, or edit distance at most two) is repaired before the verb applies and the repair is
+named in the rationale (#961). A user's
 ``supersede`` of an app's own record becomes a ``contradict`` (primitives rule 10, #1122): the
 user's words are kept as a new entry, and the app's record stays until the app changes it; a
 user's ``until`` that would give an app record an end or bring it forward is left out and the
@@ -66,6 +69,12 @@ USER_REQUEST_TTL = timedelta(hours=24)
 COMMAND_OUTCOME = "command.outcome"
 UNPLACED_TTL = timedelta(days=3)
 """How long the rule 12 episode of an unplaced response stays a situation (#262)."""
+
+OVERWRITE_REASON = "overwrite:"
+"""What a creation the Core turned into the app's own update says first in its reason (#697).
+
+The ``size`` basis ref leaves such a creation out of ``model_created``: the model did not add an
+entry, so counting it would read as resistance to the ``new:`` admission rule it never faced."""
 
 
 _ENTRY = ArgSpec(name="entry", type="entry_id", description="The entry's id.")
@@ -217,13 +226,27 @@ def apply_all(
         # Only the model's own ids are repaired (#961): a redirect's target is the Core's.
         application, repairs = repair_application(application, verb, before)
         if application.verb == "observe" and "reinforce" in verbs:
-            redirect = _handle_redirect(
-                application, items.get(item.actor.event_id), item.records, entries, categories
-            ) or _same_identity_redirect(application, item.actor, item.records, entries, categories)
+            redirect = (
+                _handle_redirect(
+                    application, items.get(item.actor.event_id), item.records, entries, categories
+                )
+                or _handle_update_redirect(
+                    application,
+                    items.get(item.actor.event_id),
+                    item.actor,
+                    item.records,
+                    entries,
+                    categories,
+                    verbs,
+                )
+                or _same_identity_redirect(
+                    application, item.actor, item.records, entries, categories
+                )
+            )
             if redirect is not None:
                 # The redirect keeps only the record, so no repaired id reaches the verb.
                 application, repairs = redirect, ()
-                verb = verbs["reinforce"]
+                verb = verbs[redirect.verb]
         if application.verb == "supersede" and "contradict" in verbs:
             kept = _user_contradicts_app(application, item.actor, entries, verbs["contradict"])
             if kept is not None:
@@ -394,6 +417,18 @@ def _land_dropped_records(
     return landed
 
 
+def _restates(category: Category, record: ExtractRecord, holder: Entry) -> bool:
+    """Whether ``record`` restates ``holder``: nothing both carry differs and the identity is
+    the same (#1143).
+
+    An unusable identity (a category without a hint, or a record missing one of its fields) can
+    neither confirm nor deny sameness, so only the fields decide."""
+    if differs(category, record.data, holder.claim.data):
+        return False
+    mine, held = identity_key(category, record.data), identity_key(category, holder.claim.data)
+    return not (mine is not None and held is not None and mine != held)
+
+
 def _holder_of(
     item: tuple[str, str] | None,
     category: Category,
@@ -408,12 +443,7 @@ def _holder_of(
     holder = find_holder(entries.values(), *item)
     if holder is None or holder.category != category.name:
         return None
-    if differs(category, record.data, holder.claim.data):
-        return None
-    mine, held = identity_key(category, record.data), identity_key(category, holder.claim.data)
-    if mine is not None and held is not None and mine != held:
-        return None  # another identity under the same handle: the item changed (#1143)
-    return holder
+    return holder if _restates(category, record, holder) else None
 
 
 def _handle_redirect(
@@ -444,6 +474,86 @@ def _handle_redirect(
     return VerbApplication(
         verb="reinforce", args={"entry": holder.entry_id, "record": index}, reason=reason
     )
+
+
+def _handle_update_redirect(
+    application: VerbApplication,
+    item: tuple[str, str] | None,
+    actor: Actor,
+    records: Sequence[ExtractRecord],
+    entries: Entries,
+    categories: Mapping[str, Category],
+    verbs: Mapping[str, Verb],
+) -> VerbApplication | None:
+    """#697: a creation about an item this app already holds the handle for updates that entry.
+
+    The handle is the app's own word that the new record is the item it already reported: a
+    creation for it the restatement check let through would leave one item on the surface twice,
+    the older claim with no handle left to it once the handle moves. The application becomes the
+    app's own update instead — ``replace`` overwrites a situation's claim in place, ``supersede``
+    retires a profile entry into the new one — so the item keeps one entry.
+
+    Narrow on purpose. Only an app event naming an item, only with the app's own attested record
+    (another app's changed report is a new record, ADR-0046 point 5), only an entry no other app
+    addresses (two apps reporting one item differently disagree, and that is for rule 11 to
+    settle, ADR-0046 point 4), only an entry of the record's category and the tier its creation
+    would have had, and never with links: a contradiction keeps both entries for rule 11 to mark
+    the challenge (#766), and neither verb carries a link.
+    """
+    index = application.args.get("record")
+    if item is None:
+        return None
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(records):
+        return None
+    record = records[index]
+    app = item[0]
+    if actor.user or actor.core or actor.source_app != app or not record.asserted:
+        return None
+    if application.args.get("links"):
+        return None
+    holder = find_holder(entries.values(), *item)
+    if holder is None or holder.origin is not Origin.APP or holder.source_app != app:
+        return None  # not this app's own record (rule 5), or nothing to update
+    if holder.hold is not None:
+        return None  # held work keeps its one entry by reinforcing it (rule 15)
+    if any(handle.app != app for handle in holder.handles):
+        return None  # another app addresses the item too: two apps disagree, not one item
+    name = application.args.get("category")
+    category = categories.get(name if isinstance(name, str) else record.category)
+    if category is None or category.name != holder.category or _restates(category, record, holder):
+        return None
+    tier = application.args.get("tier")
+    if tier not in (None, Tier.PROFILE.value, Tier.SITUATION.value):
+        return None
+    wanted = Tier(tier) if isinstance(tier, str) else category.default_tier or Tier.SITUATION
+    if wanted is not holder.tier:
+        return None  # the creation would move it between tiers: the model's judgment stands
+    verb = verbs.get("replace" if holder.tier is Tier.SITUATION else "supersede")
+    if verb is None:
+        return None
+    text = application.args.get("text")
+    data = application.args.get("data")
+    args: dict[str, JsonValue] = {
+        "entry": holder.entry_id,
+        "text": text if isinstance(text, str) and text.strip() else record.text,
+        "data": data if isinstance(data, dict) else record.data,
+        "record": index,
+    }
+    until = application.args.get("until")
+    if holder.tier is Tier.SITUATION and isinstance(until, str):
+        args["until"] = until
+    if holder.tier is Tier.PROFILE:
+        confidence = application.args.get("confidence")
+        if isinstance(confidence, bool) or not isinstance(confidence, int | float):
+            confidence = holder.confidence
+        args["category"] = holder.category
+        args["tier"] = holder.tier.value
+        args["confidence"] = confidence
+    reason = (
+        f"{OVERWRITE_REASON} {app}'s handle {item[1]} on {holder.entry_id}; "
+        f"{application.reason or 'the app reported a change'}"
+    )
+    return VerbApplication(verb=verb.name, args=args, reason=reason)
 
 
 def _user_contradicts_app(

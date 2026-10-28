@@ -98,7 +98,15 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
   restates it (same category and identity, no shared field differs) reinforces the entry holding
   it. A removal report (`*_removed`, `*_deleted`, `gone: true`) drops that app's handle; the
   entry retires only as rule 10 allows. The claim, origin and `source_app` stay the first app's
-  (rule 5); another app changes only its own handle. An entry stored before handles reads as
+  (rule 5); another app changes only its own handle. An app's own attested record of an item an
+  entry already holds that app's handle for, which does not restate the claim, updates that
+  entry instead of adding a second one for one item (#697, `applying`
+  `_handle_update_redirect`): a situation's value is overwritten in place (`replace`), a profile
+  entry is superseded into a new one (`supersede`), the model's own creations never refused. Not
+  when the record carries a link (a contradiction keeps both entries for rule 11 to mark the
+  challenge), not when another app addresses the item too (two apps reporting it differently
+  disagree, and rule 11 settles that), and not when the entry would move between tiers. An entry
+  stored before handles reads as
   one handle derived from `source_app` and `claim.data`, never written back. #1092's read-only
   sentence stays on the claim only while no other app's handle may change the item; the handle
   carries each app's read-only copy.
@@ -811,7 +819,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 4. `origin` comes from the event's real source; a model cannot claim user or app authority.
 5. An app's own record changes only by that app or the user. Read per handle (ADR-0046): the
    claim is the first reporting app's; another app whose handle the entry holds adds evidence
-   and changes only its own handle, which only the Core sets.
+   and changes only its own handle, which only the Core sets. The first app's own changed report
+   of an item it holds the handle for updates its own entry (§4) rather than leaving a second
+   entry for one item; that app's record alone decides, so a record the app did not attest, or a
+   link, keeps the creation as its own entry.
 6. Replicas never appear on a surface or reach an outsider.
 7. Every decision, command, entry change and plug-in version is recorded with provenance.
 8. No raw model confidence is emitted; the confidence step always runs.

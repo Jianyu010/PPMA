@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef, DecisionKind, Delta, Refusal
-from ppma.core.ingestor.applying import USER_REQUEST, Pending, UnplacedEvent
+from ppma.core.ingestor.applying import OVERWRITE_REASON, USER_REQUEST, Pending, UnplacedEvent
 from ppma.core.ingestor.progress import GateCheckpoint
 from ppma.core.ingestor.surfaces import Surfaces, entry_key, wake_key
 from ppma.core.skeleton.links import node_key, skeleton_deltas
@@ -229,13 +229,17 @@ def _growth(
     and how many of those gave the ``new:`` reason the top level asks for; entries the Core's
     own rules create (rule 2's fallback, rule 12's marking, rule 18's corrections, holding) are
     in ``created`` but in neither, so the two numbers measure admission, not the Core's writes.
+    A creation the Core turned into the app's own update (``OVERWRITE_REASON``) is the Core's
+    write too: the model faced no admission question.
     """
     if replay.asked is None:
         return ()
     before, level = replay.asked
     created = sum(1 for entry_id in changed if entry_id not in surfaces.before)
-    model_created = sum(len(item.created) for item in applied)
-    new_reason = sum(len(item.created) for item in applied if _new_reason(item.reason))
+    # A creation the Core turned into the app's own update is the Core's write, not the model's.
+    model_items = [item for item in applied if not item.reason.startswith(OVERWRITE_REASON)]
+    model_created = sum(len(item.created) for item in model_items)
+    new_reason = sum(len(item.created) for item in model_items if _new_reason(item.reason))
     value = (
         f"before={before} level={level} after={surfaces.size()} "
         f"created={created} changed={len(changed) - created} "
