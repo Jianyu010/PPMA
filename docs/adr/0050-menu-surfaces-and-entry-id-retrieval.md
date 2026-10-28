@@ -1,80 +1,109 @@
-# ADR-0050: Surface 使用菜单，详情按 Entry ID 检索读取
+# ADR-0050: Menu surfaces, entry-ID search and on-demand detail lookup
 
 - Status: Proposed
 - Date: 2026-10-28
-- Issues: #1887（发布本提案）；#1403（原讨论，第 6 节第 3、4 项）；#1767（Stage A 实现，未改变其范围）
-- 源码基准：main `4910019cb0dd2422e97c0efe031b448eae428be7`，2026-10-28 核对。
-- 提议修订：ADR-0025 中模型可见 surface 的表示；ADR-0026 Decision 1 中普通 Commander 决策的一次 ask 约束，仅增加本文规定的有界补读。
-- 保留：Entry 权威状态及生命周期、external/internal 划分、Core 唯一决策入口、Committer 唯一提交权限、统一 ask 边界、既有来源与权限规则。
-- 本文件只记录设计提案；没有修改 Accepted ADR 的状态，也不表示菜单检索或补读已经实现。
+- Issues: #1887 (publish this proposal), #1403 (§6 items 3–4), #1767 (Stage A implementation; its scope is unchanged)
+- Baseline: main `4910019cb0dd2422e97c0efe031b448eae428be7`, inspected on 2026-10-28.
+- Proposed amendments: ADR-0025's model-facing surface representation; ADR-0026 decision 1's single Commander ask, limited to the bounded continuation below.
+- Preserves: authoritative Entries and their lifecycle, external/internal membership, the single Core entry point, the Committer's exclusive write authority, the `ask` boundary, provenance and permission rules, and ADR-0046's per-app handles.
+
+This records a proposal, not acceptance or implementation. Existing Accepted ADR statuses remain unchanged.
 
 ## Context
 
-PPMA 当前通过 Entry 保存记忆，模型读取 surface 后作出摄入或动作提案。记忆增长时，即便启用了 prompt cache，重复携带大量正文仍会增加输入量、缓存读取费用和本地模型窗口压力。
+PPMA stores memory as Entries and asks models over surfaces to propose ingestion changes or actions.
+As memory grows, repeatedly carrying complete entry bodies consumes input, cached-read cost and
+local-model context even when most entries are unrelated to the current work.
 
-本次核对的 main 已有相关性切片：`command.decide` 和 jurisdiction 类请求的 surface 软预算为 32,000 Core 计数 token。它们在预算内携带完整条目，超出预算时选择相关条目。这个机制已有价值，但尚未把“目录、命中 ID、详情”明确分离。
+The inspected main already slices large surfaces: `command.decide` and jurisdiction-type asks
+have a soft allowance of 32,000 Core-counted tokens. They carry complete entries when small and
+select related entries when larger. This is useful, but does not separate a compact directory,
+search hits and exact detail reads.
 
-#1403 建议先给 Commander 一个菜单：每条只列 ID、类别、app 和约 100 字预览；Core 根据 wake 的精确引用、app handles、links 等选中少量条目，将其全文放进第一问，需要更多信息时再补读。jurisdiction 随后再接入，并须保证不修改未展示完整内容的条目。
+#1403 proposes a menu first for Commander: short rows naming entries, followed by full details
+for the few IDs the Core selects from wake references, app handles and links. A further read is
+a fallback. Jurisdiction follows only with a rule that it cannot change an existing entry it
+has not been shown in full. ADR-0046 also allows one entry to carry several apps' handles, so
+the menu must represent several associated apps without inventing a primary one.
 
-这里需要决定：surface 如何精简、谁检索、如何准确读取、何时补读，以及怎样避免压缩上下文后漏掉关键事实或读到不一致版本。
-
-本文讨论的是模型输入中的 surface。权威 Entry、用户可见的记忆页面和 north memory API 不因这份提案自动改成短摘要。
+This ADR defines the model-facing projection, retrieval ownership, ID lookup, optional
+continuation, consistency and permissions. It does not turn the authoritative store, the
+owner's memory page or the north memory API into summaries.
 
 ## Decision
 
-### 1. 权威 Entry 保存完整内容，模型可见 Surface 默认为菜单
+### 1. Keep complete authoritative Entries; render model-facing surfaces as menus
 
-Entry 继续保存在现有权威状态中。claim、data、origin、confidence、tier、until、links、handles、holder、来源和生命周期由现有 Core 规则维护。
+Existing Core rules continue to maintain each Entry's claim, data, origin, confidence, tier,
+until, links, handles, holder, provenance and lifecycle. External/internal membership remains
+derived by the existing rules. A menu is a projection, not a third kind of memory or a change
+to whether an entry is active or believed.
 
-external/internal 仍按现有规则划分。菜单是某个允许读取的 surface 的派生表示，不是第三类记忆，不改变 Entry 的真假、置信度或 active 状态。
+When this policy is enabled, both small and large surfaces use menus. Complete content enters
+separate details blocks only when selected. It must not be smuggled into another block,
+attachment or initial session history after the menu has been shortened.
 
-开启菜单策略后，无论 surface 大小，模型看到的默认表示都是菜单。完整内容仅按需进入独立的 details 块。不能先做一份目录，再把所有正文附在另一个块、附件或初始化会话中。
-
-每行默认仅包含四个字段：
+A row has four default fields:
 
 ```json
 {
   "id": "<existing-entry-id>",
   "category": "fact",
-  "app": "calendar",
+  "app": ["calendar", "mail"],
   "preview": "<first up to 100 Unicode characters of claim.text>"
 }
 ```
 
-预览由确定性规则生成，不调用 LLM 总结；按 Unicode 字符截取，顺序稳定。app 缺失时保留原意，不根据本次 wake 猜一个来源。
+`app` is **always an array of canonical app ID strings**. It is the lexically sorted,
+deduplicated union of non-empty `Entry.source_app` and `Entry.handles[*].app`, as held by the
+Core. One associated app is `["calendar"]`; no associated app is `[]`, never `null`, an omitted
+field or an empty string. No arbitrary primary app is chosen. Updating one app's handle must
+not erase another app from the row while it remains associated under this rule.
 
-版本、敏感标签和完整来源依赖保存在 Core 的元数据中，不给每个菜单行重复附上一套长 JSON。必要的 challenge/unplaced 等提示可用短标志表达；完整语义在详情中读取。
+The array identifies associated apps, not a new origin, a permission grant or a replacement
+for ADR-0046's full handles. Details retain the full handle identities, containers and
+changeability. Search resolves an external item by its actual `(app, item_id)` handle, not by
+guessing from this array. An empty array does not imply general sensitivity or missing provenance.
 
-菜单不是完整事实。即使 preview 不足 100 字，也不能认为 claim.data、links、holder 等均已提供。只出现菜单行不算“已读全文”。
+Rows and previews are built deterministically, with no LLM summarization call. Previews are
+cut by Unicode characters and rows have stable order. Versions, sensitivity and dependency
+metadata stay in Core, rather than being repeated as long JSON on every row. Short challenge
+or unplaced flags may be added within the menu allowance; their complete meaning is in details.
+Neither a short preview nor a menu row counts as a complete read of data, links or permissions.
 
-### 2. 检索返回确定的 Entry IDs，读取详情只按这些 ID 进行
+### 2. Search returns exact entry IDs; lookup reads those IDs without fuzzy replacement
 
-Core 提供内部的两步读取能力，以下名称为设计名称：
+The Core supplies two internal operations; these names describe the proposed interface:
 
 ```text
 search_entries(query, allowed_view) -> EntryHit[]
 lookup_entries(entry_ids, same_view) -> DetailsBundle
 ```
 
-`EntryHit` 至少记录 entry ID、权威记录版本及匹配原因；可以包含检索相关度，不返回长正文。`DetailsBundle` 返回选中条目的完整可渲染内容及实际读取依赖。
+An `EntryHit` carries an entry ID, authoritative version and match reason; it may carry relevance
+but not a long body. `DetailsBundle` carries selected entries' complete permitted rendering and
+the actual read dependencies. A definite ID uniquely addresses a record; it does not prove
+that the record is relevant or its claim true. Relevance is neither belief confidence nor a
+local-model quality score.
 
-“确定 ID”指唯一定位某个权威条目，不表示检索器证明它一定相关或内容一定为真。检索得分不是事实置信度，也不是本地模型质量评分。
-
-| 引用 | 处理规则 |
+| Reference | Resolution |
 |---|---|
-| Entry ID | 在当前 space、任务可见范围和生命周期内精确定位 |
-| app item ID / handle | 先按 `(app, item_id)` 映射到真实 Entry ID |
-| event / message ID | 按既有事件关联解析，不能当作 Entry ID 拼接 key |
-| work / command / plan ID | 按原类型解析，再取得其绑定条目和已有工作内容 |
-| 索引 key | 先验证是允许的 Entry key，再回权威状态检查记录 |
+| Entry ID | Exact lookup within the space, task visibility and lifecycle rules |
+| App item ID / handle | Resolve the actual `(app, item_id)` handle to an Entry ID first |
+| Event / message ID | Use the existing event association; do not splice it into an Entry key |
+| Work / command / plan ID | Resolve its existing type, bound entries and work content |
+| Index key | Validate that it names an allowed Entry and recheck authoritative state |
 
-不以菜单行号、文本 hash、名称或向量相似度生成或替换 Entry ID。同名、同预览的条目仍保留各自 ID；Entry 修改文字不更换其原有 ID。
+Names, previews, hashes, vector similarity and menu positions do not create or replace entry
+IDs. Two identical previews can name two entries; an edit keeps the Entry's existing ID.
+Unknown, retired, out-of-scope or inconsistent IDs return an explicit unavailable result.
+Lookup must not silently choose a similar entry or treat a replaced entry's ID as its successor.
 
-lookup 不再做模糊搜索。指定 ID 不存在、退役、越权或版本不一致时返回明确的不可用结果，不能自动换成相似条目，也不能悄悄将旧 ID 当作 replaced_by 指向的新对象。
+Valid waking `user.request`, answered-ask and work references remain valid in their own types.
+They do not need a fabricated Entry first. Complete-read checks distinguish full Entry details
+from the actual event or work content already provided to the model.
 
-现有命令前提还允许引用真实 waking user.request、已回答的 ask、work 等对象。它们继续使用原引用类型与规则，不强制先制造一个 Entry；全文保护应区分 Entry 详情与实际提供过的事件/工作内容。
-
-### 3. 常规流程由 Core 在首问前检索并预取，不增加模型选菜单调用
+### 3. Core searches and prefetches before the first ask
 
 ```mermaid
 flowchart TD
@@ -93,40 +122,47 @@ flowchart TD
     G --> C[Recheck versions and commit through Committer]
 ```
 
-search 按以下信息定位候选：
+Search uses explicit wake entry references, namespaced app item IDs and handles, existing
+Entry/skeleton links, open-work bindings, already available gate selections, and matching over
+complete claim/data fields through existing rules such as `closeness`. It does not spend an
+extra model call to choose from the menu.
 
-1. wake 明确引用的 Entry IDs。
-2. 带 app 命名空间的 item IDs、真实 handles。
-3. 既有 Entry/skeleton links、open work 绑定，以及当前处理链已经取得的 gate 选中 IDs。
-4. 完整 claim/data 上的内容匹配，复用当前 `closeness` 等规则。
+The first ask prefetches entries the wake requires, existing protected open-work/holder entries,
+and known conflict or correction links that change their meaning. Existing `must` protection
+must survive final allowance packing. Only a few related optional hits are expanded; candidate
+count, expansion count, menu size and optional detail size are separate limits. Do not expand
+irrelevant bodies merely to fill a token allowance.
 
-首问应预取 wake 必需条目、现有规则保护的 open work/holder 条目，以及会改变其含义的冲突、纠正等关联内容。现有 must 保护不能在最终预算收尾时丢失。
+Search must not operate only on the first 100 preview characters: a later negation such as
+"cannot attend Saturday" must remain discoverable through full fields and real object links.
+The first implementation can use the current Core view and existing matching functions; it
+requires no vector service. Storage Index hits are only candidates, not authoritative snippets.
+Scanning local state in Core does not consume model input tokens; only carried content does.
 
-可选命中项只展开少量相关详情。候选 ID 数量、展开全文数量、menu 大小和可选 details 大小分别限额；不能为了填满 token 配额继续展开无关正文。
+### 4. Bound menus and optional details without truncating required content
 
-检索必须能匹配完整字段，而非只搜 100 字 preview。比如“周六不能来”位于第 100 字以后，仍应能通过真实对象关联和内容匹配命中其 Entry ID。
+Every allowed entry can produce a menu row. Show the full menu when it fits; otherwise show a
+bounded window with its total, shown count and `menu_incomplete`. Search still ranges over the
+entire authorized view, not just that window. An omitted row is not proof of absence.
 
-首版可直接使用本轮 Core 内存视图和已有相关性规则，不要求向量数据库或 embedding 服务。若使用 Storage Index，它只返回候选，过时 snippet 不作为权威正文。Core 扫描本机完整数据不会消耗模型输入 token；发送给模型的内容仍限于菜单和选中详情。
+Reduce optional details before required full content. If required material still exceeds every
+allowed engine's capacity, use the existing explicit capability/failure path; do not remove
+critical fields or lower sensitivity to squeeze the request into a model.
 
-### 4. Menu 和 Details 都有明确范围，必需内容完整保留
+Details use the complete surface renderer permitted to this task, not `Entry.model_dump`,
+replicas, raw ledger records or internal evidence. Allowances and top-k values are configuration
+and measurement choices, not fixed savings promised by this ADR. A menu can itself exceed the
+current slice and must be measured against that real baseline.
 
-每个允许读取的条目均能生成菜单项。菜单总量可以容纳时显示全部；超出预算时提供有界窗口，并告知总量、已展示量和 `menu_incomplete`。
+### 5. Permit one bounded Commander continuation for missing details
 
-检索范围是整个已授权视图，不受当前菜单窗口列出了哪些行的限制。目录没有列出某条，不等于该条不存在或任务不能通过 Core 检索它。
+This explicitly proposes an exception to ADR-0026's single Commander ask. **Do not enable this
+business loop before the proposal is accepted and implemented.** It applies only to
+`command.decide`. Later jurisdiction/intake menu adoption does not gain multi-round permission;
+that would require a separate amendment if prefetch within its existing asks is insufficient.
 
-must 详情超过软预算时，先减少可选详情，保留必需完整内容。若最终请求仍超过合规引擎容量，按既有能力/失败路径处理，不能截掉关键字段或降低敏感标签以塞进模型。
-
-details 使用当前任务有权读取的完整 surface renderer，不直接导出 Entry.model_dump、replicas、原始 ledger 或内部证据。
-
-预算与 top-k 属于可配置和待测参数，不作为本 ADR 中固定的产品保证。菜单本身可能大于当前切片，应与实际 baseline 比较，而非以历史全量 surface 宣称固定节省倍数。
-
-### 5. 缺关键资料时允许有界补读；补读是 Core 业务流程
-
-这是本 ADR 对 ADR-0026“一次 ask”的明确提议变更。**本提案接受并落实前，现行单问预取版本不能擅自开启该循环。**
-
-本节的多轮许可仅针对 `command.decide`。后续 jurisdiction/intake 接入菜单时仍须在既有调用次数内完成预取与判断；若也需要业务补读，另行提出对应 ADR 修订，不能把 Commander 的许可自动扩展过去。
-
-常规路径仍是一次业务 ask。只有确有缺失信息时，模型才能返回类型化的 `NeedMore`，与最终决策互斥：
+The normal path remains one business ask. A model missing necessary information may return
+typed `NeedMore`, mutually exclusive with a final proposal:
 
 ```json
 {
@@ -135,184 +171,237 @@ details 使用当前任务有权读取的完整 surface renderer，不直接导�
 }
 ```
 
-没有具体 ID 时，可以定义一个受限的 search_query 变体，由 Core 先检索成 ID，再选中并读取必要详情；不是把任意数据库、文件或网络检索权限给模型。
+A bounded `search_query` variant can be defined when no specific ID is known: Core searches,
+selects IDs and looks up necessary details. It does not grant arbitrary database, file or network
+query access. The following rules apply:
 
-规则如下：
+- A mixed NeedMore and commands/dispatch/plans/filters/Mission-operation answer is structurally
+  invalid and has no effects.
+- Core validates scope, IDs, versions, bytes and count, reads the details, recomputes labels and
+  continues through the same `ask` boundary.
+- One consistent-view attempt has at most one detail continuation: normally at most two business
+  asks. If the second still lacks information, stop and record insufficient context or ask the
+  owner; do not keep requesting details indefinitely.
+- Existing bounded stale retries still apply. For three facade attempts and two business asks
+  per attempt, a logical wake can have at most six business asks. Smaller caller budgets prevail;
+  cumulative cost never resets between attempts. Transport retries and shape repairs keep their
+  existing limits and are included in usage.
+- Detail reads perform no authoritative writes or tool effects. The final proposal still uses
+  the existing Committer, with no second reasoning or write entry point.
+- A business information gap is not a malformed-answer repair. Core owns the answer shape and
+  continuation state; HyperAgent retains technical validation and transport responsibilities.
 
-- NeedMore 与 commands、dispatch、plans、filters、Mission 操作等最终提案不能混在同一回答中。混合回答按无效结构处理，零副作用。
-- Core 校验请求范围、ID、版本、字节和条目数量，执行 search/lookup，重新计算实际材料的标签，再经原 ask 边界继续判断。
-- 同一份一致视图最多一次补读业务轮次，即通常最多两次业务 ask；第二次仍缺资料则停止补读，记录上下文不足或向用户询问，不继续无限尝试。
-- 版本冲突仍沿用现有有限 stale 重判。若 facade 允许三个尝试，每个尝试最多两次业务 ask，则该逻辑 wake 最多六次业务 ask；调用方更小的预算优先，不能重判后重置累计成本。传输 retry、格式修复另按现有上限计数并一并记账。
-- 补读自身不产生权威状态修改或工具动作；最终提案仍经原 Committer 提交，不新增决策入口或第二条提交路径。
-- 缺少业务资料不能被伪装成 HyperAgent 的格式修复重试。Core 拥有新的回答形状和业务状态机；适配器只负责既有技术职责。
+Continuation helps discover omissions but does not prove complete recall. "No conflict was
+retrieved" is not evidence that no conflict exists.
 
-模型主动补读是发现遗漏的兜底，不能保证召回所有潜在约束。不能把“本轮没有检索到冲突”当作“证明不存在冲突”。
+### 6. Require complete-read coverage for model-driven changes to existing memory
 
-### 6. 模型驱动的已有记忆修改必须有完整读取依据
+Commander validates actual premises before proposing effects, dispatches, plans or grants and
+keeps existing permission, holder, flow, send-confirmation and command-calibration rules.
 
-Commander 对动作、dispatch、plan、授权及其他改变行为的提案，必须验证其真实前提已提供足够完整内容，并继续既有权限、holder、flow、发送确认和命令校准规则。
+When jurisdiction/intake adopts menus, a model cannot modify an existing entry from its menu
+row alone through reinforce, replace, contradict, supersede, promote, link, resolve, deactivate
+or other verbs. Check the actual existing targets and necessary premises in the full-visible set.
+This includes implicit identity/handle/holder redirects, where `observe` can modify an existing
+entry even without an explicit target ID in the model answer.
 
-jurisdiction/intake 接入菜单后，模型不能仅凭目录对已有条目执行 reinforce、replace、contradict、supersede、promote、link、resolve、deactivate 等修改。需检查最终实际目标及相关前提已在该轮完整可见集内。
+Existing deterministic rules for typed holder/app facts and explicit user corrections remain
+effective; lack of a model read must not disable fixed Core rules authorized by Accepted ADRs.
+The new coverage guard concerns model-driven judgments.
 
-特别需要覆盖 Core 的隐式 identity/handle/holder redirect：模型写 observe，最终可能落到已有条目。检查必须跟随实际目标，不能仅检查模型显式填写的 ID。
+Core records the IDs, versions and dependencies actually rendered in full. Menu IDs and model
+claims of having read something are not proof. Clearance reduction removes the corresponding
+coverage as well as the material.
 
-Core 基于真实 typed holder/app facts 或明确用户 correction 执行的既有确定性规则继续有效；它们不因“模型未读全文”被错误阻断。这个保护针对模型驱动的判断，不创建一个能取消 Accepted ADR 固定规则的新门槛。
+### 7. Keep menu, hits and details consistent; recheck before commit
 
-Core 记录实际渲染的完整 ID、记录版本和必要依赖。菜单 ID 不计入完整可见集；模型自报“我看过”不构成读取证明；clearance reduction 移除内容后，相应完整覆盖也要同步移除。
+Menu rows, search hits and lookup results use the same consistent Core view. Initially, prefer
+exact lookup in existing `SpaceView` data rather than a new authoritative store. Dependencies
+include Entry versions and app changeability reports, manifests, flow, holders and open work
+as `(space, key, version)`. The current Commander applies the newest app reports to its view,
+so an unchanged stored Entry version is not enough to prove its rendered content unchanged.
 
-### 7. 菜单、命中与详情来自一致版本，提交前重验
+`StateReader.list/get` is not a transaction snapshot across calls. Use existing facade reads,
+version checks and bounded reconstruction; hold no database write transaction across inference.
+Existing dependency checks and CAS must reject stale proposals after relevant facts or authority
+change, rebuilding the view and invalidating old full-read coverage.
 
-menu、search hits、lookup 详情使用同一轮一致的 Core 视图。初版优先从现有 SpaceView 等已读取数据精确查找，避免引入新的权威存储。
+Negative conclusions such as "no conflict" also depend on the searched set. Detect new relevant
+entries created during inference, not only edits to IDs that existed at search time. An initial
+conservative set revision/fingerprint is acceptable and must be measured.
 
-真实依赖不仅是 Entry.version，还包括影响渲染/授权的 app changeability reports、manifest、flow、holder、open work 等 `(space, key, version)`。当前代码会把最新 app report 应用到 Commander 视图，不能只比较旧 Entry 版本就判断内容未变。
+An event appended to the ledger but not yet ingested is not already an authoritative Entry.
+Retrieval does not ingest it secretly or replace pending-event scheduling, and does not claim to
+solve all synchronization involving uncommitted facts.
 
-StateReader.list/get 不是跨多次调用的事务快照 API。一致性通过现有 facade 读取、版本验证和必要的有界重建实现；不能跨模型调用持有数据库写事务。
+### 8. Label menus, details and actual session history
 
-提交前复用现有依赖重验和 CAS：关键条目、权限或实际前提改变，旧提案不能直接提交，完整覆盖凭据失效后重新建立视图。
+Previews and app associations can themselves be sensitive. Include their sources with details,
+fixed blocks, attachments and linked provenance; lack of a body does not make a row general.
+Commander reads only its permitted external view; jurisdiction retains its original two-surface
+scope. Guessing an ID expands neither scope nor engine clearance.
 
-对“没有冲突”等否定结论，要监测本次搜索范围的集合变化，覆盖推理期间新增的相关条目。初版可保守采用授权搜索范围的集合版本/指纹，而不能只复核检索时已存在的几个 IDs。
+HyperAgent rechecks each actual request's labels and capacity against its selected engine.
+Newly read sensitive details require new labels, not the first ask's lower stamp. Existing
+flow limits, limited argument reduction, plan provenance and send confirmation still apply.
+Reading a detail grants no permission to disclose it or execute a tool.
 
-事件已入 ledger、尚未完成 ingestion 时，不能在 retrieval 中伪造它已经成为权威 Entry。现有事件调度、pending 和 ingestion 次序继续生效；这项优化不会自动解决尚未提交事实的所有同步问题。
+### 9. Isolate old full-surface layouts from new menu sessions
 
-### 8. 隐私标签覆盖目录、详情和实际会话历史
+Switching to menu-v1 or rolling back explicitly isolates incompatible layouts/sessions. Adding
+a menu after an old full base does not save its context cost. Initially render bounded menus
+and selected details directly rather than adding another unbounded append-only log.
 
-菜单 preview 本身可能敏感。其来源标签与详情、固定块、附件、链接传播来源一起纳入请求；不能因为没有发正文就将 menu 标为 general。
+Adapters may manage technical representation/session compatibility, never memory selection.
+Same-format requests may reuse caches. Previously permitted details retained in history remain
+bounded and counted in actual input and labels; an old historical version is not a current full
+read. Reordering every task's instructions and surfaces for cross-task caching is a separate
+experiment, not part of this ADR.
 
-Commander 只检索其本来允许读取的 external；jurisdiction 根据原权限读取两面。模型猜中某个 ID 不扩大 space、surface 或引擎 clearance。
+### 10. Keep component responsibilities unchanged
 
-HyperAgent 对每次实际请求重新检查目标引擎的 clearance 和容量。补读新增敏感详情时必须重算标签，不能沿用第一问较低标签。
-
-现有信息流限制，包括 limited 参数缩减、plan 的来源追踪与发送确认，继续对最终动作生效。知道详情不等于得到对外发送或修改工具的授权。
-
-### 9. 旧完整 Surface 不得残留在新菜单布局中
-
-从旧完整表示切到 menu-v1 或回滚时，显式隔离不兼容的 layout/session。不能在旧长 base 后追加菜单，却继续支付全部旧正文的上下文成本。
-
-首版采用有界菜单和所选详情的直接渲染，不为 menu 另建一套不断增长的长日志。adapter 可以做纯技术的表示版本/会话隔离，不决定检索哪些记忆。
-
-同格式后续调用可以复用现有缓存；先前合法详情若仍在会话历史中，必须有界保留并计入真实输入与标签。历史旧版本不自动算当前版本已完整读取。
-
-这项 ADR 不同时调整全部任务的 instructions/surface 顺序以追求跨任务缓存，那属于独立实验。
-
-### 10. 组件边界保持清晰
-
-| 组件 | 在本设计中的职责 |
+| Component | Responsibility |
 |---|---|
-| Core | 菜单投影、候选选择、ID 解析、详情读取、业务补读、完整可见集、前提和权限检查、最终提案 |
-| 纯 core.surface | 给定数据后的确定性渲染，不做 I/O，不 import 其他 Core 模块 |
-| HyperAgent | ask 传输、技术路由、结构校验、格式修复、引擎 clearance、usage 和技术会话管理 |
-| Storage | 权威状态的既有 ports，以及可重建的派生索引；不决定事实真假 |
-| Runtime | 调度、队列、取消、现有业务期限；不在 Core 前做相关性推断 |
-| Missions | 只使用原有授权和 Host/Core 边界；不直接读取 Core/Storage，也不提交权威记忆 |
+| Core | Menu projection, selection, ID resolution, lookup, business continuation, read coverage, premises and permission checks |
+| Pure `core.surface` | Deterministic rendering from supplied data, no I/O or other Core-module imports |
+| HyperAgent | Ask transport, technical routing, shape checks/repair, engine clearance, usage and technical session management |
+| Storage | Existing authoritative-state ports and rebuildable indices, not truth judgments |
+| Runtime | Scheduling, queues, cancellation and existing business deadlines, not relevance inference before Core |
+| Missions | Existing granted context and Host/Core boundary, no direct Core/Storage access or authoritative commit |
 
-不新增公开 HTTP/MCP 查询入口，不要求新的 vendor 工具协议或新 task。若后续必须改变 south port，按 ADR-0028 的 Core review 与 conformance 要求办理，不能由适配器自行扩展业务。
+No public HTTP/MCP query route, vendor tool protocol or new task is required. Any later south-port
+change follows ADR-0028's Core review and conformance requirements rather than adapter-owned
+business extensions.
 
-### 11. 与本地模型开关、评分解耦
+### 11. Keep this independent of local-model preference and grading
 
-本设计对本地和 API 引擎使用相同的 Core 材料语义，不根据路由比例减少事实。菜单优化在纯 API 模式也应生效。
+Core material has the same semantics for local and API engines; menu savings apply in API-only
+mode too. The owner separately requested a local-first switch, API-only when off, and no local
+quality grading, score-based routing or local/API parallel comparisons. This ADR reintroduces
+none of them and does not turn retrieval relevance into model grading.
 
-用户已另行明确：本地参与由一个开关控制；开启本地优先，关闭纯 API；目前取消本地质量评分、历史分数路由和本地/API 并行对照评测。本文不重新引入这些功能，也不把 retrieval 的相关性排序变成本地模型评分。
+Do not add an artificial API response timeout; explicit business deadlines, budgets, cancellation
+and final authority checks still apply. Continuation count/byte limits bound business work,
+not API response duration.
 
-API 不增加人为固定回复时限；明确的业务期限、预算、取消和最终授权检查继续有效。补读的次数/字节限制是业务循环边界，不是 API 回复超时。
+### 12. Roll out in stages
 
-### 12. 分阶段落地
+1. **Commander menu and Core prefetch:** implement search IDs, exact lookup, one business ask,
+   coverage, labels, version checks and session isolation. Keep the old representation only for
+   development rollback, not as another local-participation control.
+2. **Bounded NeedMore:** after acceptance and the ADR-0026 references, answer shape and prompt
+   spec are aligned, permit one continuation. Do not substitute a shape repair beforehand.
+3. **Jurisdiction/intake:** prove full-read and implicit-redirect guards before menu adoption.
+   Keep gate's existing slice and extract's no-surface boundary; evaluate other tasks separately.
 
-1. **第一阶段：Commander 菜单 + Core 预取。** 建立 search IDs 与 lookup 契约，接入一次 ask、完整可见集、标签、版本重验和缓存隔离。旧表示只用于研发回滚，不新增一个本地参与度控制。
-2. **第二阶段：有界 NeedMore。** 本 ADR 被接受并同步 ADR-0026 引用、Core 回答形状和 prompt spec 后，接入最多一次补读；不提前以格式修复替代。
-3. **第三阶段：jurisdiction/intake。** 先验证完整读取和隐式 redirect 保护，再接入菜单。gate 保留现有切片、extract 不新增 surface，其他 task 单独验证后推广。
+Implementation files, parameter experiments, migrations and detailed tests belong in the
+implementation specs. Link implementation work to #1403 without closing that whole discussion
+merely because Stage A is done; #1767's current scope remains unchanged.
 
-本文不是实现过程记录。源码文件、参数实验、迁移与详细测试仍放在配套开发交接/spec 中；实现 issue/PR 应关联 #1403，不能仅做完第一阶段就关闭整个讨论 issue。
+## Example: Can the dinner move to Saturday?
 
-## Example: 聚餐能否改到周六
-
-以下是合成示例，E101 等是为了阅读方便使用的 ID 别名；运行时使用原有真实 entry IDs，不使用菜单行号定位。
-
-模型看到的 menu：
+This synthetic example abbreviates real IDs as E101, etc.; production uses existing entry IDs,
+not row numbers. The model sees:
 
 | ID | category | app | preview |
 |---|---|---|---|
-| E101 | fact | calendar | 本周五项目聚餐的安排 |
-| E102 | fact | chat | Alex 本周的可参加时间 |
-| E103 | fact | mail | 餐厅对本次聚餐的变更通知 |
-| E104 | goal | notes | 论文第三章的修改要求 |
-| E105 | fact | calendar | 下周牙科预约 |
+| E101 | fact | `["calendar", "mail"]` | Arrangements for this Friday's project dinner |
+| E102 | fact | `["chat"]` | Alex's availability this week |
+| E103 | fact | `["mail"]` | The restaurant's change notice for the dinner |
+| E104 | goal | `["notes"]` | Required revisions to thesis chapter three |
+| E105 | fact | `["calendar"]` | Next week's dental appointment |
 
-用户问：“聚餐改到周六行不行？”
+E101 demonstrates ADR-0046: both Calendar and Mail have handles for the same dinner. Neither
+app is silently chosen as primary. An entry with no `source_app` or handles would instead have
+`"app": []`, with its sensitivity still derived from its actual provenance.
 
-Core 根据本次聚餐引用、真实参与人关联和既有条目链接，命中：
+The owner asks: "Can the dinner move to Saturday?" Core searches the dinner's real references,
+participant associations and existing links and selects:
 
 ```json
 ["E101", "E102", "E103"]
 ```
 
-随后 `lookup_entries(["E101", "E102", "E103"], same_view)` 精确取得详情：
+`lookup_entries(["E101", "E102", "E103"], same_view)` reads exactly those details:
 
-| ID | 本轮取回的完整内容要点 |
+| ID | Complete content relevant to this example |
 |---|---|
-| E101 | 原定周五 18:00，六人参加，其中包括 Alex；有对应日历记录 handle |
-| E102 | Alex 周六全天无法参加，周日晚上可以 |
-| E103 | 餐厅取消了周五包间，周六有空位，但尚未预订 |
+| E101 | Friday at 18:00, six attendees including Alex; both Calendar and Mail handles |
+| E102 | Alex cannot attend at any time on Saturday, but can on Sunday evening |
+| E103 | The restaurant cancelled Friday's room; Saturday has space but is not booked |
 
-表中是给读者看的内容说明；实际 details 沿用完整 surface renderer 的字段，不把这些说明另做一层模型摘要。所有内容从同一版本的权威视图取得。
+This table explains the content to the reader; actual details keep the complete permitted
+surface renderer, not a second model summary. All are read from one consistent view. With them
+prefetched, one Commander business ask can answer:
 
-本次第一问已经带齐这些详情时，Commander 一次业务 ask 即可判断：
+> The restaurant has space on Saturday, but Alex cannot attend. Confirm a different time or an
+> attendee change before proceeding.
 
-> 周六餐厅有位置，但 Alex 无法参加，需要确认是否换时间或调整参与人。
-
-如果首问只预取到 E101/E103，而从菜单发现仍缺 Alex 的完整安排，可在本文有界补读流程获接受并实施后，申请 E102 的详情，再作最终决定；不得仅凭“Alex 本周的可参加时间”这个 preview 判断周六可行。
-
-E104、E105 只有短菜单行，完整正文不进入这次请求。节省来自省去无关正文的重复输入；菜单本身仍按真实内容标注敏感标签。这个例子不证明任何固定 token 或费用下降比例。
+If E102 was not prefetched, its preview does not prove Saturday works. Once the continuation
+proposal is accepted and implemented, Commander can request E102 and decide after reading it.
+E104/E105 contribute only short menu rows, not their bodies. Savings come from omitting those
+unrelated bodies, not from a claimed fixed token or cost ratio; the menu itself remains labelled.
 
 ## Consequences
 
-- 无关长正文不反复进入每次请求，可能降低 API 费用和本地模型上下文压力；实际收益需对比当前切片，不能直接沿用历史“约 9 倍”作为结果。
-- Entry 继续完整保存，首版不改 SQLite schema、不做记忆重导入、不引入第二套模型摘要真相，也不要求新向量服务。
-- 检索召回成为质量关键点。必须覆盖长文本后部否定、同名不同人、矛盾/纠正、holder 和开放工作，且保留资料充分时的正向行动能力。
-- NeedMore 增加少量有界调用和延迟；总输入/成本必须包含补读、格式修复、技术回退、stale 重判和缓存历史。
-- 推理期间频繁变更可能使保守的搜索范围重验导致更多重新判断，应测量并优化，不能为通过率跳过新增约束检查。
-- “已读全文”只能证明明确材料已提供，不能证明找到所有相关事实，也不能为外部动作提供额外权限。
-- 关闭菜单策略可以回到旧模型输入路径，并清理不兼容会话；无须删除权威记忆或卸载本地模型。
+- Unrelated bodies need not recur in every ask, potentially lowering paid input and local context
+  pressure. Measure against current slices; historical ninefold character reduction is not a
+  promised present-day cost result.
+- Entries remain complete. The first version needs no database schema migration, memory reimport,
+  second summary truth store or vector service.
+- Recall becomes a correctness concern: test late negations, distinct people with the same name,
+  corrections/conflicts, holders and open work, while retaining positive actions when justified.
+- NeedMore adds bounded calls and delay. Total usage includes details, repairs, technical fallback,
+  stale retries and cached session history. Conservative set checks may increase retries under
+  frequent changes; measure rather than bypass them.
+- Full-read coverage proves that explicit material was supplied, not that every relevant fact was
+  found or that an action was authorized.
+- Rollback restores the old input projection and isolates incompatible sessions, without deleting
+  authoritative memory or uninstalling a local model.
 
 ## Alternatives considered
 
-| 方案 | 结论 |
+| Alternative | Assessment |
 |---|---|
-| 只降低 32K/6K 全文切片预算 | 保留为已有能力，但不能代替菜单与 ID lookup；更容易漏掉未选中条目的存在 |
-| 每次给全部 Entry 正文，依赖 cache | 仍有缓存读取费用和窗口压力，不能满足按需读取 |
-| LLM 为全部记忆生成摘要后替换原文 | 增加生成费用和事实丢失风险，不作为权威记忆方案 |
-| 每条事件先问模型选菜单，再问模型决策 | 常规事件增加一次串行模型调用；优先 Core 规则预取，模型补读仅作兜底 |
-| HyperAgent 自动选择/删减记忆 | 越过 ADR-0028 的 context selection 边界 |
-| 索引 snippet 直接作为权威详情 | 可能过时或省略否定、权限、来源；命中后仍需按 ID 读取 |
-| 先强制引入向量库和 embedding | 首版无必要，后续可在相同权限与 ID 契约下独立评估 |
+| Only lower the 32K/6K full-text allowance | Existing slicing remains useful but does not provide the menu/ID-lookup contract |
+| Send all entry bodies and rely on cache | Cached reads still cost and consume context |
+| Replace Entries with model-generated summaries | Adds generation cost and factual-loss risk to authoritative memory |
+| Ask a model to choose a menu on every event | Adds a serial paid call; prefer Core prefetch with continuation only as fallback |
+| Let HyperAgent select or discard memories | Crosses ADR-0028's context-selection boundary |
+| Treat index snippets as authoritative details | Can be stale or omit negation, permissions and provenance |
+| Require vectors and embeddings first | Not needed initially; later search improvements must preserve the same scope/ID contract |
 
 ## Verification
 
-默认测试使用 fake Agent/Storage/Clock，验证设计契约；不自动在生产并行跑 API 与本地来评分。
+Default checks use fake Agent/Storage/Clock. They do not grade local answers by running a
+parallel API/local production comparison.
 
-| 验收项 | 必须证明 |
+| Case | Required evidence |
 |---|---|
-| 菜单精简 | 默认四字段、规则生成、真实稳定 ID；未展开正文不出现在其他块/附件/初始化历史 |
-| ID 正确性 | 同名不同 ID 不合并，app item ID 不跨命名空间混用；未知 ID 不模糊替换 |
-| 检索与 lookup 分离 | search 返回 IDs，lookup 只展开所选 ID；检索候选数和展开数独立受控 |
-| 关键约束 | 第 100 字后的“不能”、真实对象关系、用户 correction 和冲突能够进入必要详情 |
-| 必需材料 | must 全文不因 soft budget 被裁断；无合规容量时明确失败 |
-| 补读边界 | 一次补读后停止；混合 NeedMore/effect 零副作用；业务与技术 retry 分开记账 |
-| 写入保护 | 显式修改和隐式 identity/handle/holder redirect 均检查实际已有目标；固定 Core 事实规则继续有效 |
-| 引用类型 | waking user.request、answered ask、work 等合法前提不被错误当成 Entry ID 拒绝 |
-| 版本并发 | 已读条目修改、权限变更及新增相关冲突均阻止旧决定提交；不持写事务等待模型 |
-| 隐私 | menu、details、补读和历史均正确标注；跨 space/internal/任意 key 不能越权读取 |
-| 缓存切换 | 从完整表示切换后不携带旧 full base；同格式可复用且历史成本有界 |
-| 功能质量 | 有足够信息时仍能提出正确行动，不以总是 noop/ask 制造零错误 |
-| 整次成本 | 同口径对比旧切片与 menu+details，计入真实缓存、补读、重判和回退；无价格时不编造节省金额 |
+| Compact menu | Four default fields, deterministic previews, stable real IDs; no unselected bodies in hidden blocks or initial history |
+| Several/no apps | `app` is always a sorted unique string array from source_app/handles; multi-app entries retain all IDs; no-app is `[]`, with no inferred permission or general label |
+| Exact references | Same names do not merge IDs; namespaced item IDs do not collide; missing IDs are not replaced fuzzily |
+| Search vs lookup | Search returns IDs; lookup expands only selected IDs; candidate and expansion counts are independently bounded |
+| Critical constraints | Negation beyond character 100, actual object relations, corrections and conflicts reach necessary details |
+| Required material | `must` details are not cut by a soft allowance; capacity failure is explicit |
+| Continuation | Stop after one continuation; mixed NeedMore/effects have no side effects; account separately for business/technical retries |
+| Existing-entry writes | Check actual targets including implicit redirects; preserve deterministic fixed Core rules |
+| Reference types | Waking requests, answered asks and work refs are not rejected for lacking a full Entry ID |
+| Concurrent changes | Edits, changed authority and new relevant facts invalidate stale conclusions; no write transaction spans inference |
+| Privacy | Correct labels cover menu, details and history; IDs grant no cross-space/internal/arbitrary-key access |
+| Cache transition | New menu sessions do not inherit a full-surface base; compatible reuse and history costs remain bounded |
+| Functionality | Enough information still yields appropriate positive action, not always noop/ask |
+| Whole-work cost | Compare current slicing and menu/details including cache, continuation, retries and fallback; do not invent savings when usage/prices are unavailable |
 
-验收记录必须区分提案、代码实现和实际测试结果。本 ADR 当前为 Proposed，以上项目是待满足要求，不是已通过声明。
+These are requirements to be verified, not claims that implementation has passed. This ADR is Proposed.
 
 ## References
 
-- [ADR-0025：Entry 与 surface](https://github.com/Jianyu010/PPMA/blob/4910019cb0dd2422e97c0efe031b448eae428be7/docs/adr/0025-entries-and-surfaces-replace-items-and-hubs.md)
-- [ADR-0026：Ingestor、Commander、统一 ask 边界](https://github.com/Jianyu010/PPMA/blob/4910019cb0dd2422e97c0efe031b448eae428be7/docs/adr/0026-ingestor-commander-and-ask-replace-deliberation.md)
-- [ADR-0028：HyperAgent 的职责与限制](https://github.com/Jianyu010/PPMA/blob/4910019cb0dd2422e97c0efe031b448eae428be7/docs/adr/0028-hyperagent-scope-ports-and-failures.md)
-- [ADR-0033：标签、信息流和引擎 clearance](https://github.com/Jianyu010/PPMA/blob/4910019cb0dd2422e97c0efe031b448eae428be7/docs/adr/0033-flow-policy-labels-clearances-engine-trust.md)
-- [当前 prompt/cache 行为](https://github.com/Jianyu010/PPMA/blob/4910019cb0dd2422e97c0efe031b448eae428be7/docs/specs/prompt-cache.md)
-- [Commander 上下文读取](https://github.com/Jianyu010/PPMA/blob/4910019cb0dd2422e97c0efe031b448eae428be7/src/ppma/core/commander/call.py)
-- [只读 Storage ports](https://github.com/Jianyu010/PPMA/blob/4910019cb0dd2422e97c0efe031b448eae428be7/src/ppma/storage/ports/read.py)
+- [ADR-0025: Entries and surfaces](0025-entries-and-surfaces-replace-items-and-hubs.md)
+- [ADR-0026: Ingestor, Commander and ask](0026-ingestor-commander-and-ask-replace-deliberation.md)
+- [ADR-0028: HyperAgent scope and failures](0028-hyperagent-scope-ports-and-failures.md)
+- [ADR-0033: Labels, flow and engine clearance](0033-flow-policy-labels-clearances-engine-trust.md)
+- [ADR-0046: One entry with several apps' handles](0046-one-item-several-apps-entry-keeps-each-apps-handle.md)
+- [Current prompt/cache behavior](../specs/prompt-cache.md)
+- [Commander context reads](../../src/ppma/core/commander/call.py)
+- [Storage read ports](../../src/ppma/storage/ports/read.py)
