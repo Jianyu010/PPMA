@@ -12,10 +12,34 @@ is private, what it reads, and how it fits the repository.
   read back over the 30-day calendar from its own trigger, with a local per-day history so earlier
   days keep their counts;
 - test and coverage reports, and E2E records that source workflows publish as artifacts;
+- verified per-attempt pytest case counts on the overview, CI and Tests/E2E tabs (#1837);
 - recent releases and the default branch's health.
 
 The collector computes all of this from GitHub's API. It does not run tests, read the source tree
 or change anything.
+
+## CI test-case totals (pytest only)
+
+The Tier-1 `CI` workflow's existing `Tests (make test)` step exports a JUnit XML report using
+`PYTEST_ADDOPTS` and uploads `ut-junit-<run_id>-<attempt>` as a short-retention Actions artifact,
+also when pytest fails. The artifact upload is advisory and cannot turn a red test gate green or
+mask a failed step. This is evidence for **pytest cases only**, not a count of the other `make
+check` targets (reviewer tool, dashboard, conformance, contract checks and so on).
+
+The dashboard reads that structured report through its existing ZIP/JUnit parser and displays the
+latest `CI` push to the default branch, latest `CI` pull request and the canonical latest
+default-branch Nightly's nested CI **separately** (when that Nightly emits the report). It shows
+passed, failed, skipped, flaky/retry-passed, total, and *executed pass rate* defined as
+`passed / (passed + failed)`; skipped cases are visible but excluded from that rate. A run link,
+artifact link, commit SHA, attempt and timestamp accompany the counts. The Tests/E2E tab keeps
+these CI counts separate from simulated GUI, synthetic model soak/live and real external-App
+E2E proof. An ordinary green CI job cannot attest real-App delivery.
+
+The **latest run is authoritative**: running, skipped, cancelled, missing/expired/malformed
+artifact, unavailable job detail and zero actual test executions show a corresponding status or
+`N/A`, not zero passed and not the previous run's green total. An old snapshot without these
+fields stays readable. Artifact ZIPs and case names are not published by the board; only bounded
+aggregate counts and provenance links enter its private snapshot.
 
 The PR section's 30-day counts come from the search API (`is:merged merged:>=…` and
 `is:unmerged is:closed closed:>=…`), because the list endpoint pages by *update* time and its first

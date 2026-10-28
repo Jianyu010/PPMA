@@ -86,8 +86,20 @@ jobs:
         # tee-sys keeps the watchdog's stderr visible even when pytest exits via os._exit.
         env:
           PPMA_TEST_TIMEOUT_SECONDS: "180"
-          PYTEST_ADDOPTS: "--capture=tee-sys"
+          PYTEST_ADDOPTS: "--capture=tee-sys --junitxml=${{ runner.temp }}/ppma-pytest.xml"
         run: make test
+
+      # Advisory test-case evidence for the private read-only dashboard (#1837).
+      # Always upload after a failed test step; upload failure never masks the gate.
+      - name: Upload pytest JUnit report
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ut-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ppma-pytest.xml
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Reviewer tool tests (make review-tool-test)
         timeout-minutes: 5

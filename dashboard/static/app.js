@@ -695,6 +695,7 @@
     // Delivery and quality at a glance.
     const layers = gate?.results ? Object.entries(gate.results).filter(([, r]) => r) : [];
     const planned = layers.reduce((sum, [, r]) => sum + (r.planned || 0), 0), passed = layers.reduce((sum, [, r]) => sum + (r.passed || 0), 0);
+    const mainPytest = tests?.ppma_ci_pytest?.main;
     // The published release list is canonical; the ops block adds the unreleased commit count.
     const rel = releases[0] ? { tag: releases[0].tag, age_days: (Date.now() - new Date(releases[0].published_at).getTime()) / 86400000 } : ops?.releases?.latest;
     html += sectionHead('交付与质量', '');
@@ -702,6 +703,7 @@
       { label: '开放 PR', value: n(prs?.open_count), href: '#prs', tone: prs?.ci_states?.failure || prs?.waiting_review_count ? 'warn' : '', sub: prs ? `待评审超期 ${n(prs.waiting_review_count)} · 检查失败 ${n(prs.ci_states.failure || 0)} · 30 天合并 ${n(prs.merged_30d)}` : '—' },
       { label: '开放 Issue', value: n(iss?.open_count), href: '#issues', sub: iss ? `7 天 +${n(iss.counts.opened_7d)} / −${n(iss.counts.closed_7d)} · 陈旧 ${n(iss.stale_count)}` : '—' },
       { label: '主干门禁用例', value: layers.length ? `${n(passed)}<small>/ ${n(planned)}</small>` : '—', href: '#tests', tone: layers.length ? (passed === planned ? 'good' : 'bad') : '', sub: layers.length ? layers.map(([s, r]) => `${s.toUpperCase()} ${n(r.passed)}/${n(r.planned)}`).join(' · ') : '尚未读取到门禁计划' },
+      ...(tests?.ppma_ci_pytest ? [ciPytestTile('主干 pytest 通过用例', mainPytest, '#tests')] : []),
       { label: '整仓行覆盖率', value: lines != null ? pct(lines) : '—', href: '#coverage', sub: cov?.current?.kind === 'authoritative' ? '主干完整结果' : cov?.current?.kind === 'incremental' ? '基线 + 主干增量' : cov?.source ? '部分结果' : '暂无覆盖率' },
       { label: '夜间模型性能', value: perf ? perfState(perf.state).text : '—', href: '#perf', tone: perf ? perfState(perf.state).tone : '',
         sub: perfTileSub() },
@@ -1014,6 +1016,13 @@
       { label: `${trunk}中位耗时`, value: dur(d.main.median_duration_s) },
       { label: '采样 run', value: n(d.runs_sampled), sub: `job 明细取最近 ${d.job_history_runs} 次${trunk} run` },
     ]);
+    const ciCases = STATE.snap?.sections?.tests?.data?.ppma_ci_pytest;
+    if (ciCases) {
+      html += sectionHead('CI 测试用例', '仅 pytest (make test)；不能代表 make check 其他目标的用例总数');
+      html += tiles([ciPytestTile(`默认分支 ${ciCases.default_branch} · pytest`, ciCases.main, '#tests'),
+                     ciPytestTile('最近一次 PR CI · pytest', ciCases.pr, '#tests'),
+                     ciPytestTile('最新 Nightly · pytest', ciCases.nightly, '#tests')]);
+    }
     const L = d.lanes;
     const range = L ? `近 ${L.window_days} 天（${laneDay(L.days[0])}–${laneDay(L.days[L.days.length - 1])}，${esc(L.zone)}）` : '';
     html += `<div class="grid one" style="margin-top:12px">
@@ -1484,6 +1493,28 @@
     const [label, tone] = PPMA_E2E_STATUS[value] || [value || '未知', 'warn'];
     return badge(label, tone);
   };
+  const CI_CASE_STATUS = {
+    available: ['已核验', 'good'], no_cases: ['无实际执行用例', 'warn'],
+    running: ['运行中', 'info'], not_run: ['未运行', 'warn'],
+    missing: ['报告缺失', 'warn'], unknown: ['未知', 'warn'],
+  };
+  function ciPytestTile(label, entry, href) {
+    const counts = entry?.counts, run = entry?.run;
+    const observed = counts ? counts.passed + counts.failed : 0;
+    const [state, stateTone] = CI_CASE_STATUS[entry?.status] || CI_CASE_STATUS.unknown;
+    const tone = counts?.failed ? 'bad' : observed && counts?.passed ? 'good' : stateTone;
+    const source = run ? `<div>${run.url ? link(run.url, `CI #${n(run.id)} / attempt ${n(run.attempt)}`) : `CI #${n(run.id)}`} · <code>${esc((run.sha || '').slice(0, 7))}</code> · ${shortDateTime(run.created_at)}</div>` : '';
+    const value = counts && observed ? `${n(counts.passed)}<small>/ ${n(counts.tests)}</small>` : '—';
+    const breakdown = counts ? `${n(counts.passed)} 通过 · ${n(counts.failed)} 失败 · ${n(counts.skipped)} 跳过 · ${n(counts.flaky)} 重试通过 · 已执行通过率 ${observed ? pct(100 * counts.passed / observed) : 'N/A'}` : esc(entry?.reason || '没有对应 CI 运行证据');
+    return { label, value, href, tone, sub: `${badge(state, counts?.failed ? 'bad' : stateTone)} ${breakdown}${source}${entry?.report_url ? link(entry.report_url, 'JUnit 报告') : ''}` };
+  }
+  function ppmaCiPytestSection(view) {
+    const entries = [ciPytestTile(`默认分支 ${view.default_branch} · pytest`, view.main, '#ci'),
+                     ciPytestTile('最近一次 PR CI · pytest', view.pr, '#ci'),
+                     ciPytestTile('最新 Nightly · pytest', view.nightly, '#ci')];
+    return sectionHead('CI 用例执行实况', '通过率 = 通过 ÷（通过 + 失败），跳过单列；仅 make test 的 pytest/JUnit，不汇总其它 CI 命令')
+      + tiles(entries) + '<p class="muted small">仅显示对应 run / attempt / SHA 的可信产物。报告过期、缺失或不完整时显示未知，不沿用旧数字。</p>';
+  }
   function ppmaE2ESection(view) {
     const latest = view.latest;
     let html = sectionHead('PPMA · Nightly E2E 实况', 'Actions 真实执行记录 · 默认分支 · 最近运行优先');
@@ -1523,6 +1554,7 @@
     const e2e = d.executed.find((e) => e.layer === 'e2e' && !e.artifact.startsWith('real-e2e-results'));
     const ppma = Boolean(d.ppma_e2e);
     if (ppma) {
+      if (d.ppma_ci_pytest) html += ppmaCiPytestSection(d.ppma_ci_pytest);
       html += ppmaE2ESection(d.ppma_e2e);
       html += `<details class="card" style="margin-top:16px"><summary>仓库测试结构（辅助信息，非 E2E 执行结果；测试相关文件 ${n(tree?.total)} 个）</summary>`;
     } else {
