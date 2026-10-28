@@ -214,18 +214,18 @@ def _run_manual_shell(
     gh = bin_dir / "gh"
     gh.write_text(
         "#!/usr/bin/env bash\n"
-        "echo \"gh $*\" >> \"$FAKE_LOG\"\n"
-        "if [[ \"$1 $2\" == 'repo clone' ]]; then mkdir -p \"$4\"; fi\n"
-        "if [[ \"$1 $2\" == 'api user' ]]; then echo \"$FAKE_LOGIN\"; fi\n",
+        'echo "gh $*" >> "$FAKE_LOG"\n'
+        'if [[ "$1 $2" == \'repo clone\' ]]; then mkdir -p "$4"; fi\n'
+        'if [[ "$1 $2" == \'api user\' ]]; then echo "$FAKE_LOGIN"; fi\n',
         encoding="utf-8",
     )
     git = bin_dir / "git"
     git.write_text(
         "#!/usr/bin/env bash\n"
-        "echo \"git $*\" >> \"$FAKE_LOG\"\n"
-        "if [[ \"$*\" == *'rev-parse HEAD'* ]]; then echo \"$FAKE_SHA\"; fi\n"
+        'echo "git $*" >> "$FAKE_LOG"\n'
+        'if [[ "$*" == *\'rev-parse HEAD\'* ]]; then echo "$FAKE_SHA"; fi\n'
         "if [[ \"$*\" == *'merge-base --is-ancestor'* ]]; then "
-        "[[ \"$FAKE_ANCESTOR\" == 1 ]]; fi\n",
+        '[[ "$FAKE_ANCESTOR" == 1 ]]; fi\n',
         encoding="utf-8",
     )
     for name in ("uv", "make"):
@@ -252,9 +252,7 @@ def _run_manual_shell(
     cmd = ["bash", str(script), sha]
     if publish:
         cmd.append("--publish")
-    proc = subprocess.run(
-        cmd, capture_output=True, text=True, env=env, check=False, timeout=30
-    )
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False, timeout=30)
     return proc.returncode, proc.stdout + proc.stderr, log.read_text(encoding="utf-8")
 
 
@@ -270,10 +268,9 @@ def test_manual_shell_refuses_non_main_commit_before_running_checks(tmp_path: Pa
 
 
 def test_manual_shell_does_not_publish_as_non_owner(tmp_path: Path) -> None:
-    code, output, calls = _run_manual_shell(
-        tmp_path, ancestor=True, login="tester", publish=True
-    )
+    code, output, calls = _run_manual_shell(tmp_path, ancestor=True, login="tester", publish=True)
     assert code == 0
-    assert "only" in output.lower() and "owner" in output.lower()
+    assert "only" in output.lower()
+    assert "owner" in output.lower()
     assert "make check" in calls
     assert "gh issue comment" not in calls
