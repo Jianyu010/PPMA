@@ -34,7 +34,13 @@ class FakeGitHub:
         if method == "GET" and path.startswith("/compare/"):
             return {"status": self.main_status}
         if method == "GET" and path == "/issues/comments/12345":
-            return {"id": 12345, "user": {"login": self.comment_author}, "body": self.body}
+            return {
+                "id": 12345,
+                "user": {"login": self.comment_author},
+                "body": self.body,
+                "html_url": URL,
+                "issue_url": f"https://api.github.com/repos/{manual.REPO}/issues/{manual.ISSUE}",
+            }
         if method == "GET" and path.startswith("/git/ref/tags/"):
             name = path.split("/")[-1]
             if name not in self.tag_refs:
