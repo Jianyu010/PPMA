@@ -1856,9 +1856,10 @@ def test_bare_padded_query_credentials_screen_both_spellings(token: str) -> None
 def test_named_padded_query_is_not_mistaken_for_a_bare_token() -> None:
     """#1931 F2: named routing parameters must not poison the D9 evidence."""
     assert runner._endpoint_secret_values("https://gateway.example/v1?t=BASE64==") == ()
-    assert runner._endpoint_secret_values(
-        "https://gateway.example/v1?state=LongStateValueA1B2C3D4=="
-    ) == ()
+    assert (
+        runner._endpoint_secret_values("https://gateway.example/v1?state=LongStateValueA1B2C3D4==")
+        == ()
+    )
     secrets = runner._endpoint_secret_values("https://gateway.example/v1?key=BASE64==")
     assert "BASE64==" in secrets
     assert "key=BASE64==" not in secrets
