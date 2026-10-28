@@ -54,10 +54,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/manual-rollback/scripts"
           chmod 700 "$RUNNER_TEMP/manual-rollback"
           for name in ci_gate.py ci_weekly_manual.py; do
-            printf 'header = "Authorization: Bearer %s"\\n' "$GH_TOKEN" |
-              curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \\
-                -H "Accept: application/vnd.github.raw" \\
-                -o "$RUNNER_TEMP/manual-rollback/scripts/$name" \\
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+                -H "Accept: application/vnd.github.raw" \
+                -o "$RUNNER_TEMP/manual-rollback/scripts/$name" \
                 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$REF"
           done
           touch "$RUNNER_TEMP/manual-rollback/scripts/__init__.py"
@@ -73,7 +73,8 @@ jobs:
           MANUAL_ACK: ${{ inputs.acknowledgement }}
         run: |
           set -euo pipefail
-          PYTHONPATH="$GITHUB_WORKSPACE" PYTHONSAFEPATH=1 python3 -m scripts.ci_weekly_manual \
+          cd "$RUNNER_TEMP/manual-rollback"
+          PYTHONPATH="$RUNNER_TEMP/manual-rollback" PYTHONSAFEPATH=1 python3 -m scripts.ci_weekly_manual \
             --sha "$CANDIDATE_SHA" --evidence-url "$EVIDENCE_URL" \
             --outcome "$MANUAL_OUTCOME" --reason "$MANUAL_REASON" \
             --acknowledge "$MANUAL_ACK" \
