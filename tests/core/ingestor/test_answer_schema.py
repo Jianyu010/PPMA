@@ -63,7 +63,7 @@ async def test_two_local_binding_failures_use_one_api_backup_before_any_commit()
             LLMClient(base_url="http://fake.invalid/v1", model=name, post=post), clock=lambda: NOW
         )
 
-    router = _router(agent("api", good), agent("local", bad), _view(strictness=0, window=40960))
+    router = _router(agent("api", good), agent("local", bad), _view(enabled=True, window=40960))
     parsed, raw = await Asks(router, clock=lambda: NOW).json(
         "ingest.intake",
         "Bind only offered verbs.",

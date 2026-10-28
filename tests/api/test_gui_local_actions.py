@@ -60,7 +60,7 @@ def test_download_and_restart_do_not_replace_each_others_client_method(action: s
           "/_local/engines": [{{slot: "main", kind: "openai", model: "api", status: "works"}}],
           "/_local/engines/dispatch": [],
           "/_local/routing": {{
-            settings: {{enabled: true, strictness: 100}}, local, api_ready: true,
+            settings: {{enabled: false}}, local, api_ready: true,
           }},
           "/_local/routing/diagnostics": {{}},
           "/_local/routing/local/candidates": {json.dumps(TWO_CANDIDATES)},
@@ -68,7 +68,7 @@ def test_download_and_restart_do_not_replace_each_others_client_method(action: s
             method === "POST" ? {json.dumps(_job())}
               : switching ? [{json.dumps(_job(phase="ready_unprofiled"))}] : [],
           "/_local/routing/local/install/job-1/attach": {{
-            settings: {{enabled: true, strictness: 100}},
+            settings: {{enabled: false}},
             local: {{...local, model: "qwen3:8b"}}, api_ready: true,
           }},
           "/_local/routing/local/start": {{...local, status: "works"}},
@@ -174,7 +174,7 @@ def test_health_poll_refreshes_local_counts_without_replacing_drafts() -> None:
           "/_local/engines":[{{slot:"main",kind:"openai",status:"works",model:"api"}}],
           "/_local/engines/health":[{{slot:"main",kind:"openai",status:"works",model:"api"}}],
           "/_local/engines/dispatch":[],
-          "/_local/routing":{{settings:{{enabled:true,strictness:0}},local,api_ready:true}},
+          "/_local/routing":{{settings:{{enabled:true}},local,api_ready:true}},
           "/_local/routing/diagnostics":{{asks:localAnswers,answered_local:localAnswers}},
           "/_local/routing/local/candidates":null,
           "/_local/routing/local/install":[],

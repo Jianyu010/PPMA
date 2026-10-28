@@ -1534,8 +1534,11 @@ See ADR-0050 Amendment 1 for evidence, privacy/deadline constraints and test req
 
 ### Local-first coverage and live observation (#1672)
 
-`local-first-core-v3` attempts the qualified local engine first at dial 0 for conversation, gate,
-extraction, user intake and Commander decide. Pure API still prohibits local inference. Attribution,
+`local-first-switch-v4` replaces the participation dial with one **本地优先 / Local first**
+switch (ADR-0050 Amendment 3): on attempts the qualified local engine first for conversation,
+gate, extraction, user intake and Commander decide, and off is pure API. Off prohibits local
+inference entirely — no local answer, fallback, shadow, scoring sample or generative warm-up,
+including when the API fails. Attribution,
 burst/batch, trim, exit checks and mission execution remain on their existing paths; failed
 attribution anchors are not presented as an admitted class. Diagnostics include unqualified Core
 asks as `not-qualified`, so they are visible in the real API share.

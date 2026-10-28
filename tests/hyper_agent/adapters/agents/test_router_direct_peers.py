@@ -47,7 +47,6 @@ from ppma.hyper_agent.ports.settings import (
     LocalEngineView,
     RoutingSettings,
     RoutingView,
-    ShadowSettings,
 )
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
@@ -118,14 +117,12 @@ def _options() -> AskRequest:
     return _ask(OptionsShape(options=("yes", "no")))
 
 
-def _view(*, enabled: bool = True, strictness: int = 99, local: bool = True) -> RoutingView:
+def _view(*, enabled: bool = True, local: bool = True) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
             enabled=enabled,
-            strictness=strictness,
             max_target_switches=1,
             interactive_deadline_seconds=30.0,
-            shadow=ShadowSettings(),
         ),
         local=LocalEngineView(
             deployment_mode="external" if local else "none",
@@ -160,7 +157,6 @@ def _router(
         clock=Clock(),
         stats=stats,
         api_peer=runtime.main_peer if peer else None,
-        cohort_seed="test-cohort",
     )
 
 
@@ -272,26 +268,38 @@ def test_a_peer_call_goes_through_the_wrap_and_marks_the_main_slot() -> None:
 # --- what the router asks while the feature is on -------------------------------------------
 
 
-def test_routing_on_asks_the_api_peer_directly() -> None:
-    main, s1, local = Leg("main"), Leg("s1"), Leg("local")
-    view = _view(strictness=99)
-    router = _router(_wire(main, s1), local, view)
+def test_routing_on_asks_the_api_peer_directly_when_the_local_leg_fails() -> None:
+    """§20 R11: the API leg of a switch is main's own binding, not the chain's S1 dispatch.
+
+    With the switch on the local engine is the first target (§8.3.1), so this ask reaches the API
+    only after an explicit local failure. That is what makes the claim testable: the engine that
+    answers is ``main``, and the Options shape never went through the legacy S1 hop inside one leg.
+    """
+    main, s1 = Leg("main"), Leg("s1")
+    local = Leg("local", TransientInferenceError("the model is not loaded"))
+    router = _router(_wire(main, s1), local, _view())
     answer = asyncio.run(router.ask(_options()))
     assert answer.provenance.adapter == "main"
     assert not s1.seen, "no hidden third hop while the feature is on"
-    assert not local.seen
+    assert len(local.seen) == 1, "local was the first target and was asked once"
 
 
 def test_routing_on_still_switches_to_local_when_the_api_peer_fails() -> None:
-    main = Leg("main", TransientInferenceError("down"))
-    s1, local = Leg("s1"), Leg("local")
+    """The converse direction is gone: a local failure buys the API leg, never the other way.
+
+    Before §8.3.1 the dial could put the API first, and an API failure then switched to local.
+    With one switch there is no API-first state, so what must be pinned is the direction that
+    survives: local first, one explicit local failure, then the main binding — and still no S1.
+    """
+    local = Leg("local", TransientInferenceError("the model is not loaded"))
+    main, s1 = Leg("main"), Leg("s1")
     stats = SwitchStats(clock=Clock())
     router = _router(_wire(main, s1), local, _view(), stats=stats)
     answer = asyncio.run(router.ask(_options()))
-    assert answer.provenance.adapter == "local"
-    assert not s1.seen, "the switch reaches the local engine, not the legacy fast path"
+    assert answer.provenance.adapter == "main"
+    assert not s1.seen, "the switch reaches the main binding, not the legacy fast path"
     counts = stats.snapshot()
-    assert (counts.first_api, counts.answered_local, counts.switched) == (1, 1, 1)
+    assert (counts.first_local, counts.answered_api, counts.switched) == (1, 1, 1)
 
 
 def test_routing_off_still_dispatches_an_options_ask_to_s1() -> None:
@@ -307,7 +315,7 @@ def test_without_a_main_engine_the_local_model_answers() -> None:
     """No API peer is not a failed first slice: the only existing peer answers (§20 R11)."""
     s1, local = Leg("s1"), Leg("local")
     stats = SwitchStats(clock=Clock())
-    router = _router(_wire(None, s1), local, _view(strictness=99), stats=stats)
+    router = _router(_wire(None, s1), local, _view(), stats=stats)
     answer = asyncio.run(router.ask(_options()))
     assert answer.provenance.adapter == "local"
     assert not s1.seen

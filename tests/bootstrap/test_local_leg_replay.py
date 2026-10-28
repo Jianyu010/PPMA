@@ -17,20 +17,20 @@ What this file pins:
 * **A03, a miss stays a miss.** The local leg with no recording raises ``ReplayMiss``; the router
   does not cover it with the API, and nothing reaches the local leg at all. The evidence is the
   stand-in's own counter, not a socket error: the stand-in would answer happily if it were
-  consulted, so a live leg shows up as a non-zero count. In a real build the same dial is an
+  consulted, so a live leg shows up as a non-zero count. In a real build the same switch is an
   ``OSError`` — a failure the router switches on — which is exactly why this leg has to be a tape.
 * **A01, the route is decided again, not replayed.** The cassette is inside each leg, so a replayed
-  ask reads the dial as it stands now and looks for *that* leg's record: a take recorded at 0 and
+  ask reads the switch as it stands now and looks for *that* leg's record: a take recorded on and
   replayed at 100 raises ``ReplayMiss`` for the API key and reaches no engine, while the same file
   replayed at 0 still answers ``replay:local``. The second half is what makes the first meaningful —
   the recording was there, so the miss is the route and not an empty tape.
 * **A01, on both legs.** Each key is the other's key: the local leg names its provider, model,
   endpoint and policy, the API leg names the main slot's adapter, model, endpoint and policy, and an
   engine change on either side starts a new namespace (one model's answer is not another's). The
-  dial is deliberately absent from both: the preference decides which leg is asked first, not what
+  switch is deliberately absent from both: the preference decides which leg is asked first, not what
   an engine answers.
-* **R11, at both ends of the dial.** With a System-1 model configured, an Options ask is answered by
-  a real engine on whichever side the dial prefers — the API main at 100, the local leg at 0 — and
+* **R11, in both switch states.** With a System-1 model configured, an Options ask is answered by
+  a real engine on whichever leg the switch asks first — the local leg on, the API main off — and
   S1 records no ask either way. The peer is named by the router, so the chain below never gets to
   dispatch the shape to the slot it belongs to.
 
@@ -96,15 +96,15 @@ class _Engine:
         )
 
 
-def _settings(path: Path, *, dial: int, api_model: str = "api-model") -> Path:
-    """A saved install: an API main, the local model attached, and the dial where asked."""
+def _settings(path: Path, *, enabled: bool, api_model: str = "api-model") -> Path:
+    """A saved install: an API main, the local model attached, and the switch where asked."""
     path.parent.mkdir(parents=True, exist_ok=True)
     manager = EngineManager(path=path, secrets=MemorySecrets())
     manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model=api_model))
     manager.attach_local(
         LocalAttach(mode="external", base_url=LOCAL_URL, model=LOCAL_MODEL, enable=True)
     )
-    manager.set_routing(RoutingUpdate(enabled=True, strictness=dial))
+    manager.set_routing(RoutingUpdate(enabled=enabled))
     return path
 
 
@@ -138,21 +138,21 @@ def _stand_ins(monkeypatch: pytest.MonkeyPatch) -> tuple[_Engine, _Engine]:
 def test_both_legs_share_one_store_and_replay_to_their_own_side(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A02: recorded at either end of the dial, replayed from one file onto the right leg."""
+    """A02: recorded in either switch state, replayed from one file onto the right leg."""
     api, local = _stand_ins(monkeypatch)
     take = _cassette(tmp_path)
     request = _asked()
 
-    for dial, said, adapter in (
-        (0, "the local said this", "record:local"),
-        (100, "the api said this", "record:api"),
+    for enabled, said, adapter in (
+        (True, "the local said this", "record:local"),
+        (False, "the api said this", "record:api"),
     ):
         recorded = _wired(
-            tmp_path / f"took-{dial}",
-            settings=_settings(tmp_path / f"recorded-{dial}.json", dial=dial),
+            tmp_path / f"took-{enabled}",
+            settings=_settings(tmp_path / f"recorded-{enabled}.json", enabled=enabled),
             cassette=take,
             inference="record",
-            reuse=dial == 100,
+            reuse=not enabled,
         )
         answer = asyncio.run(recorded.ask(request))
         assert (answer.text, answer.provenance.adapter) == (said, adapter), (
@@ -163,13 +163,13 @@ def test_both_legs_share_one_store_and_replay_to_their_own_side(
 
     # One file, two legs. Whichever end asks now, the tape answers from its own side, and neither
     # stand-in is reachable: in replay this chain has no engine under either wrapper.
-    for dial, said, adapter in (
-        (0, "the local said this", "replay:local"),
-        (100, "the api said this", "replay:api"),
+    for enabled, said, adapter in (
+        (True, "the local said this", "replay:local"),
+        (False, "the api said this", "replay:api"),
     ):
         replayed = _wired(
-            tmp_path / f"again-{dial}",
-            settings=_settings(tmp_path / f"replayed-{dial}.json", dial=dial),
+            tmp_path / f"again-{enabled}",
+            settings=_settings(tmp_path / f"replayed-{enabled}.json", enabled=enabled),
             cassette=take,
             inference="replay",
         )
@@ -184,7 +184,7 @@ def test_both_legs_share_one_store_and_replay_to_their_own_side(
 def test_a_local_leg_with_no_recording_is_a_miss_and_not_a_connection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A03: nothing local on the tape is a ``ReplayMiss``, not a dial and not an API fallback."""
+    """A03: nothing local on the tape is a ``ReplayMiss``, not a fallback."""
     api, local = _stand_ins(monkeypatch)
     take = _cassette(tmp_path)
     request = _asked()
@@ -192,7 +192,7 @@ def test_a_local_leg_with_no_recording_is_a_miss_and_not_a_connection(
     # Only the API spoke while recording, so the local leg never made a record.
     recorded = _wired(
         tmp_path / "took",
-        settings=_settings(tmp_path / "recorded.json", dial=100),
+        settings=_settings(tmp_path / "recorded.json", enabled=False),
         cassette=take,
         inference="record",
     )
@@ -202,7 +202,7 @@ def test_a_local_leg_with_no_recording_is_a_miss_and_not_a_connection(
     # The same take now prefers local, whose answer was never recorded.
     replayed = _wired(
         tmp_path / "again",
-        settings=_settings(tmp_path / "preferring.json", dial=0),
+        settings=_settings(tmp_path / "preferring.json", enabled=True),
         cassette=take,
         inference="replay",
     )
@@ -223,28 +223,28 @@ def test_a_replay_re_decides_the_route_and_does_not_serve_the_recorded_leg(
     §17 (line 480) puts record/replay at the *leg*, and §17.1 keeps the existing cassette identity
     when the feature is off — so the router stays outside the recording and runs again on every
     replayed ask. This test pins that consequence in the one direction nothing covered: an answer
-    recorded at the local end is not served to an ask whose dial now prefers the API. The miss is
+    recorded local-first is not served to an ask the switch now sends to the API. The miss is
     the route, and the third step proves it: the same file still holds the local answer.
     """
     api, local = _stand_ins(monkeypatch)
     take = _cassette(tmp_path)
     request = _asked()
 
-    # Recorded with the dial at the local end, so only the local leg has a record.
+    # Recorded local-first, so only the local leg has a record.
     recorded = _wired(
         tmp_path / "took",
-        settings=_settings(tmp_path / "recorded.json", dial=0),
+        settings=_settings(tmp_path / "recorded.json", enabled=True),
         cassette=take,
         inference="record",
     )
     assert asyncio.run(recorded.ask(request)).text == "the local said this"
     assert (len(api.seen), len(local.seen)) == (0, 1)
 
-    # The same file, asked with the dial at the API end: the router is consulted first, so it wants
+    # The same file, asked with the switch off: the router is consulted first, so it wants
     # the API leg's record — which no run ever made.
     replayed = _wired(
         tmp_path / "again",
-        settings=_settings(tmp_path / "preferring.json", dial=100),
+        settings=_settings(tmp_path / "preferring.json", enabled=False),
         cassette=take,
         inference="replay",
     )
@@ -266,18 +266,18 @@ def test_a_replay_re_decides_the_route_and_does_not_serve_the_recorded_leg(
     # Back at the local end, the very same tape answers: the miss above was the route, not a gap.
     answered = _wired(
         tmp_path / "still-there",
-        settings=_settings(tmp_path / "local-again.json", dial=0),
+        settings=_settings(tmp_path / "local-again.json", enabled=True),
         cassette=take,
         inference="replay",
     )
     answer = asyncio.run(answered.ask(request))
     assert (answer.text, answer.provenance.adapter) == ("the local said this", "replay:local"), (
-        "the recording was there all along; only the dial changed"
+        "the recording was there all along; only the switch changed"
     )
     assert (len(api.seen), len(local.seen)) == (0, 1), "replay reached neither engine"
 
 
-def test_the_local_key_names_the_engine_and_leaves_the_dial_out() -> None:
+def test_the_local_key_names_the_engine_and_leaves_the_switch_out() -> None:
     """A01: the leg, its endpoint, its model and the policy — never the preference."""
     request = _asked()
     base = {
@@ -299,7 +299,7 @@ def test_the_local_key_names_the_engine_and_leaves_the_dial_out() -> None:
     assert local_request_key(request, **base) == key, "stable for one engine and one policy"
 
 
-def test_the_api_key_names_the_engine_and_leaves_the_dial_out() -> None:
+def test_the_api_key_names_the_engine_and_leaves_the_switch_out() -> None:
     """A01: the API leg names its adapter, model, endpoint and policy, never the preference."""
     request = _asked()
     base: dict[str, str] = {
@@ -339,7 +339,7 @@ def test_an_api_take_names_the_main_engine_so_another_main_cannot_play_it(
 
     recorded = _wired(
         tmp_path / "took",
-        settings=_settings(tmp_path / "recorded.json", dial=100),
+        settings=_settings(tmp_path / "recorded.json", enabled=False),
         cassette=take,
         inference="record",
     )
@@ -348,7 +348,7 @@ def test_an_api_take_names_the_main_engine_so_another_main_cannot_play_it(
     # The owner re-points the main slot at another model: same adapter, same endpoint, new engine.
     repointed = _wired(
         tmp_path / "repointed-ask",
-        settings=_settings(tmp_path / "repointed.json", dial=100, api_model="another-model"),
+        settings=_settings(tmp_path / "repointed.json", enabled=False, api_model="another-model"),
         cassette=take,
         inference="replay",
     )
@@ -358,7 +358,7 @@ def test_an_api_take_names_the_main_engine_so_another_main_cannot_play_it(
     # The recording is still the first engine's, so the binding that made it still replays it.
     again = _wired(
         tmp_path / "again",
-        settings=_settings(tmp_path / "same.json", dial=100),
+        settings=_settings(tmp_path / "same.json", enabled=False),
         cassette=take,
         inference="replay",
     )
@@ -421,7 +421,7 @@ def test_an_options_ask_with_routing_on_answers_from_main_not_s1(
     _per_slot(monkeypatch, {"api-model": api, "s1-model": s1})
     take = _cassette(tmp_path)
     request = _options_asked()
-    settings = _settings(tmp_path / "engines.json", dial=100)
+    settings = _settings(tmp_path / "engines.json", enabled=False)
     # The install the case is about: an Options shape and an S1 model both exist.
     EngineManager(path=settings, secrets=MemorySecrets()).update(
         "system1", EngineUpdate(kind="openai", base_url=API_URL, model="s1-model")
@@ -443,7 +443,7 @@ def test_an_options_ask_with_routing_on_answers_from_main_not_s1(
 def test_an_options_ask_at_the_local_end_still_avoids_the_s1_hop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R11: the other end of the dial does not hop to S1 either — the local leg answers."""
+    """R11: the local-first state does not hop to S1 either — the local leg answers."""
     api, s1 = _Engine("api", "the api said this"), _Engine("s1", "the s1 said this")
     local = _Engine("local", "the local said this")
     # Both slot builds and the local build are stand-ins, so a hop to either is visible as a count.
@@ -451,7 +451,7 @@ def test_an_options_ask_at_the_local_end_still_avoids_the_s1_hop(
     monkeypatch.setattr(EngineManager, "_build_local", lambda self: local)
     take = _cassette(tmp_path)
     request = _options_asked()
-    settings = _settings(tmp_path / "engines.json", dial=0)
+    settings = _settings(tmp_path / "engines.json", enabled=True)
     EngineManager(path=settings, secrets=MemorySecrets()).update(
         "system1", EngineUpdate(kind="openai", base_url=API_URL, model="s1-model")
     )
@@ -459,7 +459,7 @@ def test_an_options_ask_at_the_local_end_still_avoids_the_s1_hop(
     recorded = _wired(tmp_path / "took", settings=settings, cassette=take, inference="record")
     answer = asyncio.run(recorded.ask(request))
     assert (answer.text, answer.provenance.adapter) == ("the local said this", "record:local")
-    assert not s1.seen, "the local end of the dial does not reach S1 either"
+    assert not s1.seen, "the local-first state does not reach S1 either"
     assert (len(api.seen), len(local.seen)) == (0, 1), (
         "the local leg took the Options ask: preferring local does not mean asking both engines"
     )

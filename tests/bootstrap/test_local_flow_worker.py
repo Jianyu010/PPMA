@@ -32,7 +32,7 @@ What this file pins, through ``build()`` rather than a manager handed to a test:
   each message's labels, and the mission's own deadline and budget rather than the interactive
   slices.
 * **The dial never sees it.** This path reaches the slot's agent directly — the router sits on the
-  fallback leg — so there is not even a skip to count, and no routed ask to inflate either engine's
+  fallback leg — so there is no comparison to record, and no routed ask to inflate either engine's
   share.
 * **No effect runs twice.** The dispatch answers once with the proposal the engine made, and the
   result carries the words the Worker's next checkpoint would keep.
@@ -68,7 +68,6 @@ from ppma.core.workers import (
 )
 from ppma.core.workers.replay import history
 from ppma.core.workers.route import preference
-from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma.hyper_agent.ports.harness import (
@@ -81,7 +80,6 @@ from ppma.hyper_agent.ports.settings import (
     DispatchCheckIn,
     EngineUpdate,
     RoutingUpdate,
-    ShadowUpdate,
     Slot,
     TrustUpdate,
 )
@@ -282,9 +280,7 @@ def _on_the_dial(
     for slot in ("main", WORKER_SLOT):
         # The owner's clearance for what this dispatch reads (ADR-0033): the dial is not one.
         manager.set_trust(slot, TrustUpdate(trust="cloud", cleared=["health"]))
-    manager.set_routing(
-        RoutingUpdate(enabled=True, strictness=0, shadow=ShadowUpdate(enabled=True))
-    )
+    manager.set_routing(RoutingUpdate(enabled=True))
     for slot in ("main", WORKER_SLOT):
         manager.set_dispatch(slot, DispatchCheckIn(checked_in=True))
     by_url = {API_URL: main, SECOND_URL: worker}
@@ -340,7 +336,7 @@ def test_a_worker_mission_keeps_the_engine_its_transcript_ran_on(
     view = router._state()
     # The preference under test is live: the feature is on, the dial is at local-first, and there
     # is a bound local engine the dial could have chosen.
-    assert (view.settings.enabled, view.settings.strictness) == (True, 0)
+    assert view.settings.enabled is True
     assert view.local.deployment_mode == "external"
     assert view.local.base_url == runtime.base_url, "the dial would have had a real engine to pick"
     # And Workers are on, which is the switch the row's own wording names: the composed app reads
@@ -395,14 +391,9 @@ def test_a_worker_mission_keeps_the_engine_its_transcript_ran_on(
 
     # Stage 4: the dial never saw it, which is a different shape of "left alone" than the Mission
     # half records. A checked-in slot is asked through its own agent, so the router — which sits on
-    # the fallback leg — is not in this chain at all: there is no pair and not even a skip to count,
-    # and no routed ask can inflate either engine's share of the statistics.
-    store = router._shadow
-    assert isinstance(store, ShadowPairs), "the built chain carries the store it was told to"
-    counts = store.counts()
-    assert (counts.stored, counts.answered, dict(counts.skips)) == (0, 0, {}), (
-        "the roster path never offers a pair, so nothing is drawn, skipped or measured"
-    )
+    # the fallback leg — is not in this chain at all: §8.3.4 wires no comparison store in either
+    # state, and no routed ask can inflate either engine's share of the statistics.
+    assert not hasattr(router, "_shadow"), "no comparison store is wired in either state"
     stats = router._stats.snapshot() if router._stats is not None else None
     assert stats is not None
     assert (stats.asks, stats.switched, stats.failed) == (0, 0, 0)
@@ -462,10 +453,12 @@ def test_a_failing_worker_mission_is_not_finished_on_the_local_model(
         "a mission that ran on an engine is not replayed on another one (§17.5)"
     )
 
-    # Stage 3: nothing about it was measured either.
-    store = router._shadow
-    assert isinstance(store, ShadowPairs)
-    counts = store.counts()
-    assert (counts.stored, counts.answered, dict(counts.skips)) == (0, 0, {}), (
-        "a failed mission is not a pair, a sample or a skip: the dial never saw this task"
+    # Stage 3: nothing about it was measured either: §8.3.4 wires no comparison store in either
+    # state, so there is nowhere to record a pair, a sample or a skip — and the routed counters,
+    # which are the whole measurement now, never saw the task.
+    assert not hasattr(router, "_shadow"), "no comparison store is wired in either state"
+    stats = router._stats.snapshot() if router._stats is not None else None
+    assert stats is not None
+    assert (stats.asks, stats.switched, stats.failed) == (0, 0, 0), (
+        "a failed mission is not a routed ask: the dial never saw this task"
     )

@@ -477,11 +477,7 @@ def _app(
         performance = engine_settings.local_performance.snapshot
         resources = LocalResources(
             lambda: routing().local,
-            performance=lambda: (
-                performance()
-                if routing().settings.enabled and routing().settings.strictness < 100
-                else {}
-            ),
+            performance=lambda: performance() if routing().settings.enabled else {},
         )
 
     @asynccontextmanager
@@ -951,8 +947,8 @@ def build(
         # Outermost but the tally, so every other live agent goes through it.
         inner = per_call(inner)
     if manager is not None:
-        # The preference dial and the one optional local engine sit between the tally and the
-        # engines, so a switched ask is still one counted reply (#773 §11). With routing off, or
+        # The local-first switch and the one optional local engine sit between the tally and the
+        # engines, so a switched ask is still one counted reply (#773 §11). With the switch off, or
         # with no local model, the router delegates straight to the runtime agent.
         inner = LocalRouterAgent(
             inner,
@@ -961,9 +957,8 @@ def build(
             clock=_utcnow,
             stats=manager.switch_stats,
             sends=manager.local_sends,
-            # The shadow store is the sampler's consumer: the router draws a pair, the store runs
-            # it without the owner waiting, and both are closed by the same switch (§18, H02).
-            shadow=manager.shadow_pairs,
+            # No comparison store is wired in either state: §8.3.4 cancels the local/API parallel
+            # run, so there is no pair to draw and nothing for the router to feed (§18 amended).
             # While routing is on, the API peer is the main engine's own binding, so a routed ask
             # has two direct peers and no Options-to-S1 hop or CLI in between (§20 R11). Routing
             # off still asks the chain below, S1 included, exactly as before #773 (§17.1).
@@ -1292,9 +1287,7 @@ def _engine_ready(manager: EngineManager) -> bool:
     (#773 E03).
     """
     view = manager.routing()
-    return view.api_ready or (
-        view.settings.enabled and view.settings.strictness < 100 and manager.local_agent is not None
-    )
+    return view.api_ready or (view.settings.enabled and manager.local_agent is not None)
 
 
 def _fallback_engine_from(manager: EngineManager) -> FallbackEngine:

@@ -50,6 +50,7 @@ from ppma.hyper_agent.adapters.agents.ollama_client import OllamaClient
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.local.catalog import CATALOG
 from ppma.hyper_agent.ports.ask import AskAnswer, AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.errors import NotClearedError
 from ppma.hyper_agent.ports.local_benchmark import Measurement, SyntheticAsk, SyntheticCheck
 from ppma.hyper_agent.ports.local_install import (
     CandidateList,
@@ -69,7 +70,6 @@ from ppma.hyper_agent.ports.settings import (
     LocalSelectionUpdate,
     RoutingSettings,
     RoutingUpdate,
-    ShadowUpdate,
     TrustUpdate,
 )
 from ppma.hyper_agent.ports.shadow_pair import ShadowPair
@@ -115,7 +115,6 @@ def test_a_fresh_install_ships_switching_off(
     view = manager.routing()
     assert view.settings.enabled is False
     assert view.settings.policy_version == POLICY_VERSION
-    assert view.settings.strictness == 100
     assert view.settings.interactive_deadline_seconds == 120.0
     assert view.settings.max_target_switches == 1
     assert view.settings.shadow.enabled is False
@@ -172,11 +171,11 @@ def test_a_cli_main_reads_as_ready_without_claiming_an_http_api(
     local_only.attach_local(_attach())
     assert local_only.routing().local.status != "not_installed"
     assert local_only.routing().api_ready is False, "the local model is not the API peer"
-    assert _engine_ready(local_only) is False, "disabled/API-only may not use the local model"
-    local_only.set_routing(RoutingUpdate(enabled=True, strictness=0))
+    # §8.2: attaching is the owner opting in, so a working local model counts on its own.
+    assert local_only.routing().settings.enabled is True
     assert _engine_ready(local_only) is True
-    local_only.set_routing(RoutingUpdate(strictness=100))
-    assert _engine_ready(local_only) is False
+    local_only.set_routing(RoutingUpdate(enabled=False))
+    assert _engine_ready(local_only) is False, "an API-only install may not use the local model"
 
 
 def test_a_local_engine_the_main_slot_already_names_is_not_a_backup(
@@ -287,38 +286,38 @@ def test_a_file_from_before_the_feature_loads_as_off_without_a_migration(
     assert view.legacy_policy_version is None
 
 
-# --- the dial is a preference, never a clearance ------------------------------------------
+# --- the switch is a preference, never a clearance -----------------------------------------
 
 
-def test_both_ends_of_the_dial_are_accepted_and_persisted(
+def test_the_switch_is_accepted_and_persisted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """0 is local-first and 100 API-first: neither end forbids the other target (A/S groups)."""
+    """§8.3.1: on is local-first, off is pure API, and the value survives a restart."""
     path = tmp_path / "engines.json"
     manager = _manager(path, monkeypatch)
-    assert manager.set_routing(RoutingUpdate(strictness=0)).settings.strictness == 0
-    assert json.loads(path.read_text(encoding="utf-8"))["routing"]["strictness"] == 0
-    assert manager.set_routing(RoutingUpdate(strictness=100)).settings.strictness == 100
+    assert manager.set_routing(RoutingUpdate(enabled=True)).settings.enabled is True
+    assert json.loads(path.read_text(encoding="utf-8"))["routing"]["enabled"] is True
+    assert manager.set_routing(RoutingUpdate(enabled=False)).settings.enabled is False
     reloaded = _manager(path, monkeypatch)
-    assert reloaded.routing().settings.strictness == 100
+    assert reloaded.routing().settings.enabled is False
 
 
-def test_the_dial_never_touches_a_slots_clearance(
+def test_the_switch_never_touches_a_slots_clearance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ADR-0033: the preference says which engine is tried first, not what either may see."""
     manager = _manager(tmp_path / "engines.json", monkeypatch)
     manager.update("main", API_URL)
     before = manager.views()
-    manager.set_routing(RoutingUpdate(strictness=0))
+    manager.set_routing(RoutingUpdate(enabled=True))
     assert manager.views() == before
 
 
-def test_saving_the_dial_leaves_every_other_saved_block_alone(
+def test_saving_the_switch_leaves_every_other_saved_block_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """§20 Q12: one file holds the slots, the roster, the remembered choices, the pins and the
-    local engine, and the dial's save rewrites all of it.
+    local engine, and the switch's save rewrites all of it.
 
     So everything except the preference has to come back unchanged: a save that rebuilt one of
     those blocks from a stale copy would drop a pin, a remembered choice or a binding the owner
@@ -341,28 +340,33 @@ def test_saving_the_dial_leaves_every_other_saved_block_alone(
         assert before[block], f"{block} is empty, so leaving it alone would prove nothing"
     assert before["local"]["binding"], "the binding has to be there to be left alone"
 
-    manager.set_routing(RoutingUpdate(strictness=0))
+    manager.set_routing(RoutingUpdate(enabled=True))
 
     after = json.loads(path.read_text(encoding="utf-8"))
     for block in ("slots", "dispatch", "remembered", "pins", "local"):
-        assert after[block] == before[block], f"the dial's save rewrote {block}"
+        assert after[block] == before[block], f"the switch's save rewrote {block}"
     moved = {
         key
         for key in set(after["routing"]) | set(before["routing"])
         if after["routing"].get(key) != before["routing"].get(key)
     }
-    assert moved <= {"strictness", "policy_version"}, moved
-    assert after["routing"]["strictness"] == 0
+    assert moved <= {"enabled", "policy_version"}, moved
+    assert after["routing"]["enabled"] is True
 
 
-@pytest.mark.parametrize("value", [-1, 101, 50.0, True, "50"])
-def test_a_dial_position_outside_zero_to_one_hundred_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
-) -> None:
-    manager = _manager(tmp_path / "engines.json", monkeypatch)
+@pytest.mark.parametrize(
+    "field",
+    [{"strictness": 0}, {"strictness": 50}, {"strictness": 100}, {"shadow": {"enabled": True}}],
+)
+def test_a_save_cannot_ask_for_the_removed_dial_or_comparison(field: dict[str, object]) -> None:
+    """§8.3.1/§8.3.4: neither a middle tier nor a shadow rate is a thing a client can still set.
+
+    Both were part of the graded preference v4 replaced. ``extra="forbid"`` is what makes the
+    removal real: an old client that keeps sending ``strictness`` is refused, not silently mapped
+    to one of the two ends, so no caller can put the grade back behind the owner's back.
+    """
     with pytest.raises(ValidationError):
-        RoutingUpdate(strictness=value)
-    assert manager.routing().settings.strictness == 100
+        RoutingUpdate.model_validate(field)
 
 
 @pytest.mark.parametrize("value", [0.0, -1.0, 120.5, 121.0])
@@ -395,123 +399,50 @@ def test_more_than_one_target_switch_is_refused(
         RoutingUpdate(max_target_switches=value)
 
 
-# --- shadow learning settings -------------------------------------------------------------
-
-
-def test_a_partial_shadow_change_keeps_the_other_rate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "engines.json"
-    manager = _manager(path, monkeypatch)
-    manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(steady_sample_rate=0.25)))
-    shadow = manager.routing().settings.shadow
-    assert shadow.steady_sample_rate == 0.25
-    assert shadow.warmup_sample_rate == 1.0, "an omitted key keeps its saved value"
-    manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(enabled=True)))
-    shadow = manager.routing().settings.shadow
-    assert shadow.enabled is True
-    assert shadow.steady_sample_rate == 0.25
-    assert json.loads(path.read_text(encoding="utf-8"))["routing"]["shadow"]["enabled"] is True
-
-
-@pytest.mark.parametrize("rate", [True, -0.1, 1.1])
-def test_a_shadow_rate_must_be_a_fraction(monkeypatch: pytest.MonkeyPatch, rate: object) -> None:
-    with pytest.raises(ValidationError):
-        ShadowUpdate(steady_sample_rate=rate)
-
-
-def test_turning_the_switch_off_cancels_the_shadow_that_is_already_running(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """§8.2/H08: the switch stops the comparison in flight, and forgotten pairs leave with it."""
-
-    class Waiting:
-        """A local engine that answers only when the test lets it."""
-
-        def __init__(self) -> None:
-            self.started = asyncio.Event()
-            self.release = asyncio.Event()
-            self.seen: list[AskRequest] = []
-
-        @property
-        def name(self) -> str:
-            return "waiting"
-
-        async def ask(self, request: AskRequest) -> AskAnswer:
-            self.seen.append(request)
-            self.started.set()
-            await self.release.wait()
-            return AskAnswer(
-                text="never used",
-                json=None,
-                options=None,
-                calibrated=False,
-                provenance=ModelProvenance(
-                    adapter="waiting", model="waiting", at=datetime.now(UTC)
-                ),
-                usage=Usage(input_tokens=1, output_tokens=1),
-            )
-
-    path = tmp_path / "engines.json"
-    manager = _manager(path, monkeypatch)
-    manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(enabled=True)))
-    waiting = Waiting()
-    now = datetime.now(UTC)
-
-    async def scenario() -> None:
-        pair = ShadowPair(
-            request_id="req-1",
-            task="converse.reply",
-            probability=1.0,
-            window="warmup",
-            created_at=now,
-            request=AskRequest(
-                task="converse.reply",
-                instructions="reply",
-                question="hello",
-                shape=TextShape(),
-                budget=AskBudget(max_seconds=30),
-            ),
-            api_text="from the api",
-        )
-        assert await manager.shadow_pairs.offer(pair, waiting) == "stored"
-        await waiting.started.wait()
-        manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(enabled=False)))
-        assert manager.shadow_pairs.busy is False, "nothing is left running"
-        assert manager.shadow_pairs.records() == (), "the pair left with the configuration"
-        assert waiting.seen, "the run had really started before the switch"
-
-    asyncio.run(scenario())
-
-
 # --- an older feature configuration is shown, never reinterpreted --------------------------
 
 
-def test_an_older_policy_version_is_shown_and_stays_off(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [
+        # §8.3.2: the old rightmost end meant "API only", so it becomes off.
+        ({"enabled": True, "strictness": 100}, False),
+        # …and the leftmost end meant "local first", so it becomes on.
+        ({"enabled": True, "strictness": 0}, True),
+        # The middle tiers were a graded preference; any of them allowed local answers, so on.
+        ({"enabled": True, "strictness": 50}, True),
+        ({"enabled": True, "strictness": 1}, True),
+        ({"enabled": True, "strictness": 99}, True),
+        # The feature being switched off outranks any position that is also saved.
+        ({"enabled": False, "strictness": 0}, False),
+        # An old config with no position at all cannot be read as an opt-in.
+        ({"enabled": True}, False),
+    ],
+)
+def test_an_older_policy_version_is_migrated_by_the_handoffs_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: dict[str, object], expected: bool
 ) -> None:
-    """A09: the old ends forbade one target, so switching it on silently would widen egress."""
+    """§8.3.2: the saved switch wins; otherwise the old dial maps to one of the two states.
+
+    The old ends were not the same promise as the switch — the rightmost one meant "no local
+    inference" and the middle tiers meant "local may answer" — so the mapping is by intent, not by
+    copying the old ``enabled`` flag through.
+    """
     path = tmp_path / "engines.json"
     path.write_text(
         json.dumps(
             {
                 "version": 1,
                 "slots": {"main": {"kind": None}, "system1": {"kind": None}},
-                "routing": {
-                    "enabled": True,
-                    "policy_version": "strict-two-end-v0",
-                    "strictness": 0,
-                },
+                "routing": {"policy_version": "strict-two-end-v0", **saved},
             }
         ),
         encoding="utf-8",
     )
-    manager = _manager(path, monkeypatch)
-    view = manager.routing()
+    view = _manager(path, monkeypatch).routing()
     assert view.migration_required is True
     assert view.legacy_policy_version == "strict-two-end-v0"
-    assert view.settings.enabled is False, "an old config never switches the feature on"
-    assert view.settings.strictness == 0, "the owner's dial position is kept for the review"
+    assert view.settings.enabled is expected
 
 
 def test_a_newer_policy_version_is_treated_the_same_way(
@@ -531,6 +462,47 @@ def test_a_newer_policy_version_is_treated_the_same_way(
     )
     view = _manager(path, monkeypatch).routing()
     assert (view.migration_required, view.settings.enabled) == (True, False)
+
+
+def test_a_saved_comparison_is_read_as_off_even_at_todays_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SW13/§8.3.4: an old file's saved comparison stops, by being read.
+
+    The cancelled feature has two halves and this is the data half: a file that still says "shadow
+    on, sample half the asks" - written at today's policy version, so the migration table does not
+    see it - is read with the comparison off and with the owner's own switch untouched. Deleting
+    the UI alone would leave a file that can turn the comparison back on (§8.3.2: "do not hide the
+    slider and keep the middle tiers in the background"), and a save rewrites the block off, so the
+    old value does not outlive the first visit to the page.
+    """
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                "routing": {
+                    "enabled": True,
+                    "policy_version": POLICY_VERSION,
+                    "shadow": {"enabled": True, "steady_sample_rate": 0.5},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    view = _manager(path, monkeypatch).routing()
+    assert view.settings.enabled is True, "the switch the owner has today is what is left standing"
+    assert view.settings.shadow.enabled is False, "the cancelled comparison cannot be switched on"
+
+    # A save that really changes something, so the file is rewritten at all: a save equal to what is
+    # already there writes nothing (`set_routing` persists only a changed settings object), and this
+    # test would then be reading the file it started with.
+    _manager(path, monkeypatch).set_routing(RoutingUpdate(interactive_deadline_seconds=60.0))
+    on_disk = json.loads(path.read_text(encoding="utf-8"))["routing"]
+    assert on_disk["shadow"]["enabled"] is False, (
+        "the save writes the comparison off, not around it"
+    )
 
 
 def test_saving_under_this_build_resolves_the_migration(
@@ -1089,7 +1061,6 @@ def test_the_diagnostics_carry_what_a_shadow_run_spent(
             )
 
     manager = _manager(tmp_path / "engines.json", monkeypatch)
-    manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(enabled=True)))
     pair = ShadowPair(
         request_id="req-1",
         task="converse.reply",
@@ -1123,19 +1094,18 @@ def test_the_diagnostics_carry_what_a_shadow_run_spent(
     assert profile.unrated == 0
 
 
-def test_put_routing_saves_the_dial(client: TestClient) -> None:
-    response = client.put("/_local/routing", json={"strictness": 0})
+def test_put_routing_saves_the_switch(client: TestClient) -> None:
+    response = client.put("/_local/routing", json={"enabled": True})
     assert response.status_code == 200
-    assert response.json()["settings"]["strictness"] == 0
-    assert client.get("/_local/routing").json()["settings"]["strictness"] == 0
+    assert response.json()["settings"]["enabled"] is True
+    assert client.get("/_local/routing").json()["settings"]["enabled"] is True
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("strictness", 101),
-        ("strictness", True),
         ("interactive_deadline_seconds", 121.0),
+        ("local_background_deadline_seconds", 1801.0),
         ("max_target_switches", 2),
         ("enabled", "maybe"),
     ],
@@ -1186,12 +1156,12 @@ def test_a_refused_update_writes_nothing_at_all(
         assert runtime.pulls == [], "a refusal reached the runtime"
         assert runtime.probes == [], "a refusal ran a synthetic check"
 
-        saved = client.put("/_local/routing", json={"enabled": True, "strictness": 30})
+        saved = client.put("/_local/routing", json={"enabled": True})
         assert saved.status_code == 200
         before = path.read_bytes()
         assert client.put("/_local/routing", json=body).status_code == 422
         assert path.read_bytes() == before, "a refusal rewrote the saved preference"
-        assert manager.routing().settings.strictness == 30, "the saved dial moved"
+        assert manager.routing().settings.enabled is True, "the saved switch moved"
 
 
 @pytest.mark.parametrize(
@@ -1222,7 +1192,7 @@ def test_a_request_from_off_this_machine_writes_nothing(
     with TestClient(app, base_url="http://127.0.0.1:8765", client=peer) as client:
         response = client.put(
             "/_local/routing",
-            json={"enabled": True, "strictness": 0},
+            json={"enabled": True},
             headers={"X-PPMA-Setup-Token": manager.setup_token} | headers,
         )
         assert response.status_code == 403, response.text
@@ -1233,7 +1203,7 @@ def test_a_request_from_off_this_machine_writes_nothing(
 
 
 def test_put_routing_requires_json(client: TestClient) -> None:
-    response = client.put("/_local/routing", content="strictness=0")
+    response = client.put("/_local/routing", content="enabled=true")
     assert response.status_code == 415
 
 
@@ -3010,10 +2980,7 @@ def test_deleting_the_model_leaves_the_owner_on_the_api_engine(
         json={"kind": "openai", "base_url": "https://peer.example.test/v1", "model": "peer-model"},
     )
     assert saved_peer.status_code == 200
-    client.put(
-        "/_local/routing",
-        json={"enabled": True, "strictness": 50, "interactive_deadline_seconds": 12.5},
-    )
+    client.put("/_local/routing", json={"enabled": True, "interactive_deadline_seconds": 12.5})
     job_id = _installed(client, runtime)
     assert client.get("/_local/routing").json()["local"]["model"] == PINNED.model
 
@@ -3031,7 +2998,6 @@ def test_deleting_the_model_leaves_the_owner_on_the_api_engine(
     # The preference and the API engine are not part of the deletion.
     saved = client.get("/_local/routing").json()
     assert saved["settings"]["enabled"] is False
-    assert saved["settings"]["strictness"] == 50
     assert saved["settings"]["interactive_deadline_seconds"] == pytest.approx(12.5)
     assert saved["api_ready"] is True
     engines = client.get("/_local/engines").json()
@@ -3360,14 +3326,14 @@ def test_after_the_model_is_deleted_the_next_reply_never_reaches_it(
             "/_local/engines/main",
             json={"kind": "openai", "base_url": API_URL.base_url, "model": API_URL.model},
         )
-        # The dial sits at the local-first end, so the local engine is the one tried first.
+        # The switch is on, so the local engine is the one tried first.
         client.put(
             "/_local/routing",
-            json={"enabled": True, "strictness": 0, "interactive_deadline_seconds": 30},
+            json={"enabled": True, "interactive_deadline_seconds": 30},
         )
         _installed(client, runtime)
         assert manager.local_agent is not None, "the install bound a local engine to delete"
-        assert manager.routing().settings.strictness == 0
+        assert manager.routing().settings.enabled is True
 
         api = _CountingAgent("api")
         local = _CountingAgent("local")
@@ -3401,12 +3367,12 @@ def test_after_the_model_is_deleted_the_next_reply_never_reaches_it(
 def test_revoking_the_api_clearance_costs_no_new_send(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """S02: the withdrawal binds the engine's next ask, and local is the one fallback.
+    """S02: the withdrawal binds the engine's next ask, checked by the engine itself.
 
-    The paid engine's clearance is checked by the engine itself when an ask reaches it, not by the
-    routing view, so the view may still report the engine as ready after the owner withdrew the
-    clearance. Revoking it once the local engine is attached must cost no new send: the API leg
-    refuses before it dials and the local engine answers instead.
+    The paid engine's clearance is checked when an ask reaches it, not by the routing view, so the
+    view may still report the engine as ready after the owner withdrew the clearance. With the
+    switch off every ask goes to that engine, so this is where the check has to hold: the refusal
+    must cost no send at all, and it must not fall back to the local model either (§8.3.2).
     """
     _fixed_machine(monkeypatch)
     runtime = _FakeRuntime()
@@ -3425,18 +3391,20 @@ def test_revoking_the_api_clearance_costs_no_new_send(
             "/_local/engines/main",
             json={"kind": "openai", "base_url": API_URL.base_url, "model": API_URL.model},
         )
-        # The owner cleared the paid engine for every label a reply can carry; the local engine is
-        # attached below, and the dial is at the API-first end, so the paid one goes first.
+        # The owner cleared the paid engine for every label a reply can carry. The switch is off,
+        # so that engine is the only one an ask may reach.
         granted = client.put(
             "/_local/engines/main/trust",
             json={"trust": "approved-cloud", "cleared": sorted(SENSITIVE)},
         )
         assert granted.status_code == 200
+        _installed(client, runtime)
+        # Attaching the new model opted the switch in, and this test is about the API leg.
         client.put(
             "/_local/routing",
-            json={"enabled": True, "strictness": 99, "interactive_deadline_seconds": 30},
+            json={"enabled": False, "interactive_deadline_seconds": 30},
         )
-        _installed(client, runtime)
+        assert manager.routing().settings.enabled is False
         local = _CountingAgent("local")
         router = LocalRouterAgent(
             manager.agent,
@@ -3446,18 +3414,19 @@ def test_revoking_the_api_clearance_costs_no_new_send(
         )
         first = asyncio.run(router.ask(_reply_request()))
         assert first.provenance.adapter == "api"
-        assert (engine.calls, local.calls) == (1, 0), "the first ask took the API-first order"
+        assert (engine.calls, local.calls) == (1, 0), "with the switch off the API is the only leg"
 
         # The withdrawal clears nothing; the next ask must not spend a permission the view still
-        # reports, and must not need the owner to change the dial as well.
+        # reports, and must not need the owner to change the switch as well.
         revoked = client.put("/_local/engines/main/trust", json={"trust": "cloud"})
         assert revoked.status_code == 200
         assert manager.routing().api_ready is True, "the engine is still configured"
 
-        second = asyncio.run(router.ask(_reply_request()))
+        with pytest.raises(NotClearedError):
+            asyncio.run(router.ask(_reply_request()))
         assert engine.calls == 1, "a revoked engine received the ask anyway"
-        assert second.provenance.adapter == "local", "the local engine is the one fallback"
-        assert local.calls == 1
+        # §8.3.2: off never reaches the local model, not even as a fallback for a refused API.
+        assert local.calls == 0
 
     assert manager.routing().local.trust == "local", "the withdrawal is the paid engine's only"
 
@@ -3486,7 +3455,7 @@ def test_deleting_the_local_model_leaves_every_other_engine_slot_configured(
         )
         client.put(
             "/_local/routing",
-            json={"enabled": True, "strictness": 20, "interactive_deadline_seconds": 30},
+            json={"enabled": True, "interactive_deadline_seconds": 30},
         )
         _installed(client, runtime)
         assert manager.routing().api_ready is True
@@ -3566,18 +3535,3 @@ def test_native_request_context_is_separate_from_old_install_measurements(
     assert local.request_context_tokens == 32768
     assert local.context_tokens == 4096
     assert local.context_room_tokens == 2050
-
-
-def test_api_only_cancels_pending_shadows_even_if_the_shadow_switch_is_saved_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    manager = _manager(tmp_path / "engines.json", monkeypatch)
-    cancelled: list[bool] = []
-    monkeypatch.setattr(manager.shadow_pairs, "cancel_pending", lambda: cancelled.append(True))
-    manager.set_routing(
-        RoutingUpdate(enabled=True, strictness=0, shadow=ShadowUpdate(enabled=True))
-    )
-    assert not cancelled
-    manager.set_routing(RoutingUpdate(strictness=100))
-    assert cancelled == [True]
-    assert manager.routing().settings.shadow.enabled is True

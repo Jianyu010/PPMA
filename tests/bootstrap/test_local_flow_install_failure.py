@@ -26,7 +26,6 @@ import pytest
 
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
-from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
 from ppma.hyper_agent.ports.local_install import (
     InstallError,
     InstallJob,
@@ -34,8 +33,8 @@ from ppma.hyper_agent.ports.local_install import (
     InstallStart,
 )
 from ppma.hyper_agent.ports.local_runtime import LocalRuntimeError
-from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate, ShadowUpdate
-from tests.bootstrap.test_local_flow_end_to_end import API_URL, _interactive_ask, _Leg, _router_of
+from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate
+from tests.bootstrap.test_local_flow_end_to_end import API_URL, _interactive_ask, _Leg
 from tests.hyper_agent.test_engine_routing_settings import (
     TERMINAL,
     _FakeRuntime,
@@ -59,11 +58,9 @@ def test_a_download_that_dies_leaves_the_api_answering(
     runtime = _FakeRuntime(digest=FOUR_B_DIGEST)
     manager = _manager(settings, monkeypatch, install_runtime=runtime)
     manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model="api-model"))
-    # Routing is on, and at the API-first end, *before* the install fails: the failure is not what
-    # switches the feature on or off, and the owner's preference has to outlive it.
-    manager.set_routing(
-        RoutingUpdate(enabled=True, strictness=100, shadow=ShadowUpdate(enabled=True))
-    )
+    # The owner chose the API-only state, *before* the install fails: the failure is not what moves
+    # the switch, and the owner's preference has to outlive it.
+    manager.set_routing(RoutingUpdate(enabled=False))
 
     def broken_pull(model: str, *, on_progress: object = None) -> None:
         """Take the attempt, then stop the way a dead transfer stops."""
@@ -90,7 +87,7 @@ def test_a_download_that_dies_leaves_the_api_answering(
     assert (view.local.deployment_mode, view.local.status) == ("none", "not_installed")
     assert view.local.base_url is None
     assert view.api_ready is True
-    assert (view.settings.enabled, view.settings.strictness) == (True, 100)
+    assert view.settings.enabled is False, "the failure did not move the owner's switch"
     # A record of a failed attempt is not an installation: nothing is reported as installed,
     # removable or reclaimable, so a half-walked job cannot be mistaken for a model on disk.
     assert view.local.installed_model is None
@@ -111,10 +108,6 @@ def test_a_download_that_dies_leaves_the_api_answering(
         engine_settings_path=settings,
         inference="live",
     )
-    router = _router_of(app.state.core._events._asks._agent)
-    store = router._shadow
-    assert isinstance(store, ShadowPairs)
-
     answer = asyncio.run(app.state.core._events._asks._agent.ask(_interactive_ask()))
 
     assert (answer.text, answer.provenance.adapter) == ("the api said this", "api")
@@ -124,7 +117,9 @@ def test_a_download_that_dies_leaves_the_api_answering(
     # bytes rather than from a counter: this file is rewritten on every state change, so an equal
     # file is the statement that nothing touched the job while a question was answered.
     assert (tmp_path / "local-installs.json").read_bytes() == record
-    assert store.counts().skips == {}, "API-only never resolves a local/shadow target"
+    # And no comparison was drawn beside the reply: the runtime's own store is still empty, which is
+    # the fact rather than an unexplained zero (§8.3.4).
+    assert manager.shadow_pairs.records() == ()
 
     # The failure belongs to the job record, not to the routing counters: this ask was a plain
     # API-only reply (no routed choice to report), and nothing about it counts as failed.

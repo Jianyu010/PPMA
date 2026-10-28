@@ -19,17 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import get_args
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from ppma.bootstrap.engine_runtime import _shadow_evidence
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
-from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
-from ppma.hyper_agent.adapters.agents.shadow_profile import profiles
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.ports.ask import (
     Agent,
@@ -45,7 +41,6 @@ from ppma.hyper_agent.ports.settings import (
     RoutingSettings,
     RoutingView,
     ShadowCoverage,
-    ShadowSettings,
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -91,14 +86,12 @@ class Answering:
         )
 
 
-def _view(*, strictness: int = 99, shadow: bool = True) -> RoutingView:
+def _view(*, enabled: bool = True) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
             enabled=True,
-            strictness=strictness,
             max_target_switches=1,
             interactive_deadline_seconds=30.0,
-            shadow=ShadowSettings(enabled=shadow, warmup_sample_rate=1.0, steady_sample_rate=1.0),
         ),
         local=LocalEngineView(
             deployment_mode="external",
@@ -125,7 +118,6 @@ def _router(
     view: RoutingView,
     *,
     stats: SwitchStats | None = None,
-    shadow: ShadowPairs | None = None,
 ) -> LocalRouterAgent:
     return LocalRouterAgent(
         api,
@@ -133,22 +125,6 @@ def _router(
         state=lambda: view,
         clock=lambda: NOW,
         stats=stats,
-        shadow=shadow,
-        cohort_seed="privacy-cohort",
-    )
-
-
-def _coverage(store: ShadowPairs) -> ShadowCoverage:
-    """The status block for ``store``, built the way the runtime builds it (#773 §18).
-
-    Reading it through the model the API actually returns is the point: a counter the store kept
-    and the status had no field for would fail here, not go unnoticed. The evidence profiles are
-    built by the same mapping the runtime uses, so a profile that had somewhere to put a question
-    would be caught by the leak scan below rather than only by the pinned field list.
-    """
-    return ShadowCoverage(
-        **asdict(store.counts()),
-        profiles={key: _shadow_evidence(item) for key, item in profiles(store.records()).items()},
     )
 
 
@@ -204,31 +180,51 @@ def _leaks(value: object) -> list[str]:
 def test_the_routing_numbers_and_the_log_never_carry_the_question(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # A05: the trace says which engine was tried, which one answered and how many samples were
-    # kept. It never says what was asked, and neither does the log the same ask writes — the id
-    # and the task name are the whole of what a reader gets (H08).
-    async def scenario() -> tuple[RoutingCounts, ShadowPairs]:
-        api, local = Answering("api", API_TEXT), Answering("local", LOCAL_TEXT)
-        stats, store = SwitchStats(clock=lambda: NOW), ShadowPairs(clock=lambda: NOW)
-        router = _router(api, local, _view(), stats=stats, shadow=store)
-        # The shadow run is settled inside the capture: its own lines are part of what the log is
-        # not allowed to say, and an INFO line written after the block would go unread.
-        with caplog.at_level(logging.DEBUG, logger="ppma"):
-            answer = await router.ask(_ask())
-            await store.idle()
-        assert answer.text == API_TEXT
-        return stats.snapshot(), store
+    # A05: the trace says which engine was tried and which one answered. It never says what was
+    # asked, and neither does the log the same ask writes — the task name is the whole of what a
+    # reader gets (H08). Both states of the switch are covered, because "no local answer" is not the
+    # only thing that must stay out of the report: a switch writes its own line, and that line is
+    # the one this file's canary would land in. The comparison's own report is pinned by field list
+    # below rather than sampled here: with no comparison in either state (§8.3.4) a live one would
+    # have nothing to report, and a report of zeros proves nothing about a report of content.
+    async def scenario() -> tuple[RoutingCounts, RoutingCounts]:
+        # The same words in both states, and the canary in each of them: local answers, then local
+        # fails so the API answers and the switch is logged.
+        answered_stats = SwitchStats(clock=lambda: NOW)
+        answered = _router(
+            Answering("api", API_TEXT),
+            Answering("local", LOCAL_TEXT),
+            _view(),
+            stats=answered_stats,
+        )
+        local_answer = await answered.ask(_ask())
+        assert local_answer.text == LOCAL_TEXT, "the local engine is the first target"
 
-    counts, store = asyncio.run(scenario())
+        switched_stats = SwitchStats(clock=lambda: NOW)
+        switched = _router(
+            Answering("api", API_TEXT),
+            Answering("local", LOCAL_TEXT, error=TransientInferenceError(BROKEN)),
+            _view(),
+            stats=switched_stats,
+        )
+        api_answer = await switched.ask(_ask())
+        assert api_answer.text == API_TEXT, "the API answers after the local leg fails"
+        return answered_stats.snapshot(), switched_stats.snapshot()
 
-    # Non-vacuous: the ask happened, was counted, and a pair was kept, so the absence of the
-    # marker below is the surface being silent rather than nothing having been reported.
-    assert counts.asks == 1
-    assert counts.answered_api == 1
-    assert store.counts().answered == 1
-    assert _leaks(counts.model_dump(mode="json")) == []
-    assert _leaks(_coverage(store).model_dump(mode="json")) == []
-    assert caplog.records, "the ask is expected to leave a trace to inspect"
+    with caplog.at_level(logging.DEBUG, logger="ppma"):
+        local_counts, switched_counts = asyncio.run(scenario())
+
+    # Non-vacuous: both asks happened and were counted, so the absence of the marker below is the
+    # surface being silent rather than nothing having been reported.
+    assert (local_counts.asks, local_counts.answered_local) == (1, 1)
+    assert (switched_counts.asks, switched_counts.answered_api, switched_counts.switched) == (
+        1,
+        1,
+        1,
+    )
+    assert _leaks(local_counts.model_dump(mode="json")) == []
+    assert _leaks(switched_counts.model_dump(mode="json")) == []
+    assert caplog.records, "the switching ask is expected to leave a trace to inspect"
     messages = [record.getMessage() for record in caplog.records]
     assert any("converse.reply" in message for message in messages), messages
     assert not [message for message in messages if MARKER in message], (
@@ -240,56 +236,28 @@ def test_a_broken_engine_is_named_and_never_quoted(caplog: pytest.LogCaptureFixt
     # A05, H05: an error's text is the provider's, and a provider that quotes the prompt back at
     # the caller would put it in the status and in the log. Both surfaces use the error's type
     # name, so "why did it fail" is answered without "what was it asked".
-    async def scenario() -> tuple[RoutingCounts, ShadowPairs]:
+    async def scenario() -> RoutingCounts:
         api = Answering("api", API_TEXT)
         local = Answering("local", LOCAL_TEXT, error=TransientInferenceError(BROKEN))
-        stats, store = SwitchStats(clock=lambda: NOW), ShadowPairs(clock=lambda: NOW)
-        router = _router(api, local, _view(strictness=0), stats=stats, shadow=store)
+        stats = SwitchStats(clock=lambda: NOW)
+        router = _router(api, local, _view(enabled=True), stats=stats)
         with caplog.at_level(logging.DEBUG, logger="ppma"):
             answer = await router.ask(_ask())
-            await store.idle()
         assert answer.text == API_TEXT, "the API answers after the local leg fails"
-        return stats.snapshot(), store
+        return stats.snapshot()
 
-    counts, store = asyncio.run(scenario())
+    counts = asyncio.run(scenario())
 
     # The failure is reported by name, in both places, and the names are what is counted.
     assert counts.reasons == {"error": 1}
     assert counts.switched == 1
     assert counts.answered_api == 1
-    (record,) = store.records()
-    assert record.failure == "TransientInferenceError"
-    assert record.local_text is None
-
     assert _leaks(counts.model_dump(mode="json")) == []
-    assert _leaks(_coverage(store).model_dump(mode="json")) == []
     messages = [captured.getMessage() for captured in caplog.records]
     assert any("TransientInferenceError" in message for message in messages), messages
     assert not [message for message in messages if MARKER in message], (
         "a log line quoted the failing engine's error text"
     )
-
-
-def test_the_pair_keeps_the_words_the_numbers_do_not() -> None:
-    # A05: the pair is the one place the question and both answers are kept, because the
-    # comparison that does not exist yet needs them. This is the contrast that makes the two cases
-    # above meaningful: the content is really there, so its absence from the counts is a decision
-    # about the report rather than an absence of data.
-    async def scenario() -> ShadowPairs:
-        api, local = Answering("api", API_TEXT), Answering("local", LOCAL_TEXT)
-        store = ShadowPairs(clock=lambda: NOW)
-        router = _router(api, local, _view(), stats=SwitchStats(clock=lambda: NOW), shadow=store)
-        await router.ask(_ask())
-        await store.idle()
-        return store
-
-    store = asyncio.run(scenario())
-    (record,) = store.records()
-    assert record.pair.request.question == QUESTION
-    assert record.pair.api_text == API_TEXT
-    assert record.local_text == LOCAL_TEXT
-    assert store.counts().answered == 1
-    assert _leaks(_coverage(store).model_dump(mode="json")) == []
 
 
 # --- the shape of the report ----------------------------------------------------------------

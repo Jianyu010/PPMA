@@ -292,18 +292,20 @@ function enginesChanged(result) {
 
 // ------------------------------------------------------- engine preference (HyperAgent, #773)
 //
-// RoutingView   { settings: { enabled, policy_version, strictness, interactive_deadline_seconds,
+// RoutingView   { settings: { enabled, policy_version, interactive_deadline_seconds,
 //                 max_target_switches, shadow: { enabled, warmup_sample_rate, steady_sample_rate } },
 //                 local: LocalEngineView, api_ready, shared_engine, migration_required,
 //                 legacy_policy_version }
 // LocalEngineView { deployment_mode: "none"|"managed"|"external", provider, base_url, model,
 //                 status: "not_installed"|"untested"|"works"|"failing"|"stopped", detail,
 //                 trust, cleared, catalog_selection }
-// RoutingUpdate { enabled?, strictness?, interactive_deadline_seconds?, max_target_switches?, shadow? }
+// RoutingUpdate { enabled?, interactive_deadline_seconds?, max_target_switches? }
 //
-// The dial is a preference, not a clearance: saving it never changes what an engine may see (#773,
-// ADR-0033). No preview stands in for it: an invented position would claim a setting this PPMA
-// does not have, so a page that is not connected gets null and offers nothing to save.
+// `settings.shadow` is read-only and always off: it is what an old file says, not a switch this
+// page can set (#773 §8.3.2, §8.3.4). The one switch is a preference, not a clearance: saving it
+// never changes what an engine may see (#773, ADR-0033). No preview stands in for it: an invented
+// position would claim a setting this PPMA does not have, so a page that is not connected gets
+// null and offers nothing to save.
 export const preference = {
   read: async (signal) => {
     if (sources.engines.mode !== "live") return null;

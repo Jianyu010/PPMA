@@ -17,8 +17,9 @@ fake/CLI覆盖" was read off the code, not off a behaviour.
 What this file pins:
 
 * **The file is armed.** The ``engines.json`` the tests below build against reads back through
-  ``EngineManager.routing()`` as routing *on*, at dial 0 (local-first) with the shadow switch on,
-  so nothing here is a build that quietly ignored an off file.
+  ``EngineManager.routing()`` as routing *on*, at dial 0 (local-first), and the comparison block it
+  still carries reads back as off (§8.3.2), so nothing here is a build that quietly ignored an off
+  file.
 * **The control build routes.** ``agent="configured"`` on that same file does put a
   ``LocalRouterAgent`` in the chain, and the router that was built reads the dial as enabled — so
   the absence below is the override winning, not the wiring failing to route at all.
@@ -38,6 +39,7 @@ What this file pins:
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -48,7 +50,7 @@ from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskBudget, AskRequest, TextShape
-from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate, ShadowUpdate
+from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from tests.hyper_agent.test_engine_runtime import MemorySecrets
 
@@ -89,17 +91,23 @@ class _Counting:
 
 
 def _armed(settings: Path, *, enabled: bool = True) -> None:
-    """Write ``engines.json``: a main slot and the dial, at 0 (local-first) when ``enabled``.
+    """Write ``engines.json``: a main slot, the switch, and an old comparison left switched on.
 
     This is the whole of an armed file — the point of E07 is that no agent outside ``configured``
-    reads it, so it needs a slot the router could ask and a dial that names local first, not a
+    reads it, so it needs a slot the router could ask and a switch that says local first, not a
     model to be installed and verified.
+
+    The comparison block is written by hand, after the save, because the page that used to offer
+    that switch is gone (§8.3.2): the block is what an owner's file can still say, not something
+    today's API can set. A file that says it is read with the comparison off, so the two tests
+    that read the switch straight back also pin the migration.
     """
     manager = EngineManager(path=settings, secrets=MemorySecrets())
     manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model="api-model"))
-    manager.set_routing(
-        RoutingUpdate(enabled=enabled, strictness=0, shadow=ShadowUpdate(enabled=True))
-    )
+    manager.set_routing(RoutingUpdate(enabled=enabled))
+    saved = json.loads(settings.read_text(encoding="utf-8"))
+    saved["routing"]["shadow"] = {"enabled": True, "steady_sample_rate": 0.5}
+    settings.write_text(json.dumps(saved), encoding="utf-8")
 
 
 def _chain(agent: Agent) -> list[object]:
@@ -137,10 +145,11 @@ def test_a_routing_file_does_not_move_an_ask_the_owner_pointed_at_the_fake(
     _armed(settings)
     secrets = MemorySecrets()
 
-    # The file is armed: read straight back, it says routing on, local first, shadow on.
+    # The file is armed: read straight back, it says routing on, local first — and the comparison
+    # block it also still carries reads as off (SW13), so no sampling follows from this file.
     armed = EngineManager(path=settings, secrets=secrets).routing()
-    assert (armed.settings.enabled, armed.settings.strictness) == (True, 0)
-    assert armed.settings.shadow.enabled is True
+    assert armed.settings.enabled is True
+    assert armed.settings.shadow.enabled is False, "a saved comparison reads as off (SW13)"
 
     # The control: the same file, read by the only build that consults it. A router is built, and
     # the router that was built reads the dial as enabled — so routing works and this file arms it.
@@ -239,7 +248,7 @@ def test_the_control_build_answers_one_turn_with_nothing_installed(
     routers = [node for node in _chain(_asking_agent(app)) if isinstance(node, LocalRouterAgent)]
     assert len(routers) == 1, "the build must route, or the answer below is not the dial's"
     view = routers[0]._state()
-    assert (view.settings.enabled, view.settings.strictness) == (True, 0)
+    assert view.settings.enabled is True
     assert view.api_ready is True, "the armed main slot is the peer the dial falls back to"
     assert view.local.deployment_mode == "none", "nothing installed, so nothing local is a target"
     assert view.local.status == "not_installed"
@@ -249,10 +258,10 @@ def test_the_control_build_answers_one_turn_with_nothing_installed(
     assert len(api.seen) == 1, "one target exists, so it is asked once: no local leg to fail over"
     assert api.seen[0].task == "converse.reply"
 
-    # No local engine is a counted skip, not a sample that quietly vanished with the turn (§18).
-    sink = cast(Any, routers[0]._shadow)
-    assert sink is not None, "the armed shadow switch must wire a sampler, or the skip is lost"
-    assert sink.counts().skips == {"no-local": 1}
+    # §8.3.4 cancels the local/API comparison in both states, so the skip this turn used to leave
+    # behind has nowhere to go: the router is wired with no comparison store, and the one ask above
+    # is the whole of what the turn measured.
+    assert not hasattr(routers[0], "_shadow"), "no comparison store is wired in either state"
 
 
 def test_a_named_cli_agent_is_not_moved_by_an_armed_routing_file(tmp_path: Path) -> None:

@@ -245,8 +245,8 @@ backend refuses, so the delay is bounded by the prompt the operating system puts
 | PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
 | POST | `/_local/engines/{slot}/test` | Test the *saved* model and update its health |
 | POST | `/_local/engines/{slot}/probe` | Test an *unsaved* `EngineUpdate` without saving or swapping |
-| GET | `/_local/routing` | The preference dial, the local engine and API readiness (#773) |
-| PUT | `/_local/routing` | Save the dial, the interactive bound and the shadow switch (#773) |
+| GET | `/_local/routing` | The local-first switch, the local engine and API readiness (#773) |
+| PUT | `/_local/routing` | Save the switch and its deadline bounds (#773) |
 | GET | `/_local/routing/diagnostics` | How many asks switched, to what, and why; counts only (#773) |
 | PUT | `/_local/routing/local` | Connect a local service the owner already runs (#773) |
 | DELETE | `/_local/routing/local` | Forget the local engine, switch routing off, and stop a runtime PPMA started (#773) |
@@ -299,13 +299,25 @@ original rollout constraints are superseded where the following rules say so: ad
 Commander decisions and mission execution keep their existing chain. Exit checks remain excluded
 following a synthetic false-retirement counterexample; schema validity is not factual quality.
 
-**The dial never grants data clearance.** `strictness` is an integer 0–100: 0 tries an eligible
-local model first with one API backup; **100 is API-only**, forbidding local foreground, fallback
-and shadow even on API failure. Positions 1–99 remain evidence-based/API-first while profiles and
-priced forecasts are missing. Every physical send retains per-engine clearance (ADR-0033), and
-at most one target switch is allowed. API-only with no main peer returns unavailable. Changing
-the mode to disabled/100 cancels pending shadows and revokes a local send waiting for its slot.
-The request's switch budget and absolute deadline otherwise stay frozen.
+**One switch, and it never grants data clearance.** `local-first-switch-v4` (ADR-0050
+Amendment 3) replaced the participation dial: `enabled` is one boolean, named 本地优先 / *Local
+first*. On tries an eligible local model first with one API backup, on any explicit local failure
+(unavailable, timeout, transport error, invalid response) and only then. Off is API-only,
+forbidding local foreground, fallback, shadow, scoring samples and generative warm-up even on API
+failure; an off-state API failure returns the API's own error. Nothing between the two states
+exists, so no request carries a strictness, a percentage or a middle tier, and `RoutingUpdate`
+refuses both `strictness` and `shadow` (`extra="forbid"`). Every physical send retains per-engine
+clearance (ADR-0033), and at most one target switch is allowed. API-only with no main peer returns
+unavailable. Switching off cancels a pending comparison and revokes a local send waiting for its
+slot. The request's switch budget and absolute deadline otherwise stay frozen.
+
+**A saved file from an older PPMA is mapped, not reinterpreted.** A file carrying today's policy
+version keeps its saved switch. Without one, routing disabled or the old API-only right end becomes
+off, while the local-first left end and every old middle position become on; a file with no saved
+position is off. Old scoring and parallel-comparison enables are forced off on every read whatever
+the version, and a save writes that block off. The answer carries `migration_required` and
+`legacy_policy_version` until an explicit save rewrites the file in today's shape
+(`tests/hyper_agent/test_engine_routing_settings.py`, `tests/api/test_gui_routing_payload.py`).
 
 **Two peers, two bindings.** While the feature is on, the API target is the main engine's own
 binding: the router does not reach it through the runtime agent's closed-option dispatch, which
@@ -322,19 +334,19 @@ leg names itself in its key: the local leg by provider, model, endpoint and poli
 leg by the main slot's adapter, model, endpoint and policy version (§20 A01). While the feature is
 on, an engine change on either side starts a new namespace — a take recorded from an `openai` main
 is not replayed as a `claude-code` main's answer, and one local model's answer is not another's. The
-dial is deliberately in neither key: the preference decides which leg is asked first, not what an
-engine answers, so moving it must not invalidate a recording.
+switch is deliberately in neither key: the preference decides which leg is asked first, not what an
+engine answers, so flipping it must not invalidate a recording.
 
 **The router is above the tape, so replay runs it again.** The cassette sits inside each leg, not
-around the router, and the tally only reports it: a replayed ask reads the dial as it stands now,
-asks the leg that dial prefers, and looks for *that* leg's record. A take recorded at 0 and
-replayed at 100 therefore asks the API leg and raises `ReplayMiss` instead of serving the local
-answer, unless the same take also recorded the API leg for that request; replaying at 0 from the
-same file still answers `replay:local`. That is the shape the handoff asks for (§17: record/replay
-per engine leg, with the slider and the technical route re-enacted in HyperAgent, not replayed), and
-it is pinned at the composition root, not only on hand-built legs
+around the router, and the tally only reports it: a replayed ask reads the switch as it stands now,
+asks the leg that switch prefers, and looks for *that* leg's record. A take recorded with the
+switch on and replayed with it off therefore asks the API leg and raises `ReplayMiss` instead of
+serving the local answer, unless the same take also recorded the API leg for that request;
+replaying with it on from the same file still answers `replay:local`. That is the shape the handoff
+asks for (§17: record/replay per engine leg, with the preference and the technical route re-enacted
+in HyperAgent, not replayed), and it is pinned at the composition root, not only on hand-built legs
 (`tests/bootstrap/test_local_leg_replay.py`). The consequence is honest but sharp: a take is only
-complete for the dial it was recorded under, and a route no engine ever answered under that dial
+complete for the state it was recorded under, and a route no engine ever answered in that state
 cannot be replayed at all.
 
 **The engine namespace is the router's, not the cassette's.** With routing off the chain keeps the
@@ -345,32 +357,16 @@ engine's record under the plain key and serves it as `replay:<adapter>`. That re
 of not rewriting the identity of every agent on the system; it is named in the handoff's finding A01
 rather than hidden, and an install that wants the stricter identity has routing on.
 
-**The middle waits for evidence.** The two ends are fixed; positions 1–99 are not a linear split
-of them. §10.3 step 4 lets a middle position prefer the local model only when a matching profile
-has enough evidence *and* the whole foreground path's cost is known. §13's behaviour table says
-what to do in the meantime, in one row per state: with no sufficient profile, the normal middle
-position picks the API before the call, and only the local-first end may try the local model
-first (still subject to the quality check). This build has neither a profile store (§20 E04) nor
-a price version (§20 B14), so every middle position asks the API first and the shadow keeps
-collecting the evidence that could one day move it — the same conservative path as the 100 end,
-for an explicit reason rather than by falling off the end of a threshold. The middle is still a
-preference with one eligible local failure backup; 100 separately prohibits that backup.
+**There is no middle: the two states are the whole policy.** The graded positions, the evidence
+profiles that used to admit them and the cost formula that ranked them were removed with the dial
+(`hyper_agent/adapters/agents/dial.py`, deleted; ADR-0050 Amendment 3). §10.3's `lambda(s)` and its
+`J_local`/`J_api` comparison priced a middle position that no longer exists, and the local model is
+now never admitted or refused on a quality score: a supported request goes local-first when the
+switch is on, and a missing history of scores is not a reason to prefer the API (§8.3.1). What
+remains of §10.3 is its step-2 filters below, which are about the candidate rather than a
+preference.
 
-**The comparison is a formula, and a tie starts with the API.** §10.3's pseudocode is transcribed
-rather than paraphrased (`hyper_agent/adapters/agents/dial.py`): `lambda(s) = s / (100 - s)`,
-`r_local = max(1 - agreement_lower_bound, 1 - anchor_lower_bound)`, and two `J` values that each
-price the *whole foreground path* — the expected fallback and the amortised comparison included, not
-just the first call — with the owner's waiting weighted at 0.25 of a fixed 30-second reference scale (not the 120-second deadline). The local
-model is asked first only when `eligible_local` holds and `J_local < J_api`; equal cost starts with
-the API, because a tie is not evidence for the local model. Both bounds are Wilson lower bounds and
-the worse one is used, so a large agreement sample cannot average away an anchor failure (§10.2).
-These constants are versioned engineering initial values, not measured advantages, and nothing here
-promises outcomes are monotonic: with candidates, profile, health, price and input fixed, raising
-the dial only raises the local risk penalty, so the set of positions that start local can shrink but
-never grow. A profile reports "no cost estimate" because nothing inside it can price a call; the
-forecast supplies the money, so the rule does not wait on a flag that pricing could never set.
-
-**A candidate that cannot meet the deadline is dropped before the dial is asked.** §10.3 step 2
+**A candidate that cannot meet the deadline is dropped before the switch is read.** §10.3 step 2
 removes what capability, the full window, clearance, health or the deadline rules out, and only then
 do steps 3 and 4 pick a first target. Four of those filters are visible in the router: a request
 bigger than the window the local engine reads is never sent there to be cut (§20 R13, `too-large`),
@@ -381,9 +377,9 @@ to the API rather than to an engine that would be asked about a note in the file
 started (§20 B12, `too-slow`). The last one is what stops an interactive reply from spending its
 first slice to rediscover what the previous sends already showed: a leg that cannot answer in 15
 seconds cannot use a slice, so the API answers at once instead of the owner waiting out a bound that
-cannot be met. All four filters are about the candidate rather than the dial, so they hold at 0 as
-well, and each is recorded with its reason so the counts distinguish "the dial changed" from "the
-preference could not be honoured". The measurement is the foreground
+cannot be met. All four filters are about the candidate rather than the switch, so they hold in both
+states, and each is recorded with its reason so the counts distinguish "the switch changed" from
+"the preference could not be honoured". The measurement is the foreground
 send itself (`latency.py`), which means a cold start is inside the first span rather than excluded
 as a warm-up; the window is bounded and every percentile is a nearest-rank one, so each number
 reported is a duration some send actually took. Below a small minimum of observations the filter
@@ -410,19 +406,19 @@ install request to install record to the view routing reads, so the rule reads t
 claim rather than whatever the catalog says today. An unknown set is not a refusal. An attach, a
 model the owner already held and a record for a different model all answer "not known", and a vision
 model brought by the owner keeps being asked with pictures; only a declared set can filter anything.
-The shadow sampler applies the same rule, counting `no-media` beside `too-large`, because a pair
-would otherwise compare an answer to the text alone.
+The shadow sampler applied the same rule while it ran, counting `no-media` beside `too-large`,
+because a pair would otherwise have compared an answer to the text alone (§8.3.4 stopped it).
 
 **A text file past one message's budget is not read either.** `TEXT_BUDGET` bounds what one chat
 message shows, and the adapter that applies it puts a note where the file was, so the ask that
 reaches an engine is a question about a note. That ask is cheap — 45 tokens where the file was
 65 540 — which is why the window check cannot refuse it and why it needs a reason of its own: past
-that budget the local target is dropped (`text-dropped`) and the middle tier answers, with the
+that budget the local target is dropped (`text-dropped`) and the API answers, with the
 attachment carried whole. The claim is exactly that the local engine is never asked a question it
 cannot see, and not that the API reads the file: an API leg sharing the adapter shows the same note,
-so raising the budget is a separate decision (§20 R13). The shadow sampler counts it apart from
-`too-large` too, because a pair would compare two answers to a question neither engine was shown the
-file for.
+so raising the budget is a separate decision (§20 R13). The shadow sampler counted it apart from
+`too-large` too, because a pair would have compared two answers to a question neither engine was
+shown the file for.
 
 **Only an availability failure pays for a second target.** A timeout, a transport error and a
 clearance refusal are worth the one switch, because the other engine could genuinely answer. A
@@ -476,9 +472,10 @@ deciding what, if anything, to stop — and PPMA stops nothing that is not its o
 
 `engines.json` stores both under `routing` and `local`, in one atomic `0600` write with the slots.
 The local section holds no credential. A saved `policy_version` other than this build's is shown
-as `migration_required` with switching forced off (the older dial's ends meant something else);
-saving under this build rewrites it. A malformed `routing` or `local` section is dropped with a
-warning and switching stays off — it never fails the engine slots.
+as `migration_required` and mapped to one of the two states (the older dial's ends meant something
+else, so it is translated rather than copied — §8.3.2's table); saving under this build rewrites
+it. A malformed `routing` or `local` section is dropped with a warning and switching stays off —
+it never fails the engine slots.
 
 **Choosing what to install is read-only.** `GET /_local/routing/local/candidates` returns a
 `HardwareSnapshot` (platform, machine, CPU count, total memory, free disk, reported accelerator)
@@ -579,13 +576,20 @@ the next install corrects it. A record for another model, or one that holds neit
 router compares the ask's own size before sending: four ASCII characters to a token and one token per
 non-ASCII character, because a Chinese character costs about a token and the Core's `chars / 4` would
 under-count exactly the asks that matter here. An ask over the window is not sent to the local engine
-at all: the middle tier answers and the refusal is counted as `too-large`, a switch reason beside
+at all: the API answers and the refusal is counted as `too-large`, a switch reason beside
 timeouts and clearances. Nothing is trimmed to make it fit and no label is dropped, since either
-would answer a different question while still looking like an answer. A shadow pair meets the same
-rule (a pair whose local half was cut would grade one question against another), an unknown window
+would answer a different question while still looking like an answer. A shadow pair met the same
+rule (a pair whose local half was cut would have graded one question against another), an unknown window
 blocks nothing (a guess is not a limit), and the estimate is a floor rather than a ceiling: it counts
 the text — instructions, question, context, history, a shape's schema, a tool's description — and
 leaves attachments out, because a picture is bytes rather than characters.
+
+**The comparison is cancelled in both states.** §8.3.4 stopped local/API parallel comparison, so
+the paragraphs below describe a subsystem that no longer runs: the switch has no shadow field for a
+client to set, a saved enable is forced off on every read, and the router offers no pair in either
+state (SW04/SW13). The modules and the `shadow` diagnostics block still exist in the tree and are
+deleted next; until then they are inert, and the block reports zeros. The sampling rules below are
+kept as the record of what was cancelled, not as behaviour.
 
 **Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
 engine may later be asked the same frozen request the API is answering anyway — after the reply,
@@ -704,12 +708,12 @@ judged coverage, thirty frozen independent anchors and no critical failure befor
 may start with the local engine, and each of those that does not hold is named in `blockers` rather
 than folded into a score. Three cannot hold in this build: there is no anchor set, no rubric that
 could call an answer critically bad (§18.2, §18.4), and no price version that would make the
-foreground path's cost known (§20 B14). So `sufficient` is false for every engine, the middle of
-the dial still starts with the API, and the report changes what a reader can check, never what a
-reply does.
+foreground path's cost known (§20 B14). So `sufficient` is false for every engine — and nothing
+gates on it any more: with the middle tier removed (§8.3.4) a profile is a reading, not an admission
+rule, and the report changes what a reader can check, never what a reply does.
 
-**The card says what routing did, not only what it is set to do.** Under the dial, *What PPMA
-did* turns the diagnostics counters into sentences: how many asks went through routing since this
+**The card says what routing did, not only what it is set to do.** *What PPMA
+did* turns the diagnostics counters into sentences, in either state of the switch: how many asks went through routing since this
 PPMA started, how many of them the local model answered, how many the local model was not asked
 about, how many the other engine answered, how many got no answer at all, why the last failure
 happened (no answer in time, could not be reached, was not cleared to answer, ran out of time,
@@ -722,8 +726,8 @@ routing. Every "of them" in the sentences after it refers to that set. The two k
 sentence: a filter reported as *Last failure:* would show an over-cautious router as a broken
 engine, the distinction the counters already keep above. One consequence is worth knowing when
 reading the line: *switched* counts an ask the local model was never given, because its counter
-is "answered by other than the dial's first target" and a filter removes that target before the
-bound starts — the filter's own sentence is what says why. Those asks are counted separately as
+is "answered by other than the first target the switch asks" and a filter removes that target before
+any bound starts — the filter's own sentence is what says why. Those asks are counted separately as
 well, "the local model was not asked for *n* of them", because the reason list cannot answer how
 many there were: when the API then fails, the failure is the reason that gets recorded and the
 filter before it leaves no trace in that counter. One of the card's lines is not a count: *the
@@ -732,9 +736,9 @@ the last failure — the same instant the interactive bound counts from, so the 
 against the bound it had to stay inside. It is about the last ask whatever its outcome, since one
 that got no answer still took that long to fail, and for that reason it carries no "of them". It
 is neither a model time nor a time to first token: the engine's own queueing is inside it, while
-the filters that ran before the first send and the shadow comparison offered after the answer are
-outside, because neither is part of what the owner waited for. It is written in seconds with one
-decimal — whole milliseconds are unreadable on a card, and whole seconds would show a fast local
+the filters that ran before the first send, and any comparison that once ran after the answer, are
+outside, because none of them is part of what the owner waited for. It is written in seconds with
+one decimal — whole milliseconds are unreadable on a card, and whole seconds would show a fast local
 reply as "0 s". It reads as a record of the process, so it says "since PPMA started" rather than
 implying a lifetime total, and it appears only once a routed ask has happened: before that, or
 when the counts cannot be read, the card shows no line at all instead of a row of zeroes it cannot
@@ -916,19 +920,21 @@ spelling the runtime stores. Blocking calls run in a worker thread, so the loop 
 job is never held for the length of a download. `starting` prefers what is already there: the runner
 launches nothing when the endpoint answers, and claims nothing about a process it did not start.
 
-**The settings page carries the dial.** *Configure your model* shows one «Model preference» card
-under the Main agent: a single thumb with «Local first» at 0 and «API only» at 100, the fixed
-sentence *if one engine fails or its answer isn't good enough, PPMA may switch to the other one;
-what each engine may see is set separately*, a switch that says whether the local model is used at
-all, and the local engine's technical state in plain words (not installed, not checked, connected,
-disconnected, stopped). The control is a native range input, so it is reachable from the keyboard,
-moves by arrow keys, Home and End, and can only hold a whole number in 0–100; the card sends the
-integer it holds and never a rounded or clamped value of its own. The PUT answers the view PPMA
-kept, so the thumb and the switch always show what routing will actually do, and a refused save
+**The settings page carries one switch.** *Configure your model* shows one «Model preference»
+card under the Main agent: the switch «本地优先 / Local first», a sentence for each of its two
+states (*tries the local model first; if it fails, PPMA goes to the API engine* / *off: PPMA
+answers from the API engine only*), and the local engine's technical state in plain words (not
+installed, not checked, connected, disconnected, stopped). There is no thumb, no «API only» end, no
+percentage and no second switch: §8.3.1 removed the graded preference, so a control that could
+express a middle position would be a tier the router no longer has. The control is a native
+checkbox inside its own label, so it is reachable from the keyboard, toggles with Space, and takes
+its name from the label rather than from a reference to a node the card no longer draws; the card
+sends the boolean it holds. The PUT answers the view PPMA
+kept, so the box always shows what routing will actually do, and a refused save
 leaves the control where it was with the reason beside it. A PPMA that is not connected answers no
 routing view at all: the card then offers nothing to save and says so, instead of showing an
-invented position. An older saved config shows its `migration_required` note with one explicit
-«Save this preference» button, because the older dial's ends meant something else.
+invented state. An older saved config shows its `migration_required` note with one explicit
+«Save this preference» button, because the older dial's ends meant something else than the switch.
 
 **The same card offers the install, and a candidate is a name with its cost.** Below the switch the
 card lists what this machine could install: at most three candidates, each a tier name, the model
@@ -1257,7 +1263,7 @@ records, and the active binding. It marks current, installed and not installed s
 shows one candidate's details at a time. Choosing an option is a draft: the current-model/status
 row continues to name the saved engine until **Use this model** succeeds. Switching a verified
 download reuses the existing install-attach endpoint, which rechecks its digest and runtime;
-it neither downloads again nor changes the preferred engine dial. A refused switch keeps the
+it neither downloads again nor moves the local-first switch. A refused change keeps the
 previous binding visible. **Refresh status** uses the existing non-generating local probe.
 Busy installs/saves disable the selector and switch action; keyboard focus survives redraws.
 No new shared port, model-target API, arbitrary runtime discovery or Core router is introduced.
@@ -1339,8 +1345,9 @@ Polling never starts inference. CPU/RSS still describe the whole listener proces
 
 Per-task tally rows add separate live/replay input/output totals. Physical calls and reported
 usage include repaired/fallback legs; a failed transport may leave usage unreported. Savings remain
-an avoided-API-token proxy and never claim exact money or correctness. Current 1–99 positions
-still lack an admitted quality profile/price forecast; automatic learned promotion is future work.
+an avoided-API-token proxy and never claim exact money or correctness. The policy is
+`local-first-switch-v4` (ADR-0050 Amendment 3): one switch, no 1–99 positions and no learned
+promotion, because admission no longer consults a quality profile or a price forecast.
 The detailed failure matrix, Core boundaries, state/recovery and test contract live in ADR-0050.
 
 ### Saved connection summary with Update (#780)
@@ -1581,7 +1588,9 @@ turn or necessary source can still exceed a local window; no silent truncation i
 
 ### Local-first Core coverage and background wait (#1672)
 
-ADR-0047 Amendment 2 supersedes the v2 three-task rollout with `local-first-core-v3`: dial 0
+ADR-0047 Amendment 2 supersedes the v2 three-task rollout with `local-first-core-v3`; ADR-0050
+Amendment 3 then replaces that policy's dial with one switch and names the result
+`local-first-switch-v4`. What both share is the cohort: on
 tries local for conversation, gate, extraction, owner intake and Commander decide. Unknown/failed
 task classes remain on their existing path and appear as `not-qualified` in diagnostics; all
 Core asks count toward the observed API share. Missions remain outside the chat router.

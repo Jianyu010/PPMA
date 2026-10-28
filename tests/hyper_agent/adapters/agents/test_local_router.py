@@ -1,25 +1,30 @@
 """#773 D2: one interactive ask, two targets, at most one switch, one reply bound.
 
-The §20 cases this file carries by name: R01 (the feature off is the legacy path at every dial and
-measures nothing), R02/R04 (each end of the dial is a preference, not a guard: the first target is
-the preferred one and the other is still reachable), R03/R05 (whichever end is first, one failure
-still buys the other target), R06 (the local-first set never grows as the dial rises), R13 (with no
-profile the middle of the dial asks the API first, and the local-first end is still reachable),
-R07/R08 (a second failure ends the ask rather than looping back to the first target), R09/R10 (a bad
-request, a bad attachment, an exhausted budget or a refused credential is the request's or the
-account's problem, never an outage to cover with the other target), B12 (a local leg whose own
-measured answers outrun one attempt's slice is not started, so the owner does not wait out a bound
-that cannot be met), E10 (an unready API does not
-gate a ready local engine), A04 (the view a reply started with is the one it finishes with, so a
-mid-ask change reaches the next question), B02/B03 (one expiry covers both legs, so a backup gets
-only what is left of it), B04 (a spent slice may switch; a spent bound may not send again), B05 (a
-money refusal buys no second attempt, not even the one that looks free), S11 (a switch re-sends the
-frozen prompt: nothing is rebuilt, re-reduced or re-trimmed for the second leg), S08 (a provider
-saved mid-ask never answers the ask that froze the one before it), R12 (off restores
-the old answer for every task spelling), R17 (no fallback exists and the router says so instead of
-inventing one), S01 (no send for a label the target may not see), Q12 (the dial chooses the order,
-never the words: the same ask reaches either engine unchanged), plus the H cases the shadow offers
-are counted under.
+The switch is one boolean, "本地优先" (§8.3.1), with no slider, middle tiers or percentages. On, an
+ask whose task, clearance, media and window the local engine can take is sent there first and falls
+back to the API only on an explicit failure. Off, the ask is pure API: no local engine is called at
+all — not for the main answer, not as a fallback, not for shadow sampling, comparison or scoring
+(§8.3.2/§8.3.4) — and an API connection failure is the API's own error, never a reason to reach for
+the local model.
+
+The §20 cases this file carries by name: R01 (the feature off is the legacy path and measures
+nothing), R02/R04 (the switch, not a dial, decides which engines an ask may reach: on has two
+targets, off has one), R03/R05 (one local failure still buys the API leg), R07/R08 (a second
+failure ends the ask rather than looping back to the first target), R09/R10 (a bad request, a bad
+attachment, an exhausted budget or a refused credential is the request's or the account's problem,
+never an outage to cover with the other target), B12 (a local leg whose own measured answers outrun
+one attempt's slice is not started, so the owner does not wait out a bound that cannot be met), E10
+(an unready API does not gate a ready local engine), A04 (the view a reply started with is the one
+it finishes with, so a mid-ask change reaches the next question), B02/B03 (one expiry covers both
+legs, so a backup gets only what is left of it), B04 (a spent slice may switch; a spent bound may
+not send again), B05 (a money refusal buys no second attempt, not even the one that looks free), S11
+(a switch re-sends the frozen prompt: nothing is rebuilt, re-reduced or re-trimmed for the second
+leg), S08 (a provider saved mid-ask never answers the ask that froze the one before it), R12 (off
+restores the old answer for every task spelling), R17 (no fallback exists and the router says so
+instead of inventing one), S01 (no send for a label the target may not see), Q12 (the switch chooses
+the order, never the words: the same ask reaches either engine unchanged). The offer-path
+assertions still here only prove that no local run is offered for comparison in the states §8.3.4
+names; the comparison itself is cancelled, not deferred.
 
 Offline: both legs are recording stand-ins; no socket and no provider is involved.
 """
@@ -36,14 +41,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
-from ppma.hyper_agent.adapters.agents.contract import contract_key
 from ppma.hyper_agent.adapters.agents.latency import MIN_SPANS, LocalSpans
 from ppma.hyper_agent.adapters.agents.local_router import (
     FINALIZE_RESERVE_SECONDS,
     FIRST_SLICE_SECONDS,
-    SHADOW_SKIP_NO_MEDIA,
-    SHADOW_SKIP_TEXT_DROPPED,
-    SHADOW_SKIP_TOO_LARGE,
     LocalRouterAgent,
     LocalSends,
     _ask_tokens,
@@ -54,7 +55,6 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     request_tokens,
 )
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
-from ppma.hyper_agent.adapters.agents.shadow_pairs import BUSY, STORED
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import (
@@ -84,9 +84,9 @@ from ppma.hyper_agent.ports.settings import (
     LocalEngineView,
     RoutingSettings,
     RoutingView,
-    ShadowSettings,
 )
-from ppma.hyper_agent.ports.shadow_pair import EngineIdentity, ShadowPair, ShadowRecord, ShadowSink
+from ppma.hyper_agent.ports.shadow_pair import EngineIdentity
+from ppma.hyper_agent.ports.tasks import Task
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -177,12 +177,9 @@ def _ask(deadline: datetime | None = None, sensitivity: frozenset[str] | None = 
 def _view(
     *,
     enabled: bool = True,
-    strictness: int = 99,
     switches: int = 1,
     seconds: float = 120.0,
     local: bool = True,
-    shadow: bool = False,
-    shadow_rate: float = 1.0,
     api_ready: bool = True,
     window: int | None = None,
     room: int | None = None,
@@ -192,12 +189,8 @@ def _view(
     return RoutingView(
         settings=RoutingSettings(
             enabled=enabled,
-            strictness=strictness,
             max_target_switches=switches,
             interactive_deadline_seconds=seconds,
-            shadow=ShadowSettings(
-                enabled=shadow, warmup_sample_rate=shadow_rate, steady_sample_rate=shadow_rate
-            ),
         ),
         local=LocalEngineView(
             deployment_mode="external" if local else "none",
@@ -224,8 +217,6 @@ def _router(
     clock: Clock | None = None,
     stats: SwitchStats | None = None,
     sends: LocalSends | None = None,
-    shadow: ShadowSink | None = None,
-    cohort_seed: str = "test-cohort",
     spans: LocalSpans | None = None,
     peer: Callable[[], Agent | None] | None = None,
 ) -> LocalRouterAgent:
@@ -236,10 +227,8 @@ def _router(
         clock=clock or Clock(),
         stats=stats,
         sends=sends,
-        shadow=shadow,
         api_peer=peer,
         spans=spans,
-        cohort_seed=cohort_seed,
     )
 
 
@@ -248,7 +237,7 @@ def _router(
 
 def test_routing_off_asks_the_api_and_changes_nothing() -> None:
     api, local = Leg("api"), Leg("local")
-    router = _router(api, local, _view(enabled=False, strictness=0))
+    router = _router(api, local, _view(enabled=False))
     deadline = NOW + timedelta(seconds=9)
     answer = _run(router, _ask(deadline=deadline))
     assert answer.provenance.adapter == "api"
@@ -257,10 +246,49 @@ def test_routing_off_asks_the_api_and_changes_nothing() -> None:
     assert api.seen[0].deadline == deadline, "the caller's own deadline is handed through"
 
 
+@pytest.mark.parametrize(
+    "task",
+    [Task.CONVERSE_REPLY.value, Task.INGEST_GATE.value, Task.COMMAND_DECIDE.value],
+    ids=["foreground", "background", "wake"],
+)
+def test_off_sends_no_ask_to_the_local_model_whatever_the_task(task: str) -> None:
+    """SW04/§8.3.1: off is zero local inference — foreground, background, and no comparison pair.
+
+    The three tasks are the three ways an ask reaches the router: a user's reply, an ingest, and a
+    wake. Off cannot mean "the API answers the reply but a background job still samples the local
+    model", so each spelling is asked and the local leg must not see one request. There is no
+    comparison store to offer a pair to in either state (§8.3.4): the router is not built with one,
+    so "no pair" is a property of the wiring rather than an assertion this test could weaken.
+    """
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(enabled=False))
+    answer = _run(router, replace(_ask(), task=task))
+    assert answer.provenance.adapter == "api"
+    assert len(api.seen) == 1
+    assert local.seen == [], "no local answer, no local fallback, and no scoring sample"
+
+
+def test_off_does_not_treat_an_api_outage_as_a_reason_to_use_the_local_model() -> None:
+    """SW05/§8.3.1: off means the API's failure is the API's failure, even a transient one.
+
+    A transient error is what the *on* state falls back for, so this is where a "just this once"
+    bypass would live: the local engine is attached and ready, and answering from it would look
+    like a rescue. But the owner turned local inference off, and the handoff says an API failure
+    returns the API error rather than a local answer. The refusal travels out unchanged and the
+    local leg is never asked, so nobody can tell the answer came from a path the switch forbids.
+    """
+    api = Leg("api", error=TransientInferenceError("api is rate limited"))
+    local = Leg("local")
+    router = _router(api, local, _view(enabled=False))
+    with pytest.raises(TransientInferenceError, match="rate limited"):
+        _run(router)
+    assert local.seen == [], "a transient outage is not a licence to infer locally"
+
+
 def test_without_a_local_engine_the_api_answers_even_when_routing_is_on() -> None:
     """A local model is optional: nothing asks the owner to install one first (§9)."""
     api, local = Leg("api"), Leg("local")
-    router = _router(api, None, _view(strictness=0, local=False))
+    router = _router(api, None, _view(local=False))
     answer = _run(router)
     assert answer.provenance.adapter == "api"
     assert not local.seen
@@ -270,50 +298,22 @@ def test_without_a_local_engine_the_api_answers_even_when_routing_is_on() -> Non
 
 
 @pytest.mark.parametrize(
-    ("dial", "first"),
-    [(0, "local"), (1, "api"), (49, "api"), (50, "api"), (99, "api"), (100, "api")],
+    ("enabled", "first"),
+    [(True, "local"), (False, "api")],
+    ids=["local-first", "api-only"],
 )
-def test_the_dial_picks_the_first_target_and_the_middle_waits_for_evidence(
-    dial: int, first: str
-) -> None:
-    """§20 R02/R04/R13, §10.3: ``0`` starts local, ``100`` starts the API, and ``1``-``99``
-    starts with the API because no profile can justify preferring the local model yet.
+def test_the_switch_picks_the_first_target(enabled: bool, first: str) -> None:
+    """§8.3.1, §8.3.3: one switch replaces the dial, so exactly two orders exist.
 
-    The middle used to split at 50, which is a rule the handoff does not state: §10.3 step 4
-    makes ``1``-``99`` conditional on a matching profile with enough evidence and a known cost,
-    and §13's table says what to do meanwhile — pick the API before the call. There is no
-    profile store (#773 E04) and no price version (B14), so the condition cannot hold, and a
-    midpoint would have preferred the local model on settings no evidence covers.
+    On asks the local model first and keeps the API as its backup; off is the old rightmost
+    strategy — the API alone. The dial's ``1``-``99`` band is gone, so no settings value can
+    prefer the API first while still keeping a local backup (§8.3.1: one switch, no middle tier).
     """
     api, local = Leg("api"), Leg("local")
-    answer = _run(_router(api, local, _view(strictness=dial)))
+    answer = _run(_router(api, local, _view(enabled=enabled)))
     assert answer.provenance.adapter == first
     other = local if first == "api" else api
     assert not other.seen, "the first target answering ends the ask"
-
-
-def test_a_middle_dial_waits_for_a_profile_but_still_lets_the_other_engine_answer() -> None:
-    """§20 R13, §10.3 step 4 and §13's table: no profile means the API is asked first.
-
-    §13's table says the same for the no-profile row: the normal middle position picks the API
-    before the call, and only the local-first end may try the local model first. This build has no
-    profile store at all (#773 E04), so every position between the two ends is in that state, and
-    preferring the local model there would be a claim the evidence cannot make. The same positions
-    are still preferences, not a veto: one API failure switches to the local engine, exactly as at
-    100, so nothing here re-introduces the old "this end may not use the other engine" admission
-    (§10.3 step 3).
-    """
-    for dial in (1, 25, 50, 99):
-        api, local = Leg("api"), Leg("local")
-        answer = _run(_router(api, local, _view(strictness=dial)))
-        assert answer.provenance.adapter == "api", f"dial {dial} preferred local without evidence"
-        assert local.seen == [], "the local model was not asked at all"
-
-    falling_api, fallback_local = Leg("api", error=TransientInferenceError("down")), Leg("local")
-    answer = _run(_router(falling_api, fallback_local, _view(strictness=25)))
-    assert answer.provenance.adapter == "local", "a middle preference still allows the backup"
-    assert len(falling_api.seen) == 1
-    assert len(fallback_local.seen) == 1
 
 
 def _rich_ask() -> AskRequest:
@@ -332,29 +332,31 @@ def _rich_ask() -> AskRequest:
     )
 
 
-def test_the_dial_only_decides_who_is_asked_first() -> None:
+def test_the_switch_only_decides_who_is_asked_first() -> None:
     """§20 Q12: a preference is not a fact standard, so it cannot re-cut the question.
 
-    The same business ask reaches whichever engine is preferred as the value the other end would
-    have sent — instructions, question, labelled context, shape, budget and labels included — and
-    the engine that was not preferred is not asked at all. The dial is therefore an order, not an
-    edit: nothing here can lower an action threshold or soften what the Core asks for.
+    The same business ask reaches whichever engine the switch asks first — instructions, question,
+    labelled context, shape, budget and labels included — and the other engine is not asked at
+    all. The switch is therefore an order, not an edit: nothing here can lower an action threshold
+    or soften what the Core asks for. Only each leg's own deadline slice may differ.
     """
     request = _rich_ask()
     local_first_api, local_first_local = Leg("api"), Leg("local")
-    _run(_router(local_first_api, local_first_local, _view(strictness=0)), request)
-    api_first_api, api_first_local = Leg("api"), Leg("local")
-    _run(_router(api_first_api, api_first_local, _view(strictness=99)), request)
+    _run(_router(local_first_api, local_first_local, _view()), request)
+    api_only_api, api_only_local = Leg("api"), Leg("local")
+    _run(_router(api_only_api, api_only_local, _view(enabled=False)), request)
 
     (local_saw,) = local_first_local.seen
-    (api_saw,) = api_first_api.seen
-    assert local_saw == api_saw, "the dial changed the request, not only the order"
+    (api_saw,) = api_only_api.seen
+    assert replace(local_saw, deadline=None) == replace(api_saw, deadline=None), (
+        "the switch changed the request, not only the order"
+    )
     assert local_saw.question == request.question
     assert local_saw.context == request.context
     assert local_saw.sensitivity == request.sensitivity
-    # The preference really was the only difference: each end asked one engine and not the other.
+    # The preference really was the only difference: each state asked one engine and not the other.
     assert local_first_api.seen == []
-    assert api_first_local.seen == []
+    assert api_only_local.seen == []
 
 
 # --- one failure switch, in both directions ------------------------------------------------
@@ -368,46 +370,27 @@ def test_a_local_timeout_switches_once_to_the_api() -> None:
     """
     api = Leg("api")
     local = Leg("local", error=TransientInferenceError("local engine is not running"))
-    answer = _run(_router(api, local, _view(strictness=0)))
+    answer = _run(_router(api, local, _view()))
     assert answer.provenance.adapter == "api"
     assert len(local.seen) == 1
     assert len(api.seen) == 1
 
 
-def test_an_api_timeout_switches_once_to_the_local_model() -> None:
-    """§20 R05: dial 100 still reaches the local engine when the API connection fails.
-
-    The strict two-endpoint design this replaces would have refused to answer at all. The switch
-    runs both ways, so the API is the local model's quality *and* availability fallback.
-    """
-    api = Leg("api", error=TransientInferenceError("api is down"))
-    local = Leg("local")
-    answer = _run(_router(api, local, _view(strictness=99)))
-    assert answer.provenance.adapter == "local"
-    assert len(api.seen) == len(local.seen) == 1
-
-
 def test_a_clearance_refusal_still_tries_the_other_target() -> None:
-    """The dial grants nothing (ADR-0033), but a refusal makes the *other* engine worth asking."""
-    api = Leg("api", error=NotClearedError("api is not cleared for health"))
-    local = Leg("local")
-    answer = _run(_router(api, local, _view(strictness=99)))
-    assert answer.provenance.adapter == "local"
+    """ADR-0033: the switch grants nothing, but a refusal makes the *other* engine worth asking."""
+    api = Leg("api")
+    local = Leg("local", error=NotClearedError("local is not cleared for health"))
+    answer = _run(_router(api, local, _view()))
+    assert answer.provenance.adapter == "api"
+    assert len(local.seen) == len(api.seen) == 1
 
 
-@pytest.mark.parametrize(
-    ("strictness", "last_failure"),
-    [(0, "api is down"), (99, "local is down")],
-    ids=["local-then-api", "api-then-local"],
-)
-def test_both_targets_failing_raises_the_last_failure_and_never_loops(
-    strictness: int, last_failure: str
-) -> None:
+def test_both_targets_failing_raises_the_last_failure_and_never_loops() -> None:
     """§20 R07/R08: the second failure ends the ask; neither target is asked again."""
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local", error=TransientInferenceError("local is down"))
-    router = _router(api, local, _view(strictness=strictness))
-    with pytest.raises(TransientInferenceError, match=last_failure):
+    router = _router(api, local, _view())
+    with pytest.raises(TransientInferenceError, match="api is down"):
         _run(router)
     assert (len(local.seen), len(api.seen)) == (1, 1), "two attempts, never a third"
 
@@ -415,7 +398,7 @@ def test_both_targets_failing_raises_the_last_failure_and_never_loops(
 def test_zero_switches_allowed_keeps_the_first_target_only() -> None:
     api = Leg("api")
     local = Leg("local", error=TransientInferenceError("local is down"))
-    router = _router(api, local, _view(strictness=0, switches=0))
+    router = _router(api, local, _view(switches=0))
     with pytest.raises(TransientInferenceError):
         _run(router)
     assert not api.seen
@@ -425,7 +408,7 @@ def test_a_permanent_failure_propagates_without_a_second_target() -> None:
     """A defect or a bad configuration is not an availability problem: switching pays twice."""
     api = Leg("api", error=ValueError("the request is malformed"))
     local = Leg("local")
-    router = _router(api, local, _view(strictness=99))
+    router = _router(api, local, _view(enabled=False))
     with pytest.raises(ValueError, match="malformed"):
         _run(router)
     assert not local.seen
@@ -442,7 +425,7 @@ def test_an_exhausted_budget_is_the_owners_policy_not_an_outage() -> None:
     """
     api = Leg("api", error=BudgetExhaustedError("the ask budget is spent"))
     local = Leg("local")
-    router = _router(api, local, _view(strictness=99))
+    router = _router(api, local, _view(enabled=False))
     with pytest.raises(BudgetExhaustedError, match="budget is spent"):
         _run(router)
     assert not local.seen, "a refusal for money is not an availability failure"
@@ -458,13 +441,12 @@ def test_a_money_refusal_keeps_the_api_unsent_when_local_refused_first() -> None
     """
     api = Leg("api")
     local = Leg("local", error=BudgetExhaustedError("the ask budget is spent"))
-    router = _router(api, local, _view(strictness=0))
+    router = _router(api, local, _view())
     with pytest.raises(BudgetExhaustedError, match="budget is spent"):
         _run(router)
     assert not api.seen, "a refusal for money may not become an API send"
 
 
-@pytest.mark.parametrize("dial", [0, 99])
 @pytest.mark.parametrize(
     "refusal",
     [
@@ -474,20 +456,19 @@ def test_a_money_refusal_keeps_the_api_unsent_when_local_refused_first() -> None
     ],
     ids=["bad-request", "bad-attachment", "bad-credentials"],
 )
-def test_a_typed_refusal_is_not_the_other_targets_to_fix(refusal: Exception, dial: int) -> None:
+def test_a_typed_refusal_is_not_the_other_targets_to_fix(refusal: Exception) -> None:
     """§20 R09/R10: a refused shape, attachment or credential buys no second target.
 
     These are decisions about the request or the account, not the engine being unavailable. Handing
-    them to the local backup would dress a configuration the owner has to fix up as "the model is
+    them to the API backup would dress a configuration the owner has to fix up as "the model is
     flaky", and a 401 that falls back quietly never gets fixed. R09 names the bad request, the bad
     attachment and the exhausted budget; R10 names the credential and the typed outage.
     """
-    first = Leg("local", error=refusal) if dial == 0 else Leg("api", error=refusal)
-    other = Leg("api") if dial == 0 else Leg("local")
-    api, local = (other, first) if dial == 0 else (first, other)
+    api = Leg("api")
+    local = Leg("local", error=refusal)
     with pytest.raises(type(refusal)):
-        _run(_router(api, local, _view(strictness=dial)))
-    assert other.seen == [], "a refusal about the request or the account is not an outage"
+        _run(_router(api, local, _view()))
+    assert api.seen == [], "a refusal about the request or the account is not an outage"
 
 
 # --- readiness belongs to the pair, not to the API (E10) -----------------------------------
@@ -498,19 +479,14 @@ def test_api_readiness_does_not_gate_the_local_backup() -> None:
 
     Readiness is a statement about the pair (§9): with the API offline and a working local model
     the process is ready, and the local leg answers. The router therefore reads no readiness flag
-    at all — the dial decides the first target and one failure decides the switch — so a check
+    at all — the switch decides the first target and one failure decides the switch — so a check
     that only looks at ``main`` can never lock the owner out of the engine that does work, and can
     never cause an API send on its own either.
     """
-    api = Leg("api", error=TransientInferenceError("api is down"))
-    local = Leg("local")
-    answer = _run(_router(api, local, _view(strictness=99, api_ready=False)))
-    assert answer.provenance.adapter == "local", "the local engine answers with no API at all"
-
-    unready_api = Leg("api")
+    unready_api = Leg("api", error=TransientInferenceError("api is down"))
     local_first = Leg("local")
-    first = _run(_router(unready_api, local_first, _view(strictness=0, api_ready=False)))
-    assert first.provenance.adapter == "local"
+    answer = _run(_router(unready_api, local_first, _view(api_ready=False)))
+    assert answer.provenance.adapter == "local", "the local engine answers with no API at all"
     assert not unready_api.seen, "a readiness flag is not a reason to contact the API"
 
 
@@ -519,14 +495,14 @@ def test_api_readiness_does_not_gate_the_local_backup() -> None:
 
 def test_the_backup_attempt_ends_inside_the_owners_bound() -> None:
     clock = Clock()
-    api = Leg("api", error=TransientInferenceError("api is down"))
-    local = Leg("local")
-    router = _router(api, local, _view(strictness=99, seconds=30.0), clock=clock)
+    api = Leg("api")
+    local = Leg("local", error=TransientInferenceError("local is down"))
+    router = _router(api, local, _view(seconds=30.0), clock=clock)
     _run(router)
-    expiry = api.seen[0].deadline
+    expiry = local.seen[0].deadline
     assert expiry is not None
     assert expiry <= NOW + timedelta(seconds=FIRST_SLICE_SECONDS)
-    backup = local.seen[0].deadline
+    backup = api.seen[0].deadline
     assert backup is not None
     assert backup <= NOW + timedelta(seconds=30)
 
@@ -534,24 +510,25 @@ def test_the_backup_attempt_ends_inside_the_owners_bound() -> None:
 def test_an_earlier_caller_deadline_never_lengthens_the_attempt() -> None:
     """Whichever bound is sooner wins: the caller's own deadline is respected, never extended."""
     api = Leg("api")
-    local = Leg("local")
+    local = Leg("local", error=TransientInferenceError("local is down"))
     sooner = NOW + timedelta(seconds=10)
-    router = _router(api, local, _view(strictness=99, seconds=30.0))
+    router = _router(api, local, _view(seconds=30.0))
     _run(router, _ask(deadline=sooner))
     assert api.seen[0].deadline is not None
     assert api.seen[0].deadline <= sooner
 
     later = NOW + timedelta(seconds=120)
     api_leg = Leg("api")
-    _run(_router(api_leg, local, _view(strictness=99, seconds=30.0)), _ask(deadline=later))
+    local_leg = Leg("local", error=TransientInferenceError("local is down"))
+    _run(_router(api_leg, local_leg, _view(seconds=30.0)), _ask(deadline=later))
     assert api_leg.seen[0].deadline is not None
-    assert api_leg.seen[0].deadline <= NOW + timedelta(seconds=FIRST_SLICE_SECONDS)
+    assert api_leg.seen[0].deadline <= NOW + timedelta(seconds=30 - FINALIZE_RESERVE_SECONDS)
 
 
 def test_no_time_left_fails_explicitly_without_calling_anyone() -> None:
     """A reply with no time left says so; it never starts an attempt it cannot finish."""
     api, local = Leg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=99, seconds=30.0))
+    router = _router(api, local, _view(seconds=30.0))
     with pytest.raises(BudgetExhaustedError, match="no time"):
         _run(router, _ask(deadline=NOW - timedelta(seconds=1)))
     assert not api.seen
@@ -576,27 +553,27 @@ class Hangs(Leg):
 
 def test_a_cancelled_reply_starts_no_second_call_and_is_not_remembered() -> None:
     # §20 B10: the owner cancelling is not a failure the other target may survive. Folded into the
-    # switch it would ask the local engine — a new call for a reply nobody is waiting for — and
-    # publish its answer. And because nothing was tried, the next ask of the same words still
-    # switches normally rather than being told the local target was already spent.
+    # switch it would ask the API — a new call for a reply nobody is waiting for — and publish its
+    # answer. And because nothing was tried, the next ask of the same words still switches normally
+    # rather than being told the API target was already spent.
 
-    async def scenario() -> tuple[Hangs, Leg, str | None]:
-        api, local = Hangs("api"), Leg("local")
-        router = _router(api, local, _view(strictness=99, seconds=30.0), clock=Clock())
+    async def scenario() -> tuple[Leg, Hangs, str | None]:
+        api, local = Leg("api"), Hangs("local")
+        router = _router(api, local, _view(seconds=30.0), clock=Clock())
         reply = asyncio.create_task(router.ask(_ask()))
-        await asyncio.wait_for(api.waiting.wait(), 1.0)
+        await asyncio.wait_for(local.waiting.wait(), 1.0)
         reply.cancel()
         with pytest.raises(asyncio.CancelledError):
             await reply
-        assert not local.seen, "a cancelled reply starts no new call (§20 B10)"
-        api.error = TransientInferenceError("the API is down")
+        assert not api.seen, "a cancelled reply starts no new call (§20 B10)"
+        local.error = TransientInferenceError("the local engine is down")
         again = await router.ask(_ask())
         return api, local, again.text
 
     api, local, text = asyncio.run(scenario())
-    assert len(api.seen) == 2, "the first target was asked once in each phase"
-    assert text == "from local", "the next ask still switches: nothing about the cancel was kept"
-    assert len(local.seen) == 1
+    assert len(local.seen) == 2, "the first target was asked once in each phase"
+    assert text == "from api", "the next ask still switches: nothing about the cancel was kept"
+    assert len(api.seen) == 1
 
 
 @pytest.mark.parametrize(
@@ -633,40 +610,40 @@ def test_a_backup_keeps_its_minimum_while_time_is_left() -> None:
 # --- the saved preference is read per ask ---------------------------------------------------
 
 
-def test_changing_the_dial_applies_to_the_next_ask() -> None:
+def test_flipping_the_switch_applies_to_the_next_ask() -> None:
     api, local = Leg("api"), Leg("local")
-    state = {"view": _view(strictness=99)}
+    state = {"view": _view()}
 
     def read() -> RoutingView:
         return state["view"]
 
     router = LocalRouterAgent(api, lambda: local, state=read, clock=Clock())
-    assert _run(router).provenance.adapter == "api"
+    assert _run(router).provenance.adapter == "local"
     state["view"] = state["view"].model_copy(
         update={"settings": state["view"].settings.model_copy(update={"enabled": False})}
     )
     assert _run(router).provenance.adapter == "api"
-    assert len(api.seen) == 2
-    assert not local.seen
+    assert len(local.seen) == 1
+    assert len(api.seen) == 1
 
 
 def test_attaching_a_local_engine_takes_effect_without_a_restart() -> None:
     api, local = Leg("api"), Leg("local")
     bound: dict[str, Leg | None] = {"agent": None}
-    state = {"view": _view(strictness=0, local=False)}
+    state = {"view": _view(local=False)}
     router = LocalRouterAgent(
         api, lambda: bound["agent"], state=lambda: state["view"], clock=Clock()
     )
     assert _run(router).provenance.adapter == "api", "no local engine yet"
     bound["agent"] = local
-    state["view"] = _view(strictness=0)
+    state["view"] = _view()
     assert _run(router).provenance.adapter == "local"
 
 
 def test_an_ask_keeps_the_view_it_started_with() -> None:
     """The switch budget stays frozen; later reads may only revoke local sends (ADR-0050)."""
     reads: list[int] = []
-    initial, later = _view(strictness=0, switches=0), _view(strictness=0, switches=1)
+    initial, later = _view(switches=0), _view(switches=1)
 
     def read() -> RoutingView:
         reads.append(1)
@@ -690,7 +667,7 @@ def test_the_router_reports_its_own_name() -> None:
 def test_a_queued_turn_never_regains_the_time_it_already_spent() -> None:
     """B01: five seconds in the queue leave 25, not a fresh 30 (#773 §15)."""
     api, local = Leg("api"), Leg("local", error=TransientInferenceError("down"))
-    router = _router(api, local, _view(strictness=0), clock=Clock())
+    router = _router(api, local, _view(), clock=Clock())
     bounded = NOW + timedelta(seconds=25)
     _run(router, _ask(deadline=bounded))
     seen = local.seen + api.seen
@@ -706,39 +683,34 @@ def test_a_queued_turn_never_regains_the_time_it_already_spent() -> None:
 def test_a_turn_with_no_time_left_never_starts_a_leg() -> None:
     """A bound already spent at the entry is an explicit failure, not a call (#773 §15)."""
     api, local = Leg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0), clock=Clock())
+    router = _router(api, local, _view(), clock=Clock())
     with pytest.raises(BudgetExhaustedError):
         _run(router, _ask(deadline=NOW + timedelta(seconds=FINALIZE_RESERVE_SECONDS)))
     assert not api.seen
     assert not local.seen
 
 
-@pytest.mark.parametrize("dial", [0, 99])
-def test_a_slow_first_target_leaves_the_backup_only_the_remainder(dial: int) -> None:
+def test_a_slow_first_target_leaves_the_backup_only_the_remainder() -> None:
     """B02/B03: one expiry covers both legs, so the backup gets what is left of it.
 
-    The first target spends 20 s of the owner's 30 s before it fails. The other target may then be
-    tried, but only inside the bound that is left — a slice recomputed per leg would hand it 12 s
-    and run the reply past the owner's own deadline.
+    The local target spends 20 s of the owner's 30 s before it fails. The API may then be tried,
+    but only inside the bound that is left — a slice recomputed per leg would hand it 12 s and run
+    the reply past the owner's own deadline.
     """
     clock = Clock()
     down = TransientInferenceError("the first target went away")
-    api: Leg = Spends("api", clock=clock, seconds=20.0, error=down) if dial == 99 else Leg("api")
-    local: Leg = (
-        Spends("local", clock=clock, seconds=20.0, error=down) if dial == 0 else Leg("local")
-    )
-    first, second = (api, local) if dial == 99 else (local, api)
-    _run(_router(api, local, _view(strictness=dial, seconds=30), clock=clock))
-    assert (len(first.seen), len(second.seen)) == (1, 1)
-    deadline = second.seen[0].deadline
+    api = Leg("api")
+    local = Spends("local", clock=clock, seconds=20.0, error=down)
+    _run(_router(api, local, _view(seconds=30), clock=clock))
+    assert (len(local.seen), len(api.seen)) == (1, 1)
+    deadline = api.seen[0].deadline
     assert deadline is not None
     # The backup can use the five seconds left before finalization, with no fresh deadline.
     assert (deadline - NOW).total_seconds() == pytest.approx(25.0)
     assert deadline <= NOW + timedelta(seconds=30 - FINALIZE_RESERVE_SECONDS)
 
 
-@pytest.mark.parametrize("dial", [0, 99])
-def test_a_bound_the_first_target_spent_starts_no_second_one(dial: int) -> None:
+def test_a_bound_the_first_target_spent_starts_no_second_one() -> None:
     """B04: a spent *slice* may switch; a spent *bound* may not send again.
 
     The first target uses all 30 s before failing, so nothing is left for the other one. The owner
@@ -746,16 +718,13 @@ def test_a_bound_the_first_target_spent_starts_no_second_one(dial: int) -> None:
     """
     clock = Clock()
     down = TransientInferenceError("the first target went away")
-    api: Leg = Spends("api", clock=clock, seconds=30.0, error=down) if dial == 99 else Leg("api")
-    local: Leg = (
-        Spends("local", clock=clock, seconds=30.0, error=down) if dial == 0 else Leg("local")
-    )
-    first, second = (api, local) if dial == 99 else (local, api)
+    api = Leg("api")
+    local = Spends("local", clock=clock, seconds=30.0, error=down)
     stats = SwitchStats()
     with pytest.raises(TransientInferenceError):
-        _run(_router(api, local, _view(strictness=dial, seconds=30), clock=clock, stats=stats))
-    assert len(first.seen) == 1
-    assert second.seen == [], "the bound is spent, so there is no second send"
+        _run(_router(api, local, _view(seconds=30), clock=clock, stats=stats))
+    assert len(local.seen) == 1
+    assert api.seen == [], "the bound is spent, so there is no second send"
     assert stats.snapshot().failed == 1
 
 
@@ -772,34 +741,35 @@ def test_a_switch_re_sends_the_frozen_prompt_unchanged() -> None:
     deadline.
     """
     clock = Clock()
-    api = Leg("api", error=TransientInferenceError("api is down"))
-    local = Leg("local")
-    router = _router(api, local, _view(strictness=99, seconds=30.0), clock=clock)
+    api = Leg("api")
+    local = Leg("local", error=TransientInferenceError("the local engine is down"))
+    router = _router(api, local, _view(seconds=30.0), clock=clock)
     frozen = replace(
         _ask(),
         context=(ContextBlock(label="SURFACE_EXTERNAL", content='{"entries": []}'),),
     )
     _run(router, frozen)
-    first, second = api.seen[0], local.seen[0]
+    first, second = local.seen[0], api.seen[0]
     assert second is not first
     assert replace(second, deadline=first.deadline) == first, "only the deadline differs per leg"
     assert replace(second, deadline=None) == frozen, "nothing was reduced, trimmed or restamped"
 
 
-def test_a_rich_ask_reaches_the_local_leg_unrewritten() -> None:
-    """§20 Q17: the same task and context reach both ends, and nothing is rewritten for local.
+def test_a_rich_ask_reaches_the_api_leg_unrewritten() -> None:
+    """§20 Q17: the same task and context reach both ends, and nothing is rewritten per leg.
 
     S11 pins the frozen prompt for the plain ask. This pins it for the ask that actually carries
     framing worth rewriting — instructions, two labelled context blocks, a shape and a sensitivity
-    set — on the path where a rewrite would be most tempting: the API failed and the backup is a
-    local model with a smaller window and no tools of its own. Dropping the context a small window
-    cannot hold, or reframing it as a "local candidate", would make the two answers incomparable
-    and would price a weaker engine as the same ask (§20 Q17, §10.3). The local leg therefore sees
-    the value the API leg saw, with its own slice of the deadline as the only difference.
+    set — on the path where a rewrite would be most tempting: the local model failed and the
+    backup is the API, which could be handed a tidied-up version. Dropping the context a small
+    window cannot hold, or reframing it as a "local candidate", would make the two answers
+    incomparable and would price a weaker engine as the same ask (§20 Q17, §10.3). The API leg
+    therefore sees the value the local leg saw, with its own slice of the deadline as the only
+    difference.
     """
-    api = Leg("api", error=TransientInferenceError("api is down"))
-    local = Leg("local")
-    router = _router(api, local, _view(strictness=99, seconds=30.0), clock=Clock())
+    api = Leg("api")
+    local = Leg("local", error=TransientInferenceError("the local engine is down"))
+    router = _router(api, local, _view(seconds=30.0), clock=Clock())
     frozen = _rich_ask()
     _run(router, frozen)
 
@@ -811,7 +781,7 @@ def test_a_rich_ask_reaches_the_local_leg_unrewritten() -> None:
     assert [block.label for block in local_saw.context] == ["NOW", "SURFACE_EXTERNAL"]
     assert local_saw.context == frozen.context
     assert local_saw.sensitivity == frozen.sensitivity
-    assert replace(local_saw, deadline=api_saw.deadline) == api_saw, "the local leg saw a rewrite"
+    assert replace(api_saw, deadline=local_saw.deadline) == local_saw, "the API leg saw a rewrite"
 
 
 # --- what the owner can see afterwards (#773 §16) -----------------------------------------
@@ -819,9 +789,9 @@ def test_a_rich_ask_reaches_the_local_leg_unrewritten() -> None:
 
 def test_an_answer_from_the_first_target_is_counted_without_a_switch() -> None:
     stats = SwitchStats()
-    _run(_router(Leg("api"), Leg("local"), _view(strictness=99), stats=stats))
+    _run(_router(Leg("api"), Leg("local"), _view(), stats=stats))
     counts = stats.snapshot()
-    assert (counts.asks, counts.first_api, counts.answered_api) == (1, 1, 1)
+    assert (counts.asks, counts.first_local, counts.answered_local) == (1, 1, 1)
     assert counts.switched == 0
     assert counts.reasons == {}
 
@@ -830,7 +800,7 @@ def test_a_failed_first_target_is_counted_with_its_reason() -> None:
     """A switch that leaves no trace is indistinguishable from a bug, so the reason is counted."""
     stats = SwitchStats()
     local = Leg("local", error=TimeoutError("local is slow"))
-    _run(_router(Leg("api"), local, _view(strictness=0), stats=stats))
+    _run(_router(Leg("api"), local, _view(), stats=stats))
     counts = stats.snapshot()
     assert counts.first_local == 1
     assert counts.answered_api == 1
@@ -843,7 +813,7 @@ def test_both_targets_failing_is_counted_as_one_failed_ask() -> None:
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local", error=TransientInferenceError("local is down"))
     with pytest.raises(TransientInferenceError):
-        _run(_router(api, local, _view(strictness=0), stats=stats))
+        _run(_router(api, local, _view(), stats=stats))
     counts = stats.snapshot()
     assert counts.asks == 1
     assert counts.failed == 1
@@ -856,7 +826,7 @@ def test_how_long_the_reply_took_is_counted_with_the_answer() -> None:
     clock = Clock()
     stats = SwitchStats(clock=clock)
     local = Spends("local", clock=clock, seconds=2.5)
-    _run(_router(Leg("api"), local, _view(strictness=0), clock=clock, stats=stats))
+    _run(_router(Leg("api"), local, _view(), clock=clock, stats=stats))
     counts = stats.snapshot()
     assert counts.last_latency_ms == 2500
     assert counts.last_at == clock.now, "the duration and the timestamp describe the same instant"
@@ -868,29 +838,8 @@ def test_the_duration_covers_both_legs_and_is_not_the_first_one() -> None:
     clock = Clock()
     local = Spends("local", clock=clock, seconds=3.0, error=TimeoutError("local is slow"))
     api = Spends("api", clock=clock, seconds=1.5)
-    _run(_router(api, local, _view(strictness=0), clock=clock, stats=stats))
+    _run(_router(api, local, _view(), clock=clock, stats=stats))
     assert stats.snapshot().last_latency_ms == 4500
-
-
-def test_a_promoted_answer_is_timed_like_any_other_reply() -> None:
-    """§13 point 7 is the other way a local reply happens, and it spends the owner's time too."""
-    clock = Clock()
-    stats = SwitchStats(clock=clock)
-    api = Spends("api", clock=clock, seconds=4.0, error=TransientInferenceError("api is down"))
-    router = _router(
-        api,
-        Leg("local"),
-        _view(strictness=99, shadow=True),
-        clock=clock,
-        stats=stats,
-        shadow=Promoted(),
-    )
-    answer = _run(router)
-    assert answer.provenance is not None
-    assert answer.provenance.adapter == "local"
-    counts = stats.snapshot()
-    assert (counts.answered_local, counts.switched) == (1, 1)
-    assert counts.last_latency_ms == 4000
 
 
 def test_a_reply_that_never_came_is_timed_too() -> None:
@@ -900,7 +849,7 @@ def test_a_reply_that_never_came_is_timed_too() -> None:
     local = Spends("local", clock=clock, seconds=2.0, error=TimeoutError("local is slow"))
     api = Leg("api", error=TransientInferenceError("api is down"))
     with pytest.raises(TransientInferenceError):
-        _run(_router(api, local, _view(strictness=0), clock=clock, stats=stats))
+        _run(_router(api, local, _view(), clock=clock, stats=stats))
     counts = stats.snapshot()
     assert counts.last_latency_ms == 2000
     assert counts.reasons == {"error": 1}, "one reason per ask: the failure that ended it"
@@ -911,7 +860,7 @@ def test_no_time_left_is_counted_as_out_of_time() -> None:
     stats = SwitchStats()
     clock = Clock(advance=120.0)
     with pytest.raises(BudgetExhaustedError):
-        _run(_router(Leg("api"), Leg("local"), _view(strictness=0), clock=clock, stats=stats))
+        _run(_router(Leg("api"), Leg("local"), _view(), clock=clock, stats=stats))
     counts = stats.snapshot()
     assert counts.failed == 1
     assert counts.reasons == {"out-of-time": 1}
@@ -925,7 +874,7 @@ def test_an_ask_with_routing_off_is_not_counted_at_all() -> None:
 
 
 def test_the_counters_are_optional_so_a_bare_router_still_runs() -> None:
-    answer = _run(_router(Leg("api"), Leg("local"), _view(strictness=99)))
+    answer = _run(_router(Leg("api"), Leg("local"), _view(enabled=False)))
     assert answer.provenance.adapter == "api"
 
 
@@ -944,7 +893,7 @@ def test_a_local_send_is_counted_while_it_is_being_written() -> None:
             seen.append(sends.count)
             return await super().ask(request)
 
-    _run(_router(Leg("api"), Watcher("local"), _view(strictness=0), sends=sends))
+    _run(_router(Leg("api"), Watcher("local"), _view(), sends=sends))
     assert seen == [1], "the send is counted for the whole time it runs"
     assert sends.count == 0, "and released when it finishes"
 
@@ -952,7 +901,7 @@ def test_a_local_send_is_counted_while_it_is_being_written() -> None:
 def test_an_api_send_is_not_counted_as_a_local_one() -> None:
     """The count answers one question — what is still reading the local model — and only that."""
     sends = LocalSends()
-    _run(_router(Leg("api"), Leg("local"), _view(strictness=99), sends=sends))
+    _run(_router(Leg("api"), Leg("local"), _view(enabled=False), sends=sends))
     assert sends.count == 0
 
 
@@ -961,7 +910,7 @@ def test_a_failed_local_send_still_releases_the_count() -> None:
     sends = LocalSends()
     local = Leg("local", error=TransientInferenceError("the model went away"))
     with pytest.raises(TransientInferenceError):
-        _run(_router(Leg("api"), local, _view(strictness=0, switches=0), sends=sends))
+        _run(_router(Leg("api"), local, _view(switches=0), sends=sends))
     assert sends.count == 0
 
 
@@ -1000,27 +949,12 @@ def _uncleared_api(inner: Leg) -> ClearedAgent:
     return ClearedAgent(inner, EngineTrust.of(TrustLevel.CLOUD))
 
 
-def test_the_api_is_not_asked_about_a_label_it_may_not_see_even_when_it_goes_first() -> None:
-    """S01: dial 100 prefers the API, but a permission is not a preference — and local failing
-    afterwards is not a reason to ask it anyway."""
-    inner = Leg("api")
-    api = _uncleared_api(inner)
-    local = Leg("local", error=TransientInferenceError("the model is not loaded"))
-    router = _router(api, local, _view(strictness=99))
-
-    with pytest.raises(TransientInferenceError):
-        _run(router, _ask(sensitivity=frozenset({"health"})))
-
-    assert inner.seen == [], "the API transport was never reached"
-    assert local.seen != [], "the local fallback was the one asked instead"
-
-
 def test_a_local_failure_does_not_open_the_api_to_a_label_it_may_not_see() -> None:
     """S01 the other way: local first fails, and the API backup still refuses unsent."""
     inner = Leg("api")
     api = _uncleared_api(inner)
     local = Leg("local", error=TransientInferenceError("connection refused"))
-    router = _router(api, local, _view(strictness=0))
+    router = _router(api, local, _view())
 
     with pytest.raises(NotClearedError):
         _run(router, _ask(sensitivity=frozenset({"health"})))
@@ -1048,7 +982,7 @@ def test_a_provider_saved_mid_ask_is_never_asked_for_the_old_ask() -> None:
     first, second = Leg("first"), Leg("second")
     runtime.replace("main", first)
     local = Swapping("local", error=TransientInferenceError("the model is not loaded"))
-    router = _router(runtime, local, _view(strictness=0), peer=runtime.main_peer)
+    router = _router(runtime, local, _view(), peer=runtime.main_peer)
 
     with pytest.raises(EngineUnavailableError):
         _run(router)
@@ -1058,11 +992,11 @@ def test_a_provider_saved_mid_ask_is_never_asked_for_the_old_ask() -> None:
     assert len(local.seen) == 1, "the local leg was tried once, as the dial asked"
 
 
-# --- the shadow (§18, D3): one pair offered, never waited for ------------------------------
+# --- nothing runs beside the answer (§8.3.4): one engine per ask, no comparison ------------
 
 
 class ApiLeg(Leg):
-    """A leg whose answer carries the request id a pair has to be named after."""
+    """A leg whose answer carries the request id a pair used to be named after."""
 
     def __init__(self, label: str, *, request_id: str | None = "req-1") -> None:
         super().__init__(label)
@@ -1074,207 +1008,26 @@ class ApiLeg(Leg):
         return replace(answer, provenance=replace(answer.provenance, request_id=self.request_id))
 
 
-class Sink:
-    """A shadow store that only records what it was offered; the local run is not its test."""
-
-    def __init__(self, *, outcome: str = STORED, error: Exception | None = None) -> None:
-        self.offers: list[tuple[ShadowPair, Agent]] = []
-        self.skips: list[str] = []
-        self.outcome = outcome
-        self.error = error
-
-    async def offer(self, pair: ShadowPair, agent: Agent) -> str:
-        self.offers.append((pair, agent))
-        if self.error is not None:
-            raise self.error
-        return self.outcome
-
-    def collected(self) -> int:
-        return 0
-
-    def note_skip(self, reason: str) -> None:
-        self.skips.append(reason)
-
-    def shadow_for(self, request: AskRequest, *, policy_version: str) -> ShadowRecord | None:
-        # This double writes no records, so no ask of it can be promoted: the ordinary switch to
-        # local is what the offer tests below are about.
-        return None
-
-    async def settle(self, record: ShadowRecord, *, timeout: float) -> ShadowRecord | None:
-        return record
-
-    def promote(self, record: ShadowRecord) -> Usage:
-        return Usage()
-
-
-class Promoted(Sink):
-    """A store holding a settled local run for the ask: the §13 point 7 promotion.
-
-    ``Sink`` writes no records, so its asks cannot be promoted. This double has one, which is
-    the other way the local target answers a reply: the API leg fails and the run this same
-    request already made stands in.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.promotions: list[ShadowRecord] = []
-
-    def shadow_for(self, request: AskRequest, *, policy_version: str) -> ShadowRecord | None:
-        return ShadowRecord(
-            pair=ShadowPair(
-                request_id="req-1",
-                task=request.task,
-                probability=1.0,
-                window="warmup",
-                created_at=NOW,
-                request=request,
-                api_text="from api",
-                policy_version=policy_version,
-            ),
-            local_text="from the local",
-            local_provenance=ModelProvenance(adapter="local", model="local", at=NOW),
-            finished_at=NOW,
-        )
-
-    def promote(self, record: ShadowRecord) -> Usage:
-        self.promotions.append(record)
-        return Usage()
-
-
-def test_a_promoted_shadow_answer_is_never_calibrated() -> None:
-    # §20 Q11: a model's own confidence never becomes calibration. The promoted answer is
-    # rebuilt from the local run's words and provenance, and ``ShadowRecord`` has no calibrated
-    # field to carry a claim in, so the router stamps False on the way out (invariant 10).
-    api, local, sink = ApiLeg("api"), Leg("local"), Promoted()
-    api.error = TransientInferenceError("the API is down")
-    router = _router(api, local, _view(shadow=True), shadow=sink)
-    answer = _run(router)
-    assert answer.text == "from the local", "the promoted answer is the run's own words"
-    assert answer.provenance.adapter == "local", "its provenance names the engine that answered"
-    assert answer.calibrated is False, "no model's self-report becomes calibration"
-    assert not local.seen, "the promotion is the switch: the local leg is not asked again"
-    assert len(sink.promotions) == 1, "the run's spend is charged to the reply exactly once"
-
-
-def test_the_api_answer_is_also_offered_to_the_local_engine() -> None:
-    # H01: the pair carries the frozen request itself, so the local leg is asked the same thing
-    # rather than a question rebuilt from it. H03: the rate it was drawn at travels with it.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(shadow=True), shadow=sink)
-    request = _ask()
-    answer = _run(router, request)
-    assert answer.provenance.adapter == "api"
-    ((pair, agent),) = sink.offers
-    assert pair.request is request
-    assert agent is local
-    assert pair.request_id == "req-1"
-    assert pair.task == "converse.reply"
-    assert pair.api_text == "from api"
-    # The warmup rate is the one in force with no pairs collected yet, and it is what a later
-    # score is divided by, so it is recorded rather than assumed.
-    assert (pair.probability, pair.window) == (1.0, "warmup")
-    # The foreground did not run the local leg: the store does that after the reply.
-    assert not local.seen
-
-
-def test_a_local_answer_is_not_shadowed() -> None:
-    # There is nothing to compare: the local engine already answered this request, and asking it
-    # a second time would only spend the machine twice on one question.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(strictness=0, shadow=True), shadow=sink)
+def test_a_local_answer_is_not_compared_with_the_api() -> None:
+    # §8.3.4: there is nothing to compare and nothing to run beside the reply. The local engine
+    # answers this request, and no second engine is asked the same question for a verdict nobody
+    # reads — the old sampler would have run the API leg beside it.
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view())
     answer = _run(router)
     assert (answer.provenance.adapter, len(local.seen), api.seen) == ("local", 1, [])
-    assert sink.offers == []
 
 
-def test_a_task_the_comparison_cannot_read_is_not_shadowed() -> None:
-    # H04: only the interactive reply is shadowed. A dispatch or a command decision has its own
-    # contract, and comparing it needs a rubric the quality slice has not defined yet.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(shadow=True), shadow=sink)
-    request = replace(_ask(), task="command.decide")
-    _run(router, request)
-    assert sink.offers == []
-    assert sink.skips == ["other-task"]
-
-
-def test_a_pictured_reply_is_the_same_interactive_ask_for_the_dial() -> None:
+def test_a_pictured_reply_is_the_same_interactive_ask_for_the_switch() -> None:
     # I04, §12: the runtime stamps a request that carries a picture "<task>@<media>", and that is
-    # still one user waiting for one reply. The dial chooses its engine like the plain form, and
-    # nothing is recorded as a task the comparison cannot read.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(strictness=0), shadow=sink)
+    # still one user waiting for one reply. The switch chooses its engine like the plain form, and
+    # the route key is the same base task rather than the stamped spelling.
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view())
     request = replace(_ask(), task="converse.reply@media")
     answer = _run(router, request)
-    assert answer.provenance.adapter == "local", "local-first dials local for a pictured reply too"
+    assert answer.provenance.adapter == "local", "local-first asks local for a pictured reply too"
     assert [seen.task for seen in local.seen] == ["converse.reply@media"], "by the same route key"
-    assert sink.skips == [], "a pictured reply is not the other-task skip"
-
-
-def test_a_request_without_an_id_is_not_shadowed() -> None:
-    # H10: a pair that cannot be deduplicated would weigh twice in any average built from it, so
-    # a request this build cannot name is not shadowed at all.
-    api, local, sink = ApiLeg("api", request_id=None), Leg("local"), Sink()
-    router = _router(api, local, _view(shadow=True), shadow=sink)
-    _run(router)
-    assert sink.offers == []
-    assert sink.skips == ["unnamed"]
-
-
-def test_the_switch_off_draws_nothing_even_at_a_permissive_dial() -> None:
-    # §18: the shadow is the owner's choice, not a consequence of routing being on. H03: the
-    # refusal is counted with its reason, so an empty sample has a readable cause.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(shadow=False), shadow=sink)
-    _run(router)
-    assert sink.offers == []
-    assert sink.skips == ["switched-off"]
-
-
-def test_a_draw_that_says_no_is_counted_as_not_drawn() -> None:
-    # H03/H05: most requests are not drawn once the steady rate applies; that is a decision, and it
-    # has to be visible as one rather than reading as a shadow that silently failed.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(shadow=True, shadow_rate=0.0), shadow=sink)
-    _run(router)
-    assert sink.offers == []
-    assert sink.skips == ["not-drawn"]
-
-
-def test_with_no_local_engine_there_is_nothing_to_shadow() -> None:
-    # The draw needs an engine to run on; the sampler's own reason for skipping says so.
-    api, sink = ApiLeg("api"), Sink()
-    router = _router(api, None, _view(local=False, shadow=True), shadow=sink)
-    _run(router)
-    assert sink.offers == []
-    assert sink.skips == ["no-local"]
-
-
-def test_the_local_first_set_never_grows_as_the_dial_rises() -> None:
-    # R06: with the input, the health and the price held fixed, the requests that start local can
-    # only shrink as the dial rises. The torture is the whole 1-99 range, not the two ends: a
-    # future graded dial must not reintroduce a slot where a higher preference still starts local.
-    #
-    # Today the set is empty over 1-99, because §10.3 step 4 makes those positions conditional on
-    # a profile and §13's table says to pick the API until there is one (#773 R13). The invariant
-    # this test exists for is the *shape* of the answer, not the current emptiness: every dial in
-    # the range must start the API, and the moment a graded dial starts local somewhere it must
-    # still never start local again above that point.
-    first = {}
-    for dial in range(1, 100):
-        api, local = Leg("api"), Leg("local")
-        router = _router(api, local, _view(strictness=dial))
-        first[dial] = _run(router).provenance.adapter
-    seen_api = False
-    for dial, who in first.items():
-        if who == "api":
-            seen_api = True
-        else:
-            assert not seen_api, f"dial {dial} starts local after the dial had moved to the API"
-    assert set(first.values()) == {"api"}, "no middle position may prefer local without evidence"
-    assert first[1] == "api", "the low end of the middle waits for a profile (§10.3 step 4)"
-    assert first[99] == "api", "the high end prefers the API"
-    assert first[50] == "api", "the midpoint is the API's for the same reason as every other one"
 
 
 def test_routing_off_restores_the_old_answer_for_a_tasked_request() -> None:
@@ -1282,7 +1035,7 @@ def test_routing_off_restores_the_old_answer_for_a_tasked_request() -> None:
     # "task@media" form the runtime uses to pick an engine. The router adds nothing and the
     # request reaches the API leg exactly as it was handed in.
     api, local = Leg("api"), Leg("local")
-    router = _router(api, local, _view(enabled=False, strictness=0))
+    router = _router(api, local, _view(enabled=False))
     request = replace(_ask(), task="converse.reply@media")
     answer = _run(router, request)
     assert answer.provenance.adapter == "api"
@@ -1296,53 +1049,21 @@ def test_with_no_local_a_failure_is_the_apis_own_and_not_a_fake_answer() -> None
     # does not invent an answer, does not turn a transport failure into a budget error, and
     # starts no install to manufacture a fallback.
     api = Leg("api", error=TransientInferenceError("connection refused"))
-    router = _router(api, None, _view(local=False, strictness=0))
+    router = _router(api, None, _view(local=False))
     with pytest.raises(TransientInferenceError):
         _run(router)
     assert len(api.seen) == 1, "one attempt, no retry loop of the router's own"
 
 
-@pytest.mark.parametrize("dial", [0, 50, 100])
-def test_off_measures_nothing_at_any_dial(dial: int) -> None:
-    # §20 R01: with the local feature off, every dial is the legacy path — the API answers, the
-    # local engine is never called, and nothing is measured. "Disable local" stops routing and
-    # shadow tasks alike (§8.2), so the shadow's own switch (§18) decides whether an enabled
-    # feature measures; it cannot keep measuring a feature the owner switched off.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(enabled=False, strictness=dial, shadow=True), shadow=sink)
+def test_off_measures_nothing() -> None:
+    # §20 R01, SW04: with the local feature off, the ask is the legacy path — the API answers and
+    # the local engine is never called. "Disable local" stops routing and any measurement alike
+    # (§8.2), and there is no comparison in either state to keep sampling (§8.3.4).
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(enabled=False))
     answer = _run(router)
     assert answer.provenance.adapter == "api"
     assert local.seen == []
-    assert sink.offers == []
-    assert sink.skips == ["routing-off"]
-
-
-def test_a_pair_the_store_cannot_keep_does_not_cost_the_owners_reply() -> None:
-    # H02: a comparison that cannot start is skipped, never raised into the reply the owner is
-    # waiting for. The answer is the API's, unchanged.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink(error=RuntimeError("no room"))
-    router = _router(api, local, _view(shadow=True), shadow=sink)
-    answer = _run(router)
-    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
-    assert len(sink.offers) == 1
-
-
-def test_a_busy_store_leaves_the_reply_untouched() -> None:
-    # H02: one shadow at a time. The second request is skipped, and its reply is still the API's.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink(outcome=BUSY)
-    router = _router(api, local, _view(shadow=True), shadow=sink)
-    answer = _run(router)
-    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
-    assert [pair.request_id for pair, _ in sink.offers] == ["req-1"]
-
-
-# --- an ask the window cannot hold is never trimmed to fit (R13) ---------------------------
-#
-# §20 R13: no profile, an ask past the window, or media the target cannot read means the middle
-# tier answers or the ask has no candidate — never a trimmed prompt and never a dropped label. The
-# trim is the dangerous half: a model reads the first N tokens of a longer prompt and answers the
-# beginning of a question as though it were the whole one, so nothing downstream can tell that
-# answer from a good one. That is why the size is checked before the send rather than after.
 
 
 def _long_ask(tokens: int = 4000) -> AskRequest:
@@ -1353,7 +1074,7 @@ def _long_ask(tokens: int = 4000) -> AskRequest:
 def test_an_ask_past_the_local_window_is_not_sent_to_the_local_engine() -> None:
     """R13: the middle tier answers instead of a model being handed a prompt it will cut."""
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=0, window=1024), stats=stats)
+    router = _router(api, local, _view(window=1024), stats=stats)
     answer = _run(router, _long_ask())
     assert (answer.provenance.adapter, answer.text) == ("api", "from api")
     assert local.seen == [], "the request was never handed over to be cut"
@@ -1370,7 +1091,7 @@ def test_the_ask_that_does_not_fit_reaches_the_api_whole() -> None:
     """R13: no trimming and no relabelling — the middle tier gets the ask the caller made."""
     api, local = ApiLeg("api"), Leg("local")
     request = replace(_long_ask(), sensitivity=frozenset({"personal"}))
-    router = _router(api, local, _view(strictness=0, window=1024))
+    router = _router(api, local, _view(window=1024))
     _run(router, request)
     sent = api.seen[0]
     assert [block.content for block in sent.context] == [block.content for block in request.context]
@@ -1380,7 +1101,7 @@ def test_the_ask_that_does_not_fit_reaches_the_api_whole() -> None:
 
 def test_an_ask_that_fits_the_window_is_still_answered_locally() -> None:
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, window=8192))
+    router = _router(api, local, _view(window=8192))
     answer = _run(router, _long_ask(100))
     assert answer.provenance.adapter == "local"
     assert len(local.seen) == 1
@@ -1392,11 +1113,9 @@ def test_the_window_is_a_ceiling_so_an_ask_that_exactly_fills_it_fits() -> None:
     request = _ask()
     exact = request_tokens(request)
     local = Leg("local")
-    fits = _run(_router(ApiLeg("api"), local, _view(strictness=0, window=exact)), request)
+    fits = _run(_router(ApiLeg("api"), local, _view(window=exact)), request)
     assert fits.provenance.adapter == "local"
-    over = _run(
-        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=exact - 1)), request
-    )
+    over = _run(_router(ApiLeg("api"), Leg("local"), _view(window=exact - 1)), request)
     assert over.provenance.adapter == "api"
 
 
@@ -1408,7 +1127,7 @@ def test_an_ask_that_fits_the_window_but_not_the_room_goes_to_the_api() -> None:
     answered the first half of the question.
     """
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=0, window=8192, room=2048), stats=stats)
+    router = _router(api, local, _view(window=8192, room=2048), stats=stats)
     answer = _run(router, _long_ask(4000))
     assert (answer.provenance.adapter, answer.text) == ("api", "from api")
     assert local.seen == [], "the request was never handed over to be cut"
@@ -1419,12 +1138,10 @@ def test_the_room_is_a_ceiling_so_an_ask_that_exactly_fills_it_fits() -> None:
     """The guard is "bigger than", never "as big as": an ask at the measured room is read whole."""
     request = _ask()
     exact = request_tokens(request)
-    fits = _run(
-        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact)), request
-    )
+    fits = _run(_router(ApiLeg("api"), Leg("local"), _view(window=8192, room=exact)), request)
     assert fits.provenance.adapter == "local"
     over = _run(
-        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)),
+        _router(ApiLeg("api"), Leg("local"), _view(window=8192, room=exact - 1)),
         request,
     )
     assert over.provenance.adapter == "api"
@@ -1454,9 +1171,7 @@ def test_a_picture_is_weighed_against_the_room_the_engine_really_takes() -> None
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
     request = _with_file()
     picture_room = request_tokens(request) + _picture_tokens(request)
-    router = _router(
-        api, local, _view(strictness=0, window=8192, room=picture_room - 1), stats=stats
-    )
+    router = _router(api, local, _view(window=8192, room=picture_room - 1), stats=stats)
     answer = _run(router, request)
     assert (answer.provenance.adapter, local.seen) == ("api", [])
     assert stats.snapshot().reasons == {"too-large": 1}
@@ -1467,7 +1182,7 @@ def test_a_picture_that_fits_with_its_charge_is_still_asked_locally() -> None:
     api, local = ApiLeg("api"), Leg("local")
     request = _with_file()
     picture_room = request_tokens(request) + _picture_tokens(request)
-    router = _router(api, local, _view(strictness=0, window=8192, room=picture_room))
+    router = _router(api, local, _view(window=8192, room=picture_room))
     answer = _run(router, request)
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
     assert api.seen == []
@@ -1485,11 +1200,9 @@ def test_every_picture_is_charged_again() -> None:
     assert _picture_tokens(two) == 1460
     api, local = ApiLeg("api"), Leg("local")
     exact = request_tokens(two) + _picture_tokens(two)
-    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), two)
+    fits = _run(_router(api, local, _view(window=8192, room=exact)), two)
     assert fits.provenance.adapter == "local"
-    over = _run(
-        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)), two
-    )
+    over = _run(_router(ApiLeg("api"), Leg("local"), _view(window=8192, room=exact - 1)), two)
     assert over.provenance.adapter == "api"
 
 
@@ -1509,10 +1222,10 @@ def test_a_text_attachment_is_not_charged_as_a_picture() -> None:
     assert _picture_tokens(request) == 0, "a text file is not priced at 730 a picture"
     assert _inline_text_tokens(request) > 0, "and it is not free either: it is read inline"
     exact = _ask_tokens(request)
-    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), request)
+    fits = _run(_router(api, local, _view(window=8192, room=exact)), request)
     assert (fits.provenance.adapter, fits.text) == ("local", "from local")
     over = _run(
-        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)),
+        _router(ApiLeg("api"), Leg("local"), _view(window=8192, room=exact - 1)),
         request,
     )
     assert over.provenance.adapter == "api"
@@ -1521,7 +1234,7 @@ def test_a_text_attachment_is_not_charged_as_a_picture() -> None:
 def test_an_unmeasured_room_still_never_filters_a_picture_ask() -> None:
     """No established room is still no limit, picture or not: a guess is not evidence."""
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, window=8192, room=None))
+    router = _router(api, local, _view(window=8192, room=None))
     answer = _run(router, _with_file())
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
 
@@ -1529,9 +1242,9 @@ def test_an_unmeasured_room_still_never_filters_a_picture_ask() -> None:
 def test_an_unmeasured_room_leaves_the_window_in_charge() -> None:
     """No probe was read, so the ask is held against the window — what the router did before."""
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, window=8192, room=None))
+    router = _router(api, local, _view(window=8192, room=None))
     assert _run(router, _long_ask(2000)).provenance.adapter == "local"
-    smaller = _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=1024, room=None))
+    smaller = _router(ApiLeg("api"), Leg("local"), _view(window=1024, room=None))
     assert _run(smaller, _long_ask(4000)).provenance.adapter == "api"
 
 
@@ -1562,7 +1275,7 @@ def test_a_text_file_is_weighed_against_the_room_the_engine_really_takes() -> No
     """
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
     request = _with_text(262_144)
-    router = _router(api, local, _view(strictness=0, window=8192, room=2050), stats=stats)
+    router = _router(api, local, _view(window=8192, room=2050), stats=stats)
     answer = _run(router, request)
     assert (answer.provenance.adapter, answer.text) == ("api", "from api")
     assert local.seen == [], "the request was never handed over to be cut"
@@ -1576,11 +1289,11 @@ def test_a_text_file_that_fits_with_its_charge_is_still_asked_locally() -> None:
     api, local = ApiLeg("api"), Leg("local")
     request = _with_text(4_000)
     exact = _ask_tokens(request)
-    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), request)
+    fits = _run(_router(api, local, _view(window=8192, room=exact)), request)
     assert (fits.provenance.adapter, fits.text) == ("local", "from local")
     assert api.seen == []
     over = _run(
-        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)),
+        _router(ApiLeg("api"), Leg("local"), _view(window=8192, room=exact - 1)),
         request,
     )
     assert over.provenance.adapter == "api"
@@ -1620,7 +1333,7 @@ def test_a_text_file_shown_as_a_reference_is_not_priced() -> None:
     assert _inline_text_tokens(request) == 0
     assert _ask_tokens(request) == request_tokens(request)
     exact = _ask_tokens(request)
-    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), request)
+    fits = _run(_router(api, local, _view(window=8192, room=exact)), request)
     assert (fits.provenance.adapter, fits.text) == ("local", "from local")
 
 
@@ -1632,7 +1345,7 @@ def test_an_unmeasured_room_still_never_filters_a_text_ask() -> None:
     not fit an 8192 one. What this pins is that the room's absence alone refuses nothing.
     """
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, window=None, room=None))
+    router = _router(api, local, _view(window=None, room=None))
     answer = _run(router, _with_text(262_144))
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
 
@@ -1640,57 +1353,31 @@ def test_an_unmeasured_room_still_never_filters_a_text_ask() -> None:
 def test_an_unknown_window_never_blocks_the_local_engine() -> None:
     """A runtime PPMA did not start has no window PPMA knows, and a guess is not a limit."""
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, window=None))
+    router = _router(api, local, _view(window=None))
     answer = _run(router, _long_ask(20000))
     assert answer.provenance.adapter == "local"
     assert len(local.seen) == 1
 
 
-def test_the_api_first_dial_does_not_fall_back_to_an_engine_that_cannot_read_the_ask() -> None:
-    """R17: the fallback that exists on paper is absent for this ask, not tried and truncated."""
-    local, stats = Leg("local"), SwitchStats()
-    api = Leg("api", error=TransientInferenceError("down"))
-    router = _router(api, local, _view(strictness=99, window=1024), stats=stats)
-    with pytest.raises(TransientInferenceError):
-        _run(router, _long_ask())
-    assert local.seen == []
-    counts = stats.snapshot()
-    # The API's own failure is what the owner acts on, so it is the reason that gets counted; the
-    # size is counted whenever an answer exists to compare against (§20 R13).
-    assert (counts.first_api, counts.answered_local, counts.failed) == (1, 0, 1)
-    assert counts.reasons == {"error": 1}
+def test_a_file_the_local_model_cannot_read_sends_the_ask_to_the_api() -> None:
+    """The media gate alone can remove the local target, and the API reaches the ask whole.
 
-
-def test_the_api_first_dial_does_not_ask_a_model_that_cannot_read_the_file() -> None:
-    """R17 at the dial's API end, where the file and not the size is what removes the fallback.
-
-    The test above is named for "an engine that cannot read the ask", but its ask is 4000 wide
-    characters, so the size gate answers first and the media gate is never reached - measured:
-    removing the media gate at ``local_router.py:680`` leaves that test passing. This is the same
-    claim with an ask that fits an 8192-token window and one attachment the local entry does not
-    cover, so the only thing that keeps the local engine from being asked is the file.
+    The ask fits an 8192-token window, so the size gate does not decide here: one attachment the
+    local entry does not list as readable is the only thing that keeps the local engine out. That
+    matters because the size gate answers first for an over-wide ask, which would leave this gate
+    untested — measured on the older API-first test by removing the gate and watching it still pass.
     """
     local, stats = Leg("local"), SwitchStats()
-    api = Leg("api", error=TransientInferenceError("down"))
-    router = _router(api, local, _view(strictness=99, window=8192, media=("text",)), stats=stats)
-    with pytest.raises(TransientInferenceError):
-        _run(router, _with_file())
+    api = Leg("api")
+    router = _router(api, local, _view(window=8192, media=("text",)), stats=stats)
+    request = _with_file()
+    answer = _run(router, request)
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
     assert local.seen == [], "a text-only model is not sent the question without its file"
+    assert api.seen[0].attachments == request.attachments, "the API got the file, not a summary"
     counts = stats.snapshot()
-    # As in the size case: with no answer to compare against, the API's own failure is the reason
-    # a reader is given (§20 R13 counts the size only when an answer exists).
-    assert (counts.first_api, counts.answered_local, counts.failed) == (1, 0, 1)
-    assert counts.reasons == {"error": 1}
-
-
-def test_an_ask_past_the_window_is_not_offered_as_a_shadow_pair() -> None:
-    """A pair is the frozen request asked again: a truncated half grades a different question."""
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(shadow=True, window=1024), shadow=sink)
-    answer = _run(router, _long_ask())
-    assert answer.provenance.adapter == "api"
-    assert sink.offers == []
-    assert sink.skips == [SHADOW_SKIP_TOO_LARGE]
+    assert (counts.first_local, counts.answered_api, counts.switched) == (1, 1, 1)
+    assert counts.reasons == {"no-media": 1}
 
 
 def test_the_size_estimate_counts_a_wide_character_as_a_whole_token() -> None:
@@ -1794,14 +1481,14 @@ def test_a_leg_that_re_sends_is_one_reply_and_no_extra_switch() -> None:
     # B06: the retry level belongs to the engine call (ADR-0028 §6). A leg that re-sends twice
     # before answering is still one reply, one counted ask and no switch — and the second physical
     # ask is the *same frozen request*, so a counter that saw two sends is not counting two asks.
-    inner = Flaky("api", failures=1)
-    api = CallPolicyAgent(inner, clock=lambda: NOW, sleep=_no_sleep)
-    local = Leg("local")
+    inner = Flaky("local", failures=1)
+    local = CallPolicyAgent(inner, clock=lambda: NOW, sleep=_no_sleep)
+    api = Leg("api")
     stats = SwitchStats()
-    router = _router(api, local, _view(strictness=99), stats=stats)
+    router = _router(api, local, _view(), stats=stats)
     answer = _run(router)
-    assert answer.provenance.adapter == "api"
-    assert (inner.attempts, local.seen) == (2, []), "two physical asks, and local untouched"
+    assert answer.provenance.adapter == "local"
+    assert (inner.attempts, api.seen) == (2, []), "two physical asks, and the API untouched"
     first, second = inner.requests
     # The re-send asks the same question: only the time left in the slice may narrow, which is what
     # keeps a retry from becoming a different (smaller) ask than the one the router froze.
@@ -1812,7 +1499,7 @@ def test_a_leg_that_re_sends_is_one_reply_and_no_extra_switch() -> None:
         first.shape,
     )
     counts = stats.snapshot()
-    assert (counts.asks, counts.answered_api, counts.switched) == (1, 1, 0)
+    assert (counts.asks, counts.answered_local, counts.switched) == (1, 1, 0)
     assert counts.reasons == {}, "a re-send that worked is not a switch reason"
 
 
@@ -1824,69 +1511,11 @@ def test_a_permanent_failure_is_neither_re_sent_nor_switched() -> None:
     inner.error = PermanentInferenceError("the model is retired")
     api = CallPolicyAgent(inner, clock=lambda: NOW, sleep=_no_sleep)
     local = Leg("local")
-    router = _router(api, local, _view(strictness=99), stats=SwitchStats())
+    router = _router(api, local, _view(enabled=False), stats=SwitchStats())
     with pytest.raises(PermanentInferenceError):
         _run(router)
     assert inner.attempts == 1, "a permanent failure is never re-sent"
     assert local.seen == [], "and it never becomes the other engine's question"
-
-
-def test_the_drawn_pair_names_both_engines_that_produced_it() -> None:
-    # H10: a comparison's numbers are a statement about two models, so the pair is stamped with
-    # the binding that is about to answer the local side and the provenance that answered the API
-    # side. Neither is read back from the settings later, when the owner may have swapped one.
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(shadow=True), shadow=sink)
-    _run(router)
-    ((pair, _),) = sink.offers
-    assert pair.local_engine == EngineIdentity(provider="ollama", model="qwen3:4b")
-    assert pair.api_engine == EngineIdentity(provider="api", model="api")
-
-
-def test_the_drawn_pair_records_the_contract_it_was_asked_under() -> None:
-    """§20 E04: the pair carries the template/framing/shape digest, not just the two models.
-
-    The engine identity says *which* model answered; it cannot say how the model was asked, so two
-    templates over the same installed bytes would otherwise be one profile. The pair stamps the
-    digest the build derives from its own frozen request, which is what lets a template, framing or
-    schema change retire the evidence that predates it.
-    """
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(shadow=True), shadow=sink)
-    request = _ask()
-    _run(router, request)
-    ((pair, _),) = sink.offers
-    assert pair.contract == contract_key(request)
-    # The owner's words are not the contract: the same build asking a different question the same
-    # way is the same contract, or no evidence would ever pool across turns.
-    assert contract_key(replace(request, question="something else")) == pair.contract
-    # What the pair asked for is: a different task, instructions or shape is a different contract.
-    assert contract_key(replace(request, task="ingest.gate")) != pair.contract
-    assert contract_key(replace(request, instructions="reply tersely")) != pair.contract
-
-
-def test_the_drawn_pair_records_the_runtime_build_it_was_asked_against() -> None:
-    """§20 E04: the pair names the daemon around the weights, not only the weights.
-
-    Upgrading a runtime in place changes how the same installed bytes answer, so a score earned
-    under one build may not be inherited by the next. The pair takes the build from the binding's
-    own record — the thing about to be asked — and a binding whose record names no build keeps
-    ``None`` rather than being filled in from whatever runs when the report is written.
-    """
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(shadow=True, runtime="0.32.4"), shadow=sink)
-    _run(router, _ask())
-    ((pair, _),) = sink.offers
-    assert pair.runtime_version == "0.32.4"
-    # The contract is about the ask and the runtime is about the daemon: neither stands in for the
-    # other, and a build nobody recorded is recorded as unknown rather than assumed today's.
-    assert pair.contract == contract_key(_ask())
-
-    unknown = Sink()
-    router = _router(ApiLeg("api"), Leg("local"), _view(shadow=True), shadow=unknown)
-    _run(router, _ask())
-    ((unrecorded, _),) = unknown.offers
-    assert unrecorded.runtime_version is None
 
 
 def test_the_local_identity_records_a_digest_only_when_this_build_chose_the_bytes() -> None:
@@ -1919,7 +1548,7 @@ def _slow_spans(
     engine: the router empties a window that belongs to another one (§20 E04). The runtime build is
     part of that attribution, so it is taken from the same view rather than left unnamed.
     """
-    source = view if view is not None else _view(strictness=0)
+    source = view if view is not None else _view()
     spans = LocalSpans(identity=_local_identity(source), build=source.local.runtime_version)
     for _ in range(MIN_SPANS):
         spans.record(seconds)
@@ -1939,7 +1568,7 @@ def test_a_local_leg_too_slow_for_one_slice_lets_the_api_start() -> None:
     router = _router(
         api,
         local,
-        _view(strictness=0),
+        _view(),
         stats=stats,
         spans=_slow_spans(),
     )
@@ -1955,7 +1584,7 @@ def test_a_local_leg_too_slow_for_one_slice_lets_the_api_start() -> None:
 def test_a_leg_that_fits_one_slice_is_still_started() -> None:
     """The filter is a bound, not a preference for the API: 14.9 s still fits a 15 s slice."""
     api, local = Leg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0), spans=_slow_spans(FIRST_SLICE_SECONDS - 0.1))
+    router = _router(api, local, _view(), spans=_slow_spans(FIRST_SLICE_SECONDS - 0.1))
     assert _run(router).text == "from local"
     assert local.seen != []
 
@@ -1966,7 +1595,7 @@ def test_the_filter_claims_nothing_before_it_has_enough_observations() -> None:
     spans = LocalSpans()
     for _ in range(MIN_SPANS - 1):
         spans.record(40.0)
-    router = _router(api, local, _view(strictness=0), spans=spans)
+    router = _router(api, local, _view(), spans=spans)
     assert _run(router).text == "from local"
 
 
@@ -1976,7 +1605,7 @@ def test_with_no_api_peer_a_slow_local_leg_is_still_asked() -> None:
     router = _router(
         Leg("api"),
         local,
-        _view(strictness=0, api_ready=False),
+        _view(api_ready=False),
         spans=_slow_spans(),
         peer=lambda: None,
     )
@@ -2009,7 +1638,7 @@ def test_a_local_send_is_timed_even_when_it_fails() -> None:
     router = _router(
         Leg("api"),
         Spends("local", clock=clock, seconds=16.0, error=TransientInferenceError("slow")),
-        _view(strictness=0),
+        _view(),
         clock=clock,
         spans=spans,
         sends=LocalSends(),
@@ -2063,7 +1692,7 @@ def test_a_swapped_in_model_is_not_judged_by_the_one_it_replaced() -> None:
     wrong, since a filter that reads "unknown" as "too slow" takes the local model from exactly the
     owner who just chose it.
     """
-    slow, fast = _view(strictness=0), _for_model(_view(strictness=0), "qwen3:0.6b")
+    slow, fast = _view(), _for_model(_view(), "qwen3:0.6b")
     api, local = Leg("api"), Leg("local")
     spans = _slow_spans()
     state = _Switchable(slow)
@@ -2081,7 +1710,7 @@ def test_a_swapped_in_model_is_not_judged_by_the_one_it_replaced() -> None:
 
 def test_a_runtime_upgrade_starts_the_window_on_the_new_build() -> None:
     """E04 counts the runtime beside the model: the old build's window does not decide for it."""
-    before, after = _view(strictness=0, runtime="0.32.4"), _view(strictness=0, runtime="0.34.0")
+    before, after = _view(runtime="0.32.4"), _view(runtime="0.34.0")
     api, local = Leg("api"), Leg("local")
     spans = _slow_spans(view=before)
     state = _Switchable(before)
@@ -2097,7 +1726,7 @@ def test_a_runtime_upgrade_starts_the_window_on_the_new_build() -> None:
 
 def test_the_window_is_not_emptied_while_the_engine_is_the_same() -> None:
     """The filter keeps working across asks: same engine, same window, still filtered."""
-    view = _view(strictness=0)
+    view = _view()
     api, local = Leg("api"), Leg("local")
     spans = _slow_spans()
     router = _router_over(api, local, _Switchable(view), spans=spans)
@@ -2116,7 +1745,7 @@ def test_a_tripped_window_is_not_aged_by_the_asks_it_filters() -> None:
     """
     api, local = Leg("api"), Leg("local")
     spans = _slow_spans()
-    router = _router_over(api, local, _Switchable(_view(strictness=0)), spans=spans)
+    router = _router_over(api, local, _Switchable(_view()), spans=spans)
     before = spans.values()
     for _ in range(5):
         assert _run(router).text == "from api"
@@ -2159,7 +1788,7 @@ def _with_text(characters: int) -> AskRequest:
 def test_a_picture_is_not_handed_to_a_text_only_model() -> None:
     """R13: the file goes whole to the API; the local engine is never asked without it."""
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=0, media=("text",)), stats=stats)
+    router = _router(api, local, _view(media=("text",)), stats=stats)
     answer = _run(router, _with_file())
     assert (answer.provenance.adapter, answer.text) == ("api", "from api")
     assert local.seen == [], "a text-only model is not sent the question without its file"
@@ -2177,7 +1806,7 @@ def test_a_picture_is_not_handed_to_a_text_only_model() -> None:
 def test_a_pdf_is_not_handed_to_a_text_only_model_either() -> None:
     """The class is the point, not one file type: a PDF is the same refusal (R13)."""
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, media=("text",)))
+    router = _router(api, local, _view(media=("text",)))
     answer = _run(router, _with_file("application/pdf"))
     assert (answer.provenance.adapter, local.seen) == ("api", [])
 
@@ -2189,13 +1818,13 @@ def test_a_picture_beside_a_pdf_needs_a_model_that_reads_both() -> None:
         Attachment(name="doc", mime_type="application/pdf", data=b"%PDF-1.4"),
     )
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, media=("text", "image")))
+    router = _router(api, local, _view(media=("text", "image")))
     answer = _run(router, replace(_ask(), attachments=attachments))
     assert (answer.provenance.adapter, local.seen) == ("api", [])
     assert len(api.seen[0].attachments) == 2
 
     both, other = ApiLeg("api"), Leg("local")
-    router = _router(both, other, _view(strictness=0, media=("text", "image", "pdf")))
+    router = _router(both, other, _view(media=("text", "image", "pdf")))
     answer = _run(router, replace(_ask(), attachments=attachments))
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
     assert both.seen == []
@@ -2204,7 +1833,7 @@ def test_a_picture_beside_a_pdf_needs_a_model_that_reads_both() -> None:
 def test_a_model_that_reads_pictures_is_still_asked_locally() -> None:
     """A declared class the request carries is not a refusal: the local model answers at 0."""
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, media=("text", "image")))
+    router = _router(api, local, _view(media=("text", "image")))
     answer = _run(router, _with_file())
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
     assert api.seen == []
@@ -2213,7 +1842,7 @@ def test_a_model_that_reads_pictures_is_still_asked_locally() -> None:
 def test_unknown_media_classes_never_block_the_local_model() -> None:
     """Unknown is not the same as "reads nothing", so no declared set means no filter (§20 R13)."""
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, media=None))
+    router = _router(api, local, _view(media=None))
     answer = _run(router, _with_file())
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
 
@@ -2221,28 +1850,9 @@ def test_unknown_media_classes_never_block_the_local_model() -> None:
 def test_a_text_file_is_not_a_media_refusal() -> None:
     """A text attachment is what every model reads, so it is not filtered out by the class."""
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, media=("text",)))
+    router = _router(api, local, _view(media=("text",)))
     answer = _run(router, _with_file("text/plain"))
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
-
-
-def test_a_picture_is_not_drawn_into_a_shadow_a_text_only_model_cannot_answer() -> None:
-    """R13: the sampler skips it too, counted apart from the window, rather than half-comparing."""
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(media=("text",), shadow=True), shadow=sink)
-    answer = _run(router, _with_file())
-    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
-    assert sink.skips == [SHADOW_SKIP_NO_MEDIA]
-    assert local.seen == []
-
-
-# --- text past one message's budget is not the file either (R13) -----------------------------
-#
-# The window check prices what the adapter *sends*, and past TEXT_BUDGET that is a note. So the ask
-# looks cheap rather than oversized - 45 tokens for a 1 MiB file - passes every window, and the
-# engine answers a question about a file it was never given. The note is the honest thing to show
-# and the wrong thing to answer, so the same drop the window performs is performed here on its own
-# reason: the local engine is never the one asked a question it cannot see.
 
 
 def test_a_text_file_past_the_budget_is_not_answered_as_a_note() -> None:
@@ -2253,7 +1863,7 @@ def test_a_text_file_past_the_budget_is_not_answered_as_a_note() -> None:
     to the middle tier — nothing is trimmed to fit — and the local engine is not asked at all.
     """
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=0, room=8192), stats=stats)
+    router = _router(api, local, _view(room=8192), stats=stats)
     request = _with_text(4 * 262_144)
     answer = _run(router, request)
     assert _ask_tokens(request) < 8192, "the note is cheap, which is why the window lets it through"
@@ -2273,7 +1883,7 @@ def test_a_filter_is_counted_even_when_the_api_then_fails() -> None:
     """The reason list cannot answer it: the API's failure is what gets recorded, not the filter."""
     api = Leg("api", error=TransientInferenceError("api is down"))
     local, stats = Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=0, room=8192), stats=stats)
+    router = _router(api, local, _view(room=8192), stats=stats)
     with pytest.raises(TransientInferenceError, match="api is down"):
         _run(router, _with_text(4 * 262_144))
     assert local.seen == [], "the filter fires before anything is sent to the local engine"
@@ -2287,28 +1897,17 @@ def test_a_local_failure_is_not_counted_as_an_ask_it_was_not_given() -> None:
     """The ordinary switch: the local engine was asked and did not answer, so nothing is a skip."""
     api = ApiLeg("api")
     local, stats = Leg("local", error=TransientInferenceError("local is down")), SwitchStats()
-    router = _router(api, local, _view(strictness=0), stats=stats)
+    router = _router(api, local, _view(), stats=stats)
     answer = _run(router)
     assert (answer.provenance.adapter, answer.text) == ("api", "from api")
     counts = stats.snapshot()
     assert (counts.switched, counts.not_asked) == (1, 0)
 
 
-def test_a_skipped_local_leg_is_counted_at_the_api_first_end_too() -> None:
-    """The count is not a share of ``switched``: at 100 the API answers first and it still rises."""
-    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=99, room=8192), stats=stats)
-    answer = _run(router, _with_text(4 * 262_144))
-    assert (answer.provenance.adapter, local.seen) == ("api", [])
-    counts = stats.snapshot()
-    assert (counts.first_api, counts.answered_api, counts.switched) == (1, 1, 0)
-    assert counts.not_asked == 1, "the local leg was skipped although the API was first anyway"
-
-
 def test_a_text_file_within_the_budget_still_reaches_the_local_engine() -> None:
     """The filter is the budget, not the file: 4 KiB is shown whole, so local still answers."""
     api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
-    router = _router(api, local, _view(strictness=0, room=8192), stats=stats)
+    router = _router(api, local, _view(room=8192), stats=stats)
     answer = _run(router, _with_text(4 * 1024))
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
     assert api.seen == []
@@ -2328,7 +1927,7 @@ def test_the_budget_is_what_one_message_shows_in_total() -> None:
     one = Attachment(name="a.txt", mime_type="text/plain", data=text.encode())
     pair = (one, replace(one, name="b.txt"))
     api, local = ApiLeg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, room=60_000))
+    router = _router(api, local, _view(room=60_000))
     alone = _run(router, replace(_ask(), attachments=(one,)))
     assert (alone.provenance.adapter, api.seen) == ("local", [])
     answer = _run(router, replace(_ask(), attachments=pair))
@@ -2342,20 +1941,10 @@ def test_a_text_file_past_the_budget_is_still_asked_with_no_api_peer() -> None:
     than a refusal: the engine may answer the note badly, but the owner gets an answer.
     """
     api, local = Leg("api"), Leg("local")
-    router = _router(api, local, _view(strictness=0, room=8192), peer=lambda: None)
+    router = _router(api, local, _view(room=8192), peer=lambda: None)
     answer = _run(router, _with_text(4 * 262_144))
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
     assert api.seen == []
-
-
-def test_a_text_file_past_the_budget_is_not_drawn_into_a_shadow() -> None:
-    """The pair would ask local the same frozen request, so its half would be about a note (R13)."""
-    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(room=8192, shadow=True), shadow=sink)
-    answer = _run(router, _with_text(4 * 262_144))
-    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
-    assert sink.skips == [SHADOW_SKIP_TEXT_DROPPED]
-    assert local.seen == []
 
 
 def test_a_failure_after_the_drop_does_not_put_the_local_engine_back() -> None:
@@ -2365,7 +1954,7 @@ def test_a_failure_after_the_drop_does_not_put_the_local_engine_back() -> None:
     with that outage rather than being handed to the engine that would be reading a note.
     """
     api, local = Leg("api", error=TransientInferenceError("down")), Leg("local")
-    router = _router(api, local, _view(strictness=0, room=8192))
+    router = _router(api, local, _view(room=8192))
     with pytest.raises(TransientInferenceError):
         _run(router, _with_text(4 * 262_144))
     assert local.seen == []

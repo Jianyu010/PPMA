@@ -1,27 +1,24 @@
-"""#773 §20 I01: install, shadow and routing are one flow, and their evidence agrees.
+"""#773 §20 I01: the finished install is the engine the switch reaches, and it agrees with itself.
 
-The handoff's I01 asks that "install finished → shadow → normal routing" be walked as one thing:
-the install's own record says the model is ready, the routing state that record produces is what
-the next ask reads, a sampled shadow pair measures the local model without making the reply wait,
-and the owner still gets exactly one answer. Each half has a test of its own — the install walk in
-``test_engine_routing_settings.py``, the draw and the store in ``test_shadow_pairs.py``, the two
-legs under replay in ``test_local_leg_replay.py`` — and none of them starts from a *finished
-install* and then asks through the composed chain, so a binding the install writes but the chain
-does not read (or a chain that reads a different engine than the one whose bytes were verified)
-would pass all three.
+The handoff's I01 asks that "install finished → shadow → normal routing" be walked as one thing.
+§8.3.4 cancels the comparison half in both states, so the flow I01 walks is the other two: the
+install's own record says the model is ready, the routing state that record produces is what the
+next ask reads, and the owner still gets exactly one answer — with no second run beside it. Each
+half has a test of its own — the install walk in ``test_engine_routing_settings.py``, the two legs
+under replay in ``test_local_leg_replay.py`` — and neither starts from a *finished install* and
+then asks through the composed chain, so a binding the install writes but the chain does not read
+(or a chain that reads a different engine than the one whose bytes were verified) would pass both.
 
 What this file pins:
 
 * **The binding the install wrote is the one the ask reaches.** The engine is built by ``build()``
   from the saved settings, not handed to the router, so the route from ``engines.json`` to the
   leg that answers is the one exercised.
-* **One reply, from the API, with one counted call.** With the dial at 99 the API is the target
-  that answers; no switch happens, and the shadow does not make the reply wait for it.
-* **The shadow measures that same request, and only itself.** The pair is drawn for the frozen
-  request, settles to the local model's own words, and its spend lands in the local counters —
-  not in the reply's usage, which stays the API's single call.
-* **Nothing is promoted when nothing failed.** A successful API reply is not a fallback, so the
-  promotion counters stay at zero even though a pair exists.
+* **One reply, from the installed engine, with one counted call.** Local first means the leg the
+  install verified answers; nothing failed, so the API peer is never asked — and no comparison is
+  drawn beside either (§8.3.4: no pair, no sampler, in this state or the other).
+* **The binding survives the process.** A fresh manager reads the same engine and the same switch
+  off the same file, and the comparison a saved file may still carry reads as off.
 
 Offline: the install runtime is a stand-in that answers the synthetic checks, and both legs are
 counting stand-ins, so no socket is opened and no model is downloaded.
@@ -42,7 +39,6 @@ from ppma.api.engine_settings import router_for
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
-from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowCounts, ShadowPairs
 from ppma.hyper_agent.ports.ask import (
     Agent,
     AskAnswer,
@@ -50,13 +46,7 @@ from ppma.hyper_agent.ports.ask import (
     AskRequest,
     TextShape,
 )
-from ppma.hyper_agent.ports.settings import (
-    POLICY_VERSION,
-    EngineUpdate,
-    RoutingUpdate,
-    ShadowUpdate,
-)
-from ppma.hyper_agent.ports.shadow_pair import ShadowRecord
+from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from tests.hyper_agent.test_engine_routing_settings import (
     _FakeRuntime,
@@ -139,15 +129,17 @@ def _installed(
     return settings, runtime, attached
 
 
-def _prefer_api_and_sample(
+def _save_main_and_stand_in(
     settings: Path, monkeypatch: pytest.MonkeyPatch, api: _Leg, local: _Leg
 ) -> None:
-    """Save the main slot, the dial at 99 and the shadow switch, then stand in for both legs."""
+    """Save the main slot, switch routing on, then stand in for both legs.
+
+    The switch is saved through the manager, which is today's only way to set it: the comparison
+    block an old file may carry has no API to write it (§8.3.2).
+    """
     manager = EngineManager(path=settings, secrets=MemorySecrets())
     manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model="api-model"))
-    manager.set_routing(
-        RoutingUpdate(enabled=True, strictness=99, shadow=ShadowUpdate(enabled=True))
-    )
+    manager.set_routing(RoutingUpdate(enabled=True))
     monkeypatch.setattr(
         EngineManager,
         "_build",
@@ -156,10 +148,10 @@ def _prefer_api_and_sample(
     monkeypatch.setattr(EngineManager, "_build_local", lambda self: local)
 
 
-def test_install_then_shadow_then_routing_agree_on_one_answer(
+def test_install_then_routing_agree_on_one_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """I01: the finished install is the engine the ask reaches, and the pair measures that ask."""
+    """I01: the finished install is the engine the ask reaches, and one turn is one call."""
     settings, runtime, attached = _installed(tmp_path, monkeypatch)
 
     # Stage 1, the install's own evidence: a verified model bound as the local engine, with routing
@@ -174,7 +166,7 @@ def test_install_then_shadow_then_routing_agree_on_one_answer(
         _Leg("api", "the api said this", request_id="ask-1"),
         _Leg("local", "the local said this"),
     )
-    _prefer_api_and_sample(settings, monkeypatch, api, local)
+    _save_main_and_stand_in(settings, monkeypatch, api, local)
 
     # Stage 2, the composed chain reading that saved binding, not a manager handed to a test.
     app = build(
@@ -185,55 +177,24 @@ def test_install_then_shadow_then_routing_agree_on_one_answer(
         engine_settings_path=settings,
         inference="live",
     )
-    router = _router_of(app.state.core._events._asks._agent)
-    store = router._shadow
-    # The chain carries the same object the manager reports coverage from, so the counters read
-    # here are the ones a card would show rather than a test's own bookkeeping.
-    assert isinstance(store, ShadowPairs), (
-        "the built chain must carry the shadow store it was told to"
-    )
-    request = _interactive_ask()
+    asked = app.state.core._events._asks._agent
+    router = _router_of(asked)
+    # §8.3.4 cancels the local/API comparison in both states, so nothing is drawn beside the reply
+    # and the chain is wired with no store to draw from (SW12: no parallel generation anywhere).
+    assert not hasattr(router, "_shadow"), "no comparison store is wired in either state"
 
-    async def scenario() -> tuple[AskAnswer, ShadowRecord | None, ShadowCounts]:
-        answer = await app.state.core._events._asks._agent.ask(request)
-        record = store.shadow_for(request, policy_version=POLICY_VERSION)
-        assert record is not None, "the request the API answered must be the pair on offer"
-        settled = await store.settle(record, timeout=2.0)
-        return answer, settled, store.counts()
-
-    answer, settled, counts = asyncio.run(scenario())
-
-    # Stage 3, the reply: one answer from the preferred leg, one counted call, no switch.
-    assert (answer.text, answer.provenance.adapter) == ("the api said this", "api")
-    assert answer.calls == 1, "the shadow is its own run, not a second call of the reply"
-    assert len(api.seen) == 1, "the API answered once"
-    assert len(local.seen) == 1, (
-        "the shadow asked the local engine once, about the same frozen request the API answered"
-    )
-
-    # Stage 4, the shadow's evidence: the same request, the local model's own words, its own spend.
-    assert settled is not None, "the pair settled inside the slice it was given"
-    assert settled.failure is None, "the local leg answered, so nothing is recorded as a failure"
-    assert settled.local_text == "the local said this"
-    assert settled.local_provenance is not None
-    assert settled.local_provenance.adapter == "local"
-    assert (counts.stored, counts.answered) == (1, 1)
-    assert (counts.costed, counts.uncosted) == (1, 0)
-    assert (counts.local_input_tokens, counts.local_output_tokens) == (2, 1), (
-        "the pair's spend is counted where it belongs, and it is the local leg's"
-    )
-
-    # Nothing failed, so nothing was promoted: a successful reply is not a fallback (§13 point 7).
-    assert (counts.promoted, counts.promoted_input_tokens, counts.promoted_output_tokens) == (
-        0,
-        0,
-        0,
-    )
+    # Stage 3, the reply: local first answers from the engine the install verified — one answer,
+    # one counted call, and the API peer is not asked because nothing failed.
+    answer = asyncio.run(asked.ask(_interactive_ask()))
+    assert (answer.text, answer.provenance.adapter) == ("the local said this", "local")
+    assert answer.calls == 1, "one target answered, so the reply is one call"
+    assert len(local.seen) == 1, "the installed engine is the leg the switch prefers"
+    assert api.seen == [], "nothing failed, so there is no fallback — and no comparison either"
 
     # The binding survives the process, which is what makes stage 2 reproducible: a fresh manager
     # reads the same engine and the same switch off the same file.
     reopened = EngineManager(path=settings, secrets=MemorySecrets()).routing()
     assert reopened.local.model == "qwen3:8b"
     assert reopened.local.deployment_mode == "external"
-    assert (reopened.settings.enabled, reopened.settings.strictness) == (True, 99)
-    assert reopened.settings.shadow.enabled is True
+    assert reopened.settings.enabled is True
+    assert reopened.settings.shadow.enabled is False, "a saved comparison still reads as off (SW13)"

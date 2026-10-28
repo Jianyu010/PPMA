@@ -4,7 +4,7 @@ The optional-local rule is that the API-only install must stand on its own: no w
 download, no install record, and the owner still gets an answer. The settings-level test
 (``test_an_api_only_install_is_ready_without_any_local_model``) proves the *state* — routing ready
 with local ``not_installed``. This file proves the *flow* from that state through the composed
-chain: with the dial at 0 (the local-first end, a preference and not an instruction), a reply comes
+chain: with the switch on (a preference and not an instruction), a reply comes
 from the API, nothing is pulled, nothing is benchmarked, no install job is opened, and the ask is
 not recorded as a switch or a failure.
 
@@ -27,8 +27,7 @@ import pytest
 
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
-from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
-from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate, ShadowUpdate
+from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate
 from tests.bootstrap.test_local_flow_end_to_end import (
     API_URL,
     _interactive_ask,
@@ -43,23 +42,21 @@ from tests.hyper_agent.test_engine_routing_settings import (
 from tests.hyper_agent.test_engine_runtime import MemorySecrets
 
 
-def test_a_local_first_dial_still_answers_from_the_api_when_nothing_is_installed(
+def test_a_local_first_switch_still_answers_from_the_api_when_nothing_is_installed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D01: the API-only path is complete, and the local-first dial downloads nothing."""
+    """D01: the API-only path is complete, and switching local-first downloads nothing."""
     _fixed_machine(monkeypatch)
     settings = tmp_path / "engines.json"
     runtime = _FakeRuntime()
     manager = _manager(settings, monkeypatch, install_runtime=runtime)
     manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model="api-model"))
-    # The dial's local-first end. If a preference were an instruction, this is the setting that
-    # would try to fetch a model; it must not.
-    manager.set_routing(
-        RoutingUpdate(enabled=True, strictness=0, shadow=ShadowUpdate(enabled=True))
-    )
+    # Local first. If a preference were an instruction, this is the setting that would try to fetch
+    # a model; it must not.
+    manager.set_routing(RoutingUpdate(enabled=True))
 
     view = manager.routing()
-    assert view.settings.strictness == 0, "the reply below is asked at the local-first end"
+    assert view.settings.enabled is True, "the reply below is asked local-first"
     assert (view.local.deployment_mode, view.local.status) == ("none", "not_installed")
     assert view.api_ready is True, "the API slot alone is what makes routing usable"
     assert manager.installs() == (), "nothing was installed, so no job exists"
@@ -78,12 +75,10 @@ def test_a_local_first_dial_still_answers_from_the_api_when_nothing_is_installed
         inference="live",
     )
     router = _router_of(app.state.core._events._asks._agent)
-    # The chain reads the saved preference on every ask, so this is the dial the reply below is
+    # The chain reads the saved preference on every ask, so this is the switch the reply below is
     # asked under — not just the one the settings file was written with.
-    assert router._state().settings.strictness == 0
+    assert router._state().settings.enabled is True
     assert router._state().local.deployment_mode == "none"
-    store = router._shadow
-    assert isinstance(store, ShadowPairs), "the built chain carries the store it was told to"
 
     answer = asyncio.run(app.state.core._events._asks._agent.ask(_interactive_ask()))
 
@@ -108,9 +103,8 @@ def test_a_local_first_dial_still_answers_from_the_api_when_nothing_is_installed
     assert (counts.asks, counts.switched, counts.failed) == (0, 0, 0)
     assert (counts.first_api, counts.first_local) == (0, 0)
 
-    # A comparison is not drawn either, and the store says why in the chain's own words: no local
-    # engine is attached. "No pairs" therefore reads as a decision instead of a silent failure, and
-    # it is also the proof that the router found no local target to prefer.
-    shadow = store.counts()
-    assert (shadow.held, shadow.stored) == (0, 0)
-    assert shadow.skips == {"no-local": 1}
+    # A comparison is not drawn either: the store the runtime owns is still empty after the ask, so
+    # "no pairs" is a fact about what ran rather than an unexplained zero. It is also the proof that
+    # the router found no local target to prefer (§8.3.4 cancels the comparison in both states).
+    assert manager.shadow_pairs.records() == ()
+    assert manager.shadow_pairs.counts().held == 0
