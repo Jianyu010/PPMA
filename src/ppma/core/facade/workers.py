@@ -118,9 +118,21 @@ async def settle_interrupted(
         provenance=ModelProvenance(adapter="recovery", model=None, at=commit.clock()),
         report_for_worker=summary,
     )
-    review = judge(result, skipped=None, changed=())
+    # The answers to this dispatch's effects are on record even though the review commit was cut
+    # off: a recovered review reads them exactly as the report-time one does (#1849 F6), which is
+    # also the only path left for an answer that arrived while the Worker still ran the dispatch.
+    reports = await _reports(commit, space, dispatch_id)
+    review = judge(result, skipped=None, changed=(), reports=reports)
     handled = await _commit_review(
-        commit, ids, space, key, dispatch_id, result, review, after_restart=True
+        commit,
+        ids,
+        space,
+        key,
+        dispatch_id,
+        result,
+        review,
+        reports=reports,
+        after_restart=True,
     )
     if handled.decision.dispatch is None or handled.dispatch_id is None:
         return None

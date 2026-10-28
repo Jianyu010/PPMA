@@ -87,10 +87,14 @@ async def _contradicted(app: Any, command_id: str) -> dict[str, Any] | None:
     return record if record is not None and record["verdict"] == CONTRADICTED else None
 
 
-async def _wakes(app: Any) -> list[dict[str, Any]]:
-    """The Commander's wakes for a contradicted effect, oldest first."""
+async def _wake_keys(app: Any) -> set[str]:
+    """The keys of the Commander's wakes on record for a contradicted effect.
+
+    Keys, not a count: the Commander takes a wake up and deletes it, so what is on record at any
+    moment is only what it has not read yet (#1849 F7).
+    """
     found = await v0.records(app, "surface/wake/")
-    return [wake for wake in found.values() if "effect_contradicted" in wake.get("kinds", [])]
+    return {key for key, wake in found.items() if "effect_contradicted" in wake.get("kinds", [])}
 
 
 def _verdicts(workers: dict[str, Any]) -> list[str]:
@@ -203,6 +207,7 @@ async def test_a_further_report_of_the_same_contradiction_wakes_the_commander_on
         # The confirmation and the contradiction each continued the review once.
         before = await v0.wait_for(lambda: _continued(app))
         assert [text.split(": ", 1)[1][:8] for text in before] == ["the app ", "held — t"]
+        wakes = await _wake_keys(app)
 
         async def evidenced() -> dict[str, Any] | None:
             record = await _effect_record(app, command.id)
@@ -213,4 +218,4 @@ async def test_a_further_report_of_the_same_contradiction_wakes_the_commander_on
         # continued again, and the Commander is not woken again (#1849 F4).
         assert (await v0.wait_for(evidenced))["verdict"] == CONTRADICTED
         assert await _continued(app) == before
-        assert await _wakes(app) == []  # the one wake was taken up, and no second was left
+        assert await _wake_keys(app) - wakes == set()  # the second report left no new wake

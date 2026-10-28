@@ -1076,8 +1076,10 @@ class Events:
             deltas.append(effects.record(updated))
             if updated.verdict == effect.verdict:
                 continue  # the evidence grew; the answer did not, so nothing follows it
-            await self._continue_reviews(space, updated, continued)
-            if updated.verdict == effects.CONTRADICTED:
+            started, pending = await self._continue_reviews(space, updated, continued)
+            if updated.verdict == effects.CONTRADICTED and (started or not pending):
+                # A mission still running this dispatch is woken by its report-time review
+                # instead: one contradiction is one wake (#1849 F2).
                 deltas.append(self._contradiction_wake(updated))
         # One write per Worker: an item two effects share still continues each review in order.
         deltas.extend(
@@ -1088,18 +1090,23 @@ class Events:
 
     async def _continue_reviews(
         self, space: str, effect: effects.Effect, into: dict[str, WorkerRecord]
-    ) -> None:
+    ) -> tuple[int, int]:
         """Continue each proposing mission's review with what the app said of ``effect``.
 
-        A mission whose Worker is still running it has no review to continue: its report-time
-        review reads this answer itself, and continuing here too would append a second held
-        verdict and a second wake for one contradiction (#1849 F2).
+        Returns what it continued and what it left to a review still to run. A mission whose
+        Worker is still running it has no review to continue: its report-time review reads this
+        answer itself, and continuing here too would append a second held verdict and a second
+        wake for one contradiction (#1849 F2).
         """
+        started = pending = 0
         if effect.verdict is None:
-            return
+            return started, pending
         for dispatch_id in effect.proposed_by:
             worker = await self._worker_of(space, dispatch_id)
-            if worker is None or worker.running == dispatch_id:
+            if worker is not None and worker.running == dispatch_id:
+                pending += 1
+                continue
+            if worker is None:
                 continue
             before = into.get(worker.key, worker)
             after = reported(
@@ -1107,6 +1114,8 @@ class Events:
             )
             if after is not None:
                 into[worker.key] = after
+                started += 1
+        return started, pending
 
     async def _worker_of(self, space: str, dispatch_id: str) -> WorkerRecord | None:
         """The Worker the dispatch ``dispatch_id`` ran on, if its record is readable."""
