@@ -34,7 +34,13 @@ else:
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _DIGEST = re.compile(r"sha256:([0-9a-f]{64})\Z")
 _NIGHTLY_PATH = ".github/workflows/nightly.yml"
-_REQUIRED_JOBS = {"check": "check / check", "soak": "soak", "live": "live"}
+# Actions jobs expose their display names, not workflow job IDs. Keep the live
+# name aligned with nightly.yml; the offline contract test guards future renames.
+_REQUIRED_JOBS = {
+    "check": "check / check",
+    "soak": "soak",
+    "live": "Live model (synthetic inputs, real engine)",
+}
 _PROOF_STEPS = {"soak": "Soak night (make soak)", "live": "Live tests (make live)"}
 _MAX_ZIP = 32 * 1024 * 1024
 _MAX_UNCOMPRESSED = 64 * 1024 * 1024
