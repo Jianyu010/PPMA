@@ -1,20 +1,41 @@
-"""Connect scanner snapshots to the App SDK with an atomic outbox/cursor transaction."""
+"""Connect scanner snapshots to the App SDK with an atomic outbox/cursor transaction.
+
+The SDK owns the command stream and the execution policy; this module adds only what is
+Obsidian's: the scan loop that queues knowledge-change events, and the dialog loop that answers
+asked writes (``dialogs.py``). An irreversible whole-note update is seeded above the cold-start
+ceiling (ADR-0045), so without that loop an ``update_note`` would sit ``asking`` until its
+deadline and never touch the note.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
-from ppma_bridge.sdk import AppRuntime
+from ppma_bridge.sdk import AppRuntime, accept, reject
+from ppma_bridge.sdk.dialogs import (
+    ALLOW,
+    DONT_ALLOW,
+    LATER,
+    Asker,
+    NoAnswer,
+    NullAsker,
+    Snooze,
+    confirm_question,
+)
 
 from ppma_obsidian.scanner import Scanner, VaultState
 
 logger = logging.getLogger(__name__)
 _STATE_TABLE = "obsidian_vault_state"
 CAUSE_TABLE = "obsidian_write_causes"
+CONFIRM_INTERVAL = 2.0
+"""Seconds between passes of the confirmation loop."""
+MAX_DIALOG = 3600.0
+"""Longest a write's confirmation waits: an hour, however far off the deadline."""
 
 
 class Connector:
@@ -26,6 +47,8 @@ class Connector:
         scanners: Sequence[Scanner],
         *,
         poll_seconds: float = 2.0,
+        asker: Asker | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         if poll_seconds <= 0:
             raise ValueError("poll interval must be positive")
@@ -34,6 +57,10 @@ class Connector:
         if len(self.scanners) != len(scanners):
             raise ValueError("the same canonical vault was selected more than once")
         self.poll_seconds = poll_seconds
+        self.asker: Asker = asker or NullAsker()
+        self.clock: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
+        self.seen: set[str] = set()
+        self.later = Snooze()
         self.lock = asyncio.Lock()
         self.states: dict[str, VaultState] = {}
         self.saved_payloads: dict[str, str | None] = {}
@@ -214,3 +241,76 @@ class Connector:
                         delay,
                     )
             await asyncio.sleep(delay)
+
+    # ---------------------------------------------------------------- dialogs
+
+    async def confirm_pending(self) -> None:
+        """Show each asked write; Allow/Don't allow answers it, anything else asks again later.
+
+        *Ask me later* waits ten minutes before the command is shown again. The person sees the
+        exact args — including the whole replacement body — because that is what the write does.
+        """
+        pending = self.runtime.pending_confirmations()
+        ids = {confirmation.command_id for confirmation in pending}
+        self.seen &= ids  # forget answered ones
+        self.later.keep(ids)
+        for confirmation in pending:
+            now = self.clock().timestamp()
+            if confirmation.command_id in self.seen or not self.later.due(
+                confirmation.command_id, now
+            ):
+                continue
+            self.seen.add(confirmation.command_id)
+            tool = self.runtime.manifest.tool(confirmation.tool)
+            question = confirm_question(
+                tool.description if tool is not None else confirmation.tool,
+                confirmation.args,
+                rationale=confirmation.rationale,
+                decision_id=confirmation.decision_id,
+                space=confirmation.space,
+            )
+            timeout = _seconds_left(confirmation.expires_at, self.clock(), MAX_DIALOG)
+            try:
+                answer = await self.asker.choose(
+                    question.heading,
+                    question.prompt,
+                    question.choices,
+                    timeout,
+                    kind="decision",
+                    why=question.why,
+                    app=self.runtime.manifest.app,
+                )
+            except NoAnswer:
+                # Timed out, or no dialogs here: nobody answered. Show it again on a later pass;
+                # the SDK expires it at its deadline.
+                self.seen.discard(confirmation.command_id)
+                continue
+            try:
+                if answer == ALLOW:
+                    await self.runtime.confirm(confirmation.command_id, accept)
+                elif answer == DONT_ALLOW:
+                    await self.runtime.confirm(confirmation.command_id, reject)
+                else:
+                    # Closed without a choice or put off: silence is not a refusal; ask again.
+                    if answer == LATER:
+                        self.later.later(confirmation.command_id, self.clock().timestamp())
+                    self.seen.discard(confirmation.command_id)
+            except KeyError:
+                # It expired (or was answered elsewhere) while the dialog was open.
+                logger.info("Confirmation %s was no longer pending.", confirmation.command_id)
+
+    async def confirm_loop(self) -> None:
+        """Show pending confirmations until cancelled."""
+        while True:
+            try:
+                await self.confirm_pending()
+            except Exception:
+                logger.exception("Showing a confirmation failed; trying again shortly.")
+            await asyncio.sleep(CONFIRM_INTERVAL)
+
+
+def _seconds_left(expires_at: datetime | None, now: datetime, cap: float) -> float:
+    """Seconds until a command's deadline, or ``cap`` when it has none; never below one second."""
+    if expires_at is None:
+        return cap
+    return max(1.0, min((expires_at - now).total_seconds(), cap))

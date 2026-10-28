@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, FastAPI
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime, app_data_dir
+from ppma_bridge.sdk.dialogs import Asker, DesktopAsker, NullAsker
 from ppma_bridge.sdk.pairing import NativePairing
 
 from ppma_obsidian import __version__
@@ -48,6 +49,19 @@ def _scanners(args: argparse.Namespace) -> list[Scanner]:
     return scanners
 
 
+def _asker(no_dialogs: bool) -> Asker:
+    """The PPMA desktop app's dialogs, or ``NullAsker`` with ``--no-dialogs``.
+
+    There is no native Windows dialog in the SDK, so a missing desktop app falls through to
+    ``NullAsker`` rather than ``mac_asker()`` (``osascript`` does not exist here). Without an
+    answerer the runtime refuses asked writes instead of parking them until their deadline
+    (ADR-0045: an irreversible update is seeded above the cold-start ceiling, so it asks).
+    """
+    if no_dialogs:
+        return NullAsker()
+    return DesktopAsker(NullAsker())
+
+
 def build(
     scanners: list[Scanner],
     data_dir: Path,
@@ -55,10 +69,15 @@ def build(
     *,
     poll_seconds: float = DEFAULT_POLL,
     allow_writes: bool = False,
+    asker: Asker | None = None,
 ) -> FastAPI:
     """Build the loopback pairing app and its durable SDK runtime."""
     data_dir.mkdir(parents=True, exist_ok=True)
     active_manifest = manifest(allow_writes=allow_writes)
+    active_asker: Asker = asker or NullAsker()
+    # A runtime that cannot ask must know it: otherwise policy routes a below-threshold write to
+    # ASKING and no surface can ever answer it, so the command waits out its deadline in silence.
+    can_ask = not isinstance(active_asker, NullAsker)
     placeholder = ContractClient(
         "http://127.0.0.1:8765",
         "unpaired",
@@ -67,8 +86,8 @@ def build(
         app_version=__version__,
         trust_env=False,
     )
-    runtime = AppRuntime(active_manifest, placeholder, data_dir / "app.db")
-    connector = Connector(runtime, scanners, poll_seconds=poll_seconds)
+    runtime = AppRuntime(active_manifest, placeholder, data_dir / "app.db", can_ask=can_ask)
+    connector = Connector(runtime, scanners, poll_seconds=poll_seconds, asker=active_asker)
     if allow_writes:
         # An interrupted write leaves a hidden temp in the owner's vault; clear this
         # connector's own leftovers before accepting new ones (#1521 F7).
@@ -85,14 +104,18 @@ def build(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         advert = asyncio.create_task(pairing.run(), name="obsidian-pairing")
         worker: asyncio.Task[None] | None = None
+        dialogs: asyncio.Task[None] | None = None
         try:
             await asyncio.wait_for(pairing.ready.wait(), timeout=10)
             worker = asyncio.create_task(connector.run(), name="obsidian-scan")
+            if can_ask:
+                dialogs = asyncio.create_task(connector.confirm_loop(), name="obsidian-confirm")
             yield
         finally:
-            if worker is not None:
-                worker.cancel()
-                await asyncio.gather(worker, return_exceptions=True)
+            running = [task for task in (worker, dialogs) if task is not None]
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
             advert.cancel()
             await asyncio.gather(advert, return_exceptions=True)
             runtime.close()
@@ -164,6 +187,11 @@ def main() -> None:
         help="explicitly expose bounded create/update tools; default is read-only",
     )
     parser.add_argument(
+        "--no-dialogs",
+        action="store_true",
+        help="never ask; a write that needs approval is refused instead of waiting for an answer",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="count eligible Markdown files only; do not start, emit events, or contact a network",
@@ -196,6 +224,7 @@ def main() -> None:
                 address,
                 poll_seconds=args.poll,
                 allow_writes=args.allow_writes,
+                asker=_asker(args.no_dialogs),
             ),
             host="127.0.0.1",
             port=args.port,

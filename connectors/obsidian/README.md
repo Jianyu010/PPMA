@@ -25,6 +25,13 @@ path. `update_note` refuses a note that changed since the last scan, so a user's
 not overwritten. Both tools stay within selected vaults, existing ordinary directories and the
 configured byte cap; traversal, hidden/private paths, symlinks and junctions are refused.
 
+Replacing a note cannot be undone, so it does not run unasked by default: when the execution policy
+routes the write to a person, the question appears in the PPMA desktop app, and Allow applies the
+write while Don't allow leaves the note alone. With no dialog surface — the desktop app is not
+running, or you start the connector with --no-dialogs — nobody can answer, so the write is refused
+immediately ("confirmation required, but this app cannot ask the user" in the command's outcome)
+instead of waiting out its deadline in silence.
+
 Repeat --vault PATH to opt in to another vault. The connector binds only to loopback and appears in
 PPMA's Link your apps flow. It does not discover vaults automatically. Use --check to count eligible
 Markdown files without starting the connector or emitting events:
