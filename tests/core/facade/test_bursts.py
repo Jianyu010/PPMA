@@ -13,15 +13,17 @@ a user event queued during a burst still takes the lock first and never joins on
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from ppma.bootstrap.wiring import wire_core
+from ppma.core import effects
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.core.core import Handled
+from ppma.core.decisions import ActivationDecision, DecisionKind
 from ppma.core.facade import EpistemicCore
 from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.triggers import (
@@ -834,3 +836,82 @@ async def test_a_failed_stream_read_before_the_burst_commit_releases_the_members
     results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10)
     assert sum(isinstance(result, OSError) for result in results) == 1
     assert sum(isinstance(result, Handled) for result in results) == 2
+
+
+# ------------------------------------------------- the burst's own app reports
+
+
+def block_event(index: int) -> Message:
+    """An app event naming the item it reports, in the shape ``item_of`` reads."""
+    return Message(
+        id=f"01J0000000000000000000BK{index:02d}",
+        kind=Kind.EVENT,
+        type="notes.block_created",
+        space=SPACE,
+        source=Source(app="notes", app_version="0.1.0"),
+        occurred_at=NOW + timedelta(seconds=index),
+        payload={"id": f"blk-{index}", "title": "deadline?"},
+    )
+
+
+async def _seed_effect(built: Built, command_id: str, item_id: str) -> None:
+    """Write the effect record a mission's command left before the app reports on it."""
+    effect = effects.Effect(
+        command_id=command_id,
+        target="notes",
+        type="notes.block_created",
+        issued_at=NOW,
+        window_ends_at=NOW + effects.EFFECT_WINDOW,
+        item_ids=(item_id,),
+    )
+    await built.committer.apply(
+        SPACE,
+        ActivationDecision(
+            decision_id=new_ulid(),
+            kind=DecisionKind.UPDATE_STATE,
+            rationale=f"seed the effect {command_id}",
+            deltas=(effects.record(effect),),
+        ),
+        trigger="seed-effect",
+    )
+
+
+async def test_a_burst_answers_every_members_effect_not_only_the_first() -> None:
+    """#1821 F1: one commit carries each member's app report, so each effect gets its verdict.
+
+    The burst commits both events in one decision. Reading only the first member's message would
+    leave the second effect unconfirmed even though the app named its item in the same commit.
+    """
+    events = [block_event(1), block_event(2)]
+    releases = {("ingest.extract", message.id): asyncio.Event() for message in events}
+    built = await _build(
+        Waiting(
+            {
+                "ingest.gate": GATE,
+                "ingest.extract": EXTRACT,
+                "ingest.burst_jurisdiction": burst_answer(2),
+                "command.decide": SILENT,
+            },
+            releases=releases,
+        )
+    )
+    await _seed_effect(built, "c1", "blk-1")
+    await _seed_effect(built, "c2", "blk-2")
+    entries = [await built.core.ingest(message) for message in events]
+    tasks = [
+        asyncio.create_task(
+            built.core.handle(EventTrigger(SPACE, entry.entry.seq, message), BACKGROUND)
+        )
+        for message, entry in zip(events, entries, strict=True)
+    ]
+    await _until(built, {("ingest.extract", message.id) for message in events})
+    for message in reversed(events):
+        releases[("ingest.extract", message.id)].set()
+    await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
+
+    for command_id, event in zip(("c1", "c2"), events, strict=True):
+        record = await built.state.get(SPACE, effects.effect_key(command_id))
+        assert record is not None, command_id
+        effect = effects.parse(record)
+        assert effect.verdict == effects.CONFIRMED, command_id
+        assert [item.event_id for item in effect.evidence] == [event.id], command_id
