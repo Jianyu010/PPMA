@@ -740,6 +740,40 @@ def test_declared_invariant_the_runner_cannot_check_is_not_verified(
     assert result["state"] == "OBSERVED_PASS"
 
 
+def test_case_invariants_are_recorded_from_the_attempt_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec §8.1's names are decided where their evidence is, and never guessed (#1287)."""
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer(log="unsettled: 0\n"))
+    recorded = _attempt(tmp_path, _executable_case())["case_invariants"]
+    assert recorded["state"] == "NOT_VERIFIED"
+    assert recorded["decided"]["settles"] is True
+    assert recorded["decided"]["requests_answered"] is True
+    assert recorded["unverified"] == [
+        "ends_idle",
+        "flow_policy",
+        "no_failed_dispatches",
+        "within_cap",
+    ], "an empty status never wrote the fields those names judge"
+
+
+def test_a_log_that_never_said_how_it_settled_decides_neither_errors_nor_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absent signal is not a signal that stayed quiet, so the names stay unverified."""
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer())
+    recorded = _attempt(tmp_path, _executable_case())["case_invariants"]
+    assert recorded["unverified"] == [
+        "ends_idle",
+        "flow_policy",
+        "no_errors",
+        "no_failed_dispatches",
+        "settles",
+        "within_cap",
+    ]
+    assert "no_errors" not in recorded["decided"]
+
+
 def test_malformed_evidence_is_recorded_instead_of_aborting_the_run(tmp_path: Path) -> None:
     """Parseable wrong-shaped evidence is an unverified attempt, not a crashed cadence run."""
     scenario = cast(Scenario, SimpleNamespace(id="family"))
@@ -764,6 +798,7 @@ def test_run_claim_requires_every_planned_attempt_even_when_one_verified(
     assert report["cases"][0]["d9_invariants"]["state"] == "VERIFIED"
     assert report["attempts_skipped"] == 2
     assert report["d9_invariants"] == "NOT_VERIFIED"
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def test_predicate_only_failure_is_named_for_the_nightly_retry(
