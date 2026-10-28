@@ -49,9 +49,7 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
                 ("me", seq, value["id"], json.dumps(value), value["occurred_at"]),
             )
 
-    def command(
-        self, ident: str, day: int, *, operation: str = "obsidian.update_note"
-    ) -> None:
+    def command(self, ident: str, day: int, *, operation: str = "obsidian.update_note") -> None:
         self.state(
             f"commands/{ident}",
             {
@@ -146,21 +144,13 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
             connection.execute(
                 "INSERT INTO state VALUES ('me', 'commands/bad', '[1,2]', 1, '', '{}')"
             )
-        try:
+        with self.assertRaisesRegex(ValueError, "not a JSON object"):  # noqa: PT027
             self.report()
-        except ValueError as exc:
-            assert "not a JSON object" in str(exc)
-        else:
-            raise AssertionError("invalid state record was silently accepted")
 
     def test_missing_database_is_not_created(self) -> None:
         missing = self.path.parent / "missing.sqlite"
-        try:
+        with self.assertRaisesRegex(ValueError, "not an existing regular file"):  # noqa: PT027
             diagnose(missing, start=date(2026, 10, 27))
-        except ValueError as exc:
-            assert "not an existing regular file" in str(exc)
-        else:
-            raise AssertionError("missing database unexpectedly accepted")
         assert not missing.exists()
 
 

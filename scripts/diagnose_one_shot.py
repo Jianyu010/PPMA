@@ -56,16 +56,14 @@ def _limited(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return items
 
 
-def diagnose(
-    db: Path, *, start: date, days: int = 2, space: str = "me"
-) -> dict[str, Any]:
+def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict[str, Any]:
     """Summarize one bounded UTC interval from the owner's existing SQLite file.
 
     It never creates a database, writes a WAL or returns any unfiltered JSON value.
     The caller must choose the exact database file and space.
     """
     if days not in (1, 2, 3) or not space:
-        raise ValueError("days must be 1–3 and space must be non-empty")
+        raise ValueError("days must be 1-3 and space must be non-empty")
     if not db.is_file():
         raise ValueError("the supplied database is not an existing regular file")
     begin = datetime.combine(start, datetime.min.time(), tzinfo=UTC)
@@ -117,9 +115,7 @@ def diagnose(
             {
                 "id": event.get("id"),
                 "at": event["occurred_at"],
-                "status": payload.get("status")
-                if isinstance(payload.get("status"), str)
-                else None,
+                "status": payload.get("status") if isinstance(payload.get("status"), str) else None,
                 "verified_on_disk": result.get("verified_on_disk") is True,
             }
         )
@@ -132,9 +128,7 @@ def diagnose(
         if key.startswith("receipts/") and isinstance(record.get("command_id"), str)
     )
     for key, command in states.items():
-        if not key.startswith("commands/") or not _in_window(
-            command.get("issued_at"), begin, end
-        ):
+        if not key.startswith("commands/") or not _in_window(command.get("issued_at"), begin, end):
             continue
         command_id = key.removeprefix("commands/")
         operation = command.get("type")
@@ -179,9 +173,7 @@ def diagnose(
             steps = value.get("steps")
             steps = steps if isinstance(steps, list) else []
             recurring = [
-                step
-                for step in steps
-                if isinstance(step, dict) and step.get("every") is not None
+                step for step in steps if isinstance(step, dict) and step.get("every") is not None
             ]
             if recurring:
                 plans.append(
@@ -196,9 +188,7 @@ def diagnose(
                         ),
                     }
                 )
-        if key.startswith("scheduler/timers/") and _in_window(
-            value.get("due_at"), begin, end
-        ):
+        if key.startswith("scheduler/timers/") and _in_window(value.get("due_at"), begin, end):
             timers.append(
                 {
                     "timer_hash": _hash(key),
@@ -211,17 +201,13 @@ def diagnose(
     notices.sort(key=lambda item: (item["issued_at"], item["command_id"]))
     signals = []
     if len(writes) > 1:
-        signals.append(
-            "multiple_write_commands: compare resource hashes and new user requests"
-        )
+        signals.append("multiple_write_commands: compare resource hashes and new user requests")
     if any(len(item["outcomes"]) > 1 for item in writes):
         signals.append("repeated_outcomes_for_one_command_id")
     if plans:
         signals.append("recurring_plan_present: check authorization and target")
     if notices:
-        signals.append(
-            "notifications_present: body withheld; correlate the matching Feed item"
-        )
+        signals.append("notifications_present: body withheld; correlate the matching Feed item")
     return {
         "window_utc": [begin.isoformat(), end.isoformat()],
         "space": space,
@@ -244,19 +230,13 @@ def diagnose(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--database", required=True, type=Path, help="Exact local PPMA sqlite path"
-    )
-    parser.add_argument(
-        "--start", required=True, type=date.fromisoformat, help="UTC YYYY-MM-DD"
-    )
+    parser.add_argument("--database", required=True, type=Path, help="Exact local PPMA sqlite path")
+    parser.add_argument("--start", required=True, type=date.fromisoformat, help="UTC YYYY-MM-DD")
     parser.add_argument("--days", type=int, default=2, choices=(1, 2, 3))
     parser.add_argument("--space", default="me")
     args = parser.parse_args()
     try:
-        report = diagnose(
-            args.database, start=args.start, days=args.days, space=args.space
-        )
+        report = diagnose(args.database, start=args.start, days=args.days, space=args.space)
     except (ValueError, sqlite3.Error) as error:
         parser.error(f"cannot produce reliable evidence: {type(error).__name__}")
     print(json.dumps(report, ensure_ascii=False, indent=2))
