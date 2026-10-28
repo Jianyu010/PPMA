@@ -196,7 +196,8 @@ class GitHubPullRequestTarget:
         branch = body.get("default_branch") if isinstance(body, Mapping) else None
         if status != 200 or not isinstance(branch, str) or not branch:
             raise _Refusal(
-                f"GitHub could not name the default branch (HTTP {status})", retryable=True
+                f"GitHub could not name the default branch (HTTP {status})",
+                retryable=status >= 500,
             )
         return branch
 

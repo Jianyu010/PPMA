@@ -204,6 +204,16 @@ async def test_a_server_error_is_retryable() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_rejected_credential_is_not_retried() -> None:
+    """A bad token gets no better by asking again, so the owner must fix it."""
+    git, api = _Git(), _Api(default_branch=(401, {"message": "Bad credentials"}))
+    receipt = await _target(git, api).deliver(_request())
+    assert receipt.ok is False
+    assert receipt.retryable is False
+    assert git.calls == [], "a rejected credential writes nothing to the repository"
+
+
+@pytest.mark.anyio
 async def test_a_message_never_contains_the_token() -> None:
     git = _Git()
     git.push_error = subprocess.SubprocessError(f"denied {_TOKEN}")
