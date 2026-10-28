@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
-import re
 import socket
 import struct
 import sys
@@ -16,6 +15,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+
+import yaml  # type: ignore[import-untyped]
 
 from scripts import ci_cadence_actions
 from scripts.ci_cadence_actions import artifact_from_actions, nightly_from_actions
@@ -40,6 +41,24 @@ A = "a" * 40
 B = "b" * 40
 RUN = 12
 LIVE_DISPLAY_NAME = "Live model (synthetic inputs, real engine)"
+
+
+def _assert_live_workflow_contract(source: str) -> None:
+    """Read the actual YAML semantics, not the formatting of a job-name line."""
+    parsed = yaml.safe_load(source)
+    assert isinstance(parsed, dict)
+    jobs = parsed.get("jobs")
+    assert isinstance(jobs, dict)
+    live = jobs.get("live")
+    assert isinstance(live, dict)
+    assert live.get("name") == ci_cadence_actions._REQUIRED_JOBS["live"]
+    steps = live.get("steps")
+    assert isinstance(steps, list)
+    proof_name = ci_cadence_actions._PROOF_STEPS["live"]
+    proof_steps = [step for step in steps if isinstance(step, dict) and step.get("id") == "live"]
+    assert len(proof_steps) == 1
+    assert proof_steps[0].get("name") == proof_name
+    assert sum(isinstance(step, dict) and step.get("name") == proof_name for step in steps) == 1
 
 
 def job(name: str, step: str | None = None, state: str = "success") -> dict[str, Any]:
@@ -129,13 +148,47 @@ class ActionsTests(unittest.TestCase):
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A, attempt=2).state == "PASS"
 
     def test_live_display_name_tracks_nightly_workflow(self) -> None:
-        """The Actions API returns the display name, not the YAML job ID."""
+        """Actions reports the parsed job name and exact proof-step name."""
         workflow = Path(__file__).resolve().parents[2] / ".github/workflows/nightly.yml"
-        source = workflow.read_text(encoding="utf-8")
-        match = re.search(r"(?m)^  live:\n    name: ([^\n]+)$", source)
-        assert match is not None
-        assert ci_cadence_actions._REQUIRED_JOBS["live"] == match.group(1)
-        assert self.gh.jobs[2]["name"] == match.group(1)
+        _assert_live_workflow_contract(workflow.read_text(encoding="utf-8"))
+        assert self.gh.jobs[2]["name"] == ci_cadence_actions._REQUIRED_JOBS["live"]
+        assert self.gh.jobs[2]["steps"][0]["name"] == ci_cadence_actions._PROOF_STEPS["live"]
+
+    def test_live_contract_accepts_equivalent_yaml_layouts(self) -> None:
+        """Quotes, comments, reordering and CRLF must not break an unchanged contract."""
+        base = (
+            "jobs:\n  live:\n"
+            f"    name: {LIVE_DISPLAY_NAME}\n"
+            "    steps:\n      - id: live\n        name: Live tests (make live)\n"
+        )
+        quoted = base.replace(
+            f"name: {LIVE_DISPLAY_NAME}", f'name: "{LIVE_DISPLAY_NAME}"  # note'
+        )
+        reordered = (
+            "jobs:\n  live:\n    needs: soak\n"
+            "    steps:\n      - name: 'Live tests (make live)'\n        id: live\n"
+            f"    name: {LIVE_DISPLAY_NAME}\n"
+        )
+        for source in (base, quoted, reordered, base.replace("\n", "\r\n")):
+            with self.subTest(source=source):
+                _assert_live_workflow_contract(source)
+
+    def test_live_contract_rejects_missing_renamed_or_duplicate_proof(self) -> None:
+        """A changed proof step or display name must fail closed."""
+        base = (
+            "jobs:\n  live:\n"
+            f"    name: {LIVE_DISPLAY_NAME}\n"
+            "    steps:\n      - id: live\n        name: Live tests (make live)\n"
+        )
+        for source in (
+            base.replace("id: live", "id: other"),
+            base.replace("Live tests (make live)", "Renamed proof"),
+            base.replace(LIVE_DISPLAY_NAME, "Renamed job"),
+            base + "      - id: live\n        name: Live tests (make live)\n",
+            base + "      - id: other\n        name: Live tests (make live)\n",
+        ):
+            with self.subTest(source=source), self.assertRaises(AssertionError):
+                _assert_live_workflow_contract(source)
 
     def test_legacy_live_job_id_is_not_an_accepted_display_name(self) -> None:
         """A renamed job must not silently pass under its old ID."""
