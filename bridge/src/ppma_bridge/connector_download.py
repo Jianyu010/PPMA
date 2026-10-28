@@ -7,10 +7,10 @@ runner. The Bridge ships the public key, so a download is trusted only when:
 
 1. this install is that release: its install record names the tag ``ppma-v<installed version>``
    and that version is stable, ``X.Y.0`` (a rolling ``main`` install has no release and offers
-   its shipped wheels only; so does a nightly install, ``ppma-vX.Y.Z`` with ``Z > 0``: a nightly
-   is a tag with no GitHub Release, and its base stable release's connectors are signed for that
-   release's PPMA version, so they would never verify against the nightly's (ADR-0021
-   Amendment 14));
+   its shipped wheels only; so does a nightly install, ``ppma-vX.Y.Z`` with ``Z > 0``: a nightly's
+   release carries no connectors, and its base stable release's index is signed for that release's
+   PPMA version, so its connectors would never verify against the nightly's (ADR-0021 Amendments
+   14 and 18));
 2. the index verifies against ``PUBLIC_KEY``, names that tag, and its entry's ``ppma`` equals the
    installed version;
 3. the wheel's sha256 equals the entry's.

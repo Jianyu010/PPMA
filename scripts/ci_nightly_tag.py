@@ -21,9 +21,17 @@ It tags the run's commit only when all of these hold, and otherwise says why and
 The tag is the newest tag's next patch, ``X.Y.(Z+1)`` (``0.0.1`` before any tag), the version
 ``ppma.common.version`` gives every build after it. It is created once (``POST /git/refs``) and
 never moved: when the name already exists, on this commit it is done, elsewhere it is left as
-it is with a warning. No GitHub Release: a nightly is a tag; stable releases (``X.Y.0``) come
-from ``scripts.ci_release``. Standard library only; the decision is a pure function, tested
-offline.
+it is with a warning.
+
+Every tag it creates also publishes a GitHub Release of the same version, as a **prerelease**
+(ADR-0021 Amendment 18, #1896): the release page then shows the newest build, and the README's
+install path, ``PPMA_CHANNEL=nightly``, installs it. ``prerelease: true`` and
+``make_latest: false`` keep GitHub's *Latest* — and the dashboard's ``latest``, the first
+non-prerelease — on the newest stable ``X.Y.0`` from ``scripts.ci_release``. A nightly has no
+signed connectors: ``scripts.ci_connectors`` still attaches those to stable releases only. Both
+installers resolve from the tags, not the releases, so the tag stays the source of truth.
+
+Standard library only; the decision is a pure function, tested offline.
 """
 
 from __future__ import annotations
@@ -49,6 +57,26 @@ class Decision:
 
     tag: str | None
     reason: str
+
+
+@dataclass(frozen=True)
+class Tagged:
+    """What ``Tagger.create`` did: whether the tag now names this commit, and the log line."""
+
+    here: bool
+    line: str
+
+
+def release_body(tag: str, sha: str, needs: dict[str, Any], run_id: str, repo: str) -> str:
+    """The nightly release's description: what it is, the proof, and how to install it."""
+    proof = ", ".join(f"`{name}` {job.get('result')}" for name, job in sorted(needs.items()))
+    return (
+        f"Nightly build `{tag}` at `{sha[:7]}`: every job of the night succeeded ({proof}).\n\n"
+        f"Night run: https://github.com/{repo}/actions/runs/{run_id}\n\n"
+        "This is a nightly build (prerelease). Stable releases are `ppma-vX.Y.0`, every other "
+        "Friday. Install this build with `PPMA_CHANNEL=nightly`, or pin it with "
+        f"`PPMA_REF={tag}`.\n"
+    )
 
 
 def next_tag(newest: tuple[int, int, int] | None) -> str:
@@ -122,8 +150,8 @@ class Tagger:
         """
         return self.gh.pages(f"/actions/runs/{run_id}/jobs?filter=all", key="jobs", limit=2)
 
-    def create(self, tag: str, sha: str) -> str:
-        """Create ``tag`` on ``sha`` once; never move an existing one. Returns what happened."""
+    def create(self, tag: str, sha: str) -> Tagged:
+        """Create ``tag`` on ``sha`` once; never move an existing one."""
         try:
             self.gh.call("POST", "/git/refs", {"ref": f"refs/tags/{tag}", "sha": sha})
         except urllib.error.HTTPError as exc:
@@ -131,14 +159,57 @@ class Tagger:
                 raise
             existing = self.tags().get(tag)
             if existing == sha:
-                return f"{tag} was already on {sha[:7]}"
+                return Tagged(True, f"{tag} was already on {sha[:7]}")
             print(f"::warning::{tag} already exists on {str(existing)[:7]}; not moved")
-            return f"{tag} exists on {str(existing)[:7]}; left as it is"
-        return f"tagged {tag} on {sha[:7]}"
+            return Tagged(False, f"{tag} exists on {str(existing)[:7]}; left as it is")
+        return Tagged(True, f"tagged {tag} on {sha[:7]}")
+
+    def published(self, tag: str) -> bool:
+        """Whether ``tag`` already has a release (a read; a 404 is the answer "no")."""
+        try:
+            return bool(self.gh.call("GET", f"/releases/tags/{tag}"))
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            return False
+
+    def publish(self, tag: str, sha: str, *, needs: dict[str, Any], run_id: str) -> str:
+        """Publish the tag's prerelease once. Never raises: the tag is already made and must be
+        reported even when the release call fails (the job is ``continue-on-error``)."""
+        body = release_body(tag, sha, needs, run_id, self.gh.repo)
+        try:
+            self.gh.call(
+                "POST",
+                "/releases",
+                {
+                    "tag_name": tag,
+                    "target_commitish": sha,
+                    "name": tag,
+                    "body": body,
+                    "prerelease": True,
+                    "make_latest": "false",
+                },
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code != 422:  # 422: a release on this tag is already there
+                print(f"::warning::nightly release {tag} was refused ({exc.code}); the tag stands")
+                return f"{tag} release not published ({exc.code}); the tag stands"
+            try:
+                already = self.published(tag)
+            except urllib.error.URLError:  # the read-back fails too: the tag still stands
+                already = False
+            if already:
+                return f"{tag} release already exists"
+            print(f"::warning::nightly release {tag} was refused (422) and is not readable")
+            return f"{tag} release not published (422); the tag stands"
+        except urllib.error.URLError as exc:
+            print(f"::warning::nightly release {tag}: {exc}; the tag stands")
+            return f"{tag} release not published (offline); the tag stands"
+        return f"published {tag} as a prerelease"
 
 
 def run(gh: GitHub, *, ref: str, sha: str, run_id: str, needs: dict[str, Any], dry: bool) -> str:
-    """Decide and, unless ``dry``, tag; returns the line for the log and the run summary."""
+    """Decide and, unless ``dry``, tag and publish; the line for the log and the run summary."""
     tagger = Tagger(gh)
     jobs = tagger.jobs(run_id) if ref == BASE_REF and needs else []
     tags = tagger.tags()
@@ -153,8 +224,15 @@ def run(gh: GitHub, *, ref: str, sha: str, run_id: str, needs: dict[str, Any], d
     if decision.tag is None:
         return f"nightly tag: none ({decision.reason})"
     if dry:
-        return f"nightly tag: would tag {decision.tag} on {sha[:7]} ({decision.reason})"
-    return f"nightly tag: {tagger.create(decision.tag, sha)} ({decision.reason})"
+        return (
+            f"nightly tag: would tag {decision.tag} on {sha[:7]} and publish its prerelease "
+            f"({decision.reason})"
+        )
+    tagged = tagger.create(decision.tag, sha)
+    if not tagged.here:  # the name is on another commit: its release is not ours to publish
+        return f"nightly tag: {tagged.line} ({decision.reason})"
+    published = tagger.publish(decision.tag, sha, needs=needs, run_id=run_id)
+    return f"nightly tag: {tagged.line}; {published} ({decision.reason})"
 
 
 def main(argv: list[str] | None = None) -> int:

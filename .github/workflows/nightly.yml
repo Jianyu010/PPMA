@@ -999,8 +999,10 @@ jobs:
   # patch after the newest `ppma-v*` tag, through the REST API (no git, #518). The script tags
   # nothing for a red or partial night (the soak and the live tests must have run and passed), a
   # commit already tagged, or a stale run (the newest tag is not its ancestor), and never moves a
-  # tag. `continue-on-error`: a failed tag call must not turn the night red, or the release job
-  # (which needs a successful run) would lose a proved candidate; the job's error still shows.
+  # tag. The tag also gets a GitHub Release of the same version, a *prerelease* (Amendment 18,
+  # #1896): the release page shows the newest build, and *Latest* stays the stable `X.Y.0`.
+  # `continue-on-error`: a failed tag or release call must not turn the night red, or the release
+  # job (which needs a successful run) would lose a proved candidate; the job's error still shows.
   tag:
     needs: [check, soak, live, missions-fake]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
@@ -1012,7 +1014,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       actions: read # the run's jobs: did the soak and the live tests run
-      contents: write # the tag
+      contents: write # the tag and its prerelease
     steps:
       - name: Fetch main's tag scripts (contents API, not git)
         timeout-minutes: 4 # four files of at most 55 s each
@@ -1028,7 +1030,7 @@ jobs:
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"
           done
 
-      - name: Tag a green full night
+      - name: Tag a green full night and publish its prerelease
         timeout-minutes: 2
         working-directory: ${{ runner.temp }}/tag
         env:

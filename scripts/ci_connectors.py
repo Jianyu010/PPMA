@@ -158,8 +158,8 @@ class Assets:
         self.gh = gh
 
     def newest_tags(self, count: int = REPAIR) -> list[str]:
-        """The newest ``count`` stable release tags (``X.Y.0``; a nightly has no release), newest
-        first."""
+        """The newest ``count`` stable release tags (``X.Y.0``; a nightly's release carries no
+        connectors), newest first."""
         versions = stable(list(Release(self.gh).tags()))
         return [TAG_PREFIX + _text(v) for v in reversed(versions[-count:])]
 

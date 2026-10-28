@@ -1,6 +1,7 @@
-"""The nightly tag (scripts/ci_nightly_tag.py, ADR-0021 Amendment 14, #1303).
+"""The nightly tag (scripts/ci_nightly_tag.py, ADR-0021 Amendments 14 and 18, #1303, #1896).
 
-Red, partial, duplicate, out-of-order and already-tagged runs, all offline (invariant 12).
+Red, partial, duplicate, out-of-order and already-tagged runs, and the prerelease Release the
+tag's night publishes, all offline (invariant 12).
 """
 
 from __future__ import annotations
@@ -108,7 +109,11 @@ def test_only_main_is_tagged() -> None:
 
 
 class FakeGitHub(GitHub):
-    """Canned tags and run; records every read and write; ``taken`` makes the create a 422."""
+    """Canned tags, releases and run; records every read and write.
+
+    ``taken`` makes the tag create a 422; ``release_error`` makes the release create fail with
+    that HTTP code, or with a ``URLError`` when it is the string ``"offline"``.
+    """
 
     def __init__(
         self,
@@ -117,18 +122,33 @@ class FakeGitHub(GitHub):
         status: str = "ahead",
         taken: str | None = None,
         jobs: list[dict[str, Any]] | None = None,
+        releases: dict[str, Any] | None = None,
+        release_error: int | str | None = None,
     ):
         super().__init__("o/r", "t")
         self.tag_refs = tags
         self.compare_status = status
         self.taken = taken
         self.jobs = FULL if jobs is None else jobs
+        self.releases = {} if releases is None else releases
+        self.release_error = release_error
         self.reads: list[str] = []
         self.writes: list[tuple[str, str, Any]] = []
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         if method == "POST":
             self.writes.append((method, path, body))
+            if path == "/releases":
+                if self.release_error == "offline":
+                    raise urllib.error.URLError("offline")
+                if isinstance(self.release_error, int):
+                    raise urllib.error.HTTPError(
+                        path, self.release_error, "refused", Message(), io.BytesIO(b"")
+                    )
+                if body["tag_name"] in self.releases:  # 422: one release per tag
+                    raise urllib.error.HTTPError(path, 422, "exists", Message(), io.BytesIO(b""))
+                self.releases[body["tag_name"]] = body
+                return body
             if self.taken is not None:
                 self.tag_refs[body["ref"].removeprefix("refs/tags/")] = self.taken
                 raise urllib.error.HTTPError(path, 422, "exists", Message(), io.BytesIO(b""))
@@ -143,6 +163,11 @@ class FakeGitHub(GitHub):
             return {"status": self.compare_status}
         if path.startswith("/actions/runs/7/jobs"):
             return {"jobs": self.jobs}
+        if path.startswith("/releases/tags/"):
+            tag = path.removeprefix("/releases/tags/")
+            if tag in self.releases:
+                return self.releases[tag]
+            raise urllib.error.HTTPError(path, 404, "Not Found", Message(), io.BytesIO(b""))
         raise AssertionError(f"unexpected {method} {path}")
 
 
@@ -153,7 +178,8 @@ def _run(gh: FakeGitHub, *, dry: bool = False, needs: dict[str, Any] | None = No
 def test_the_job_creates_the_tag_once_through_the_rest_api() -> None:
     gh = FakeGitHub({"ppma-v0.1.0": "s" * 40})
     assert _run(gh).startswith("nightly tag: tagged ppma-v0.1.1 on ccccccc")
-    assert gh.writes == [("POST", "/git/refs", {"ref": "refs/tags/ppma-v0.1.1", "sha": SHA})]
+    assert gh.writes[0] == ("POST", "/git/refs", {"ref": "refs/tags/ppma-v0.1.1", "sha": SHA})
+    assert [w[1] for w in gh.writes] == ["/git/refs", "/releases"]
     # The proof is read from every attempt, not the latest one (#1316).
     assert [p for p in gh.reads if "/jobs" in p] == [
         "/actions/runs/7/jobs?filter=all&per_page=100&page=1"
@@ -161,7 +187,7 @@ def test_the_job_creates_the_tag_once_through_the_rest_api() -> None:
     # The same run again (a re-run): the commit is tagged now, so nothing is written.
     gh.tag_refs["ppma-v0.1.1"] = SHA
     assert "already tagged" in _run(gh)
-    assert len(gh.writes) == 1
+    assert len(gh.writes) == 2
 
 
 def test_a_re_run_of_only_the_tag_job_still_tags() -> None:
@@ -172,7 +198,8 @@ def test_a_re_run_of_only_the_tag_job_still_tags() -> None:
     alone = [{"name": "tag", "run_attempt": 2, "conclusion": "success", "steps": []}]
     gh = FakeGitHub({"ppma-v0.1.0": "s" * 40}, jobs=first + alone)
     assert _run(gh).startswith("nightly tag: tagged ppma-v0.1.1 on ccccccc")
-    assert gh.writes == [("POST", "/git/refs", {"ref": "refs/tags/ppma-v0.1.1", "sha": SHA})]
+    assert gh.writes[0] == ("POST", "/git/refs", {"ref": "refs/tags/ppma-v0.1.1", "sha": SHA})
+    assert gh.releases["ppma-v0.1.1"]["tag_name"] == "ppma-v0.1.1"
     # A re-run that failed the soak is not masked by the earlier green one.
     failed = [
         {
@@ -191,6 +218,7 @@ def test_a_tag_that_appeared_meanwhile_is_never_moved(capsys: pytest.CaptureFixt
     assert "ppma-v0.1.1 exists on ddddddd; left as it is" in _run(other)
     assert "::warning::ppma-v0.1.1 already exists" in capsys.readouterr().out
     assert [w[0] for w in other.writes] == ["POST"]  # one create; never a PATCH
+    assert other.writes[0][1] == "/git/refs"  # and no release on another commit's tag
 
 
 def test_a_dry_run_and_a_refused_run_write_nothing() -> None:
@@ -200,6 +228,56 @@ def test_a_dry_run_and_a_refused_run_write_nothing() -> None:
     stale = FakeGitHub({"ppma-v0.1.0": "s" * 40}, status="behind")
     assert "stale" in _run(stale)
     assert gh.writes == stale.writes == []
+
+
+def test_the_tag_is_also_published_as_a_prerelease() -> None:
+    """#1896: the tag's release, a prerelease so *Latest* stays the newest stable ``X.Y.0``."""
+    gh = FakeGitHub({"ppma-v0.1.0": "s" * 40})
+    line = _run(gh)
+    assert line == (
+        "nightly tag: tagged ppma-v0.1.1 on ccccccc; "
+        "published ppma-v0.1.1 as a prerelease "
+        "(the night is green and full; ccccccc follows ppma-v0.1.0)"
+    )
+    posted = gh.writes[-1][2]
+    assert gh.writes[-1][1] == "/releases"
+    assert posted["tag_name"] == posted["name"] == "ppma-v0.1.1"
+    assert posted["target_commitish"] == SHA
+    assert posted["prerelease"] is True
+    assert posted["make_latest"] == "false"  # *Latest* stays ppma-v0.1.0
+    body = posted["body"]
+    assert "https://github.com/o/r/actions/runs/7" in body  # the night it was proved by
+    for job in ("check", "soak", "live"):  # the proof, job by job
+        assert f"`{job}` success" in body
+    assert "PPMA_CHANNEL=nightly" in body
+    assert "ppma-v0.1.1" in body
+
+
+def test_an_existing_release_is_left_alone() -> None:
+    """A re-run after the release went out: the tag is on this commit, so its release is done."""
+    gh = FakeGitHub({"ppma-v0.1.0": "s" * 40, "ppma-v0.1.1": SHA})
+    assert "already tagged" in _run(gh)  # this commit's night is tagged: done
+    assert gh.writes == []
+    assert gh.releases == {}
+
+    # The tag is created but its release already exists (a retried release call).
+    retried = FakeGitHub({"ppma-v0.1.0": "s" * 40}, releases={"ppma-v0.1.1": {"tag_name": "x"}})
+    line = _run(retried)
+    assert "tagged ppma-v0.1.1 on ccccccc; ppma-v0.1.1 release already exists" in line
+    assert [w[1] for w in retried.writes] == ["/git/refs", "/releases"]  # one attempt
+    assert retried.releases["ppma-v0.1.1"] == {"tag_name": "x"}  # not overwritten
+
+
+@pytest.mark.parametrize("error", [403, "offline"])
+def test_a_refused_release_warns_and_keeps_the_tag(
+    error: int | str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The tag is made and is the source of truth: a failed release call must never fail it."""
+    gh = FakeGitHub({"ppma-v0.1.0": "s" * 40}, release_error=error)
+    line = _run(gh)
+    assert line.startswith("nightly tag: tagged ppma-v0.1.1 on ccccccc; ")
+    assert "the tag stands" in line
+    assert "::warning::nightly release ppma-v0.1.1" in capsys.readouterr().out
 
 
 def test_main_writes_the_line_to_the_run_summary(
