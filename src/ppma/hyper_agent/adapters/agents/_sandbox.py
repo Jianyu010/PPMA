@@ -49,6 +49,12 @@ that configuration and every sandboxed agent run on macOS out of reach of each o
 ``PPMA_AGENT_SANDBOX=off`` — which drops the wall around the owner token too — the only way
 through. The exposure it leaves is the one this refusal cannot close by itself: a same-user
 process on macOS can read PPMA's exec-time environment without the sandbox being absent.
+
+``PPMA_GITHUB_TOKEN`` sits in the same position (#1883 review F4): delivery reads it from
+``os.environ`` when it runs, so refusing on it would put every delivery-enabled install and every
+sandboxed agent run out of reach of each other. No agent child inherits it, but a same-user
+process on macOS can still read PPMA's environment, so ADR-0049's "the mission holds no
+credential" is enforced by the scrubbed child and not yet by isolation.
 """
 
 SANDBOX_ENV = "PPMA_AGENT_SANDBOX"

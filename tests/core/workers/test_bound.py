@@ -69,6 +69,23 @@ def test_a_longer_number_is_not_the_work() -> None:
     assert dispatch_work(entries, ("c1", "c2"), text="Fix #70 only") is None
 
 
+def test_a_longer_uri_does_not_name_the_shorter_work() -> None:
+    """A work whose number prefixes another must not be read out of the longer one (#1883 F1)."""
+    short = "code://github/acme/app/issues/18"
+    long = "code://github/acme/app/issues/1862"
+    entries = _entries(_commitment("c1", short), _commitment("c2", long))
+    assert dispatch_work(entries, ("c1", "c2"), text=f"Fix {long} today") == long
+    assert dispatch_work(entries, ("c1", "c2"), text="Fix #1862 today") == long
+
+
+def test_a_number_two_bound_works_share_is_ambiguous() -> None:
+    """``#7`` in a goal that names no repository could be either repository's item (#1883 F2)."""
+    first = "code://github/acme/app/issues/7"
+    second = "code://github/acme/other/issues/7"
+    entries = _entries(_commitment("c1", first), _commitment("c2", second))
+    assert dispatch_work(entries, ("c1", "c2"), text="Fix #7 today") is None
+
+
 def test_the_goal_does_not_override_a_single_uri() -> None:
     entries = _entries(_commitment("c1", ISSUE), _commitment("c2", OTHER))
     assert dispatch_work(entries, ("c1",), text="Fix #8") == ISSUE

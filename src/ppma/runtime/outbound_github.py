@@ -307,14 +307,24 @@ _INHERITED_GIT_VARIABLES = frozenset(
         "GIT_COMMON_DIR",
         "GIT_CONFIG_PARAMETERS",
         "GIT_CONFIG_SYSTEM",
+        "GIT_CURL_VERBOSE",
         "GIT_DIR",
         "GIT_INDEX_FILE",
         "GIT_NAMESPACE",
         "GIT_OBJECT_DIRECTORY",
+        "GIT_TRACE",
+        "GIT_TRACE_CURL",
+        "GIT_TRACE_REDACT",
         "GIT_WORK_TREE",
     }
 )
-"""Variables that would point ``git -C <temp>`` at the owner's repository instead (#1826 F2)."""
+"""Variables that would point ``git -C <temp>`` at the owner's repository, or make it print the
+credential it sends: a traced run must not reach the delivery record (#1883 review F3)."""
+
+
+def _git_credential(token: str) -> str:
+    """The encoded credential Git sends: ``x-access-token:<token>``, base64 (#1862)."""
+    return base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
 
 
 def _git_authorization(token: str) -> str:
@@ -324,8 +334,7 @@ def _git_authorization(token: str) -> str:
     and then asks for a username, which no delivery can answer; the REST API is the one that
     accepts a bearer token. Git's credential is ``Basic`` over ``x-access-token:<token>``.
     """
-    credential = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
-    return f"Authorization: Basic {credential}"
+    return f"Authorization: Basic {_git_credential(token)}"
 
 
 def _git_environment(
@@ -391,9 +400,15 @@ def _pull_request_body(request: DeliveryRequest) -> str:
 
 
 def _safe(message: str, token: str) -> str:
-    """``message`` without the token, bounded for a delivery record."""
+    """``message`` without the token — raw, encoded, or in the header Git sends — bounded.
+
+    The encoded forms matter as much as the raw token: the base64 credential in
+    ``http.extraheader`` decodes to a usable one (#1883 review F3), so a message that echoes the
+    Git environment must not carry it.
+    """
     if token:
-        message = message.replace(token, "***")
+        for secret in (_git_authorization(token), _git_credential(token), token):
+            message = message.replace(secret, "***")
     return message.strip()[:MAX_MESSAGE_CHARS]
 
 

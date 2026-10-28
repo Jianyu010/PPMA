@@ -306,11 +306,16 @@ async def test_a_rejected_credential_is_not_retried() -> None:
 
 @pytest.mark.anyio
 async def test_a_message_never_contains_the_token() -> None:
+    """The raw token, the encoded credential and the header that carries them all go (#1883 F3)."""
+    credential = base64.b64encode(f"x-access-token:{_TOKEN}".encode()).decode("ascii")
     git = _Git()
-    git.push_error = subprocess.SubprocessError(f"denied {_TOKEN}")
+    git.push_error = subprocess.SubprocessError(
+        f"denied {_TOKEN} via Authorization: Basic {credential}"
+    )
     receipt = await _target(git, _Api()).deliver(_request())
     assert receipt.ok is False
     assert _TOKEN not in receipt.message
+    assert credential not in receipt.message
     assert "***" in receipt.message
 
 
