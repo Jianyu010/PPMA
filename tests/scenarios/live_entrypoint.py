@@ -391,6 +391,27 @@ def _calls(status: Mapping[str, Any]) -> tuple[int, int]:
     return (sent if type(sent) is int else 0, refused if type(refused) is int else 0)
 
 
+def _failure_code(
+    steps: list[bool],
+    seen: driver.Observation,
+    sent: int,
+    refused: int,
+    max_calls: int | None,
+) -> str | None:
+    """Classify a failed attempt without publishing private model/driver details."""
+    if not all(steps):
+        return "step_failed"
+    if refused:
+        return "model_call_refused"
+    if max_calls is not None and sent > max_calls:
+        return "call_cap_exceeded"
+    if seen.problems:
+        return "driver_problem"
+    if seen.unsettled:
+        return "settle_incomplete"
+    return None
+
+
 async def attempt(
     case: Case,
     *,
@@ -427,28 +448,15 @@ async def attempt(
     if missing := [name for name in REQUIRED_FILES if not (directory / name).is_file()]:
         return blocked(f"evidence missing: {', '.join(missing)}")
     sent, refused = _calls(seen.status)
+    # Fixed, redacted diagnostic and the hard-invariant verdict must describe the
+    # same failure. Prefer the actionable refusal/driver problem over its downstream
+    # symptom (an unsettled barrier). D9 remains an independent report-only check.
+    failure_code = _failure_code(run.steps, seen, sent, refused, max_calls)
     clean = all(run.steps) and not seen.problems
-    # The runner cannot safely publish the raw local problem/ledger text: it can contain
-    # prompts, app payloads or endpoint details. Publish only a fixed failure category so
-    # a physical Weekly failure can be triaged without assuming D9 report-only findings
-    # caused it (#1284).
-    failure_code = (
-        "step_failed"
-        if not all(run.steps)
-        else "settle_incomplete"
-        if seen.unsettled
-        else "driver_problem"
-        if seen.problems
-        else "model_call_refused"
-        if refused
-        else "call_cap_exceeded"
-        if max_calls is not None and sent > max_calls
-        else None
-    )
     receipt = {
         "steps": run.steps,
         "predicates": evaluate(case.predicates, seen.ledger, run.feed),
-        "hard_invariants": clean and refused == 0 and (max_calls is None or sent <= max_calls),
+        "hard_invariants": failure_code is None,
         # An attempt that did not settle may still send asks while it shuts down, after the
         # status was read: report the cap, the most it can have spent, never an undercount.
         "calls_used": sent if clean or max_calls is None else max(sent, max_calls),
