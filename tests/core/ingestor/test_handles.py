@@ -14,7 +14,17 @@ from ppma.core.ingestor.applying import Pending, apply_all
 from ppma.core.ingestor.changeability import apply_newest, mark_unchangeable
 from ppma.core.ingestor.handles import attach_handles
 from ppma.core.surface.categories import BUILTIN_CATEGORIES, by_name
-from ppma.core.surface.entry import Claim, Entries, Entry, Evidence, Handle, Origin, Tier, Times
+from ppma.core.surface.entry import (
+    Claim,
+    Entries,
+    Entry,
+    Evidence,
+    Handle,
+    LinkKind,
+    Origin,
+    Tier,
+    Times,
+)
 from ppma.core.surface.handles import can_change, handles_of
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import Applied, ExtractRecord, VerbApplication
@@ -174,7 +184,74 @@ def test_an_observe_of_a_handled_item_reinforces_the_entry_holding_it() -> None:
     assert "the entry holding eventkit's handle ek-1" in applied.reason
 
 
-def test_a_changed_report_of_a_handled_item_is_a_new_claim() -> None:
+def test_a_changed_report_of_an_apps_own_item_updates_its_entry() -> None:
+    """#697: the handle says it is the one item, so its change is an update, not a second entry."""
+    held = _entry("e1", app="eventkit", data={"owner": "user", "what": "tennis 22:15"})
+    entries: Entries = {"e1": held.model_copy(update={"handles": (_handle("eventkit", "ek-1"),)})}
+    records = (
+        ExtractRecord(
+            category="commitment",
+            text="Tennis at 23:30",
+            data={"owner": "user", "what": "tennis 23:30"},
+            asserted=True,
+        ),
+    )
+    observe = VerbApplication(verb="observe", args={"record": 0, "confidence": 0.9}, reason="new")
+    outcome = apply_all(
+        entries,
+        [Pending(_actor("eventkit"), observe, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+        items={EVENTS["eventkit"]: ("eventkit", "ek-1")},
+    )
+    assert len(entries) == 1
+    [applied] = outcome.applied
+    assert applied.verb == "replace"
+    assert applied.changed == ("e1",)
+    assert entries["e1"].claim.text == "Tennis at 23:30"
+    assert entries["e1"].claim.data["what"] == "tennis 23:30"
+    assert applied.reason.startswith("overwrite: eventkit's handle ek-1 on e1")
+
+
+def test_a_changed_profile_item_supersedes_its_entry() -> None:
+    """A profile entry's change keeps the old claim in history: ``supersede``, not ``replace``."""
+    data = {"person": "user", "dimension": "running time", "context": "regular", "value": "morning"}
+    held = _entry("e1", app="eventkit", category="preference", data=data, text="Prefers mornings")
+    entries: Entries = {
+        "e1": held.model_copy(
+            update={"tier": Tier.PROFILE, "handles": (_handle("eventkit", "ek-1"),)}
+        )
+    }
+    records = (
+        ExtractRecord(
+            category="preference",
+            text="Prefers evenings",
+            data={**data, "value": "evening"},
+            asserted=True,
+        ),
+    )
+    observe = VerbApplication(verb="observe", args={"record": 0, "confidence": 0.8}, reason="new")
+    outcome = apply_all(
+        entries,
+        [Pending(_actor("eventkit"), observe, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+        items={EVENTS["eventkit"]: ("eventkit", "ek-1")},
+    )
+    [applied] = outcome.applied
+    assert applied.verb == "supersede"
+    [made] = applied.created
+    assert entries["e1"].lifecycle.state == "retired"
+    assert entries["e1"].lifecycle.replaced_by == made
+    assert entries[made].tier is Tier.PROFILE
+    assert entries[made].claim.text == "Prefers evenings"
+    assert entries[made].has_link(LinkKind.DERIVED_FROM, "e1")
+
+
+def test_a_changed_report_the_app_does_not_assert_is_still_a_new_claim() -> None:
+    """Rule 4: only the app's own record may overwrite it; content it merely carries may not."""
     held = _entry("e1", app="eventkit", data={"owner": "user", "what": "tennis 22:15"})
     entries: Entries = {"e1": held.model_copy(update={"handles": (_handle("eventkit", "ek-1"),)})}
     records = (
@@ -192,6 +269,89 @@ def test_a_changed_report_of_a_handled_item_is_a_new_claim() -> None:
         items={EVENTS["eventkit"]: ("eventkit", "ek-1")},
     )
     assert len(entries) == 2
+
+
+def test_a_changed_report_of_another_apps_record_is_still_a_new_claim() -> None:
+    """Rule 5, ADR-0046 point 5: another app's handle is not a licence to rewrite the claim."""
+    held = _entry("e1", app="gcal", data={"owner": "user", "what": "tennis 22:15"})
+    entries: Entries = {"e1": held.model_copy(update={"handles": (_handle("eventkit", "ek-1"),)})}
+    records = (
+        ExtractRecord(
+            category="commitment",
+            text="Tennis at 23:30",
+            data={"owner": "user", "what": "tennis 23:30"},
+            asserted=True,
+        ),
+    )
+    observe = VerbApplication(verb="observe", args={"record": 0, "confidence": 0.9}, reason="new")
+    outcome = apply_all(
+        entries,
+        [Pending(_actor("eventkit"), observe, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+        items={EVENTS["eventkit"]: ("eventkit", "ek-1")},
+    )
+    assert len(entries) == 2
+    [applied] = outcome.applied
+    assert applied.verb == "observe"
+
+
+def test_a_changed_report_of_an_item_another_app_addresses_stays_a_new_claim() -> None:
+    """Two apps reporting one item differently disagree: that is the model's and rule 11's call."""
+    both = (_handle("gcal", "g-1"), _handle("eventkit", "ek-1"))
+    held = _entry("e1", app="gcal", data={"owner": "user", "what": "tennis 22:15"})
+    entries: Entries = {"e1": held.model_copy(update={"handles": both})}
+    records = (
+        ExtractRecord(
+            category="commitment",
+            text="Tennis at 23:30",
+            data={"owner": "user", "what": "tennis 23:30"},
+            asserted=True,
+        ),
+    )
+    observe = VerbApplication(verb="observe", args={"record": 0, "confidence": 0.9}, reason="new")
+    outcome = apply_all(
+        entries,
+        [Pending(_actor("gcal"), observe, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+        items={EVENTS["gcal"]: ("gcal", "g-1")},
+    )
+    assert len(entries) == 2
+    [applied] = outcome.applied
+    assert applied.verb == "observe"
+
+
+def test_a_changed_report_with_a_link_stays_a_new_claim() -> None:
+    """Neither update verb carries a link, so a linked creation keeps its own entry."""
+    held = _entry("e1", app="eventkit", data={"owner": "user", "what": "tennis 22:15"})
+    entries: Entries = {"e1": held.model_copy(update={"handles": (_handle("eventkit", "ek-1"),)})}
+    records = (
+        ExtractRecord(
+            category="commitment",
+            text="Tennis at 23:30",
+            data={"owner": "user", "what": "tennis 23:30"},
+            asserted=True,
+        ),
+    )
+    observe = VerbApplication(
+        verb="observe",
+        args={"record": 0, "confidence": 0.9, "links": [{"kind": "part_of", "to": "e1"}]},
+        reason="new",
+    )
+    outcome = apply_all(
+        entries,
+        [Pending(_actor("eventkit"), observe, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+        items={EVENTS["eventkit"]: ("eventkit", "ek-1")},
+    )
+    assert len(entries) == 2
+    [applied] = outcome.applied
+    assert applied.verb == "observe"
 
 
 def test_rule_20_lands_a_dropped_record_on_another_apps_entry_of_the_same_identity() -> None:
