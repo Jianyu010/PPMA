@@ -338,6 +338,50 @@ def test_another_numbered_tasks_move_is_not_this_deadlines(subject: str, body: s
 
 
 @pytest.mark.parametrize(
+    ("body", "at"),
+    [
+        # The number however mail writes it, on either side of the comparison (#1886 F37).
+        (
+            "Problem Set 3 is due November 3, 2026, but Problem Set #4 was moved to "
+            "December 10, 2026.",
+            "2026-11-03",
+        ),
+        (
+            "Problem Set 3 is due November 3, 2026, but Problem Set No. 4 was moved to "
+            "December 10, 2026.",
+            "2026-11-03",
+        ),
+        (
+            "Problem Set 3 is due November 3, 2026, but Problem Set #3 was moved to "
+            "December 10, 2026.",
+            "2026-12-10",
+        ),
+        # The task named between the cue and its date is still the mail's own (#1886 F36).
+        (
+            "The deadline for Problem Set 3 is November 3, 2026, but the problem set was moved to "
+            "December 10, 2026.",
+            "2026-12-10",
+        ),
+        # A word that only starts with a task noun is not that task (#1886 F38).
+        (
+            "Term Paper is due November 3, 2026, but the paperwork was moved to December 10, 2026.",
+            "2026-11-03",
+        ),
+        (
+            "Project 2 is due November 3, 2026, but the projected date was moved to "
+            "December 10, 2026.",
+            "2026-11-03",
+        ),
+    ],
+)
+def test_a_move_is_the_task_the_mail_named_and_no_other(body: str, at: str) -> None:
+    notice = education.extract(mail("CS 101", body))
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == at
+
+
+@pytest.mark.parametrize(
     "body",
     [
         "The deadline from the registrar is November 3, 2026.",

@@ -48,11 +48,14 @@ ACADEMIC = re.compile(
 
 _TASK = re.compile(
     r"\b(?:assignments?|homework|hw|problem\s+sets?|psets?|worksheets?|essays?|lab\s+reports?"
-    r"|quizzes|quiz|midterms?|projects?|papers?|discussion\s+posts?)\s*\d*",
+    r"|quizzes|quiz|midterms?|projects?|papers?|discussion\s+posts?)"
+    r"\s*(?:#\s*\d+|no\.?\s*\d+|\d+)?\b",
     re.I,
 )
-"""A task as mail names it, with the number it writes: "Problem Set 3" and "Problem Set 4" are two
-tasks, so the number is part of what the mail said (#1886 F37)."""
+"""A task as mail names it, with the number it writes, however it writes it: "Problem Set 3",
+"Problem Set #3" and "Problem Set No. 3" are one task and "Problem Set 4" another, so the number is
+part of what the mail said (#1886 F37). A whole word only — "paperwork" is not a paper (#1886
+F38)."""
 
 COURSE = re.compile(r"\b([A-Z]{2,6})[ -](\d{2,4}[A-Z]?)\b")
 """A course code as course mail writes it: ``CS 101``, ``MATH-2140``."""
@@ -580,16 +583,16 @@ def _candidates(texts: list[str], subject: str) -> list[Candidate]:
     return out
 
 
-def _own_clause(text: str, cue: int, prefix: str, subject: str) -> bool:
+def _own_clause(text: str, start: int, prefix: str, subject: str) -> bool:
     """Whether a movement word written after the dated deadline speaks for that deadline.
 
     "The November 3 deadline was moved to December 10" and "The November 3 deadline for Problem Set
     3 has been moved to December 10" do: nothing in front of the movement word leaves the
     deadline's clause. "…, but the final exam was moved to December 10" and "…; office hours run
     from 2:00 to 3:00" do not, because the clause after the break has another subject (#1886 F35,
-    F36). A task the mail already named before the deadline is that same subject however the clause
-    is written ("…, but the problem set was moved to December 10") — in this sentence, or in the
-    mail's subject, which names it just as well ("The deadline is November 3 …"). Only that task,
+    F36). A task the mail already named before the deadline — anywhere before it, cue or not — is
+    that same subject however the clause is written ("…, but the problem set was moved to December
+    10"), in this sentence or in the mail's subject, which names it just as well. Only that task,
     though: a clause naming Problem Set 4 moves Problem Set 4, not the Problem Set 3 this statement
     dates (#1886 F37).
     """
@@ -600,7 +603,7 @@ def _own_clause(text: str, cue: int, prefix: str, subject: str) -> bool:
     if _TAIL.match(tail):
         return True
     named = _TASK.search(tail)
-    return named is not None and _names(named.group(0), f"{subject}\n{text[:cue]}")
+    return named is not None and _names(named.group(0), f"{subject}\n{text[:start]}")
 
 
 def _names(task: str, before: str) -> bool:
@@ -660,7 +663,9 @@ def _moved_to(
         # clause: "…, but the final exam was moved to December 10" and "…; office hours run from
         # 2:00 to 3:00" move another event, and their dates are not this deadline (#1886 F32,
         # F35, F36).
-        if after is not None and not _own_clause(text, cue, between[: after.start()], subject):
+        if after is not None and not _own_clause(
+            text, before.start, between[: after.start()], subject
+        ):
             after = None
         if not _MOVE.search(lead) and after is None:
             return None, None
