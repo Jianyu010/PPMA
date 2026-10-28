@@ -1105,3 +1105,67 @@ install there (docs/specs/gui-browser-checks.md, "Runner platform").
 delay a PR's `check` while it runs; the alternative was no browser evidence at all. If the owner
 later provides a `ppma-gate`-class host on `ubuntu-24.04` or older, the labels move back and this
 amendment retires.
+
+## Amendment 18 (Proposed 2026-10-28, #1896): a nightly tag also publishes a prerelease
+
+Status: **Proposed**; the owner accepts it. The rule is the owner's decision of 2026-10-28
+(#1896): the release page should show the newest build, and the README's install path should
+yield it. It **supersedes Amendment 14 point 3's last sentence** ("A nightly is a tag with no
+GitHub Release") and the half of point 5 that reasoned from it; everything else in Amendments 14
+and 15 stands.
+
+**Why.** With tags only, the repository's release page showed `ppma-v0.1.0` — the biweekly stable
+of 2026-10-23 — and nothing about the six nightly builds proved since, while
+`PPMA_CHANNEL=nightly` could reach `ppma-v0.1.6` only as a bare tag. A reader on the release page
+could not see, and could not install, the newest build; the README's *Install the PPMA app*
+installed the stable release. The owner asked for the published version to follow the newest tag.
+
+1. **The rule.** The `tag` job's script, `scripts/ci_nightly_tag.py`, publishes a GitHub Release
+   for the tag it creates, in the same job and under the same permissions (`contents: write`): the
+   release's `tag_name` and `name` are the tag, `target_commitish` the tagged commit, its body
+   names the evidence (the jobs of the night, each with its result, and the run URL) and how to
+   install it, `prerelease: true`, `make_latest: "false"`.
+
+   | Event | Tag | Release |
+   |---|---|---|
+   | Biweekly stable (Amendment 4) | `ppma-vX.Y.0` | a Release, signed connectors, *Latest* |
+   | Green full nightly (Amendment 14) | `ppma-vX.Y.(Z+1)` | a **prerelease**, no assets, never *Latest* |
+
+2. **Nothing that names a stable version changes.** `prerelease: true` keeps GitHub's *Latest* on
+   the newest stable `X.Y.0`, and the dashboard's `latest` (`dashboard/gsb/collectors.py`, the
+   first non-draft, non-prerelease release) with it. `scripts/ci_connectors.py` still filters
+   `X.Y.0` (`Assets.newest_tags`), so signed connectors stay attached to stable releases only;
+   the nightly release carries no asset, and `ppma_bridge.connector_download` keeps answering
+   "no release" for `Z > 0`. `scripts/ci_release.py`'s `publish` (the release PR's version) is
+   untouched.
+3. **The tag stays the source of truth.** `install.sh` and `install.ps1` keep resolving installs
+   from the `ppma-v*` tags, so the release page and the nightly channel list the same versions,
+   and a release deleted by hand changes no install. `PPMA_CHANNEL=nightly` still means the
+   newest tag, stable or nightly.
+4. **Idempotent, never destructive.** The release is created once: a 422 means one is already on
+   the tag and is left alone (read back, reported). A tag that already exists on *another* commit
+   publishes nothing — that release is another night's. A failed release call prints a warning and
+   keeps the run's line and the tag: the job is `continue-on-error` and the tag is already made.
+5. **The README installs the newest release.** *Install the PPMA app* documents
+   `PPMA_CHANNEL=nightly` — the newest `ppma-vX.Y.Z` release — as its command, and `stable` as the
+   biweekly channel and the one that downloads signed connectors. Rejected as the default: see
+   below.
+
+**Rejected: make the nightly the `install.sh` default channel.** A fresh install would then start
+on a build that was proved by one night's run rather than by the biweekly release's upgrade test
+and signed artifacts, and nine installs in ten want the stable one; the README can name the nightly
+without moving the default.
+
+**Rejected: one release per night, *Latest* kept on the newest build.** That is exactly what
+`prerelease: true` gives on the release page (newest first, marked *Pre-release*) without making a
+one-night build the version GitHub and the dashboard call current.
+
+**Consequences.**
+- The release page shows every nightly since this amendment as a prerelease, newest first, with
+  the run that proved it; the first one can only be verified after the first green full nightly
+  with this change on `main`.
+- A re-run of the `tag` job alone re-reads the night's proof (Amendment 14 point 3) and finds the
+  release already there, so a retried night never rewrites a release body.
+- Deleting a nightly release leaves its tag: the nightly channel keeps offering that build, and a
+  re-run of the night will not publish it again (Amendment 14: a commit already tagged is left
+  alone). Re-publishing is a manual act, deliberately.

@@ -1010,7 +1010,10 @@ that passed the full nightly is tagged `ppma-vX.Y.(Z+1)` by the nightly's `tag` 
 response's commits); a tagged commit is its tag's version. No PR writes it;
 `pyproject.toml`'s version is only the floor the release PR sets. Wherever a stable version is
 chosen (the installer's `stable` channel, the release job, the upgrade test, signed connectors) it
-is `X.Y.0` only; `PPMA_CHANNEL=nightly` installs the newest `X.Y.Z`.
+is `X.Y.0` only; `PPMA_CHANNEL=nightly` installs the newest `X.Y.Z`. The same job publishes each
+nightly tag as a *prerelease* GitHub Release (Amendment 18, #1896): the release page shows the
+newest build, while GitHub's *Latest*, the `stable` channel and the signed connectors stay on the
+newest `X.Y.0`.
 `scripts/install.sh` runs the module by path before PPMA is installed (git for a checkout with
 history, the compare API for its shallow clone) and records the result in `desktop.json` and the
 tool environment's `install.json`; `scripts/install.ps1` does the same on Windows (#1315). The
