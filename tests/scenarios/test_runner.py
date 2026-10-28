@@ -1698,6 +1698,30 @@ def test_endpoint_query_credential_is_also_scanned_in_d9_attempt_evidence() -> N
 
 
 @pytest.mark.parametrize(
+    "logged",
+    [
+        "provider rejected https://gateway.example/v1?key=opaque%2fquery%2bsecret",
+        "provider rejected opaque%2fquery%2bsecret",
+        "provider rejected opaque%2Fquery%2Bsecret",
+        "provider rejected opaque/query+secret",
+    ],
+)
+def test_a_non_canonical_query_credential_is_scanned_in_its_own_encoding(logged: str) -> None:
+    """#1918 F1: ``quote`` only emits uppercase escapes, so the configured form is screened too."""
+    endpoint = "https://gateway.example/v1?key=opaque%2fquery%2bsecret"
+    secrets = runner._endpoint_secret_values(endpoint)
+    assert "opaque%2fquery%2bsecret" in secrets, "the endpoint's own spelling is a candidate"
+    assert invariants.no_secrets(invariants.Observation(logs=[logged], secrets=secrets)).ok is False
+
+
+def test_the_raw_userinfo_is_screened_in_its_configured_form() -> None:
+    """A password handed percent-encoded is a candidate as written, not only as decoded."""
+    secrets = runner._endpoint_secret_values("https://user:p%2fss@gateway.example/v1")
+    assert "p%2fss" in secrets
+    assert "p/ss" in secrets
+
+
+@pytest.mark.parametrize(
     "endpoint",
     ["https://gateway.example/v1?key=x", "https://[broken/v1?key=opaque-secret"],
 )

@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic_ns
@@ -152,13 +153,30 @@ recognisable shape, and the base URL it was pointed at, whose query may hold the
 """
 
 
+ESCAPE = re.compile(r"%[0-9A-F]{2}")
+"""One canonical percent escape, the only form :func:`quote` emits."""
+
+
+def _configured_forms(values: Iterable[str]) -> list[str]:
+    """Each endpoint value as configured, plus the same value with escapes lowercased.
+
+    A provider that normalizes the URL may lowercase percent escapes; the configured form
+    and that spelling are the same credential (#1918 F1).
+    """
+    forms: list[str] = []
+    for value in values:
+        forms.extend((value, ESCAPE.sub(lambda match: match.group(0).lower(), value)))
+    return forms
+
+
 def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
     """Query/userinfo values from a handed endpoint, never the public URL path.
 
     A provider may quote only a parsed query value or normalize the URL in an
-    error. Screen both decoded and percent-encoded forms; D9 scans the same
-    values in attempt evidence. The whole URL is screened separately for a
-    verbatim decline. Malformed URL syntax is refused before spawning a child.
+    error. Screen the configured form, the decoded form and both percent-encoded
+    forms; D9 scans the same values in attempt evidence. The whole URL is
+    screened separately for a verbatim decline. Malformed URL syntax is refused
+    before spawning a child.
     """
     if not base_url:
         return ()
@@ -169,6 +187,13 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
     values.extend(
         value for _key, value in parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=64)
     )
+    # What the endpoint itself carries, before any decoding: ``quote`` only emits
+    # canonical uppercase escapes, so a child that writes the configured URL
+    # verbatim — or normalizes it with lowercase escapes — would match neither the
+    # decoded value nor the re-encoded ones (#1918 F1).
+    if "@" in parsed.netloc:
+        values.extend(parsed.netloc.rpartition("@")[0].split(":"))
+    values.extend(_configured_forms(part.partition("=")[2] for part in parsed.query.split("&")))
     candidates: list[str] = []
     for value in values:
         if not value:
