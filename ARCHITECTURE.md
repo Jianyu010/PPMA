@@ -651,6 +651,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   place only when complete, so a resumed attempt keeps the checkout it was working on and never
   adopts a torn tree. A staging failure becomes a failed result for Core review on both the
   managed and the legacy path.
+- **Desktop approvals (#1878):** `mission_repos` and boolean `mission_code` in
+  `~/.config/ppma/desktop.json` supply the existing bootstrap settings at sidecar startup.
+  Explicit environment values win; the backend still validates the Git worktrees. These
+  saved approvals do not disable isolation, enable managed Missions or authorize publishing.
 - **Code execution in an approved checkout (#1466, `PPMA_MISSION_CODE=on`):** with the owner's
   opt-in, an approved checkout is instead a shallow clone with its own `.git` and a `mission/...`
   branch, and the harness's tool scope gains `Bash` (only when the workspace really holds a
