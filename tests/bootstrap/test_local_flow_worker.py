@@ -386,7 +386,7 @@ def test_a_worker_mission_keeps_the_engine_its_transcript_ran_on(
     assert mission.budget.max_seconds is not None
     # The call policy trims the per-attempt cap by the seconds that really passed while the ask
     # travelled, so this is a bound rather than an equality: what matters is that the mission kept
-    # its own ten-minute budget instead of being cut to the fifteen-second interactive slice.
+    # its own ten-minute budget instead of being cut to the local wait (§8.3.3).
     assert mission.budget.max_seconds > MISSION_SECONDS - 5.0, "and the budget it was given"
 
     # Stage 4: the dial never saw it, which is a different shape of "left alone" than the Mission

@@ -465,9 +465,9 @@ class LocalRouterAgent:
         it waiting for a profile nobody has evidence for.
 
         A peer that is not configured is not a target (§20 R11): with no main engine there is
-        nothing to fall back to, so an API-first order would spend the first slice on an engine that
-        cannot answer and, because an absent engine is not a switchable failure, end the ask without
-        ever reaching the local model that could have answered it.
+        nothing to fall back to, so an API-first order would spend the reply's own time on an engine
+        that cannot answer and, because an absent engine is not a switchable failure, end the ask
+        without ever reaching the local model that could have answered it.
         """
         if local is None:
             return (("api", api),) if api is not None else ()

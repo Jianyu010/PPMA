@@ -698,7 +698,7 @@ def test_the_router_reports_its_own_name() -> None:
     assert _router(Leg("api"), None, _view()).name == "local-router"
 
 
-# --- one reply, one bound: the queue's time is already spent (B01) ------------------------
+# --- one wait per leg: the queue's time is already spent (B01) ----------------------------
 
 
 def test_a_queued_turn_never_regains_the_time_it_already_spent() -> None:
@@ -710,8 +710,8 @@ def test_a_queued_turn_never_regains_the_time_it_already_spent() -> None:
     seen = local.seen + api.seen
     assert len(seen) == 2
     assert all(request.deadline is not None for request in seen)
-    # Neither leg may be given time the turn no longer has, and the first is capped at its
-    # own slice rather than at the whole remaining bound.
+    # Neither leg may be given time the turn no longer has, and the local leg is capped at its
+    # own wait rather than at the whole remaining bound.
     assert all(request.deadline <= bounded for request in seen)  # type: ignore[operator]
     assert local.seen[0].deadline is not None
     assert local.seen[0].deadline <= NOW + timedelta(seconds=LOCAL_WAIT)
@@ -799,8 +799,9 @@ def test_a_switch_re_sends_the_frozen_prompt_unchanged() -> None:
     Context reduction has already run by the time ``ask`` is called, so a leg that failed must not
     cause it to run again: with reduction in front of the router, a per-leg rebuild would multiply
     that work for every retry and could hand the backup a different question than the one the
-    owner's deadline was set for. The only field a leg may see differently is its own slice of that
-    deadline.
+    owner's deadline was set for. The only field a leg may see differently is the bound it is
+    given: the local leg ends inside the local wait, the API leg keeps the caller's own instant
+    (§8.3.3).
     """
     clock = Clock()
     api = Leg("api")
@@ -826,7 +827,7 @@ def test_a_rich_ask_reaches_the_api_leg_unrewritten() -> None:
     backup is the API, which could be handed a tidied-up version. Dropping the context a small
     window cannot hold, or reframing it as a "local candidate", would make the two answers
     incomparable and would price a weaker engine as the same ask (§20 Q17, §10.3). The API leg
-    therefore sees the value the local leg saw, with its own slice of the deadline as the only
+    therefore sees the value the local leg saw, with the bound it was given as the only
     difference.
     """
     api = Leg("api")
@@ -1618,11 +1619,11 @@ def _slow_spans(seconds: float = LOCAL_WAIT + 1, *, view: RoutingView | None = N
     return spans
 
 
-def test_a_local_leg_too_slow_for_one_slice_lets_the_api_start() -> None:
+def test_a_local_leg_too_slow_for_the_local_wait_lets_the_api_start() -> None:
     """§20 B12 at the local-first end: the owner does not wait out a bound that cannot be met.
 
-    The slice exists so a hung engine costs one attempt, not the whole reply. A leg whose own
-    answers outrun the slice cannot use even that, so starting with it would spend the first slice
+    The local wait exists so a hung engine costs one attempt, not the whole reply. A leg whose own
+    answers outrun that wait cannot use even that, so starting with it would spend the local wait
     to learn what the previous sends already showed. The preference is still recorded as local, and
     the reason says what moved the answer, so the count reads "the preference could not be honoured"
     rather than "the dial changed".
@@ -1644,8 +1645,8 @@ def test_a_local_leg_too_slow_for_one_slice_lets_the_api_start() -> None:
     assert counts.last_reason == "too-slow"
 
 
-def test_a_leg_that_fits_one_slice_is_still_started() -> None:
-    """The filter is a bound, not a preference for the API: 14.9 s still fits a 15 s slice."""
+def test_a_leg_that_fits_the_local_wait_is_still_started() -> None:
+    """The filter is a bound, not a preference for the API: 14.9 s still fits a 15 s attempt."""
     api, local = Leg("api"), Leg("local")
     router = _router(api, local, _view(seconds=20.0), spans=_slow_spans(14.9))
     assert _run(router).text == "from local"

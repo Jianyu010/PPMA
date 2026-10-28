@@ -5,7 +5,9 @@ and a running engine is not replaced. §17.5 says how, and names the exact seam:
 not enter the ordinary ask's bidirectional switch/shadow chain — it is handed back to the mission
 delegate with its own trust and bounds, so the local model never silently becomes a mission
 executor. §12 point 1 carries the other half of the rule: the absolute deadline belongs to the
-*interactive* entry, so a mission budgeted for minutes must not meet a fifteen-second first slice.
+*interactive* entry, so a mission budgeted for minutes must not meet the interactive wait. §8.3.3
+then says what the local leg's own wait is: the owner's 120 s for an interactive reply and 300 s for
+background work nobody bounded, both clamped by whatever the caller did set.
 
 The gap this file closes was named by the row itself: "no test runs a Mission or Worker with routing
 on". The router's own tests cover its parts (a task it cannot compare is not shadowed, H04) and the
@@ -21,7 +23,7 @@ What this file pins, through ``build()`` rather than a manager handed to a test:
 * **The dispatch reaches its own engine, once.** The configured main engine answers the mission, the
   local engine is never asked to run it, and the roster's fallback names the engine it used.
 * **The mission keeps its own bounds.** The engine that answers sees the dispatch's deadline and
-  budget, not the interactive slices.
+  budget, not the local wait the router would give an interactive reply.
 * **Nothing is measured about it.** No pair is offered, the skip is counted with its reason, and no
   routed ask is recorded, so a mission cannot inflate the API's share of the dial's statistics.
 * **No effect runs twice.** The dispatch answers once with the proposal the engine made, and the
@@ -221,7 +223,7 @@ def test_a_mission_keeps_its_own_engine_while_the_dial_is_on(
     assert mission.budget.max_seconds is not None
     # The call policy trims the per-attempt cap by the seconds that really passed while the ask
     # travelled, so this is a bound rather than an equality: what matters is that the mission kept
-    # its own ten-minute budget instead of being cut to the fifteen-second interactive slice.
+    # its own ten-minute budget instead of being cut to the local wait (§8.3.3).
     assert mission.budget.max_seconds > MISSION_SECONDS - 5.0, "and the budget it was given"
 
     # Stage 4: nothing was measured about it. §8.3.4 cancels the local/API comparison in both
