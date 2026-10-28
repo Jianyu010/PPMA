@@ -315,6 +315,10 @@ def write_run(run: Mapping[str, Any], out: Path) -> None:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
+        # The staging inode starts 0600. Set an explicit, non-secret metric
+        # artifact mode before publication so another runner UID can read it.
+        # A chmod failure must not expose a final path with unusable permissions.
+        os.chmod(staged, 0o644)
         # Unlike os.replace/rename, link is atomic AND refuses an existing
         # destination, including one another writer created during staging.
         # No reader can ever observe a partially serialized final file.
@@ -326,11 +330,13 @@ def write_run(run: Mapping[str, Any], out: Path) -> None:
             try:
                 staged.unlink(missing_ok=True)
             except OSError as exc:
-                # A valid final file may exist; nevertheless the producer must
-                # not claim READY if private staging cleanup failed.
-                raise MetricsError(
-                    f"run.json temporary cleanup failed ({type(exc).__name__})"
-                ) from exc
+                # Do not mask the original write failure or turn an already
+                # published, complete run.json into a false BLOCKED result.
+                # The leftover private-name temp is not uploadable evidence.
+                print(
+                    f"WARNING: run.json temporary cleanup failed ({type(exc).__name__})",
+                    file=sys.stderr,
+                )
 
 
 def main(argv: list[str] | None = None) -> int:

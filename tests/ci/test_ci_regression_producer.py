@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -386,6 +387,83 @@ def test_successful_atomic_publish_leaves_only_a_complete_final_file() -> None:
         out = directory / "run.json"
         write_run({"complete": True}, out)
         assert json.loads(out.read_text()) == {"complete": True}
+        assert not list(directory.glob(".run.json.*.tmp"))
+
+
+def test_cleanup_failure_after_publish_keeps_ready(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A complete final run is not misreported as BLOCKED by unlink failure."""
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        out = directory / "run.json"
+        real_unlink = Path.unlink
+
+        def fail_staging_unlink(path: Path, *args: Any, **kwargs: Any) -> None:
+            if path.name.startswith(".run.json.") and path.name.endswith(".tmp"):
+                raise PermissionError("injected cleanup failure")
+            real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", fail_staging_unlink)
+        write_run({"complete": True}, out)
+        assert json.loads(out.read_text()) == {"complete": True}
+        assert "WARNING: run.json temporary cleanup failed (PermissionError)" in (
+            capsys.readouterr().err
+        )
+        with pytest.raises(MetricsError, match="must be a new file"):
+            write_run({"complete": False}, out)
+        assert json.loads(out.read_text()) == {"complete": True}
+
+
+def test_cleanup_failure_never_masks_a_link_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        out = directory / "run.json"
+        real_unlink = Path.unlink
+
+        def fail_staging_unlink(path: Path, *args: Any, **kwargs: Any) -> None:
+            if path.name.startswith(".run.json.") and path.name.endswith(".tmp"):
+                raise PermissionError("injected cleanup failure")
+            real_unlink(path, *args, **kwargs)
+
+        def fail_link(_source: Path, _destination: Path) -> None:
+            raise OSError("injected link failure")
+
+        monkeypatch.setattr(Path, "unlink", fail_staging_unlink)
+        monkeypatch.setattr(os, "link", fail_link)
+        with pytest.raises(MetricsError, match="could not be written"):
+            write_run({"complete": True}, out)
+        assert not out.exists()
+        assert "WARNING: run.json temporary cleanup failed (PermissionError)" in (
+            capsys.readouterr().err
+        )
+
+
+def test_published_envelope_has_explicit_readable_mode() -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX mode bits are not portable to Windows")
+    with tempfile.TemporaryDirectory() as root:
+        out = Path(root) / "run.json"
+        write_run({"complete": True}, out)
+        assert stat.S_IMODE(out.stat().st_mode) == 0o644
+
+
+def test_permission_setup_failure_refuses_to_publish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        out = directory / "run.json"
+
+        def fail_chmod(_path: Path, _mode: int) -> None:
+            raise PermissionError("injected chmod failure")
+
+        monkeypatch.setattr(os, "chmod", fail_chmod)
+        with pytest.raises(MetricsError, match="could not be written"):
+            write_run({"complete": True}, out)
+        assert not out.exists()
         assert not list(directory.glob(".run.json.*.tmp"))
 
 
