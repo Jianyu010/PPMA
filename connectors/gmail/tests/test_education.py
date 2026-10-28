@@ -265,6 +265,46 @@ def test_a_move_whose_target_cannot_be_read_is_not_the_day_it_left(body: str) ->
     assert notice.ambiguous == {"reason": "relative"}
 
 
+def test_a_move_never_settles_the_day_it_left() -> None:
+    # A punctuated or parenthesised connector still reads as the move it is (#1886 F30).
+    for body in (
+        "The deadline was moved from November 3, 2026 to: December 10, 2026.",
+        "The deadline was moved from November 3, 2026 (original) to December 10, 2026.",
+    ):
+        notice = education.extract(mail("Re: CS 101 Problem Set 3", body))
+        assert notice is not None
+        assert notice.due is not None
+        assert notice.due.at == "2026-12-10"
+    # A move whose target is cut off settles nothing rather than the superseded day.
+    truncated = education.extract(
+        mail("Re: CS 101 Problem Set 3", "The deadline was moved from November 3, 2026 to.")
+    )
+    assert truncated is not None
+    assert truncated.due is None
+    assert truncated.ambiguous == {"reason": "relative"}
+
+
+@pytest.mark.parametrize(
+    ("body", "at"),
+    [
+        (
+            "The deadline was moved from November 3, 2026 to the 10th of November, 2026.",
+            "2026-11-10",
+        ),
+        (
+            "The deadline was moved from November 3, 2026 to Fri, December 10, 2026.",
+            "2026-12-10",
+        ),
+    ],
+)
+def test_a_move_target_introduced_by_filler_is_that_date(body: str, at: str) -> None:
+    # Articles, prepositions and weekdays in front of the target only introduce it (#1886 F31).
+    notice = education.extract(mail("Re: CS 101 Problem Set 3", body))
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == at
+
+
 def test_due_to_is_a_reason_and_not_a_deadline_cue() -> None:
     # "Due to the holiday" gives a reason: the date it mentions is not the deadline (#1886 F28).
     notice = education.extract(

@@ -124,8 +124,20 @@ _MOVE = re.compile(
     re.I,
 )
 """A word that says a deadline is not being one date but moving off one."""
-_BETWEEN = re.compile(r"^\s*(?:,\s*)?(?:to|until|till|through|→|->)\b", re.I)
+_BETWEEN = re.compile(r"\b(?:to|until|till|through)\b|→|->", re.I)
 """The range connector between the day a deadline moved from and the day it moved to."""
+_SOURCE = re.compile(r"\bfrom\b", re.I)
+"""The word that marks the day a deadline left, as opposed to the day it moved to."""
+_FILLER = re.compile(
+    r"^(?:[\s,;:.()\[\]|\-]"
+    r"|\s(?:the|a|an|on|at|by|of|until|till|around|before|after|from)\b"
+    r"|\s(?:mon|tue|wed|thu|fri|sat|sun)(?:day|sday|nesday|rsday|urday)?\.?,?"
+    r"|\s(?:noon|midnight)\b"
+    r"|\s\d{1,2}(?::\d{2})?\s*(?:a\.m\.|p\.m\.|am|pm)\b"
+    r")*$",
+    re.I,
+)
+"""Words that only introduce a date ("to the 10th of November", "to 11:59 pm on December 10")."""
 _ZONE = re.compile(
     r"\b(UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|IST|BST)\b"
     r"|\b([A-Z][A-Za-z]+/[A-Za-z_]+)\b"
@@ -557,7 +569,10 @@ def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None
     the target the deadline (#1886 F21). Only the date the cue itself dates can start that range:
     an unrelated range elsewhere in the sentence is a room, a session or a week, not the deadline
     (#1886 F24). A target the mail does not write as a date is reported as the text PPMA must ask
-    about, never as the day it left (#1886 F25).
+    about, never as the day it left (#1886 F25), and a move whose target cannot be read at all is
+    still a move: the day it left is never settled in its place (#1886 F30). A date the connector
+    introduces with filler in front of it ("to the 10th of November", "to 11:59 pm on December 10",
+    "to Fri, November 10") is that date (#1886 F31).
     """
     nearest = _nearest(dates, cue)
     for index, before in enumerate(dates):
@@ -565,11 +580,19 @@ def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None
             continue
         end = dates[index + 1].start if index + 1 < len(dates) else len(text)
         between = text[before.end : end]
-        connector = _BETWEEN.match(between)
-        if connector is None or not _MOVE.search(text[cue : before.start]):
+        if not _MOVE.search(text[cue : before.start]):
             return None, None
+        lead = text[cue : before.start]
+        connector = _BETWEEN.search(between)
+        if connector is None:
+            if _SOURCE.search(lead) and not _BETWEEN.search(lead):
+                # "moved from Nov 3" names the day the deadline left, and nothing after it says
+                # where it went: it is never settled in the target's place (#1886 F30).
+                written = _trim(text[before.end :])
+                return None, written[:CHUNK] if written else "moved"
+            return None, None  # "moved to Nov 3": the connector leads into this date.
         clause = between[connector.end() :]
-        if index + 1 < len(dates) and not clause.strip():
+        if index + 1 < len(dates) and _FILLER.match(clause):
             return dates[index + 1], None
         # The target is the clause right after the connector: another date later in the sentence
         # (an exam, a session) is not what the deadline moved to (#1886 F29).
@@ -577,8 +600,8 @@ def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None
         target = _RELATIVE.search(first)
         if target is not None:
             return None, target.group(0)
-        written = _trim(first)
-        return None, written[:CHUNK] if written else None
+        written = _trim(first) or _trim(text[before.end :])
+        return None, written[:CHUNK] if written else "moved"
     return None, None
 
 
