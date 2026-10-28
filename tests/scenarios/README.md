@@ -129,9 +129,10 @@ calls `function(case_dict, context_dict)` and expects exactly
 `{"blocked": <one printable line, ≤ 200 chars>}` with an optional `"calls_used"` when the
 entrypoint really knows what it spent: the runner records `BLOCKED` with the validated reason and
 that spend, and an omitted count stays unaccounted (#1284). A reason that matches a secret shape
-(tests/scenarios/invariants.py's `SECRET_SHAPES`) is never republished: the row says
-`reason withheld: secret-shaped text` and still records the spend, so a live child cannot hand a
-provider key or transcript excerpt to the public artifact (#1284 F1). Each boolean corresponds to
+(tests/scenarios/invariants.py's `SECRET_SHAPES`) or carries a value the runner handed this
+attempt's child is never republished: the row says `reason withheld: secret-shaped text` and
+still records the spend, so a live child cannot hand a provider key or transcript excerpt to the
+public artifact (#1284 F1). Each boolean corresponds to
 one declared manifest step/predicate. The child cannot print raw prompts or
 transcripts into the redacted report. A successful local assertion is only
 `OBSERVED_PASS`: it is **not** trusted physical-request accounting, a

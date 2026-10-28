@@ -139,16 +139,20 @@ DECLINED = re.compile(r"[\x20-\x7e]{1,200}\Z")
 """What a declined attempt may say: one short printable line, never raw error or model text."""
 
 WITHHELD = "reason withheld: secret-shaped text"
-"""What the report says instead of a decline whose own text carries a token shape.
+"""What the report says instead of a decline whose own text carries a secret.
 
 The reason is the one child-chosen string the runner publishes, and a live child is handed the
 provider key. A key, an endpoint with a query secret or a transcript excerpt is printable and
 short, so it would pass :data:`DECLINED`; the runner refuses to republish it and keeps only the
-row's BLOCKED state and the spend the entrypoint accounted (#1284 F1).
+row's BLOCKED state and the spend the entrypoint accounted (#1284 F1). Both screens apply: the
+token shapes any key recognisably has, and the exact values the runner handed this child, which
+a self-hosted or OpenAI-compatible endpoint may choose without any recognisable shape.
 """
 
 
-def _declined(receipt: Any, *, backend: str, budget: int) -> tuple[str, int | None] | None:
+def _declined(
+    receipt: Any, *, backend: str, budget: int, handed: tuple[str, ...]
+) -> tuple[str, int | None] | None:
     """A reviewed entrypoint's ``{"blocked": reason[, "calls_used": n]}``, or ``None``.
 
     The README documents this form for an attempt the entrypoint cannot honestly run (a missing
@@ -156,8 +160,9 @@ def _declined(receipt: Any, *, backend: str, budget: int) -> tuple[str, int | No
     only the validated reason. ``calls_used`` is optional because the entrypoint is the only
     party that knows whether it spent anything: one that declined before any paid work states
     zero, and one that cannot account its spend leaves the field out instead of guessing
-    (#1284). A reason matching a secret shape is replaced by :data:`WITHHELD`, never published
-    as given. A malformed form is ``None``, so the caller's shape check refuses it fail-closed.
+    (#1284). ``handed`` is what this attempt's child received, and a reason carrying one of those
+    values or matching a secret shape is replaced by :data:`WITHHELD`, never published as given.
+    A malformed form is ``None``, so the caller's shape check refuses it fail-closed.
     """
     if not isinstance(receipt, dict) or "blocked" not in receipt:
         return None
@@ -166,7 +171,9 @@ def _declined(receipt: Any, *, backend: str, budget: int) -> tuple[str, int | No
     reason = receipt["blocked"]
     if not isinstance(reason, str) or not DECLINED.fullmatch(reason):
         return None
-    if any(shape.search(reason) for _name, shape in invariants.SECRET_SHAPES):
+    if any(shape.search(reason) for _name, shape in invariants.SECRET_SHAPES) or any(
+        value in reason for value in handed if value
+    ):
         reason = WITHHELD
     if "calls_used" not in receipt:
         return reason, None
@@ -209,6 +216,9 @@ def _case_result(
         "implementation": case.implementation,
         "state": "BLOCKED",
     }
+    # What this attempt's child is handed, for the receipt's secret screen below. Empty until a
+    # child actually starts, and every path before that returns without reading a receipt.
+    handed: tuple[str, ...] = ()
     if case.implementation == "documented" or not case.entrypoint:
         result["reason"] = "documented case has no executable evidence"
         return result
@@ -360,7 +370,7 @@ def _case_result(
     # These assertions come from checked-in test code, not independently
     # authenticated Actions or physical-model cost accounting. They can only
     # become an execution observation, NEVER a promotion PASS.
-    declined = _declined(receipt, backend=backend, budget=case.budget.calls)
+    declined = _declined(receipt, backend=backend, budget=case.budget.calls, handed=handed)
     if declined is not None:
         # An attempt the reviewed entrypoint declined before it could run: BLOCKED, never a
         # pass, and only a spend the entrypoint could really account is recorded (#1284).

@@ -1057,6 +1057,21 @@ def test_a_secret_shaped_decline_is_not_published(
     assert reason not in json.dumps(result)
 
 
+def test_a_decline_carrying_the_key_the_child_was_handed_is_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1284 F1: an opaque self-hosted key has no recognisable shape, so match the handed value."""
+    key = "selfhosted-opaque-value-not-a-known-token-shape"
+    monkeypatch.setenv("PPMA_LLM_API_KEY", key)
+    monkeypatch.setattr(
+        subprocess, "Popen", _decliner({"blocked": f"engine said no to {key}", "calls_used": 0})
+    )
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"entrypoint blocked: {runner.WITHHELD}"
+    assert key not in json.dumps(result)
+
+
 @pytest.mark.parametrize(
     "payload",
     [

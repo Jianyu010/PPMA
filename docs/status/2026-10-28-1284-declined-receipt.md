@@ -11,7 +11,9 @@
   the count when the entrypoint leaves it out. The install entrypoint states zero for its
   pre-fetch decline; the live entrypoint states zero only for the three refusals that happen
   before the case plays and leaves an `evidence missing` decline unaccounted. Because that line
-  is the only child-chosen text the report republishes, a reason matching a secret shape is
-  replaced by `reason withheld: secret-shaped text` while the spend is still recorded (review F1).
+  is the only child-chosen text the report republishes, a reason matching a secret shape — or
+  carrying a value the runner handed that child, which an OpenAI-compatible endpoint's opaque key
+  never matches — is replaced by `reason withheld: secret-shaped text` while the spend is still
+  recorded (review F1).
   Everything else is still the usual malformed receipt. No observation is promoted and every
   `weekly_checkpoint`/`stable_release` field stays `NOT_AUTHORIZED`.
