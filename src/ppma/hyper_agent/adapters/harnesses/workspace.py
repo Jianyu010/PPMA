@@ -53,8 +53,9 @@ class WorkspaceHarness(MissionHarness):
         *,
         clock: Callable[[], datetime],
         money: MoneyPolicy | None = None,
+        live: bool = False,
     ) -> None:
-        super().__init__(clock=clock, money=money)
+        super().__init__(clock=clock, money=money, live=live)
         self._make = agent_for
 
     @property

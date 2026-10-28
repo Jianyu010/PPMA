@@ -999,6 +999,9 @@ def build(
                 repos=tuple(sorted(repositories)),
                 code=code_missions,
                 money=admission,
+                # #279: a dispatch that lands on Claude Code takes an input while it runs; one on
+                # codex or opencode refuses it, and Core keeps the input for the next turn.
+                live=True,
             )
         elif agent == "claude-code" and agent_instance is None:
             # ``--agent claude-code``: the CLI is the one dispatch agent, checked in implicitly
@@ -1035,6 +1038,9 @@ def build(
                 repos=tuple(sorted(repositories)),
                 code=code_missions,
                 money=admission,
+                # #279: this roster is Claude Code (``CheckedInClaude``) or the CLI fallback, so
+                # every dispatch can take an input while it runs.
+                live=True,
             )
     if missions is None:
         # No roster: a mission is one ask over the tally, still outside the Core's pool (#154).

@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ppma.hyper_agent.adapters.agents._sandbox import ENV_SECRETS
+from ppma.hyper_agent.ports.ask import LiveInputSource
 
 SCRUBBED_ENV = (
     "CLAUDECODE",
@@ -81,6 +82,27 @@ class Invocation:
 
 
 @dataclass(frozen=True, slots=True)
+class LiveInvocation:
+    """A CLI run whose input stays open: more user messages join it while it works (#279).
+
+    ``message`` is the first user message, already encoded in the engine's streaming form as one
+    line, its newline included; ``encode`` encodes each later one the same way, so the encoding
+    stays the adapter's business while the pipe stays this module's. ``on_line`` sees every
+    stdout line and returns whether the session should keep its input open: ``False`` on the
+    answer to the newest message written, which closes the input and lets the CLI exit.
+    """
+
+    argv: tuple[str, ...]
+    message: bytes
+    timeout: float
+    env: Mapping[str, str]
+    cwd: Path
+    inbox: LiveInputSource
+    encode: Callable[[str], bytes]
+    on_line: Callable[[bytes], bool]
+
+
+@dataclass(frozen=True, slots=True)
 class CompletedRun:
     """Exit code and output bytes (bounded diagnostic tails when streaming).
 
@@ -95,6 +117,7 @@ class CompletedRun:
 
 
 Runner = Callable[[Invocation], Awaitable[CompletedRun]]
+LiveRunner = Callable[[LiveInvocation], Awaitable[CompletedRun]]
 
 OUTPUT_TAIL = 64 * 1024
 MAX_STDOUT_LINE = 32 * 1024 * 1024
@@ -124,50 +147,62 @@ async def _stream_output(
         finally:
             process.stdin.close()
 
-    dropped = 0
-
-    async def read(reader: asyncio.StreamReader, *, lines: bool) -> bytes:
-        nonlocal dropped
-        tail = bytearray()
-        pending = bytearray()
-        over = False  # this event is past the cap: its payload stays out of memory
-        while chunk := await reader.read(64 * 1024):
-            tail.extend(chunk)
-            del tail[:-OUTPUT_TAIL]
-            if not lines:
-                continue
-            parts = chunk.split(b"\n")
-            for index, part in enumerate(parts):
-                # Bound the line before copying it; readline's default 64 KiB limit is too small.
-                if over or len(pending) + len(part) > MAX_STDOUT_LINE:
-                    if not over:
-                        dropped += 1
-                    over = True
-                else:
-                    pending.extend(part)
-                if index < len(parts) - 1:  # the event ended
-                    if not over:
-                        assert call.stdout_line is not None
-                        call.stdout_line(bytes(pending))
-                    pending.clear()
-                    over = False
-        if lines and pending and not over:
-            assert call.stdout_line is not None
-            call.stdout_line(bytes(pending))
-        return bytes(tail)
-
+    dropped = [0]
     writer = asyncio.create_task(write())
-    stdout = asyncio.create_task(read(process.stdout, lines=True))
-    stderr = asyncio.create_task(read(process.stderr, lines=False))
+    stdout = asyncio.create_task(
+        _read_stream(process.stdout, lines=True, on_line=call.stdout_line, dropped=dropped)
+    )
+    stderr = asyncio.create_task(
+        _read_stream(process.stderr, lines=False, on_line=None, dropped=dropped)
+    )
     waiter = asyncio.create_task(process.wait())
     tasks = (writer, stdout, stderr, waiter)
     try:
         await asyncio.gather(*tasks)
-        return stdout.result(), stderr.result(), dropped
+        return stdout.result(), stderr.result(), dropped[0]
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _read_stream(
+    reader: asyncio.StreamReader,
+    *,
+    lines: bool,
+    on_line: Callable[[bytes], None] | None,
+    dropped: list[int],
+) -> bytes:
+    """Read a child's output, returning its bounded tail; ``[0]`` counts the events dropped.
+
+    With ``lines`` each complete line goes to ``on_line`` as soon as it arrives, so an event
+    past ``MAX_STDOUT_LINE`` costs only its own payload: the stream carries on (the #372 rule).
+    """
+    tail = bytearray()
+    pending = bytearray()
+    over = False  # this event is past the cap: its payload stays out of memory
+    while chunk := await reader.read(64 * 1024):
+        tail.extend(chunk)
+        del tail[:-OUTPUT_TAIL]
+        if not lines:
+            continue
+        parts = chunk.split(b"\n")
+        for index, part in enumerate(parts):
+            # Bound the line before copying it; readline's default 64 KiB limit is too small.
+            if over or len(pending) + len(part) > MAX_STDOUT_LINE:
+                if not over:
+                    dropped[0] += 1
+                over = True
+            else:
+                pending.extend(part)
+            if index < len(parts) - 1:  # the event ended
+                if not over and on_line is not None:
+                    on_line(bytes(pending))
+                pending.clear()
+                over = False
+    if lines and pending and not over and on_line is not None:
+        on_line(bytes(pending))
+    return bytes(tail)
 
 
 def _windows() -> bool:
@@ -252,26 +287,40 @@ async def _stop_tree(process: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(process.wait(), timeout=3)
 
 
+EXIT_GRACE = 10.0
+"""Seconds a finished streaming session may take to exit after its input is closed (#279).
+
+The turn is answered by then, so a CLI that lingers past it is killed with what it started: the
+answer is in hand and the group must not outlive the attempt."""
+
+
+async def _spawn(
+    argv: tuple[str, ...], env: Mapping[str, str], cwd: Path
+) -> asyncio.subprocess.Process:
+    """Start a CLI with piped stdio in its own session/process group (#164)."""
+    creation = (
+        {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)}
+        if _windows()
+        else {"start_new_session": True}
+    )
+    return await asyncio.create_subprocess_exec(
+        *windows_cli_argv(argv),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=dict(env),
+        cwd=str(cwd),
+        **creation,
+    )
+
+
 async def run_subprocess(call: Invocation) -> CompletedRun:
     """Run a headless CLI with stdin, not a shell, and reap children on exit.
 
     POSIX children get their own session/process group. Windows children get their
     own process group and on timeout/cancellation taskkill terminates descendants.
     """
-    creation = (
-        {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)}
-        if _windows()
-        else {"start_new_session": True}
-    )
-    process = await asyncio.create_subprocess_exec(
-        *windows_cli_argv(call.argv),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=dict(call.env),
-        cwd=str(call.cwd),
-        **creation,
-    )
+    process = await _spawn(call.argv, call.env, call.cwd)
     try:
         if call.stdout_line is None:
             stdout, stderr = await asyncio.wait_for(process.communicate(call.stdin), call.timeout)
@@ -284,6 +333,79 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
         await _stop_tree(process)
         raise
     return CompletedRun(process.returncode or 0, stdout, stderr, dropped)
+
+
+async def run_live_subprocess(call: LiveInvocation) -> CompletedRun:
+    """Run a CLI whose input stays open for messages that arrive while it works (#279).
+
+    The first message is written at once and the input stays open. Each message the mailbox hands
+    over is written as the next user message of the same session. ``on_line`` ends the session on
+    the answer to the newest message written: the input is then closed and the CLI exits by
+    itself, or is killed with what it started after ``EXIT_GRACE``.
+    """
+    process = await _spawn(call.argv, call.env, call.cwd)
+    assert process.stdin is not None
+    assert process.stdout is not None
+    assert process.stderr is not None
+    finished = asyncio.Event()
+    dropped = [0]
+    killed = False
+
+    async def pump() -> None:
+        assert process.stdin is not None
+        try:
+            process.stdin.write(call.message)
+            await process.stdin.drain()
+            while True:
+                text = await call.inbox.take()
+                if text is None:
+                    return
+                process.stdin.write(call.encode(text))
+                await process.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError, ValueError):
+            pass  # the session ended first; its answer is what the transcript has
+
+    def on_line(line: bytes) -> None:
+        if not call.on_line(line):
+            finished.set()
+
+    async def supervise() -> None:
+        nonlocal killed
+        answered = asyncio.create_task(finished.wait())
+        await asyncio.wait({answered, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        answered.cancel()
+        with contextlib.suppress(Exception):
+            process.stdin.close()
+        writer.cancel()
+        if waiter.done():
+            return  # the CLI exited before the turn was answered (an error, or a shorter run)
+        try:
+            await asyncio.wait_for(asyncio.shield(waiter), EXIT_GRACE)
+        except TimeoutError:
+            killed = True
+            await _stop_tree(process)
+
+    stdout = asyncio.create_task(
+        _read_stream(process.stdout, lines=True, on_line=on_line, dropped=dropped)
+    )
+    stderr = asyncio.create_task(
+        _read_stream(process.stderr, lines=False, on_line=None, dropped=dropped)
+    )
+    writer = asyncio.create_task(pump())
+    waiter = asyncio.create_task(process.wait())
+    tasks = (writer, stdout, stderr, waiter)
+    try:
+        await asyncio.wait_for(supervise(), call.timeout)
+        await asyncio.gather(stdout, stderr)
+        code = 0 if killed else (process.returncode or 0)
+        return CompletedRun(code, stdout.result(), stderr.result(), dropped[0])
+    except BaseException:
+        await _stop_tree(process)
+        raise
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:

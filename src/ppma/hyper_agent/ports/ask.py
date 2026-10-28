@@ -158,6 +158,22 @@ class AskBudget:
     """Optional OpenAI-compatible thinking switch; None keeps the provider default (#857)."""
 
 
+class LiveInputSource(Protocol):
+    """The mailbox an ask reads while it runs: input that arrives after it was asked (#279).
+
+    Missions puts a message here while the attempt runs (the content of
+    ``hyper_agent.ports.harness.LiveInput``) and an engine that can keep its session's input
+    open takes it with :meth:`take`, writes it into the running conversation and lets the model
+    answer it. ``take`` waits until a message arrives and returns ``None`` once no more will:
+    the ask is over. An adapter that cannot stream leaves the mailbox alone, and delivery to it
+    is refused, so the caller keeps the input for the mission's next authorized turn
+    (ADR-0044 §6.2).
+    """
+
+    async def take(self) -> str | None:
+        """The next message for the running session, or ``None`` when the ask ended."""
+
+
 @dataclass(frozen=True, slots=True)
 class AskRequest:
     """One question to an agent.
@@ -201,6 +217,12 @@ class AskRequest:
     engine and nothing routes on it; a shadow run carries it onto the record, so the outcome that
     later answers that decision can join the question (``ShadowLog.attach_outcomes``). A replayed
     or retried ask keeps it, so the join survives a re-run."""
+    live: LiveInputSource | None = None
+    """Input that arrives while the ask runs (#279, ADR-0029 decision 5).
+
+    Set only for a mission attempt whose harness declared live input; ``None`` everywhere else,
+    and then no message reaches the engine mid-ask. An adapter that cannot stream ignores it and
+    the ask is exactly what it was without it."""
 
 
 @dataclass(frozen=True, slots=True)

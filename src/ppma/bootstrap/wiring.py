@@ -527,7 +527,9 @@ def mission_harness(
     (#157, #1793 F1); ``trust`` is the engine's (ADR-0033), else ``claude-code``'s default. The
     agent factory itself is ``mission_agent_for``, shared with the roster harness (#855).
     ``money`` is the owner's S2 admission policy, so each dispatch's ask carries the ledger's
-    terms (#157)."""
+    terms (#157). Live input is declared (#279): the CLI's ``--input-format stream-json`` keeps
+    the session open, so an input the Core authorizes while the dispatch runs is written into
+    the same session instead of waiting for the mission's next turn."""
     engine_home = mission_engine_home(workspace_root)
     check_mission_sandbox(workspace_root, hidden, engine_home, CLAUDE_CONFIG_DIR_ENV)
     bare = mission_agent_for(
@@ -542,7 +544,7 @@ def mission_harness(
         # every retry the policy makes (#1793 F1).
         return wrap(CallPolicyAgent(admit(cleared), clock=clock))
 
-    return WorkspaceHarness(agent_for, clock=clock, money=money)
+    return WorkspaceHarness(agent_for, clock=clock, money=money, live=True)
 
 
 class CheckedInClaude:

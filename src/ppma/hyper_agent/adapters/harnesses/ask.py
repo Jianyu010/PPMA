@@ -28,17 +28,20 @@ on a capped live call, so a deployment without a ledger admits no capped mission
 import copy
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, ClassVar
 
 from pydantic import ValidationError
 
 from ppma.hyper_agent.adapters.agents._render import render_body, shape_text
+from ppma.hyper_agent.adapters.harnesses._live import LiveChannel
 from ppma.hyper_agent.ports import (
     Artifact,
     DispatchEnvelope,
     DispatchOutcome,
     DispatchResult,
+    LiveInput,
     MissionAnswer,
     ModelProvenance,
     MoneyPolicy,
@@ -66,9 +69,33 @@ class MissionHarness:
 
     answer_shape: ClassVar[type[MissionAnswer]] = MissionAnswer
 
-    def __init__(self, *, clock: Callable[[], datetime], money: MoneyPolicy | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], datetime],
+        money: MoneyPolicy | None = None,
+        live: bool = False,
+    ) -> None:
         self._clock = clock
         self._money = money
+        self._live = live
+        self._channels: dict[str, LiveChannel] = {}
+
+    @property
+    def supports_live_input(self) -> bool:
+        """Whether this harness declared that its engines take input while a dispatch runs.
+
+        A declaration, never an inference (ADR-0044 §6.5): the deployment names it when it wires
+        a harness whose engine can stream, and every other harness leaves it ``False``.
+        """
+        return self._live
+
+    async def deliver(self, dispatch_id: str, message: LiveInput) -> bool:
+        """Hand an authorized input to the dispatch that is running, if one is reading it."""
+        channel = self._channels.get(dispatch_id)
+        if channel is None:
+            return False
+        return channel.deliver(message.content)
 
     @property
     def name(self) -> str:
@@ -112,6 +139,18 @@ class MissionHarness:
                 "the mission envelope carries no instructions (ADR-0028 decision 4)",
             )
         request = self._request(envelope)
+        channel = self._open_channel(envelope)
+        try:
+            return await self._answered(envelope, request, channel)
+        finally:
+            self._close_channel(envelope.dispatch_id)
+
+    async def _answered(
+        self, envelope: DispatchEnvelope, request: AskRequest, channel: LiveChannel | None
+    ) -> DispatchResult:
+        """The ask, carrying this harness's live mailbox when it declared one."""
+        if channel is not None:
+            request = replace(request, live=channel)
         sent = _sent_input(request)
         try:
             answer = await self._agent_for(envelope).ask(request)
@@ -156,6 +195,20 @@ class MissionHarness:
             handoff_applied=parsed.handoff_applied,
             sent_input=sent,
         )
+
+    def _open_channel(self, envelope: DispatchEnvelope) -> LiveChannel | None:
+        """The mailbox this dispatch's engine reads while it runs, when one was declared."""
+        if not self._live:
+            return None
+        channel = LiveChannel()
+        self._channels[envelope.dispatch_id] = channel
+        return channel
+
+    def _close_channel(self, dispatch_id: str) -> None:
+        """Take the mailbox away: an input arriving now is refused, not queued to no one."""
+        channel = self._channels.pop(dispatch_id, None)
+        if channel is not None:
+            channel.close()
 
     def _request(self, envelope: DispatchEnvelope) -> AskRequest:
         """The ``mission.run`` ask. Without a transcript it is the fresh mission's request.
@@ -319,9 +372,14 @@ class AskHarness(MissionHarness):
     """Runs one dispatch as one ``mission.run`` ask of the shared agent (no tools of its own)."""
 
     def __init__(
-        self, agent: Agent, *, clock: Callable[[], datetime], money: MoneyPolicy | None = None
+        self,
+        agent: Agent,
+        *,
+        clock: Callable[[], datetime],
+        money: MoneyPolicy | None = None,
+        live: bool = False,
     ) -> None:
-        super().__init__(clock=clock, money=money)
+        super().__init__(clock=clock, money=money, live=live)
         self._agent = agent
 
     @property
