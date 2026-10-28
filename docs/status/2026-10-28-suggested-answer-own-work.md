@@ -1,0 +1,1 @@
+- 2026-10-28 — **A suggested answer may name the owner's own work (#1782)**: a past answer offered as a `ui.ask` option is checked with the same own-work exemption as the args (#1764), so one naming `<handle>/<repo>#<n>` is offered to the app that reported that work even when a health entry holds the handle.
