@@ -21,6 +21,16 @@ _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 _SHA = re.compile(r"[a-f0-9]{40}\Z")
 _MAX_CASES = 64
 _PRODUCER = "trusted-main-nightly-real-app-executor"
+_OBS_PROBE_REASONS = {
+    "vault_unconfigured": "set LIVE_APP_E2E_OBSIDIAN_VAULT on the Nightly runner",
+    "vault_not_absolute": "configure an absolute test Vault path",
+    "vault_missing": "provision an accessible Obsidian test Vault with .obsidian/",
+    "vault_symlink": "remove test Vault path symlinks",
+    "vault_not_marked": "authorize a dedicated test Vault with its marker file",
+    "obsidian_not_installed": "install Obsidian on the Nightly runner",
+    "gui_unavailable": "provide a graphical Obsidian session on the Nightly runner",
+    "prerequisites_present": "provide verified real app event, command, ACK and readback",
+}
 _REQUIRED_PROOF = (
     "connector_id",
     "app_id",
@@ -176,6 +186,30 @@ def render_summary(result: Report) -> str:
     )
 
 
+def _explain_probe_blocker(result: Report, path: Path | None) -> None:
+    """Add a *blocking* runner diagnosis; no probe can grant real-app PASS."""
+    if path is None or result["status"] != "BLOCKED":
+        return
+    try:
+        candidate = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        result["reason"] = "Obsidian runner preflight unavailable or malformed"
+        return
+    if not isinstance(candidate, dict) or candidate.get("app") != "obsidian":
+        result["reason"] = "Obsidian runner preflight unavailable or malformed"
+        return
+    if candidate.get("real_app_execution_verified") is not False:
+        result["reason"] = "Obsidian preflight cannot attest real execution"
+        return
+    code = candidate.get("code")
+    reason = _OBS_PROBE_REASONS.get(code) if isinstance(code, str) else None
+    result["reason"] = (
+        f"Obsidian Nightly: {reason}; no real-app receipt was produced"
+        if reason
+        else "Obsidian runner preflight unavailable or malformed"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--enabled", choices=("true", "false"), default="false")
@@ -185,6 +219,7 @@ def main() -> int:
     parser.add_argument("--runner", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
+    parser.add_argument("--obsidian-preflight", type=Path)
     # Deliberately no receipt/trusted-producer CLI flag yet: an arbitrary file or
     # manual workflow input cannot impersonate a future #988 trusted app executor.
     args = parser.parse_args()
@@ -195,6 +230,8 @@ def main() -> int:
         attempt=args.attempt,
         runner=args.runner,
     )
+    if args.enabled == "true":
+        _explain_probe_blocker(result, args.obsidian_preflight)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as stream:
