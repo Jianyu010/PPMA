@@ -9,12 +9,12 @@ prove an automated full run. No untrusted candidate code is executed.
 from __future__ import annotations
 
 import argparse
-from contextlib import suppress
 import hashlib
 import json
 import os
 import re
 import urllib.error
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
