@@ -122,6 +122,9 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
 
     writes: list[dict[str, Any]] = []
     notices: list[dict[str, Any]] = []
+    # A receipt record is ``Receipt.model_dump(mode="json")`` written by
+    # ``commander/receipts.deltas()`` under ``receipts/<event_id>/<digest>``; the command that
+    # caused the effect is one of its fields, so counting by it needs no join and no key parsing.
     receipt_counts = Counter(
         record.get("command_id")
         for key, record in states.items()

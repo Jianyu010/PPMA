@@ -3,11 +3,12 @@
 import json
 import sqlite3
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from ppma.core.commander.receipts import Receipt, receipt_key
 from scripts.diagnose_one_shot import diagnose
 
 
@@ -70,6 +71,19 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
             f"surface/work/{ident}",
             {"status": "settled", "event_ids": [f"user-on-{day}"], "id": ident},
         )
+
+    def receipt(self, event_id: str, digest: str, command_id: str) -> None:
+        """One record as ``commander/receipts.deltas()`` writes it, built by the model itself."""
+        receipt = Receipt(
+            event_id=event_id,
+            target="obsidian",
+            type="obsidian.update_note",
+            digest=digest,
+            command_id=command_id,
+            decision_id=f"d{command_id}",
+            at=datetime.fromisoformat("2026-10-27T08:00:00+00:00"),
+        )
+        self.state(receipt_key(event_id, digest), receipt.model_dump(mode="json"))
 
     def report(self) -> dict[str, Any]:
         return diagnose(self.path, start=date(2026, 10, 27), days=2)
@@ -146,6 +160,19 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ValueError, "not a JSON object"):  # noqa: PT027
             self.report()
+
+    def test_receipts_are_counted_by_the_command_that_caused_the_effect(self) -> None:
+        self.command("first", 27)
+        self.command("second", 28)
+        # One effect caused by two events: receipts.deltas() writes one record under each event,
+        # and every record names the command that issued it.
+        self.receipt("evt1", "a" * 32, "first")
+        self.receipt("evt2", "a" * 32, "first")
+        # A record naming no command (a tolerant reader accepts it) counts for none.
+        self.state("receipts/evt3/" + "b" * 32, {"event_id": "evt3", "target": "obsidian"})
+        by_command = {item["command_id"]: item for item in self.report()["obsidian_writes"]}
+        assert by_command["first"]["event_receipts"] == 2
+        assert by_command["second"]["event_receipts"] == 0
 
     def test_missing_database_is_not_created(self) -> None:
         missing = self.path.parent / "missing.sqlite"
