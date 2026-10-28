@@ -335,3 +335,9 @@ def test_the_log_path_wraps_inside_its_cell_instead_of_widening_the_sheet() -> N
     page = PROFILE.read_text(encoding="utf-8")
     assert 'h("dl", { class: "facts", "data-profiling-status": "" }' in page
     assert 'h("dd", { "data-profiling-log": "" }' in page
+
+    # The Apps detail builds the same list from `fact(...)`, whose values are also `dd`s, so the
+    # same rule covers a list of app names that is one unbreakable token.
+    detail = (ASSETS / "js" / "apps.js").read_text(encoding="utf-8")
+    assert '{ class: "facts" },' in detail
+    assert '[h("dt", {}, term), h("dd", props, value)]' in detail
