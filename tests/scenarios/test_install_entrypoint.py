@@ -11,6 +11,7 @@ import json
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -72,6 +73,7 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 INSTALL = """#!/bin/sh
 set -eu
 env > "{dump}"
+sleep {pause}
 [ "{fail}" = no ] || exit 1
 mkdir -p "$HOME/.config/ppma" "$HOME/.local/bin"
 cp "$PPMA_HANDOVER_SRC/ppma" "$HOME/.local/bin/ppma"
@@ -98,12 +100,14 @@ def _release(
     flow: dict[str, Any] | None = None,
     flow_delay: float = 0.0,
     null_after: int | None = None,
+    pause: int = 0,
 ) -> Path:
     release = tmp_path / "release"
     (release / "src" / "scripts").mkdir(parents=True)
     (release / "src" / "scripts" / "install.sh").write_text(
         INSTALL.format(
             dump=tmp_path / "install-env.txt",
+            pause=pause,
             fail="yes" if install_fails else "no",
             channel=channel,
         )
@@ -275,6 +279,33 @@ def test_the_settle_wait_never_spends_the_evidence_budget(
     assert _run(tmp_path / "busy", monkeypatch, release, busy)["predicates"] == [False]
     log = (tmp_path / "busy" / "evidence" / "log.txt").read_text()
     assert log.splitlines()[-1] == "unsettled: 1"
+
+
+def test_the_installer_window_is_what_the_case_budget_leaves() -> None:
+    """``budget.minutes`` decides how long a cold install may take, never a fixed window (#1284)."""
+    now = time.monotonic()
+    assert install_entrypoint._install_window(now + 600) == pytest.approx(
+        600 - install_entrypoint.START_RESERVE_S, abs=1.0
+    )
+    # A budget the install has already spent leaves the floor, never a negative window: the
+    # installer still runs, so a spent budget cannot turn a broken install into a silent timeout.
+    assert install_entrypoint._install_window(now) == install_entrypoint.INSTALL_FLOOR_S
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_short_budget_kills_the_installer_at_its_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The window is enforced where the budget leaves it, and the attempt still says so."""
+    monkeypatch.setattr(install_entrypoint, "START_RESERVE_S", 10_000.0)
+    monkeypatch.setattr(install_entrypoint, "INSTALL_FLOOR_S", 1.0)
+    started = time.monotonic()
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, pause=10))
+    assert time.monotonic() - started < 6.0, "the installer was not held to the floor"
+    assert receipt == {"steps": [False], "predicates": [False], "hard_invariants": False,
+                       "calls_used": 0}  # fmt: skip
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert "install.sh did not finish within 1 s" in log
 
 
 @pytest.mark.usefixtures("loopback_only")

@@ -200,7 +200,11 @@ pre-fetch, or one without `release.json`, is BLOCKED; a failed install fails the
 `GET /v0/spaces/me/flow` (ADR-0033), that policy is written as `flow.json` beside the four §7.3
 files — optional evidence, so a stable release that predates the route records no policy and
 `flow_policy` stays unverified rather than failing the install (#1287). `link_entrypoint.py`
-reads the same route from its own PPMA and writes it the same way.
+reads the same route from its own PPMA and writes it the same way. How long the installer may run
+is the case's own `budget.minutes` less what the start and the evidence need, never a fixed
+constant: a cold `uv tool install` of PPMA's dependency tree is minutes of download, and the old
+240 s window expired under it on the gate box — three repeats at 240.29 s with 1.35 s of CPU,
+which read as a failed installer (#1284).
 
 ### Missions cadence bridge (#1477, #1492 J/L)
 
