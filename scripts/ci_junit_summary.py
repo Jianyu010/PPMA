@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from importlib import import_module
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -21,11 +22,11 @@ def summary(path: Path) -> dict[str, int] | None:
         return None
     if str(ROOT / "dashboard") not in sys.path:
         sys.path.insert(0, str(ROOT / "dashboard"))
-    from gsb.reports import junit
-
     try:
-        parsed = junit(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError, TypeError, ET.ParseError):
+        # The dashboard is a vendored runtime tree, not a mypy import root.
+        # Load its canonical JUnit parser only when evidence is present.
+        parsed = import_module("gsb.reports").junit(path.read_text(encoding="utf-8"))
+    except (ImportError, OSError, UnicodeError, ValueError, TypeError, ET.ParseError):
         return None
     if not parsed:
         return None
