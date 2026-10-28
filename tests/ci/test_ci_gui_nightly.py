@@ -137,8 +137,12 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert canonical["env"]["CANDIDATE_SHA"] == "${{ github.sha }}"
     verifier = next(step for step in steps if step.get("id") == "verify")
     assert verifier["if"] == "always()"
-    assert "scenario-execution.json" in verifier["run"]
-    assert "zero model calls" in verifier["run"]
+    assert "python -m tests.scenarios.gui_evidence" in verifier["run"]
+    assert ".ppma/gui-results/scenario-runner" in verifier["run"]
+    assert verifier["env"]["CANDIDATE_SHA"] == "${{ github.sha }}"
+    evidence_verifier = (ROOT / "tests/scenarios/gui_evidence.py").read_text(encoding="utf-8")
+    assert "scenario-execution.json" in evidence_verifier
+    assert "zero model calls" in evidence_verifier
     for case in ("web-request-box", "settings-controls"):
         assert case in execute["run"]
     for locale in ("EN/ZH", "fake"):

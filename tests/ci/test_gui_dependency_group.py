@@ -88,9 +88,11 @@ def test_manual_gui_report_exercises_the_canonical_fake_scenario_runner() -> Non
     assert (
         "--platform linux --max-calls 0 --gui --out .ppma/gui-results/scenario-runner" in workflow
     )
-    assert 'report.get("observed_calls_used") != 0' in workflow
-    assert '("gui-controls", "web-request-box")' in workflow
-    assert '("gui-controls", "settings-controls")' in workflow
-    assert "GUI_SCENARIO_OBSERVED_ONLY" in workflow
+    assert "python -m tests.scenarios.gui_evidence" in workflow
+    verifier = (_ROOT / "tests/scenarios/gui_evidence.py").read_text(encoding="utf-8")
+    assert 'report.get("observed_calls_used") != 0' in verifier
+    assert '("gui-controls", "web-request-box")' in verifier
+    assert '("gui-controls", "settings-controls")' in verifier
+    assert "GUI_SCENARIO_OBSERVED_ONLY" in verifier
     assert "workflow_dispatch:" in workflow
     assert "schedule:" not in workflow
