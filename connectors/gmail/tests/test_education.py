@@ -386,6 +386,38 @@ def test_a_move_is_the_task_the_mail_named_and_no_other(body: str, at: str) -> N
     assert notice.due.at == at
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        # The clause names the same task after a determiner or a possessive (#1886 F41).
+        "Problem Set 3 is due November 3, 2026, but this problem set was moved to "
+        "December 10, 2026.",
+        "Problem Set 3 is due November 3, 2026, but our problem set has been moved to "
+        "December 10, 2026.",
+        "Problem Set 3 is due November 3, 2026; the problem set's deadline was extended to "
+        "December 10, 2026.",
+    ],
+)
+def test_a_determiner_does_not_hide_the_deadlines_own_task(body: str) -> None:
+    notice = education.extract(mail("CS 101", body))
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-12-10"
+
+
+def test_an_abbreviation_does_not_join_the_next_event() -> None:
+    # "etc." ends the statement however the abbreviation list is read (#1886 F42).
+    notice = education.extract(
+        mail(
+            "CS 101 Problem Set 3",
+            "The deadline is Nov. 3, 2026, etc. The final exam was moved to December 10, 2026.",
+        )
+    )
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-11-03"
+
+
 def test_an_abbreviated_month_keeps_its_date() -> None:
     # "Nov. 3" is a date, not a sentence that ends before its day (#1886 F9).
     notice = education.extract(mail("CS 101 Problem Set 3", "The deadline is Nov. 3, 2026."))

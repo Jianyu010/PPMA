@@ -80,10 +80,10 @@ _INSTRUCTION = re.compile(
 
 _ORIGINAL = re.compile(r"^-{2,}\s*(?:original|forwarded)\s+message\s*-{2,}$", re.I)
 _ABBREVIATION = re.compile(
-    r"\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|no|nos|num|vs|etc|e\.g|i\.e)\.$",
-    re.I,
+    r"\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|no|nos|num)\.$", re.I
 )
-"""A word whose period is not the end of the sentence before it."""
+"""A word whose period is not the end of the statement before it when a day follows it. "etc." and
+"vs." end sentences however they are written (#1886 F9, F42)."""
 _ATTRIBUTION = re.compile(r"^On\s.+(?:wrote|writes):\s*$", re.I)
 
 _MONTHS = {
@@ -154,10 +154,16 @@ _TAIL = re.compile(
 """What may follow a clause break and still be about the same deadline: the deadline itself as the
 subject, its auxiliaries, or a parenthetical adverb. A new subject — "the final exam", "office
 hours" — is another event's move (#1886 F35, F36)."""
-_LEAD = re.compile(r"^[\s,;:.()\[\]|\-]*(?:(?:the|a|an)\s+)?", re.I)
-"""Separators and an article in front of the subject a clause after a break writes."""
-_POSSESSIVE = re.compile(r"\s*(?:'s|\u2019s)\b", re.I)
-"""A task written as a modifier of another subject ("Problem Set 3's review session")."""
+_LEAD = re.compile(
+    r"^[\s,;:.()\[\]|\-]*(?:(?:the|a|an|this|that|these|those|our|your|my|its|their)\s+)?",
+    re.I,
+)
+"""Separators and the determiner in front of the subject a clause after a break writes."""
+_POSSESSIVE = re.compile(r"\s*(?:'s|\u2019s)\s*(\w+)", re.I)
+"""A task written as a modifier of another subject ("Problem Set 3's review session"), which is
+that subject's, not the deadline's \u2014 unless what it modifies is the deadline itself ("the
+problem set's deadline") (#1886 F40, F41)."""
+_DEADLINE_NOUN = frozenset({"deadline", "deadlines", "due", "date", "submission", "submissions"})
 _BETWEEN = re.compile(r"\b(?:to|until|till|through)\b|→|->", re.I)
 """The range connector between the day a deadline moved from and the day it moved to."""
 _SOURCE = re.compile(r"\bfrom\W*$", re.I)
@@ -512,7 +518,7 @@ def _sentences(text: str) -> list[str]:
             part = part.strip()
             if not part:
                 continue
-            if out and _ABBREVIATION.search(out[-1]):
+            if out and _ABBREVIATION.search(out[-1]) and part[:1].isdigit():
                 out[-1] = f"{out[-1]} {part}"
             else:
                 out.append(part)
@@ -622,7 +628,10 @@ def _own_clause(text: str, start: int, prefix: str, subject: str) -> bool:
         return True
     lead = _LEAD.sub("", tail)
     named = _TASK.match(lead)
-    if named is None or _POSSESSIVE.match(lead[named.end() :]):
+    if named is None:
+        return False
+    possessive = _POSSESSIVE.match(lead[named.end() :])
+    if possessive is not None and possessive.group(1).lower() not in _DEADLINE_NOUN:
         return False
     return _names(named.group(0), f"{subject}\n{text[:start]}")
 
