@@ -944,3 +944,33 @@ async def test_reconciliation_ignores_a_later_message_with_the_same_text(
         assert fake.sent == []
     finally:
         await linked.close()
+
+
+@pytest.mark.anyio
+async def test_document_command_reaches_connector_and_returns_outcome(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, base = upstream
+    north = North()
+    linked = link(tmp_path / "app.db", north, fake, base)
+    url = "https://example.feishu.cn/docx/ABC123"
+
+    async def read_document(value: str) -> dict[str, object]:
+        assert value == url
+        return {
+            "document_id": "ABC123",
+            "source_url": url,
+            "text": "shared text",
+            "truncated": False,
+        }
+
+    monkeypatch.setattr(linked.api, "read_document", read_document)
+    try:
+        request = command(type="feishu.read_document", payload={"url": url}, confidence=1.0)
+        await linked.runtime._handle_command(request)
+        outcome = linked.runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert outcome.payload["result"]["text"] == "shared text"
+    finally:
+        await linked.close()

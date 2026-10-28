@@ -17,10 +17,12 @@ are built from fixed text and the numeric code.
 """
 
 import json
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -185,6 +187,7 @@ class FeishuAPI:
         )
         self._tokens = TenantTokens(self._client, credentials)
         self._credentials = credentials
+        self._region = "larksuite.com" if base.rstrip("/") == BASE_LARK else "feishu.cn"
 
     async def aclose(self) -> None:
         """Release the HTTP client."""
@@ -237,6 +240,66 @@ class FeishuAPI:
             raise ProviderError(502, f"Feishu refused the request (code {code}).")
         data = body.get("data")
         return data if isinstance(data, dict) else {}
+
+    async def read_document(self, url: str) -> dict[str, object]:
+        """Read an explicitly named upgraded document, bounded before parsing its response."""
+        try:
+            parsed = urlsplit(url)
+            host = parsed.hostname or ""
+            port = parsed.port
+        except ValueError:
+            raise RefusedError(400, "Invalid document URL.") from None
+        match = re.fullmatch(r"/docx/([A-Za-z0-9]{1,128})/?", parsed.path)
+        if (
+            parsed.scheme != "https"
+            or not host.endswith("." + self._region)
+            or parsed.username
+            or parsed.password
+            or port not in (None, 443)
+            or not match
+        ):
+            raise RefusedError(400, "Expected a document URL in the configured Feishu/Lark region.")
+        document_id = match.group(1)
+        token = await self._tokens.token()
+        try:
+            async with self._client.stream(
+                "GET",
+                f"/docx/v1/documents/{document_id}/raw_content",
+                headers={"Authorization": f"Bearer {token}"},
+            ) as response:
+                if response.status_code >= 400:
+                    raise ProviderError(
+                        response.status_code, "Feishu could not read this document."
+                    )
+                chunks = bytearray()
+                async for chunk in response.aiter_bytes():
+                    chunks.extend(chunk)
+                    if len(chunks) > 1_000_000:
+                        raise ProviderError(
+                            502, "Feishu document response exceeded the size limit."
+                        )
+        except httpx.TimeoutException:
+            raise ProviderError(504, "Feishu did not answer in time.") from None
+        except httpx.TransportError:
+            raise ProviderError(503, "Feishu is unreachable.") from None
+        try:
+            body = json.loads(chunks)
+        except (ValueError, UnicodeDecodeError):
+            raise ProviderError(502, "Feishu's document response was invalid.") from None
+        if not isinstance(body, dict) or body.get("code") != 0:
+            raise ProviderError(
+                502, "Feishu refused the document; check its application access and permissions."
+            )
+        data = body.get("data")
+        text = data.get("content") if isinstance(data, dict) else None
+        if not isinstance(text, str):
+            raise ProviderError(502, "Feishu did not return document text.")
+        return {
+            "document_id": document_id,
+            "source_url": f"https://{host}/docx/{document_id}",
+            "text": text[:20000],
+            "truncated": len(text) > 20000,
+        }
 
     async def chats(self) -> list[dict[str, Any]]:
         """Every chat the app is a member of, through at most ``MAX_PAGES`` pages."""

@@ -33,7 +33,7 @@ from ppma_contracts.envelope import Message
 from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeStatus
 from ppma_feishu import store
 from ppma_feishu.api import FeishuAPI, Page, ProviderError, RefusedError
-from ppma_feishu.manifest import SendText
+from ppma_feishu.manifest import ReadDocument, SendText
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +89,14 @@ class FeishuConnector:
         runtime.on_new_install(self._reset)
         runtime.reconcile("feishu.send_text")(self.reconcile)
         runtime.tool("feishu.send_text")(self.send_text)
+        runtime.tool("feishu.read_document")(self.read_document)
         runtime.resource("feishu://message/{chat_id}/{message_id}")(self.resource)
         self._purge_decided_sends()
+
+    async def read_document(self, call: ToolCall) -> dict[str, object]:
+        """Read a document accessible to the app, never as the user."""
+        args = ReadDocument.model_validate(call.args)
+        return await self.api.read_document(args.url)
 
     # ---------------------------------------------------------------- sending
 

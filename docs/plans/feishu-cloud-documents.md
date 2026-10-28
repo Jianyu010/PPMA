@@ -1,13 +1,12 @@
 # Feishu cloud document access
 
-Issue: #1844. This is a proposal; it does not implement document access.
+Issue: #1844. The first implementation reads explicitly shared docx links; wiki and live verification remain open.
 
 ## User path
 
 The owner supplies a Feishu or Lark document link and asks PPMA to read it. The connector resolves
 only supported document links for its configured region and reads a bounded document through the
-provider API. PPMA receives the document text with its source identity and revision, marked
-personal. An inaccessible document, an unsupported link, or a truncated result is stated clearly;
+provider API. PPMA receives the document text with its source identity. Revision is not yet returned. An inaccessible document, an unsupported link, or a truncated result is stated clearly;
 no failure is presented as an empty document.
 
 ## Identity and scope
@@ -37,4 +36,4 @@ to an entire drive or automatically ingest documents merely because they are dis
 
 A supported document explicitly shared with the application can be read by request; inaccessible
 or unsupported documents fail clearly. Offline tests demonstrate the complete path without a real
-provider call. Until that work lands, the Feishu connector remains chat-only.
+provider call. The initial connector tool is implemented; full PPMA request-path and live tenant verification remain open.
