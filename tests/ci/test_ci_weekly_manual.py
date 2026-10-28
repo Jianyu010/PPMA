@@ -193,8 +193,9 @@ def test_owner_explicit_overrule_is_not_machine_pass() -> None:
 def test_manual_workflow_can_read_issue_attestation_without_broadening_write_scope() -> None:
     """Job permissions replace workflow defaults; the comment lookup needs issues: read."""
     workflow = yaml.safe_load(
-        (Path(__file__).resolve().parents[2] / ".github/workflows/weekly-manual-rollback.yml")
-        .read_text(encoding="utf-8")
+        (
+            Path(__file__).resolve().parents[2] / ".github/workflows/weekly-manual-rollback.yml"
+        ).read_text(encoding="utf-8")
     )
     permissions = workflow["jobs"]["manual"]["permissions"]
     assert permissions == {"contents": "write", "issues": "read"}
