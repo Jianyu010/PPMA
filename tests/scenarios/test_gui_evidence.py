@@ -1,9 +1,9 @@
 """Offline negatives for Nightly fake GUI per-attempt evidence verification (#1293)."""
+
 import json
 from pathlib import Path
 
 import pytest
-
 from tests.scenarios.gui_evidence import EvidenceError, verify
 
 SHA = "a" * 40
@@ -55,21 +55,24 @@ def test_reads_the_versioned_attempts_from_the_receipt(tmp_path):
     verify(root, SHA)
 
 
-@pytest.mark.parametrize("change", [
-    lambda r: r.update(candidate_sha="b" * 40),
-    lambda r: r.update(observed_calls_used=1),
-    lambda r: r.update(observed_calls_complete=False),
-    lambda r: r.update(selected_cases=3),
-    lambda r: r.update(evidence_layout="v1"),
-    lambda r: r.update(evidence_root="../outside"),
-    lambda r: r["cases"][0].update(state="BLOCKED"),
-    lambda r: r["cases"][0].update(calls_used=1),
-    lambda r: r["cases"][0].update(evidence_path="../old/attempt-0001"),
-    lambda r: r["cases"][0].update(evidence_path=f"{RUN}/../attempt-0001"),
-    lambda r: r["cases"][0].update(evidence_path=f"{RUN}/attempt-0001/fake"),
-    lambda r: r["cases"][0].update(case_id="../../external"),
-    lambda r: r["cases"][0].update(case_id="settings-controls"),
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r: r.update(candidate_sha="b" * 40),
+        lambda r: r.update(observed_calls_used=1),
+        lambda r: r.update(observed_calls_complete=False),
+        lambda r: r.update(selected_cases=3),
+        lambda r: r.update(evidence_layout="v1"),
+        lambda r: r.update(evidence_root="../outside"),
+        lambda r: r["cases"][0].update(state="BLOCKED"),
+        lambda r: r["cases"][0].update(calls_used=1),
+        lambda r: r["cases"][0].update(evidence_path="../old/attempt-0001"),
+        lambda r: r["cases"][0].update(evidence_path=f"{RUN}/../attempt-0001"),
+        lambda r: r["cases"][0].update(evidence_path=f"{RUN}/attempt-0001/fake"),
+        lambda r: r["cases"][0].update(case_id="../../external"),
+        lambda r: r["cases"][0].update(case_id="settings-controls"),
+    ],
+)
 def test_rejects_stale_or_mismatched_case_evidence(tmp_path, change):
     root, report = fixture(tmp_path)
     change(report)
