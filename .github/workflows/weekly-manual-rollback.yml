@@ -44,11 +44,23 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Fetch trusted main code, never the candidate tree
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - name: Fetch only trusted main writer code (not the candidate or runner checkout)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/manual-rollback/scripts"
+          chmod 700 "$RUNNER_TEMP/manual-rollback"
+          for name in ci_gate.py ci_weekly_manual.py; do
+            printf 'header = "Authorization: Bearer %s"\\n' "$GH_TOKEN" |
+              curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \\
+                -H "Accept: application/vnd.github.raw" \\
+                -o "$RUNNER_TEMP/manual-rollback/scripts/$name" \\
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$REF"
+          done
+          touch "$RUNNER_TEMP/manual-rollback/scripts/__init__.py"
 
       - name: Verify human attestation and create immutable manual-only rollback tag
         shell: bash
