@@ -1,0 +1,1 @@
+- 2026-10-28 — **The "I did not go ahead" notice holds at its edges (#1783)**: the Core's notice for a withheld effect is no longer dropped as a repeat of a feed answer, is not sent beside rule 15's hand-over ask when the hold is named only in `premises` or the work URI, and a capped `ui.ask` is noted once.
