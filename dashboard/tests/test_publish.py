@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import re
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from gsb.github import GitHubError
@@ -127,3 +128,59 @@ class PublishingTests(unittest.TestCase):
             token=''
             def get(self,path): return {'private':True}
         with self.assertRaises(ValueError): publish(GH(),self.site,'example/private')
+
+
+class RateLimitRetryTests(unittest.TestCase):
+    """#1923: a primary limit that resets within minutes is not a broken collector."""
+
+    def test_a_near_primary_reset_is_waited_out_once(self):
+        import publish as publisher
+        calls = []
+
+        def collect():
+            calls.append(1)
+            if len(calls) == 1:
+                raise GitHubError('rate limited', kind='rate_limited', status=403,
+                                  reset_at=time.time() + 30)
+            return 'snapshot'
+
+        with patch('publish.time.sleep') as sleep:
+            self.assertEqual(publisher.retry_after_rate_limit(collect), 'snapshot')
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertLessEqual(sleep.call_args.args[0], 31)
+
+    def test_a_second_refusal_is_not_retried_again(self):
+        import publish as publisher
+        calls = []
+
+        def collect():
+            calls.append(1)
+            raise GitHubError('rate limited', kind='rate_limited', status=403,
+                              reset_at=time.time() + 5)
+
+        with patch('publish.time.sleep'):
+            with self.assertRaises(GitHubError):
+                publisher.retry_after_rate_limit(collect)
+        self.assertEqual(len(calls), 2)
+
+    def test_a_far_secondary_or_unrelated_refusal_fails_at_once(self):
+        import publish as publisher
+        now = time.time()
+        for err in (
+            GitHubError('rate limited', kind='rate_limited', status=403, reset_at=now + 3600),
+            GitHubError('secondary', kind='rate_limited', status=429, reset_at=now + 5),
+            GitHubError('rate limited', kind='rate_limited', status=403),
+            GitHubError('forbidden', kind='forbidden', status=403, reset_at=now + 5),
+        ):
+            calls = []
+
+            def collect(err=err):
+                calls.append(1)
+                raise err
+
+            with patch('publish.time.sleep') as sleep:
+                with self.assertRaises(GitHubError):
+                    publisher.retry_after_rate_limit(collect)
+            self.assertEqual(len(calls), 1)
+            sleep.assert_not_called()

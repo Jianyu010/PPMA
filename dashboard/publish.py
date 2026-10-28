@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 from gsb import gitcode_sync, run_changes
 from gsb.github import GitHub, GitHubError, discover_token
@@ -131,6 +132,36 @@ def publish_batch(gh, repository, branch, base, files, *, source_token=None):
     return commit["sha"]
 
 
+RATE_LIMIT_WAIT_S = 300
+"""The longest primary rate-limit reset the collector waits out before failing (#1923).
+
+The daily Dashboard job can land while the repository's hourly ``GITHUB_TOKEN`` budget is spent.
+Failing at once reports a broken collector for a limit that resets within minutes.
+"""
+
+
+def rate_limit_wait(err, now=None):
+    """Seconds to wait for a primary rate-limit reset, or ``None`` when waiting cannot help."""
+    if not isinstance(err, GitHubError) or err.kind != "rate_limited" or err.status == 429:
+        return None  # a secondary limit carries its own retry-after, already spent inside GitHub
+    if err.reset_at is None:
+        return None
+    left = err.reset_at - (time.time() if now is None else now)
+    return left + 1 if 0 <= left <= RATE_LIMIT_WAIT_S else None
+
+
+def retry_after_rate_limit(collect):
+    """Run a read-only collection step once more after a near primary rate-limit reset."""
+    try:
+        return collect()
+    except GitHubError as err:
+        wait = rate_limit_wait(err)
+        if wait is None:
+            raise
+        time.sleep(wait)
+        return collect()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default="Jianyu010/PPMA")
@@ -163,13 +194,15 @@ def main():
         if args.incremental:
             from gsb.sync import Sync
             from gsb.incremental_project import build_snapshot
-            sync = Sync(gh, ROOT, args.repo, settings, requests=args.request_budget).collect(
-                changed_runs=run_changes.load_changes(os.environ.get("GSB_RUN_CHANGES_FILE"), args.repo))
+            sync = retry_after_rate_limit(lambda: Sync(
+                gh, ROOT, args.repo, settings, requests=args.request_budget).collect(
+                changed_runs=run_changes.load_changes(os.environ.get("GSB_RUN_CHANGES_FILE"), args.repo)))
             phase = "snapshot"
             snapshot = build_snapshot(sync)
             records = e2e_run_records(sync, snapshot)
         else:
-            snapshot = build_project(gh, args.repo, settings, history=args.history or None)
+            snapshot = retry_after_rate_limit(
+                lambda: build_project(gh, args.repo, settings, history=args.history or None))
         if deployment:
             snapshot["deployment"] = deployment
         export_site(args.output, snapshot)
