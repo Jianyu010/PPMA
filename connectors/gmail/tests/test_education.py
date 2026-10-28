@@ -313,6 +313,29 @@ def test_a_move_of_the_deadlines_own_clause_is_still_read(body: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("subject", "body"),
+    [
+        (
+            "CS 101 Problem Set 3",
+            "Problem Set 3 is due November 3, 2026, but Problem Set 4 was moved to "
+            "December 10, 2026.",
+        ),
+        (
+            "CS 101 Problem Set 30",
+            "Problem Set 3 is due November 3, 2026, but the exam was moved to December 10, 2026.",
+        ),
+    ],
+)
+def test_another_numbered_tasks_move_is_not_this_deadlines(subject: str, body: str) -> None:
+    # The clause has to name the task its number says: a move of Problem Set 4 is not a move of
+    # Problem Set 3, and the number is read whole (#1886 F37).
+    notice = education.extract(mail(subject, body))
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-11-03"
+
+
+@pytest.mark.parametrize(
     "body",
     [
         "The deadline from the registrar is November 3, 2026.",
