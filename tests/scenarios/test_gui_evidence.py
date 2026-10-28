@@ -20,12 +20,28 @@ def fixture(tmp_path: Path):
         for language in ("en", "zh"):
             output = root / relative / "gui-controls" / case_id / language / "result.json"
             output.parent.mkdir(parents=True)
-            output.write_text(json.dumps({"status": "PASS", "language": language}), encoding="utf-8")
-        cases.append({"scenario_id": "gui-controls", "case_id": case_id, "state": "OBSERVED_PASS",
-                      "calls_used": 0, "evidence_path": relative})
-    report = {"candidate_sha": SHA, "backend": "fake", "observed_calls_used": 0,
-              "observed_calls_complete": True, "selected_cases": len(cases),
-              "evidence_layout": "v2", "evidence_root": RUN, "cases": cases}
+            output.write_text(
+                json.dumps({"status": "PASS", "language": language}), encoding="utf-8"
+            )
+        cases.append(
+            {
+                "scenario_id": "gui-controls",
+                "case_id": case_id,
+                "state": "OBSERVED_PASS",
+                "calls_used": 0,
+                "evidence_path": relative,
+            }
+        )
+    report = {
+        "candidate_sha": SHA,
+        "backend": "fake",
+        "observed_calls_used": 0,
+        "observed_calls_complete": True,
+        "selected_cases": len(cases),
+        "evidence_layout": "v2",
+        "evidence_root": RUN,
+        "cases": cases,
+    }
     write(root, report)
     return root, report
 
@@ -64,7 +80,14 @@ def test_rejects_stale_or_mismatched_case_evidence(tmp_path, change):
 
 def test_rejects_missing_or_wrong_language(tmp_path):
     root, report = fixture(tmp_path)
-    path = root / report["cases"][0]["evidence_path"] / "gui-controls" / "web-request-box" / "zh" / "result.json"
+    path = (
+        root
+        / report["cases"][0]["evidence_path"]
+        / "gui-controls"
+        / "web-request-box"
+        / "zh"
+        / "result.json"
+    )
     path.write_text('{"status":"PASS","language":"en"}', encoding="utf-8")
     with pytest.raises(EvidenceError, match="language"):
         verify(root, SHA)
@@ -72,7 +95,14 @@ def test_rejects_missing_or_wrong_language(tmp_path):
 
 def test_rejects_missing_result_even_when_receipt_claims_pass(tmp_path):
     root, report = fixture(tmp_path)
-    path = root / report["cases"][1]["evidence_path"] / "gui-controls" / "settings-controls" / "en" / "result.json"
+    path = (
+        root
+        / report["cases"][1]["evidence_path"]
+        / "gui-controls"
+        / "settings-controls"
+        / "en"
+        / "result.json"
+    )
     path.unlink()
     with pytest.raises(EvidenceError, match="unreadable GUI evidence"):
         verify(root, SHA)
