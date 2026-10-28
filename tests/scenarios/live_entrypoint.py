@@ -407,8 +407,8 @@ def _failure_code(
         return "call_cap_exceeded"
     if seen.problems:
         return "driver_problem"
-    if seen.unsettled:
-        return "settle_incomplete"
+    # An unsettled implicit final barrier is recorded in log.txt, but does not
+    # change the existing hard-invariant contract unless a step or driver failed.
     return None
 
 
@@ -448,9 +448,9 @@ async def attempt(
     if missing := [name for name in REQUIRED_FILES if not (directory / name).is_file()]:
         return blocked(f"evidence missing: {', '.join(missing)}")
     sent, refused = _calls(seen.status)
-    # Fixed, redacted diagnostic and the hard-invariant verdict must describe the
-    # same failure. Prefer the actionable refusal/driver problem over its downstream
-    # symptom (an unsettled barrier). D9 remains an independent report-only check.
+    # Classify only existing hard-invariant failures. An unsettled implicit
+    # final barrier alone remains diagnostic, not a new hard failure (OpenCode F3).
+    # D9 remains an independent report-only check.
     failure_code = _failure_code(run.steps, seen, sent, refused, max_calls)
     clean = all(run.steps) and not seen.problems
     receipt = {
