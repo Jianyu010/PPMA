@@ -37,7 +37,13 @@ JOBS = {
         "Full live system tests (make live)",
         "Publish redacted Weekly receipt (no raw model transcripts)",
     ),
-    "weekly_fake": ("Execute zero-model-call", "Publish redacted fake observations"),
+    # These are the labels ``cadence-evidence.yml`` really gives the fake-profile steps. A
+    # shorter label here made the proof refuse every completed lane, so the names are pinned
+    # verbatim and a test compares them with the workflow file (#1909).
+    "weekly_fake": (
+        "Execute zero-model-call Weekly fake cases",
+        "Publish redacted fake observations (never a promotion receipt)",
+    ),
 }
 ARTIFACTS = {
     "audit": ("cadence-evidence", "audit.json"),
@@ -253,17 +259,10 @@ def inspect(
                 return block(f"{job_name}: missing step receipts")
             step_states: dict[str, str] = {}
             for required in required_steps:
-                # The fake executor's step label includes additional detail.
+                # Exact labels only: a prefix rule once let a renamed step look proven while
+                # the real lane used a longer label the proof could never match (#1909).
                 matches_steps = [
-                    s
-                    for s in steps
-                    if isinstance(s, Mapping)
-                    and isinstance(s.get("name"), str)
-                    and (
-                        s["name"].startswith(required)
-                        if required == "Execute zero-model-call"
-                        else s["name"] == required
-                    )
+                    s for s in steps if isinstance(s, Mapping) and s.get("name") == required
                 ]
                 if (
                     len(matches_steps) != 1

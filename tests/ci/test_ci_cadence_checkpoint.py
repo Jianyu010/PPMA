@@ -46,7 +46,10 @@ CADENCE_STEPS = {
         "Full live system tests (make live)",
         "Publish redacted Weekly receipt (no raw model transcripts)",
     ),
-    "weekly_fake": ("Execute zero-model-call", "Publish redacted fake observations"),
+    "weekly_fake": (
+        "Execute zero-model-call Weekly fake cases",
+        "Publish redacted fake observations (never a promotion receipt)",
+    ),
 }
 
 
@@ -68,12 +71,7 @@ def cadence_jobs() -> list[dict[str, Any]]:
             "status": "completed",
             "conclusion": "success",
             "steps": [
-                {
-                    "name": step + (" Weekly cases" if step == "Execute zero-model-call" else ""),
-                    "status": "completed",
-                    "conclusion": "success",
-                }
-                for step in steps
+                {"name": step, "status": "completed", "conclusion": "success"} for step in steps
             ],
         }
         for name, steps in CADENCE_STEPS.items()
