@@ -54,3 +54,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0047](0047-missions-may-run-commands-in-an-approved-checkout.md) | A mission may run commands in an approved checkout, and PPMA collects what it changed | Proposed |
 | [0048](0048-internal-profiling-is-a-bounded-local-side-channel.md) | Internal profiling is a bounded local side channel, off by default | Proposed |
 | [0049](0049-delivery-is-an-owner-confirmed-target-port.md) | Delivery is an owner-confirmed, recorded step behind a target port | Proposed |
+| [0050](0050-menu-surfaces-and-entry-id-retrieval.md) | Menu surfaces, entry-ID search and on-demand detail lookup | Proposed |
