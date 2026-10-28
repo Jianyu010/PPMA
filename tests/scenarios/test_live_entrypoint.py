@@ -225,7 +225,8 @@ def test_an_unsupported_case_is_blocked_before_any_build(
     case = _case(**change).model_dump(mode="json")
     context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
     receipt = live.run_case(case, context)
-    assert set(receipt) == {"blocked"}
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0  # refused before any build: nothing could be spent
     assert reason in receipt["blocked"]
 
 
@@ -236,7 +237,8 @@ def test_a_live_context_may_not_exceed_the_case_budget(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="call budget"):
             live.run_case(case, {**context, "max_calls": max_calls})
     assert live.run_case(case, {**context, "backend": "claude-code", "max_calls": 1}) == {
-        "blocked": "no live entrypoint for backend 'claude-code'"
+        "blocked": "no live entrypoint for backend 'claude-code'",
+        "calls_used": 0,
     }
 
 
@@ -270,7 +272,12 @@ def test_run_case_plays_a_checked_in_case_on_the_fake_row(tmp_path: Path) -> Non
             "local assertions only; trusted Weekly proof not established",
         ),
         (_silent, None, "FAIL", "declared predicate failed"),
-        (_silent, "no-evidence", "BLOCKED", "incomplete or over-budget executable evidence"),
+        (
+            _silent,
+            "no-evidence",
+            "BLOCKED",
+            f"entrypoint blocked: evidence missing: {', '.join(REQUIRED_FILES)}",
+        ),
     ],
 )
 def test_the_runner_judges_the_entrypoint_receipt(
@@ -376,7 +383,7 @@ def test_a_row_that_cannot_be_built_is_blocked(
 
     monkeypatch.setattr(live, "build", refuse)
     receipt = _attempt(tmp_path, _case(), _silent())
-    assert receipt == {"blocked": "the row could not be built: ValueError"}
+    assert receipt == {"blocked": "the row could not be built: ValueError", "calls_used": 0}
     assert not (tmp_path / "evidence").exists()
 
 

@@ -135,6 +135,35 @@ def _case_verdict(
     }
 
 
+DECLINED = re.compile(r"[\x20-\x7e]{1,200}\Z")
+"""What a declined attempt may say: one short printable line, never raw error or model text."""
+
+
+def _declined(receipt: Any, *, backend: str, budget: int) -> tuple[str, int | None] | None:
+    """A reviewed entrypoint's ``{"blocked": reason[, "calls_used": n]}``, or ``None``.
+
+    The README documents this form for an attempt the entrypoint cannot honestly run (a missing
+    stable pre-fetch, an unsupported row): the runner records BLOCKED, never a pass, and copies
+    only the validated reason. ``calls_used`` is optional because the entrypoint is the only
+    party that knows whether it spent anything: one that declined before any paid work states
+    zero, and one that cannot account its spend leaves the field out instead of guessing
+    (#1284). A malformed form is ``None``, so the caller's shape check refuses it fail-closed.
+    """
+    if not isinstance(receipt, dict) or "blocked" not in receipt:
+        return None
+    if set(receipt) not in ({"blocked"}, {"blocked", "calls_used"}):
+        return None
+    reason = receipt["blocked"]
+    if not isinstance(reason, str) or not DECLINED.fullmatch(reason):
+        return None
+    if "calls_used" not in receipt:
+        return reason, None
+    spent = receipt["calls_used"]
+    if type(spent) is not int or not 0 <= spent <= budget or (backend == "fake" and spent != 0):
+        return None
+    return reason, spent
+
+
 def _nightly_retry_is_allowed(tier: str, observation: dict[str, Any]) -> bool:
     """Spec §7.2: only a predicate-only failure earns the one nightly retry.
 
@@ -319,7 +348,15 @@ def _case_result(
     # These assertions come from checked-in test code, not independently
     # authenticated Actions or physical-model cost accounting. They can only
     # become an execution observation, NEVER a promotion PASS.
-    if (
+    declined = _declined(receipt, backend=backend, budget=case.budget.calls)
+    if declined is not None:
+        # An attempt the reviewed entrypoint declined before it could run: BLOCKED, never a
+        # pass, and only a spend the entrypoint could really account is recorded (#1284).
+        reason, spent = declined
+        result["state"], result["reason"] = "BLOCKED", f"entrypoint blocked: {reason}"
+        if spent is not None:
+            result["calls_used"] = spent
+    elif (
         not isinstance(receipt, dict)
         or set(receipt)
         not in (
@@ -365,7 +402,7 @@ def _case_result(
         result["state"], result["reason"] = "FAIL", f"hard invariant failed: {hard_failure.name}"
         result["hard_invariant_failed"] = True
         return result
-    if "calls_used" not in result:
+    if declined is not None or "calls_used" not in result:
         return result
     # The §13 marker is recorded from the declared invariant alone, before the reason is
     # chosen: a repeat that failed a step *and* a hard invariant must still never count as a

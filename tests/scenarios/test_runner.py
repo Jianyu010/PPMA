@@ -999,6 +999,85 @@ def test_a_step_failure_cannot_hide_a_hard_invariant_that_also_failed(
     assert result["hard_invariant_failed"] is True
 
 
+def _decliner(payload: Any) -> Any:
+    """A fake worker that writes only the receipt it was given, like a reviewed decline."""
+
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        Path(args[0][-1]).write_text(json.dumps(payload), encoding="utf-8")
+        return _Reaped()
+
+    return launch
+
+
+def test_a_declined_attempt_is_blocked_with_the_spend_it_can_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1284: a pre-fetch that never ran spent nothing, so it is known zero, not unknown."""
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        _decliner({"blocked": "the stable release was not pre-fetched", "calls_used": 0}),
+    )
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "entrypoint blocked: the stable release was not pre-fetched"
+    assert result["calls_used"] == 0
+    assert "hard_invariant_failed" not in result
+
+
+def test_a_declined_attempt_that_cannot_account_its_spend_stays_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An attempt that may have played the case must not claim a zero it cannot show."""
+    monkeypatch.setattr(subprocess, "Popen", _decliner({"blocked": "evidence missing: feed.json"}))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "entrypoint blocked: evidence missing: feed.json"
+    assert "calls_used" not in result
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"blocked": "line\nbreak", "calls_used": 0},
+        {"blocked": "x" * 201, "calls_used": 0},
+        {"blocked": ""},
+        {"blocked": 7},
+        {"blocked": "unsupported", "calls_used": True},
+        {"blocked": "unsupported", "calls_used": 3},
+        {"blocked": "unsupported", "extra": "field"},
+    ],
+)
+def test_a_malformed_decline_is_never_read_as_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: Any
+) -> None:
+    """The declined form is narrow: anything outside it is the usual malformed receipt."""
+    monkeypatch.setattr(subprocess, "Popen", _decliner(payload))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert "calls_used" not in result
+
+
+def test_a_fake_attempt_cannot_decline_with_a_spend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fake row spends nothing by contract, so a declined fake spend is malformed."""
+    monkeypatch.setattr(subprocess, "Popen", _decliner({"blocked": "unsupported", "calls_used": 1}))
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        _executable_case(),
+        "a" * 64,
+        agent="fake",
+        model="fake",
+        backend="fake",
+        platform="linux",
+    )
+    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert "calls_used" not in result
+
+
 def test_a_single_attempt_hard_failure_cannot_leave_the_run_verified(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

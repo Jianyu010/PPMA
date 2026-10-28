@@ -278,8 +278,9 @@ def test_missing_or_wrong_prefetch_is_blocked(
 ) -> None:
     release = None if record is None else _release(tmp_path, record=record)
     receipt = _run(tmp_path, monkeypatch, release)
-    assert "calls_used" not in receipt  # the runner records BLOCKED
-    assert not any(receipt["steps"] + receipt["predicates"])
+    # The decline is explicit and accounts the zero spend: the runner records BLOCKED (#1284).
+    assert receipt["calls_used"] == 0
+    assert receipt["blocked"].startswith(("PPMA_SCENARIO_STABLE_RELEASE", "no readable", "the pre"))
     assert not (tmp_path / "evidence" / "status.json").exists()
 
 
@@ -289,7 +290,9 @@ def test_partial_prefetch_without_release_json_is_blocked(
 ) -> None:
     release = _release(tmp_path)
     (release / "release.json").unlink()
-    assert "calls_used" not in _run(tmp_path, monkeypatch, release)
+    receipt = _run(tmp_path, monkeypatch, release)
+    assert receipt["calls_used"] == 0
+    assert receipt["blocked"].startswith("no readable release.json")
 
 
 def test_other_case_shapes_are_refused(tmp_path: Path) -> None:
@@ -324,7 +327,8 @@ def test_runner_records_missing_prefetch_as_blocked(
     monkeypatch.delenv(install_entrypoint.RELEASE_ENV, raising=False)
     result = _through_runner(tmp_path)
     assert result["state"] == "BLOCKED"
-    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert result["reason"].startswith("entrypoint blocked: ")
+    assert result["calls_used"] == 0  # a known zero, so the lane's spend stays complete
 
 
 @LINUX_ONLY

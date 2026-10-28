@@ -22,7 +22,8 @@ The attempt records that settle outcome the way ``tests/scenarios/case_checks.py
 ``unsettled: <n>`` last. A server that answered but never reached idle is not a started PPMA, so it
 fails the predicate and the hard invariants instead of passing on a port that opened.
 
-A missing or incomplete pre-fetch is BLOCKED (a receipt without ``calls_used``), never a PASS.
+A missing or incomplete pre-fetch is BLOCKED (a declined receipt with a known zero spend),
+never a PASS.
 """
 
 from __future__ import annotations
@@ -270,10 +271,12 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     try:
         directory, ref, sha = _release()
     except Blocked as exc:
-        # No ``calls_used``: the runner records BLOCKED, and no evidence file claims a run.
+        # Nothing was installed or started, so the attempt spent no model call and says so:
+        # the runner records BLOCKED with a known zero instead of an unaccounted spend (#1284),
+        # and no evidence file claims a run.
         output.mkdir(parents=True, exist_ok=True)
         (output / "blocked.txt").write_text(f"{exc}\n", encoding="utf-8")
-        return blocked
+        return {"blocked": str(exc), "calls_used": 0}
 
     until = _deadline(case)
     work = Path(tempfile.mkdtemp(prefix="ppma-install-"))
