@@ -598,7 +598,8 @@ def receipt_args(tmp_path: Path, capabilities: Path | None) -> argparse.Namespac
         workflow_url="https://example.invalid/ppma/actions/runs/0",
         max_calls=0,
         timeout_seconds=3600,
-        capabilities=capabilities,
+        # ``main`` projects the file into the record before the routed run starts (review F3).
+        capabilities=_capabilities(capabilities),
     )
 
 
@@ -622,13 +623,14 @@ def test_the_receipt_carries_the_executor_probe_projected_onto_its_known_keys(
     probe = tmp_path / "capabilities.json"
     probe.write_text(json.dumps({**PROBE, "trusted": True, "notes": "x" * 500}), encoding="utf-8")
     receipt = write_receipt(tmp_path, probe)
+    # Only the six known keys survive the projection; anything else never reaches the receipt.
     assert receipt["capabilities"] == PROBE
     on_disk = json.loads((tmp_path / "receipt.json").read_text(encoding="utf-8"))
     assert on_disk["capabilities"] == PROBE
     assert "trusted" not in json.dumps(on_disk["capabilities"])
 
 
-def test_an_absent_or_malformed_probe_leaves_the_key_empty_not_guessed(tmp_path: Path) -> None:
+def test_an_absent_malformed_or_partial_probe_is_dropped_not_guessed(tmp_path: Path) -> None:
     assert _capabilities(None) is None
     assert _capabilities(tmp_path / "absent.json") is None
     listed = tmp_path / "list.json"
@@ -637,5 +639,15 @@ def test_an_absent_or_malformed_probe_leaves_the_key_empty_not_guessed(tmp_path:
     empty = tmp_path / "empty.json"
     empty.write_text("{}", encoding="utf-8")
     assert _capabilities(empty) is None
+    partial = tmp_path / "partial.json"
+    partial.write_text(json.dumps({k: v for k, v in PROBE.items() if k != "probed_at"}), "utf-8")
+    assert _capabilities(partial) is None
+    wrong_type = tmp_path / "wrong.json"
+    wrong_type.write_text(json.dumps({**PROBE, "display": "false"}), encoding="utf-8")
+    assert _capabilities(wrong_type) is None
+    # A value past its documented bound is a forged or foreign record, not one to truncate.
+    oversized = tmp_path / "oversized.json"
+    oversized.write_text(json.dumps({**PROBE, "method": "a" * 5000}), encoding="utf-8")
+    assert _capabilities(oversized) is None
     # The receipt still carries the key, so the matrix sees "no probe" instead of a missing field.
     assert write_receipt(tmp_path, None)["capabilities"] is None

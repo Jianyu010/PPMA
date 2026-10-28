@@ -118,21 +118,25 @@ executor that will carry the receipt therefore records what it can actually prov
 | `platform` | `linux`, `macos` or `windows`; it must be the row's platform |
 | `session` | `interactive-desktop` only when a desktop is attached and positively confirmed |
 | `display` | `true` only for a proven desktop; a probe that fails is `false` |
-| `method` | how the session was proved (`x11 session with an attached display`, …) |
+| `method` | how the session was proved (`x11 session with a live display socket`, …) |
 | `probed_at` | when the probe ran, with a zone |
 
-The probe is positively-confirmed or absent: a Linux x11/wayland session with a display, a Windows
-window station with a monitor, or a macOS main display is a desktop; everything else — an unknown
-session type, a missing display, a failed probe, an unknown platform — is `headless`. Nothing is
-inferred from a runner label, an environment guess or a workflow input, so a hosted shim cannot
-claim a desktop by naming one (§13 D10). `tests/ci/test_capability_probe.py` fixes each of those
-answers against a faked environment, including the Windows and macOS failure paths.
+The probe is positively-confirmed or absent: a Linux x11/wayland session whose **display server
+socket exists**, a Windows window station with a monitor, or a macOS main display is a desktop;
+everything else — an unknown session type, an exported `DISPLAY` with no socket behind it, a failed
+probe, an unknown platform — is `headless`. Nothing is inferred from a runner label, an environment
+guess or a workflow input, so a runner that merely carries `DISPLAY` cannot claim a desktop (§13
+D10). `tests/ci/test_capability_probe.py` fixes each of those answers against a faked environment
+and real AF_UNIX sockets, including the Windows and macOS failure paths.
 
-The matrix refuses a receipt whose probe is absent, names another schema, another platform or
-another session than its row, proves no display for a desktop row, or carries no method or
+The row's session is a **minimum**, not an equality: a machine with a proven desktop also runs a
+headless row, so only a desktop row requires `interactive-desktop`. The matrix refuses a receipt
+whose probe is absent, is missing one of the six keys, names another schema or platform, contradicts
+its own session and display, fails to prove the desktop a desktop row needs, or carries no method or
 timestamp: the row is `BLOCKED` with that reason, never `PASS`. An unknown key in the probe is a
-refusal too. `e2e-evidence.yml` writes the probe next to the receipt, so a candidate's evidence says
-which session it was collected in rather than which one it was asked for.
+refusal too. `e2e-evidence.yml` writes the probe next to the receipt **before** the routed run and
+the producer reads it into memory before starting it, so a candidate's evidence says which session
+it was collected in rather than which one it was asked for, and the routed target cannot rewrite it.
 
 ## How a row is judged
 

@@ -483,9 +483,13 @@ class EvidenceTests(unittest.TestCase):
                 receipt(capabilities=capability(platform="windows")),
                 "ran on 'windows', not linux",
             ),
-            "desktop on a headless row": (
-                receipt(capabilities=capability(session="interactive-desktop", display=True)),
-                "proves a interactive-desktop session, not headless",
+            "contradictory display": (
+                receipt(capabilities=capability(session="interactive-desktop", display=False)),
+                "contradicts its own session and display",
+            ),
+            "missing key": (
+                receipt(capabilities={"schema": "ppma-executor-capability-v1"}),
+                "omits",
             ),
             "no proof method": (
                 receipt(capabilities=capability(method=" ")),
@@ -504,6 +508,12 @@ class EvidenceTests(unittest.TestCase):
                 assert statuses(report)["linux-offline-check"] == "BLOCKED"
                 assert reason in report.rows[0].reason
                 assert report.verdict != "PASS"
+
+    def test_a_desktop_capable_executor_still_proves_a_headless_row(self) -> None:
+        """#1288 F2: the required session is a minimum, so a stronger executor is not refused."""
+        body = receipt(capabilities=capability(session="interactive-desktop", display=True))
+        report = judge(matrix(e2e_row(), manual_row()), receipts=[body], signoffs=[signoff()])
+        assert statuses(report)["linux-offline-check"] == "PASS"
 
     def test_a_windows_receipt_proves_its_desktop_row_only_with_a_desktop_probe(self) -> None:
         """A desktop row is green only when the probe found a display on the same platform."""

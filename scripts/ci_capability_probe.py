@@ -21,6 +21,8 @@ import argparse
 import ctypes
 import json
 import os
+import re
+import stat
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -32,6 +34,8 @@ SCHEMA = "ppma-executor-capability-v1"
 SESSIONS = ("interactive-desktop", "headless")
 KEYS = frozenset({"schema", "platform", "session", "display", "method", "probed_at"})
 _MAX_METHOD = 160
+X11_SOCKET_DIR = "/tmp/.X11-unix"
+X_DISPLAY = re.compile(r"(?:unix)?:(\d{1,3})(?:\.\d{1,2})?\Z")
 
 
 @dataclass(frozen=True)
@@ -45,14 +49,42 @@ class Machine:
 
 def _linux() -> Machine:
     kind = (os.environ.get("XDG_SESSION_TYPE") or "").strip().lower()
-    display = (os.environ.get("WAYLAND_DISPLAY") or "").strip() or (
-        os.environ.get("DISPLAY") or ""
-    ).strip()
     if kind not in {"x11", "wayland"}:
         return Machine("linux", False, "no x11 or wayland session in the environment")
-    if not display:
-        return Machine("linux", False, f"{kind} session with no attached display")
-    return Machine("linux", True, f"{kind} session with an attached display")
+    socket_path = _display_socket(kind)
+    if socket_path is None:
+        return Machine("linux", False, f"{kind} session with no local display socket")
+    return Machine("linux", True, f"{kind} session with a live display socket")
+
+
+def _display_socket(kind: str) -> str | None:
+    """The socket a live display server must be listening on, or None when none is named.
+
+    An environment variable alone is a claim, not a display: it can be exported by anything that
+    runs on the machine. The socket has to exist, so a runner that merely carries ``DISPLAY`` is
+    still headless (review F1).
+    """
+    if kind == "wayland":
+        runtime = (os.environ.get("XDG_RUNTIME_DIR") or "").strip()
+        name = (os.environ.get("WAYLAND_DISPLAY") or "").strip()
+        if not runtime or not name or "/" in name:
+            return None
+        candidate = os.path.join(runtime, name)
+    else:
+        number = _x_number((os.environ.get("DISPLAY") or "").strip())
+        if number is None:
+            return None
+        candidate = os.path.join(X11_SOCKET_DIR, f"X{number}")
+    try:
+        return candidate if stat.S_ISSOCK(os.stat(candidate).st_mode) else None
+    except OSError:
+        return None
+
+
+def _x_number(display: str) -> str | None:
+    """``:0``, ``:0.0`` and ``unix:1`` name a local X server; a remote or empty one does not."""
+    match = X_DISPLAY.fullmatch(display)
+    return None if match is None else match.group(1)
 
 
 def _windows() -> Machine:
@@ -115,11 +147,18 @@ def _stamp(value: Any) -> bool:
 
 
 def session_problem(expected: str, record: Any, platform: str) -> str | None:
-    """Why ``record`` cannot stand behind ``expected`` on ``platform``; ``None`` when it can."""
+    """Why ``record`` cannot stand behind ``expected`` on ``platform``; ``None`` when it can.
+
+    ``expected`` is a minimum, not an equality: a machine with a proven desktop can also run a
+    headless row, so only a desktop row requires the desktop session (review F2).
+    """
     if not isinstance(record, Mapping):
         return "evidence carries no executor capability probe"
     if set(record) - KEYS:
         return "the capability probe names unknown keys"
+    missing = sorted(KEYS - set(record))
+    if missing:
+        return f"the capability probe omits {', '.join(missing)}"
     if record.get("schema") != SCHEMA:
         return "the capability probe is not ppma-executor-capability-v1"
     probed_on = record.get("platform")
@@ -128,10 +167,11 @@ def session_problem(expected: str, record: Any, platform: str) -> str | None:
     session = record.get("session")
     if session not in SESSIONS:
         return "the capability probe names no known session"
-    if session != expected:
+    display = record.get("display")
+    if not isinstance(display, bool) or display is not (session == "interactive-desktop"):
+        return "the capability probe contradicts its own session and display"
+    if expected == "interactive-desktop" and session != "interactive-desktop":
         return f"the capability probe proves a {session} session, not {expected}"
-    if expected == "interactive-desktop" and record.get("display") is not True:
-        return "the capability probe proves no attached display"
     method = record.get("method")
     if not isinstance(method, str) or not method.strip():
         return "the capability probe does not say how it proved the session"
