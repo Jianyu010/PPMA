@@ -211,6 +211,38 @@ def test_the_header_says_when_the_menu_is_incomplete_with_the_true_total() -> No
     assert estimate_tokens(_block(part, SURFACE_MENU_EXTERNAL)) <= MENU_TOKENS
 
 
+def test_a_target_beyond_the_menu_window_is_still_reached_by_its_words() -> None:
+    # ID11: the window the menu shows is a render bound, not the range a search may read. A large
+    # space lists a prefix of itself; an entry in the unshown part must still be found from the
+    # whole authorised set, or "not on the menu" would quietly become "not in the space" - the same
+    # confusion A08 stops a reader from making, and this stops the Core from making it. The fillers
+    # are long as well as many, so the details budget also runs out before it reaches the target:
+    # an entry that got expanded would be listed first and the test would prove nothing about
+    # search reaching past the window.
+    fillers = [_long(f"e{index:03d}", "x" * 120, words=3000) for index in range(80)]
+    target = _long("zz_allotment", "Allotment shed needs a new water butt before winter", words=0)
+    view = _view([*fillers, target])
+
+    quiet = _read(view, _wake())
+
+    header = _menu(quiet)["menu"]
+    assert isinstance(header, dict)
+    assert header["menu_incomplete"] is True, "the fixture has to truncate or it proves nothing"
+    assert "zz_allotment" not in _lines(quiet), "the target really is in the unshown part"
+    assert "zz_allotment" not in [str(item["id"]) for item in _details(quiet)]
+    assert quiet.coverage.read_in_full("zz_allotment") is False
+
+    asked = _read(view, _wake(text="water butt"))
+
+    assert "zz_allotment" in _lines(asked), "a hit is listed even when the window truncates"
+    assert "zz_allotment" in [str(item["id"]) for item in _details(asked)]
+    assert asked.coverage.read_in_full("zz_allotment"), "found by its words, then read in full"
+    other = _menu(asked)["menu"]
+    assert isinstance(other, dict)
+    assert other["visible_total"] == header["visible_total"], "one view, one authorised range"
+    assert other["format"] == header["format"]
+
+
 def test_the_header_and_the_details_block_agree() -> None:
     # A08: ``details_shown`` is a count a reader can check against the block beside it.
     view = _view([_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))])
