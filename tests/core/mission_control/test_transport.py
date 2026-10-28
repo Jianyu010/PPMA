@@ -9,9 +9,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from ppma.common.mission_protocol import ControlOperation
 from ppma.core.commit import Committer
 from ppma.core.mission_control import inputs, keys
-from ppma.common.mission_protocol import ControlOperation
 from ppma.core.mission_control.models import (
     ControlState,
     MissionControl,
