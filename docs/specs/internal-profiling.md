@@ -228,6 +228,19 @@ Rules that the code enforces and the tests pin:
    inclusive rollup. A root span has no `span_end`, so an atom recorded after its stage closed
    would be attributable to nothing: the mission worker records its aggregate *inside*
    `missions.harness` (#1667 F30).
+9. **An atom names the model that answered.** `model_label` is the answering layer's own
+   provenance for the attempt — `AskAnswer.provenance.model` for an adapter aggregate,
+   `DispatchResult.provenance.model` for a mission run, the provider's own label for the transport
+   observer. The record layer hashes it to 16 hex, so the log never carries a model display name,
+   and an attempt whose layer reported no model records `null` rather than an empty string: "no
+   model named" and "a model with no name" are not the same claim (#1840).
+10. **Cost is what the engine reported, never a price this process computed.** `cost_usd` carries
+    the engine's own figure, and only when `cost_known` says it reported one; otherwise the field
+    is `null`, not `0` and not an estimate from tokens. PPMA holds no price table by design: the
+    HyperAgent never prices an attempt and the Core decides money (ADR-0028 §5), and the ledger
+    settles only a provider-reported actual. `cost_usd: null` therefore means **not measured** —
+    an OpenAI-compatible slot under a configured agent, or an opaque harness that returns tokens
+    and no price, says nothing about money rather than saying it was free (#1840).
 
 
 ### 6.2 One source per app

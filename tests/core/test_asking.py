@@ -689,10 +689,11 @@ async def test_a_failure_after_egress_is_unknown_not_a_free_call() -> None:
 
 
 class _Aggregate:
-    """An agent whose answer carries whatever usage it is given, for the atom's shape."""
+    """An agent whose answer carries whatever usage and model it is given, for the atom's shape."""
 
-    def __init__(self, usage: Usage) -> None:
+    def __init__(self, usage: Usage, model: str | None = None) -> None:
         self._usage = usage
+        self._model = model
 
     @property
     def name(self) -> str:
@@ -704,7 +705,7 @@ class _Aggregate:
             json=None,
             options=None,
             calibrated=False,
-            provenance=ModelProvenance(adapter="aggregate", model=None, at=_clock()),
+            provenance=ModelProvenance(adapter="aggregate", model=self._model, at=_clock()),
             usage=self._usage,
         )
 
@@ -735,6 +736,28 @@ async def test_a_reported_aggregate_keeps_its_numbers() -> None:
     (atom,) = profiler.usage
     assert atom.status is UsageStatus.REPORTED
     assert (atom.input_tokens, atom.output_tokens) == (11, 3)
+
+
+@pytest.mark.anyio
+async def test_an_aggregate_names_the_model_the_adapter_says_answered() -> None:
+    """#1840: the atom carries the answering model, so a spend says who spent it.
+
+    ``answer.provenance.model`` is the adapter's own identity for the model that replied; the
+    record layer hashes it, exactly as it hashes a provider's label.
+    """
+    asks, profiler = _profiled(_Aggregate(Usage(input_tokens=5), model="a-real-model-name"))
+    await asks.text("converse.reply", "Reply.", "hi?")
+    (atom,) = profiler.usage
+    assert atom.model_label == "a-real-model-name"
+
+
+@pytest.mark.anyio
+async def test_an_aggregate_that_names_no_model_records_no_label() -> None:
+    """#1840: unknown stays ``None``; an empty string would claim a model exists and has no name."""
+    asks, profiler = _profiled(_Aggregate(Usage(input_tokens=5)))
+    await asks.text("converse.reply", "Reply.", "hi?")
+    (atom,) = profiler.usage
+    assert atom.model_label is None
 
 
 @pytest.mark.anyio

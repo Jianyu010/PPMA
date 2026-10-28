@@ -38,7 +38,7 @@ from ppma.common.profiling import (
 )
 from ppma.common.trace import PROFILE_CONTEXT, ActiveProfile
 from ppma.hyper_agent.ports.harness import Budget, DispatchEnvelope, DispatchOutcome, DispatchResult
-from ppma.hyper_agent.ports.types import Usage
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions import worker as worker_module
 from ppma.missions.execution import StopDisposition, StopRequest, confirm_stop
 from ppma.missions.executor import MissionExecutor
@@ -587,6 +587,29 @@ def test_reported_nothing_is_unknown_not_a_measured_zero(tmp_path: Path) -> None
     asyncio.run(run())
 
 
+def test_an_opaque_run_names_the_model_the_harness_reported(tmp_path: Path) -> None:
+    """#1840: the atom says which model spent the tokens, not just how many were spent."""
+
+    async def run() -> None:
+        profiler = RecordingProfiler()
+        harness = StubHarness(
+            _result(
+                DISPATCH,
+                usage=Usage(input_tokens=40, output_tokens=10, cost_usd=0.01, cost_known=True),
+                provenance=ModelProvenance(adapter="stub", model="a-real-model-name", at=NOW),
+            )
+        )
+        with profiler.trace("missions.execution"):
+            await run_dispatch(
+                harness, _envelope(tmp_path, dispatch_id=DISPATCH), profiling=_wiring(profiler)
+            )
+
+        (observation,) = profiler.usage
+        assert observation.model_label == "a-real-model-name"
+
+    asyncio.run(run())
+
+
 def test_a_harness_that_times_out_records_one_unknown_atom(tmp_path: Path) -> None:
     """F31: a run that used its whole budget may have spent tokens; a complete zero would lie."""
 
@@ -608,6 +631,8 @@ def test_a_harness_that_times_out_records_one_unknown_atom(tmp_path: Path) -> No
         assert observation.calls == 1
         assert (observation.input_tokens, observation.output_tokens) == (None, None)
         assert observation.cost_usd is None
+        # No result came back, so no model can be named rather than an empty one (#1840).
+        assert observation.model_label is None
         # The atom names the stage that ran, and that stage closed as the error it was.
         harness_span = profiler.one("missions.harness")
         assert profiler.usage_spans == [harness_span.span_id]
