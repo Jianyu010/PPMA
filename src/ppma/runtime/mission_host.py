@@ -69,6 +69,21 @@ def watches_need_poll(rows: Sequence[StateRecord]) -> bool:
     )
 
 
+def _refusal(exc: Exception) -> str:
+    """What was wrong with a record, never what it contained (#1889 F5).
+
+    ``ValidationError`` prints the value it refused as ``input_value``, and the refused value can
+    be a mission input's content or its labels: cleared for the engine that runs the mission, not
+    for this log. Only the failing field and the error type are reported.
+    """
+    if isinstance(exc, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}={error['type']}"
+            for error in exc.errors()
+        )
+    return type(exc).__name__
+
+
 @dataclass
 class MissionPeer:
     """A space owns its own manager/report namespace, even if identifiers collide."""
@@ -376,14 +391,18 @@ class MissionHost:
         try:
             live = await self._resolved_input(space, message)
         except (ValidationError, ValueError) as exc:
-            logger.warning("mission input %s could not be resolved: %s", message.delivery_key, exc)
+            logger.warning(
+                "mission input %s could not be resolved: %s", message.delivery_key, _refusal(exc)
+            )
             return False
         if live is None:
             return False
         try:
             return await self._harness.deliver(binding.dispatch_id, live)
         except Exception as exc:  # an adapter that throws must still leave the input pending
-            logger.warning("mission input %s was not taken: %s", message.delivery_key, exc)
+            logger.warning(
+                "mission input %s was not taken: %s", message.delivery_key, type(exc).__name__
+            )
             return False
 
     async def _resolved_input(self, space: str, message: TaskInput) -> LiveInput | None:

@@ -6,6 +6,7 @@ the committed input's content; the harness never reads PPMA state.
 """
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -309,6 +310,52 @@ async def test_a_harness_that_fails_to_take_the_input_defers_it(
         assert not await host.executor.inject(DISPATCH, ATTEMPT, _message(assignment_key))
     finally:
         await host.executor.close()
+
+
+@pytest.mark.anyio
+async def test_a_record_that_fails_validation_is_refused_without_logging_its_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A legacy or corrupt record defers the input, and the log names the error, not the text.
+
+    Pydantic's ``ValidationError`` prints the record it refused as ``input_value`` — content and
+    labels included — and a mission's content is cleared for the engine that runs it, not for
+    PPMA's operational log.
+    """
+    state, assignment_key = await _state(with_content=False)
+    secret = "the launch code is 1234"
+    await state.commit(
+        SPACE,
+        (
+            StateChange(
+                keys.input_record_key(TASK, EVENT, "event"),
+                {
+                    "task_id": TASK,
+                    "event_id": EVENT,
+                    "input_kind": "event",
+                    "ledger_seq": 1,
+                    # A reference that this build refuses, carrying text beside it: the refusal
+                    # is what the log may name, the text is not.
+                    "content": {"kind": "uri", "text": secret},
+                    "registered_at": NOW.isoformat(),
+                    "updated_at": NOW.isoformat(),
+                },
+            ),
+        ),
+        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW),
+    )
+    harness = _WaitingLiveHarness()
+    host = await _running(state, harness, monkeypatch)
+    caplog.set_level(logging.WARNING)
+
+    try:
+        assert not await host.executor.inject(DISPATCH, ATTEMPT, _message(assignment_key))
+        assert harness.delivered == []
+    finally:
+        await host.executor.close()
+
+    assert "could not be resolved" in caplog.text
+    assert secret not in caplog.text
 
 
 @pytest.mark.anyio
