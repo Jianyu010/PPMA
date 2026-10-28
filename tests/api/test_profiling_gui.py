@@ -316,3 +316,22 @@ def test_the_page_opens_from_general_and_is_translated_into_chinese() -> None:
         "PPMA rejected the request, so nothing changed.",
     ):
         assert key in zh, key
+
+
+def test_the_log_path_wraps_inside_its_cell_instead_of_widening_the_sheet() -> None:
+    """#1842: the value is one unbreakable path, so it wraps rather than running past the sheet.
+
+    The page tests above render into a stubbed ``document`` and assert text, never layout, so this
+    reads the stylesheet and the page source. The wrapping comes from the shared ``.facts`` value
+    rule: the only wrapping rule used to be ``.about .facts dd``, which the profiler's list (like
+    the Apps detail's) never matched, and a ``1fr`` column takes an unbreakable value's min-content
+    width as its minimum, so the whole sheet grew a horizontal scrollbar.
+    """
+    styles = (ASSETS / "styles.css").read_text(encoding="utf-8")
+    rule = styles[styles.index("\n.facts dd {") :].split("}", 1)[0]
+    assert "overflow-wrap: anywhere;" in rule
+
+    # The page keeps the shared list class, so that rule is the one reaching its Log file value.
+    page = PROFILE.read_text(encoding="utf-8")
+    assert 'h("dl", { class: "facts", "data-profiling-status": "" }' in page
+    assert 'h("dd", { "data-profiling-log": "" }' in page
