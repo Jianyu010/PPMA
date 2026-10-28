@@ -48,6 +48,9 @@ from ppma.hyper_agent.ports.harness import (
     DispatchOutcome,
     DispatchResult,
     Harness,
+    LiveInput,
+    LiveInputHarness,
+    live_input_of,
 )
 from ppma.hyper_agent.ports.mission import (
     MissionAnswer,
@@ -94,6 +97,8 @@ __all__ = [
     "HistoryMessage",
     "InferenceError",
     "JsonShape",
+    "LiveInput",
+    "LiveInputHarness",
     "MissionAnswer",
     "ModelProvenance",
     "MonetaryLedger",
@@ -118,6 +123,7 @@ __all__ = [
     "WorkspaceMissionAnswer",
     "check_route_key",
     "is_transient",
+    "live_input_of",
     "request_labels",
     "service_class",
 ]
