@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 import pytest
 
 from ppma.core.records import INBOX_APP
@@ -133,6 +134,33 @@ def test_every_step_and_predicate_kind_runs_and_writes_its_evidence(tmp_path: Pa
     policy = json.loads((evidence / "flow.json").read_text())
     assert policy["space"] == "me", "the policy the attempt's own server published"
     assert "flow_policy" in case_checks.assess(evidence).decided, "two artifacts decide the name"
+
+
+@pytest.mark.parametrize("failure", ["http_503", "malformed_json", "transport"])
+def test_optional_flow_read_failure_is_unverified_not_a_failed_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """#1287 F1: optional flow evidence cannot turn a healthy attempt red."""
+    original_request = live.helpers.request
+
+    async def request(*args: Any, **kwargs: Any) -> Any:
+        if len(args) >= 3 and args[1] == "GET" and str(args[2]).endswith("/flow"):
+            if failure == "http_503":
+                return SimpleNamespace(status=503, json=lambda: {})
+            if failure == "malformed_json":
+                return SimpleNamespace(status=200, json=lambda: json.loads("not-json"))
+            raise httpx.RequestError("flow endpoint unavailable")
+        return await original_request(*args, **kwargs)
+
+    monkeypatch.setattr(live.helpers, "request", request)
+    receipt = _attempt(tmp_path, _case(), _acting())
+    evidence = tmp_path / "evidence"
+    assert receipt["steps"] == [True] * 4
+    assert receipt["hard_invariants"] is True
+    assert not (evidence / "flow.json").exists()
+    verdicts = case_checks.assess(evidence)
+    assert "flow_policy" in verdicts.unverified
+    assert "flow_policy" not in verdicts.decided
 
 
 def test_a_failing_predicate_is_reported_false(tmp_path: Path) -> None:
