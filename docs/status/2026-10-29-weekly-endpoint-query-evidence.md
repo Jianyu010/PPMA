@@ -7,6 +7,11 @@
   value — the text after `=` in the raw query, before decoding — the raw userinfo tokens, and
   the configured form with its escapes lowercased, so `no_secrets` matches the credential in
   the spelling the attempt's own endpoint carries as well as the canonical ones. The length
-  guard still applies to every candidate, so an ambiguous short value stays a refusal. The
-  offline tests cover a `%2f`/`%2b` endpoint logged verbatim, with lowercase escapes, in
-  canonical form and decoded, and a percent-encoded userinfo password kept as configured.
+  guard still applies to every candidate, so an ambiguous short value stays a refusal. The raw
+  userinfo is split at its first colon only, so a password containing colons — which RFC 7617
+  permits because it bars colons from the user-id alone — stays one value instead of being
+  refused as short fragments (#1918 F4), and a query segment without `=` is screened as the
+  nameless token it is rather than contributing nothing (#1918 F5). The offline tests cover a
+  `%2f`/`%2b` endpoint logged verbatim, with lowercase escapes, in canonical form and decoded,
+  a percent-encoded userinfo password kept as configured, a colon-bearing password kept whole
+  and a nameless query token failing `no_secrets` when a log quotes it.

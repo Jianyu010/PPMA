@@ -192,8 +192,17 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
     # verbatim — or normalizes it with lowercase escapes — would match neither the
     # decoded value nor the re-encoded ones (#1918 F1).
     if "@" in parsed.netloc:
-        values.extend(parsed.netloc.rpartition("@")[0].split(":"))
-    values.extend(_configured_forms(part.partition("=")[2] for part in parsed.query.split("&")))
+        # RFC 7617 bars a colon only from the user-id, so the password is everything
+        # after the first one; splitting on every colon would refuse a valid endpoint
+        # and screen fragments that are no secret (#1918 F4).
+        values.extend(parsed.netloc.rpartition("@")[0].partition(":")[::2])
+    # A segment without ``=`` is a nameless token, and the token itself is the value:
+    # nothing else would screen it (#1918 F5).
+    values.extend(
+        _configured_forms(
+            part.partition("=")[2] if "=" in part else part for part in parsed.query.split("&")
+        )
+    )
     candidates: list[str] = []
     for value in values:
         if not value:

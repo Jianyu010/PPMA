@@ -1721,6 +1721,22 @@ def test_the_raw_userinfo_is_screened_in_its_configured_form() -> None:
     assert "p/ss" in secrets
 
 
+def test_a_password_containing_colons_is_one_secret_not_a_refusal() -> None:
+    """RFC 7617 bars colons from the user-id only: ``a:pa:ss`` is one password (#1918 F4)."""
+    secrets = runner._endpoint_secret_values("https://user:pa:ss@gateway.example/v1")
+    assert "pa:ss" in secrets
+    assert "pa" not in secrets
+    assert "ss" not in secrets
+
+
+def test_a_nameless_query_token_is_screened_as_its_own_value() -> None:
+    """A credential carried without ``=`` has no parsed value, so the token is the value."""
+    secrets = runner._endpoint_secret_values("https://gateway.example/v1?opaqueQueryToken")
+    assert "opaqueQueryToken" in secrets
+    observed = invariants.Observation(logs=["provider rejected opaqueQueryToken"], secrets=secrets)
+    assert invariants.no_secrets(observed).ok is False
+
+
 @pytest.mark.parametrize(
     "endpoint",
     ["https://gateway.example/v1?key=x", "https://[broken/v1?key=opaque-secret"],
