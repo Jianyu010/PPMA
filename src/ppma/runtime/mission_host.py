@@ -8,13 +8,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from ppma.common import mission_protocol as wire
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core import records
 from ppma.core.core import Core, Handled
 from ppma.core.mission_control import keys
 from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
-from ppma.core.mission_control.models import MissionAttempt, MissionControl, MissionOutbox
+from ppma.core.mission_control.models import (
+    MissionAttempt,
+    MissionControl,
+    MissionInput,
+    MissionOutbox,
+)
 from ppma.core.mission_control.operations import RESULT_ADAPTER, STAGED_PREFIX
 from ppma.core.mission_control.review_retry import review_due
 from ppma.core.triggers import TimerTrigger
@@ -354,30 +361,55 @@ class MissionHost:
         the input's committed content, exactly as it resolves the context envelope. A content
         that is no longer committed is refused rather than invented, so the Core keeps the input
         pending for the next authorized turn (ADR-0044 §6.2).
+
+        The input must be the one *this attempt* is running for. The task comes from the start the
+        Host registered for the attempt, not from the message: an input whose own assignment and
+        record agree with a different task would otherwise be resolved and handed over, and the
+        labels travel with the content. The resolved record must also be the input Missions
+        deduplicated on — its ``(task, event, kind)`` is the delivery key, so a record for another
+        input is refused rather than labelled with a key that never covered it.
         """
         space = binding.envelope.space
+        started = self.bindings.get((binding.dispatch_id, binding.attempt_id))
+        if started is None or started[1].task_id != message.task_id:
+            return False
+        try:
+            live = await self._resolved_input(space, message)
+        except (ValidationError, ValueError) as exc:
+            logger.warning("mission input %s could not be resolved: %s", message.delivery_key, exc)
+            return False
+        if live is None:
+            return False
+        try:
+            return await self._harness.deliver(binding.dispatch_id, live)
+        except Exception as exc:  # an adapter that throws must still leave the input pending
+            logger.warning("mission input %s was not taken: %s", message.delivery_key, exc)
+            return False
+
+    async def _resolved_input(self, space: str, message: TaskInput) -> LiveInput | None:
+        """The input this message names, or ``None`` when the committed records do not agree."""
         assignment = await self.state.get(space, message.content_ref)
         if assignment is None or assignment.value.get("task_id") != message.task_id:
-            return False
+            return None
         input_key = assignment.value.get("input_key")
         if not input_key:
-            return False
+            return None
         item = await self.state.get(
             space, keys.input_record_key_of(message.task_id, str(input_key))
         )
         if item is None or not item.value.get("content"):
-            return False
+            return None
+        record = MissionInput.model_validate(item.value)
+        if (record.task_id, record.event_id, record.input_kind) != message.delivery_key:
+            return None
         content = wire.ContentRef.model_validate(item.value["content"])
         text = content.text or content.ref
         if not text:
-            return False
-        return await self._harness.deliver(
-            binding.dispatch_id,
-            LiveInput(
-                message.delivery_key,
-                text,
-                frozenset(label.value for label in content.labels),
-            ),
+            return None
+        return LiveInput(
+            message.delivery_key,
+            text,
+            frozenset(label.value for label in content.labels),
         )
 
     async def _route_result(self, message: wire.CoreToMission) -> None:

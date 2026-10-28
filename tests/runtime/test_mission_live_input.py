@@ -26,6 +26,7 @@ from ppma.runtime.mission_host import MissionHost
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
+from ppma_contracts.ids import new_ulid
 
 NOW = datetime(2026, 10, 28, tzinfo=UTC)
 SPACE = "s1"
@@ -41,9 +42,10 @@ class _WaitingLiveHarness:
     supports_live_input = True
     name = "live-fake"
 
-    def __init__(self) -> None:
+    def __init__(self, *, raises: bool = False) -> None:
         self.started = asyncio.Event()
         self.delivered: list[tuple[str, LiveInput]] = []
+        self.raises = raises
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         self.started.set()
@@ -54,6 +56,8 @@ class _WaitingLiveHarness:
         raise AssertionError("the waiting run never returns")
 
     async def deliver(self, dispatch_id: str, message: LiveInput) -> bool:
+        if self.raises:
+            raise ConnectionError("the engine went away while taking the message")
         self.delivered.append((dispatch_id, message))
         return True
 
@@ -98,11 +102,11 @@ def _host(state: InMemoryStateStore, harness: Any) -> MissionHost:
     )
 
 
-def _message(assignment_key: str) -> TaskInput:
+def _message(assignment_key: str, *, task_id: str = TASK, event_id: str = EVENT) -> TaskInput:
     return TaskInput(
-        task_id=TASK,
+        task_id=task_id,
         owner_epoch=1,
-        event_id=EVENT,
+        event_id=event_id,
         ledger_sequence=1,
         input_kind="event",
         content_ref=assignment_key,
@@ -111,8 +115,30 @@ def _message(assignment_key: str) -> TaskInput:
     )
 
 
+def _start(*, task_id: str = TASK) -> wire.CoreToMission:
+    """The committed start this attempt registered, as the Host stores it."""
+    return wire.CoreToMission(
+        message_id=new_ulid(),
+        space=SPACE,
+        task_id=task_id,
+        owner_epoch=1,
+        task_revision=1,
+        occurred_at=NOW,
+        type="event.input",
+        payload=wire.EventInputPayload(
+            delivery_key="started",
+            routes=(wire.RouteRef(route_id="r1", route_revision=1),),
+            event_id=EVENT,
+            ledger_seq=1,
+        ),
+    )
+
+
 async def _state(
-    *, with_content: bool = True, record_task: str = TASK
+    *,
+    with_content: bool = True,
+    record_task: str = TASK,
+    record_event: str = EVENT,
 ) -> tuple[InMemoryStateStore, str]:
     state = InMemoryStateStore(clock=lambda: NOW)
     input_key_value = keys.input_key(EVENT, "event")
@@ -132,7 +158,7 @@ async def _state(
     if with_content:
         item = MissionInput(
             task_id=TASK,
-            event_id=EVENT,
+            event_id=record_event,
             input_kind="event",
             ledger_seq=1,
             content=wire.ContentRef(kind=wire.ContentKind.TEXT, text="the build is green again"),
@@ -154,8 +180,12 @@ async def _running(
     state: InMemoryStateStore,
     harness: _WaitingLiveHarness,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    task_id: str = TASK,
 ) -> MissionHost:
     host = _host(state, harness)
+    # Exactly what the Host records when it starts an attempt from a committed start message.
+    host.bindings[(DISPATCH, ATTEMPT)] = (SPACE, _start(task_id=task_id), _binding().envelope)
 
     async def keep_result(binding: ExecutionBinding, result: DispatchResult) -> None:
         return None
@@ -216,6 +246,67 @@ async def test_host_refuses_an_assignment_that_belongs_to_another_task(
     try:
         assert not await host.executor.inject(DISPATCH, ATTEMPT, _message(assignment_key))
         assert harness.delivered == []
+    finally:
+        await host.executor.close()
+
+
+@pytest.mark.anyio
+async def test_host_refuses_an_input_for_a_task_this_attempt_is_not_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The anchor is the attempt that is running, not the ids the message carries.
+
+    A misrouted input whose own assignment and record agree with *its* task would otherwise be
+    resolved and handed to an engine working on a different task — and the labels travel with the
+    content, so this is the check that keeps one mission's evidence out of another's engine.
+    """
+    other = "01JGF7V3B6Q0K3M5N7P9R1T2V9"
+    state, assignment_key = await _state()
+    harness = _WaitingLiveHarness()
+    host = await _running(state, harness, monkeypatch, task_id=other)
+
+    try:
+        assert not await host.executor.inject(DISPATCH, ATTEMPT, _message(assignment_key))
+        assert harness.delivered == []
+    finally:
+        await host.executor.close()
+
+
+@pytest.mark.anyio
+async def test_host_refuses_a_record_that_is_not_the_input_the_message_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The delivery key must describe the content that is actually delivered.
+
+    Missions deduplicates a redelivery by ``(task, event, kind)``; if the resolved record is a
+    different input, that key would name content it never covered, so the input waits (§6.2).
+    """
+    state, assignment_key = await _state(record_event="01JGF7V3B6Q0K3M5N7P9R1T2V8")
+    harness = _WaitingLiveHarness()
+    host = await _running(state, harness, monkeypatch)
+
+    try:
+        assert not await host.executor.inject(DISPATCH, ATTEMPT, _message(assignment_key))
+        assert harness.delivered == []
+    finally:
+        await host.executor.close()
+
+
+@pytest.mark.anyio
+async def test_a_harness_that_fails_to_take_the_input_defers_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An engine that raises instead of answering False must not fail the mission's input path.
+
+    ``deliver`` promises a boolean, but the Core's guarantee is that an input it cannot hand over
+    stays pending for the next turn (§6.2), not that an adapter never throws.
+    """
+    state, assignment_key = await _state()
+    harness = _WaitingLiveHarness(raises=True)
+    host = await _running(state, harness, monkeypatch)
+
+    try:
+        assert not await host.executor.inject(DISPATCH, ATTEMPT, _message(assignment_key))
     finally:
         await host.executor.close()
 

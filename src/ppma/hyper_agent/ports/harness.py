@@ -5,6 +5,7 @@ result. A ``DispatchResult`` is a PROPOSAL — it is never authoritative state a
 the Epistemic Core reviews it (AGENTS.md invariant 4: agents propose, never commit).
 """
 
+import inspect
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -215,10 +216,12 @@ def live_input_of(harness: object) -> LiveInputHarness | None:
 
     The declaration is a value the harness carries, not the presence of a ``deliver`` method:
     ADR-0044 §6.5 refuses to infer a capability from "it has a run()", and a harness that only
-    runs must keep failing closed.
+    runs must keep failing closed. ``True`` itself opts in: a declaration written as a method is
+    a bound method, which is truthy whatever it would return, and reading that as consent would
+    hand live input to an engine that never took it.
     """
-    if not getattr(harness, "supports_live_input", False):
+    if getattr(harness, "supports_live_input", False) is not True:
         return None
-    if not callable(getattr(harness, "deliver", None)):
+    if not inspect.iscoroutinefunction(getattr(harness, "deliver", None)):
         return None
     return cast(LiveInputHarness, harness)

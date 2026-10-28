@@ -113,6 +113,32 @@ def test_live_input_is_declared_never_inferred() -> None:
     assert asyncio.run(live.deliver("j1", LiveInput(("task", "event", "event"), "hello")))
 
 
+def test_only_a_true_declaration_takes_live_input() -> None:
+    """A declaration that is merely truthy is not a declaration (ADR-0044 §6.5, #279).
+
+    The protocol declares ``supports_live_input`` as a value; an adapter that wrote it as a
+    method — a natural reading of the name — yields a bound method, which is truthy whatever it
+    would return. Reading that as consent would hand live input to an engine that never took it,
+    so only ``True`` itself opts in.
+    """
+
+    class _Method(_StubHarness):
+        def supports_live_input(self) -> bool:  # the shape the declaration must not accept
+            return False
+
+        async def deliver(self, dispatch_id: str, message: LiveInput) -> bool:
+            return True
+
+    class _Truthy(_StubHarness):
+        supports_live_input: object = "yes"
+
+        async def deliver(self, dispatch_id: str, message: LiveInput) -> bool:
+            return True
+
+    assert live_input_of(_Method()) is None
+    assert live_input_of(_Truthy()) is None
+
+
 def test_a_result_without_the_worker_fields_has_none() -> None:
     """ADR-0041 point 2 (#914): the handoff fields are optional, so older results still build."""
     result = DispatchResult(
