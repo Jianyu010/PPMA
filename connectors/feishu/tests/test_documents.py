@@ -8,8 +8,8 @@ from ppma_feishu.manifest import manifest
 
 
 @pytest.mark.anyio
-async def test_document_read_and_refusals():
-    def reply(request):
+async def test_document_read_and_refusals() -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/tenant_access_token/internal"):
             return httpx.Response(
                 200, json={"code": 0, "tenant_access_token": "t-test", "expire": 7200}
@@ -22,7 +22,7 @@ async def test_document_read_and_refusals():
         result = await api.read_document("https://example.feishu.cn/docx/ABC123?from=share")
         assert result["source_url"] == "https://example.feishu.cn/docx/ABC123"
         assert result["truncated"] is True
-        assert len(result["text"]) == 20000
+        assert result["text"] == "x" * 20000
         for url in (
             "https://evilfeishu.cn/docx/ABC",
             "https://example.feishu.cn/wiki/ABC",
@@ -36,10 +36,10 @@ async def test_document_read_and_refusals():
 
 
 @pytest.mark.anyio
-async def test_denied_and_oversize():
+async def test_denied_and_oversize() -> None:
     state = {"oversize": False}
 
-    def reply(request):
+    def reply(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/tenant_access_token/internal"):
             return httpx.Response(
                 200, json={"code": 0, "tenant_access_token": "t-test", "expire": 7200}
@@ -59,7 +59,7 @@ async def test_denied_and_oversize():
         await api.aclose()
 
 
-def test_read_tool_is_read_only():
+def test_read_tool_is_read_only() -> None:
     tool = manifest().tool("feishu.read_document")
     assert tool is not None
     assert tool.effect == ToolEffect.NONE
