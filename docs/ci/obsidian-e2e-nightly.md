@@ -34,6 +34,28 @@ or claims execution. Even when `ready=true`, the canonical `report.json` stays
 and proven on the trusted machine. This is an explicit Stage-B dependency, not
 an E2E completion claim.
 
+Two runner-service facts decide whether that preflight is usable rather than
+merely strict, and both are answered instead of guessed (#1708 review):
+
+- **The executable is found off `PATH`.** A self-hosted runner service does not
+  inherit the desktop session's `PATH`, so `which obsidian` fails on a machine
+  that has Obsidian. The probe then checks the usual install locations
+  (`/opt/Obsidian/obsidian`, `/usr/bin`, `/usr/local/bin`, `/snap/bin`,
+  `~/.local/bin`, `~/Applications/Obsidian*.AppImage`, macOS
+  `/Applications/Obsidian.app/Contents/MacOS/Obsidian`). Set
+  `LIVE_APP_E2E_OBSIDIAN_BIN` to an absolute path to pin it exactly.
+- **A live display server is told apart from a display *this process* may open.**
+  `DISPLAY`/`WAYLAND_DISPLAY` only count when their socket really exists (local
+  X socket under `/tmp/.X11-unix`, or a Wayland socket in `XDG_RUNTIME_DIR`).
+  With no such variable but a live X/Wayland socket on the machine, the code is
+  `gui_not_in_environment` — the machine has a desktop, the runner service must
+  be given the variables — which is a different action from `gui_unavailable`
+  (no graphical session on the machine at all).
+
+Only the Vault itself must be a real directory: a symlinked *ancestor* (macOS'
+`/tmp`, a home on another mount) is an ordinary layout and no longer rejected,
+while a symlinked Vault, `.obsidian` directory or marker file still is.
+
 `#988`'s `e2e-plan`/`e2e-evidence` are a different, Issue-targeted Stage-B
 route. They remain gated by `E2E_NIGHTLY_ENABLED`, `E2E_NIGHTLY_ISSUE`, Stage-A
 eligibility, and budget policy. Enabling the Obsidian preflight does not and
