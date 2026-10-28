@@ -2,11 +2,11 @@
 
 Section 10.3 step 2 filters candidates that capability, the full window, clearance, health or the
 deadline rule out *before* the switch decides which of them starts the reply. Health and capability
-were already read there; the deadline was not, and the slice a first attempt gets is a constant
-(``FIRST_SLICE_SECONDS``). A local engine whose answers take longer than that constant can never
-answer inside one attempt: it would burn the whole first slice and only then hand the question to
-the API, which is the "wait for the bound and only then consider a backup" behaviour §20 B12
-forbids.
+were already read there; the deadline was not, and the slice a first attempt gets is the owner's
+local wait less the reserve (``local_wait`` in ``local_router``, §8.3.3). A local engine whose
+answers take longer than that slice can never answer inside one attempt: it would burn the whole
+first attempt and only then hand the question to the API, which is the "wait for the bound and only
+then consider a backup" behaviour §20 B12 forbids.
 
 So the router measures its own local sends and this module answers one question about them: does the
 observed local leg fit inside one attempt's slice? The measurement is the foreground send itself,

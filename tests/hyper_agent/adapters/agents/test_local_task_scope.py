@@ -84,8 +84,8 @@ def test_a_local_reply_over_15_seconds_finishes_without_an_api_attempt() -> None
     answer = _run(router)
     assert answer.provenance.adapter == "local"
     assert not api.seen
-    assert local.seen[0].deadline is not None
-    assert (local.seen[0].deadline - NOW).total_seconds() == 90
+    # §8.3.3: the interactive wait is the owner's 120 s less the reserve, not the old 90 s slice.
+    assert local.seen[0].deadline == NOW + timedelta(seconds=120 - 5)
 
 
 def test_api_only_does_not_even_resolve_a_local_target() -> None:
@@ -189,15 +189,15 @@ def test_background_without_an_explicit_budget_uses_the_deployment_limit() -> No
     router = LocalRouterAgent(
         api,
         lambda: local,
-        state=lambda: _view(enabled=True, window=32768),
+        state=lambda: _view(enabled=True, window=32768, background=300),
         clock=Clock(),
-        ask_seconds=300,
     )
     request = replace(_ask(), task="ingest.extract")
     request = replace(request, budget=replace(request.budget, max_seconds=None))
     _run(router, request)
-    assert local.seen[0].deadline is not None
-    assert (local.seen[0].deadline - NOW).total_seconds() > 240
+    assert local.seen[0].deadline == NOW + timedelta(seconds=300 - 5)
+    # The limit reaches the physical client too, so the engine's own default cannot cut it short.
+    assert local.seen[0].budget.max_seconds == pytest.approx(295.0)
 
 
 @pytest.mark.parametrize(
@@ -244,14 +244,15 @@ def test_the_local_background_wait_is_explicit_and_cannot_extend_a_caller_bound(
         _ask(), task="command.decide", budget=replace(_ask().budget, max_seconds=None)
     )
     _run(_router(api, local, view), request)
-    assert local.seen[0].budget.max_seconds == 270
-    assert local.seen[0].deadline is not None
-    assert (local.seen[0].deadline - NOW).total_seconds() == 270
+    # §8.3.3: 300 s background wait, less the reserve, and the engine hears the same figure.
+    assert local.seen[0].budget.max_seconds == 295
+    assert local.seen[0].deadline == NOW + timedelta(seconds=295)
     limited = replace(request, deadline=NOW + timedelta(seconds=60))
     _run(_router(api, local, view), limited)
-    assert local.seen[1].deadline is not None
     assert limited.deadline is not None
-    assert local.seen[1].deadline <= limited.deadline
+    assert local.seen[1].deadline == NOW + timedelta(seconds=55)
+    # No budget stamp here: the caller's own instant already reaches the physical client.
+    assert local.seen[1].budget.max_seconds is None
     _run(_router(api, local, view), _ask())
-    assert local.seen[2].deadline is not None
-    assert (local.seen[2].deadline - NOW).total_seconds() == 90
+    # An interactive ask still uses the interactive wait, whatever the background one says.
+    assert local.seen[2].deadline == NOW + timedelta(seconds=120 - 5)

@@ -679,9 +679,11 @@ class Asks:
     ) -> tuple[str, AskAnswer]:
         """Ask for free text (``converse.reply``); the text and the raw answer.
 
-        ``deadline`` is the absolute instant the answer is no longer wanted (#773 §15): an
-        interactive reply passes the bound it inherited from the request's arrival, so a queued
-        turn never gets a fresh one.
+        ``deadline`` is the absolute instant the answer is no longer wanted, when the caller has
+        one: a dispatch passes its run's deadline. The runtime no longer stamps one for an
+        interactive reply (§8.3.3), so the ordinary conversational turn carries ``None`` here and
+        is bounded instead by the wait each leg is given - the owner's local setting for the local
+        engine, the API's own allowance after it.
 
         ``space`` is the space the turn happened in: routing metadata, not prompt material. No
         adapter renders it and it is not part of the replay key, so a recorded answer stays valid

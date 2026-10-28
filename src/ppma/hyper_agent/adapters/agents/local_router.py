@@ -2,7 +2,8 @@
 
 HyperAgent preserves the original request and clearance checks. Conversation, gate, extraction
 can use a technically eligible local engine; other tasks retain their existing
-chain. Background budgets stay independent of the interactive 120-second bound.
+chain. The local leg waits the owner's interactive 120 s or, for background work nobody bounded,
+300 s; the API leg is not measured against either (§8.3.3).
 
 The one switch is all there is: on prefers local and permits one API backup, off is API-only
 including outages (§8.3.1). The frozen request/budget governs both legs, while a later owner mode
@@ -41,18 +42,21 @@ from ppma.hyper_agent.ports.errors import (
     NotClearedError,
     TransientInferenceError,
 )
-from ppma.hyper_agent.ports.settings import RouteTarget, RoutingView, SwitchReason
+from ppma.hyper_agent.ports.settings import (
+    RouteTarget,
+    RoutingSettings,
+    RoutingView,
+    SwitchReason,
+)
 from ppma.hyper_agent.ports.tasks import Task
 from ppma.hyper_agent.ports.types import EngineIdentity, Usage
 
 logger = logging.getLogger(__name__)
 
-FIRST_SLICE_SECONDS = 90.0
-"""The most the first target of an interactive reply may take (§11.2)."""
-BACKUP_SLICE_SECONDS = 25.0
-"""The most the other target gets after the first one failed."""
+BACKGROUND_LOCAL_SECONDS = 300.0
+"""What a background local wait is worth when nobody bounded it (§8.3.3)."""
 FINALIZE_RESERVE_SECONDS = 5.0
-"""Time kept back from the owner's bound for the checks and the final answer."""
+"""Time kept back from the local wait for the checks and the final answer."""
 MIN_SLICE_SECONDS = 2.0
 """Below this an attempt cannot answer, so it is not started at all."""
 
@@ -139,30 +143,37 @@ class LocalSends:
         return True
 
 
-def slices(remaining: float) -> tuple[float, float]:
-    """The first target's slice and the other's, from the time actually left of the bound."""
-    budget = remaining - FINALIZE_RESERVE_SECONDS
-    if budget < MIN_SLICE_SECONDS:
-        return 0.0, 0.0
-    # The first engine gets most of a long local wait. Short callers scale the backup down;
-    # background callers can use their original longer budget instead of a fixed 15-second cap.
-    backup = min(BACKUP_SLICE_SECONDS, max(MIN_SLICE_SECONDS, budget / 4))
-    first = budget - backup if budget >= 2 * MIN_SLICE_SECONDS else budget
-    return first, backup if backup >= MIN_SLICE_SECONDS else 0.0
+def local_wait(request: AskRequest, settings: RoutingSettings) -> float:
+    """How long the local leg may take before the API gets its own turn (§8.3.3).
 
+    The owner's own figures, not a split of them: 120 s for an interactive reply, 300 s for a
+    background ask nobody bounded, and a caller's own budget or deadline can only shorten it.
 
-def attempt_seconds(remaining: float, index: int) -> float:
-    """How long attempt ``index`` may take, from the time actually left of the owner's bound.
-
-    One reply, one bound: 30 s cover the queue, both attempts and the final answer. The first
-    attempt gets at most 15 s and a later one at most 12 s, which keeps at least 3 s of a 30 s
-    bound for the checks and the answer itself. When less time is left, the first attempt takes
-    what is left (minus the reserve) instead of being split into two unusable slices, and a
-    backup is only worth starting when its own minimum is still available.
+    This used to be half of a budget the two legs shared, and the arithmetic is what produced the
+    fixed 25 s the handoff forbids: a 120 s reply gave the local engine 90 s and left the API the
+    remainder. §8.3.3 fixes the local wait on its own and says the local phase's spend must not
+    decide what the API has left, so the two are computed from different things now - the owner's
+    setting here, the caller's own bound (or the engine's default) for the API, in ``_dispatch``.
     """
-    first, _ = slices(remaining)
-    # A fast first failure gives the backup its unused time, inside the original absolute bound.
-    return first if index == 0 else max(0.0, remaining - FINALIZE_RESERVE_SECONDS)
+    if _is_interactive(request.task):
+        seconds = settings.interactive_deadline_seconds
+    else:
+        seconds = (
+            request.budget.max_seconds
+            or settings.local_background_deadline_seconds
+            or BACKGROUND_LOCAL_SECONDS
+        )
+    if request.budget.max_seconds is not None:
+        seconds = min(seconds, request.budget.max_seconds)
+    return seconds
+
+
+def attempt_window(seconds: float) -> float:
+    """``seconds`` less the time kept back for the checks and the final answer.
+
+    Zero when nothing usable is left, which the caller must read as "do not start this attempt".
+    """
+    return max(0.0, seconds - FINALIZE_RESERVE_SECONDS)
 
 
 def _bounded(request: AskRequest, now: datetime, seconds: float) -> AskRequest:
@@ -385,7 +396,7 @@ def _local_identity(view: RoutingView) -> EngineIdentity:
 
 
 class LocalRouterAgent:
-    """Try the preferred engine, then at most once the other one, inside one reply's bound.
+    """Try the preferred engine, then at most once the other one, each inside its own wait.
 
     ``api`` is the engine the install already had (the runtime agent over the main slot);
     ``api_peer`` names the API peer's own binding, which routing asks instead of the runtime
@@ -408,7 +419,6 @@ class LocalRouterAgent:
         sends: LocalSends | None = None,
         api_peer: Callable[[], Agent | None] | None = None,
         spans: LocalSpans | None = None,
-        ask_seconds: float = 120.0,
     ) -> None:
         # Named ``_inner`` like every other decorator here, so the chain walks through to the
         # runtime agent it wraps (the API leg) without knowing about this adapter. With routing
@@ -420,7 +430,6 @@ class LocalRouterAgent:
         self._local = local
         self._state = state
         self._clock = clock
-        self._ask_seconds = ask_seconds
         # Counts of what routing actually did (#773 §16); None keeps a bare router testable.
         self._stats = stats
         # Counts the local sends in flight, which an uninstall waits for before deleting (§8.2).
@@ -740,24 +749,12 @@ class LocalRouterAgent:
             )
             dropped = "text-dropped"
             order = tuple(entry for entry in order if entry[0] != "local")
-        request_budget = (
-            view.settings.interactive_deadline_seconds
-            if _is_interactive(request.task)
-            else request.budget.max_seconds
-            or (
-                view.settings.local_background_deadline_seconds
-                if view.settings.enabled and request.deadline is None
-                else None
-            )
-            or self._ask_seconds
-        )
-        if request.budget.max_seconds is not None:
-            request_budget = min(request_budget, request.budget.max_seconds)
         started = self._clock()
-        bound = started + timedelta(seconds=request_budget)
-        if request.deadline is not None and request.deadline < bound:
-            bound = request.deadline
-        local_slice = attempt_seconds((bound - started).total_seconds(), 0)
+        wait = local_wait(request, view.settings)
+        if request.deadline is not None:
+            wait = min(wait, (request.deadline - started).total_seconds())
+        local_slice = attempt_window(wait)
+        local_deadline = started + timedelta(seconds=local_slice)
         if (
             api is not None
             and dropped is None
@@ -765,13 +762,13 @@ class LocalRouterAgent:
             and self._spans.over_slice(local_slice)
         ):
             # §10.3 step 2's deadline filter, and the reason it is here rather than in step 4: a
-            # local leg whose own answers take longer than one attempt's slice cannot answer inside
-            # any slice, so starting with it would spend the whole first slice to learn nothing and
-            # then switch - the "consider a backup only after the bound" behaviour §20 B12 forbids.
-            # The rule is about the candidate, not the switch: it filters before any preference is
-            # applied, so it holds in both states. Nothing is known about a fresh install,
-            # and nothing is known about a model the owner has just swapped in, so this cannot fire
-            # until this engine has actually been sent something (latency.py).
+            # local leg whose own answers take longer than the local wait cannot answer inside it,
+            # so starting with it would spend the whole wait to learn nothing and then switch - the
+            # "consider a backup only after the bound" behaviour §20 B12 forbids. The rule is about
+            # the candidate, not the switch: it filters before any preference is applied, so it
+            # holds in both states. Nothing is known about a fresh install, and nothing is known
+            # about a model the owner has just swapped in, so this cannot fire until this engine has
+            # actually been sent something (latency.py).
             logger.info(
                 "routing: the local leg's own answers take longer than %.0fs; the API answers",
                 local_slice,
@@ -785,18 +782,14 @@ class LocalRouterAgent:
         for index, (target, agent) in enumerate(order):
             if index > view.settings.max_target_switches:
                 break
-            seconds = attempt_seconds(
-                (bound - self._clock()).total_seconds(), 1 if len(order) == 1 else index
-            )
-            if seconds < MIN_SLICE_SECONDS:
-                break
-            try:
-                if target == "local" and not local_allowed(self._state()):
-                    raise LocalRoutingDisabled("local inference is disabled by the owner's mode")
-                bounded = _bounded(request, self._clock(), seconds)
+            if target == "local":
+                now = self._clock()
+                left = (local_deadline - now).total_seconds()
+                if left < MIN_SLICE_SECONDS:
+                    break
+                bounded = _bounded(request, now, left)
                 if (
-                    target == "local"
-                    and not _is_interactive(request.task)
+                    not _is_interactive(request.task)
                     and request.budget.max_seconds is None
                     and request.deadline is None
                     and view.settings.local_background_deadline_seconds is not None
@@ -804,7 +797,20 @@ class LocalRouterAgent:
                 ):
                     # A deployment default selected for local background work must reach the
                     # physical client too, rather than being silently cut at its old 120s default.
-                    bounded = replace(bounded, budget=replace(bounded.budget, max_seconds=seconds))
+                    bounded = replace(bounded, budget=replace(bounded.budget, max_seconds=left))
+            else:
+                # §8.3.3: the API leg runs on the caller's own bound, or on its engine's default
+                # when the caller set none - never on what the local phase left of a shared one.
+                # That leftover is what used to arrive here as a fixed ~25 s and it is not stamped
+                # any more. A caller's real deadline still holds, because it is an absolute instant
+                # that the local leg was already measured against; a spent one means there is
+                # nothing left to try.
+                bounded = request
+                if bounded.deadline is not None and bounded.deadline <= self._clock():
+                    break
+            try:
+                if target == "local" and not local_allowed(self._state()):
+                    raise LocalRoutingDisabled("local inference is disabled by the owner's mode")
                 answer = await self._send(target, agent, bounded)
             except _SWITCHABLE as exc:
                 spent_calls += max(0, int(getattr(exc, "calls", 1)))

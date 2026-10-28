@@ -976,7 +976,6 @@ def build(
             # has two direct peers and no Options-to-S1 hop or CLI in between (§20 R11). Routing
             # off still asks the chain below, S1 included, exactly as before #773 (§17.1).
             api_peer=_api_leg(manager, store, inference),
-            ask_seconds=agent_timeout if agent_timeout is not None else DEFAULT_ASK_SECONDS,
         )
     built_agent = TallyAgent(
         inner,

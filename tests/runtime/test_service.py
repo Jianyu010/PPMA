@@ -23,7 +23,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult
 from ppma.missions.sandbox import Sandbox
-from ppma.runtime.service import INTERACTIVE_REPLY_SECONDS, Runtime
+from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
@@ -387,17 +387,20 @@ async def test_converse_streams_deltas_that_join_to_the_reply(tmp_path: Path) ->
 
 
 @pytest.mark.anyio
-async def test_the_converse_reply_is_bounded_from_when_the_turn_arrived(tmp_path: Path) -> None:
-    """#773 §15: one interactive bound, computed when the server accepts the turn.
+async def test_the_converse_reply_carries_no_deadline_of_the_runtimes_making(
+    tmp_path: Path,
+) -> None:
+    """§8.3.3: the runtime stamps no reply deadline; the engines' own bounds decide.
 
-    The reply's ask inherits that absolute instant instead of a bound of its own, so queueing
-    inside the runtime spends the same 120 seconds the user is waiting, and the bound is the
-    documented maximum rather than something longer.
+    The runtime used to stamp one absolute instant here (120 s from arrival) and every leg was
+    measured against it, which is how the API ended up with a fixed slice. The ask carries no
+    deadline now — that is "no caller deadline", not "no bound": the router's local wait bounds the
+    local leg and each engine's own budget bounds its call. Nothing else in the ask changes.
     """
     arrived = datetime(2026, 10, 23, 9, 0, tzinfo=UTC)
 
     def frozen() -> datetime:
-        """A clock that does not move, so the inherited instant is exact."""
+        """A clock that does not move, so anything derived from arrival would be exact."""
         return arrived
 
     built = helpers.build_runtime(
@@ -409,8 +412,8 @@ async def test_the_converse_reply_is_bounded_from_when_the_turn_arrived(tmp_path
         async for _ in built.runtime.converse(_SPACE, request):
             pass
         (ask,) = [r for r in built.agent.requests if r.task == "converse.reply"]
-        assert INTERACTIVE_REPLY_SECONDS == 120.0
-        assert ask.deadline == arrived + timedelta(seconds=INTERACTIVE_REPLY_SECONDS)
+        assert ask.deadline is None, "the runtime adds no fixed reply bound (§8.3.3)"
+        assert ask.budget.max_seconds is None, "and no budget of its own either"
     finally:
         await built.runtime.stop()
 

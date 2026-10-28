@@ -235,6 +235,8 @@ For a local-first 120-second reply, reserve about 25 seconds for an API backup a
 finalization, leaving up to 90 seconds for the local first attempt. A backup may use unused time
 left by an earlier fast failure. With only one eligible engine, give it the usable remaining time.
 Scale down for a shorter caller deadline; do not retain the former fixed 15-second local ceiling.
+(**Superseded by Amendment 4**: the 120 s is the local wait, the reserve comes out of it, and the
+API leg is no longer handed either the leftover or a slice.)
 
 Background asks keep their own task budget/deadline and the existing call-policy default; do not
 apply the interactive 120-second cap to a 240-second trim or other longer task. Queueing for a local
@@ -524,9 +526,9 @@ into the other engine's deadline. A local attempt keeps the owner's 120-second i
 and the 300-second background policy above; when it fails, the API fallback takes the caller's own
 remaining budget, and the local stage cannot shorten it. Explicit business deadlines, caller
 budgets, owner cancellation and the send-time clearance re-check still bind. This paragraph
-records the decision; the router's slice arithmetic changes in its own PR rather than silently
-inside this one, so `BACKUP_SLICE_SECONDS` still caps the API leg today and A29 stays blocked
-until that PR lands.
+recorded the decision; the router's slice arithmetic changed in its own PR rather than silently
+inside this one (Amendment 4), and until that PR landed `BACKUP_SLICE_SECONDS` still capped the
+API leg and A29 stayed blocked.
 
 Local/API parallel comparison is cancelled in both states (handoff §8.3.4): no shadow pair, no
 dual-run sampling, no quality profile decides admission, and no model scores another model's
@@ -535,3 +537,31 @@ back as off so an old file cannot revive it, which is not preserving it. Token, 
 reading them generates nothing. The admission checks themselves — task support, labels and
 clearance, media, window capacity and the existing bounded shape repair — stay exactly as they
 were, and a local answer still passes Core's own rules and action checks.
+
+## Amendment 4 — the local wait is the owner's figure, and the API is not sliced (§8.3.3, 2026-10-29)
+
+Amendment 3 deferred one mechanical change to its own PR: the router's slice arithmetic. It has
+landed, and it deletes the arithmetic rather than tuning it. Handoff §8.3.3 is explicit that the API
+must not be given a fixed 25-second fallback, that an extra fixed reply cap must not be added, and
+that the time the local stage spent is not a reason the API has to finish inside 120 or 300 seconds.
+
+The mechanism that made the old split look necessary was the runtime's own stamp: one absolute
+`deadline` (arrival + 120 s) on `UserMessageTrigger`, inherited by every ask of the reply, so the
+router could only divide a single number between two legs. That stamp is gone. `deadline` now means
+what a caller's business deadline means — a dispatch's run deadline, an explicit budget — and a
+converse turn carries `None`. Two separate figures replace it:
+
+| Leg | What bounds it | Default |
+|---|---|---|
+| local, interactive | `RoutingSettings.interactive_deadline_seconds`, less the 5 s finalization reserve, clamped by the caller's `budget.max_seconds` and deadline | 120 s |
+| local, background | `RoutingSettings.local_background_deadline_seconds`, else 300 s, clamped the same way | 300 s |
+| API | the caller's own `deadline` if it set one, else the engine's own allowance — never a leftover and never a fixed slice | engine default |
+
+`local_wait(request, settings)` and `attempt_window(seconds)` (``hyper_agent/adapters/agents/local_router.py``)
+are the two places this is computed; `_bounded` still takes the sooner of a slice and the caller's
+instant, so a real business deadline binds both legs and a spent one starts no send at all. What
+§8.3.3 keeps is exactly the list it names: an explicit business deadline, an explicit caller budget,
+owner cancellation, and the send-time clearance re-check. A29's two halves are pinned separately:
+`test_a_reply_is_not_cut_at_the_old_fixed_total` (a 175 s reply with no caller deadline, no
+artificial total) and `test_a_cancel_still_ends_an_api_wait_that_has_no_deadline` (the cancel ends
+the wait and publishes nothing).

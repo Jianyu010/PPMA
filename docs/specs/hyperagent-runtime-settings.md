@@ -373,10 +373,10 @@ bigger than the window the local engine reads is never sent there to be cut (§2
 an ask carrying a file whose class the model's reviewed entry does not include goes to the API with
 the file intact (§20 R13, `no-media`), an ask carrying more inline text than one message shows goes
 to the API rather than to an engine that would be asked about a note in the file's place (§20 R13,
-`text-dropped`), and a local leg whose own measured answers outrun one attempt's slice is never
-started (§20 B12, `too-slow`). The last one is what stops an interactive reply from spending its
-first slice to rediscover what the previous sends already showed: a leg that cannot answer in 15
-seconds cannot use a slice, so the API answers at once instead of the owner waiting out a bound that
+`text-dropped`), and a local leg whose own measured answers outrun the local wait is never started
+(§20 B12, `too-slow`). The last one is what stops an interactive reply from spending one attempt to
+rediscover what the previous sends already showed: a leg whose answers do not fit the local wait
+cannot answer inside it, so the API answers at once instead of the owner waiting out a bound that
 cannot be met. All four filters are about the candidate rather than the switch, so they hold in both
 states, and each is recorded with its reason so the counts distinguish "the switch changed" from
 "the preference could not be honoured". The measurement is the foreground
@@ -425,23 +425,28 @@ clearance refusal are worth the one switch, because the other engine could genui
 budget refusal is not: money, tokens and the ask's own time are the owner's policy, so
 `BudgetExhaustedError` ends the ask with its reason instead of spending a second budget (§20 R09).
 
-**One reply, one bound.** `interactive_deadline_seconds` (default and maximum 120 s) bounds a
-whole interactive reply from the moment the server accepts the request: queueing, both target
-attempts, repair and the final answer or explicit failure. It is not 120 s per model, and it does
-not cover model downloads or background work.
+**One wait per leg, and no artificial total.** `interactive_deadline_seconds` (default and maximum
+120 s) is how long the *local* leg of an interactive reply may take;
+`local_background_deadline_seconds` (default `None` → 300 s) is the same figure for a background ask
+that nobody bounded. The API leg is not measured against either: it runs on the caller's own deadline when the caller passed one, and
+otherwise on its own engine allowance, so what the local phase spent never decides how long the API
+may take (handoff §8.3.3).
 
-The bound is *carried*, not re-earned: the runtime computes one absolute `deadline` when it
-accepts a converse turn (`INTERACTIVE_REPLY_SECONDS`), puts it on `UserMessageTrigger`, and the
-Core hands the same instant to the reply's ask (`Asks.text(deadline=…)`, like `Asks.json` already
-did). The router takes `min(now + interactive_deadline_seconds, request.deadline)`, so a turn that
-waited five seconds in the queue has 115 seconds left. At a full 120-second bound, the
-first target gets up to 90 seconds, with 25 for backup and five for finalization. A fast failure
-leaves its unused time available to the backup; one eligible engine gets all usable time; a remainder too small to hold a usable slice starts no target at all and the caller gets
-an explicit failure instead of a late answer.
+The runtime therefore stamps no reply deadline of its own. `Runtime._stream_converse` used to compute
+one absolute instant when it accepted a turn (`INTERACTIVE_REPLY_SECONDS = 120`), carry it on
+`UserMessageTrigger.deadline` and let every ask of that reply inherit it; the local-first router then
+had to split that one bound between the legs, which is where the fixed 90 s / 25 s arithmetic came
+from — and a fixed 25 s on the API fallback is exactly what the handoff forbids. A turn's ask now
+carries `deadline=None` unless the caller set one (a dispatch passes its run's deadline, and that
+real instant is still honoured for both legs). The router computes `local_wait(request, settings)` —
+the owner's figure for the task's kind, clamped by the caller's `budget.max_seconds` and deadline —
+and gives the local attempt `attempt_window(local_wait)` = that figure less five seconds of
+finalization reserve. A remainder too small to hold a usable slice starts no target at all and the
+caller gets an explicit failure instead of a late answer.
 
 Every reply a user waits for takes that one path: the contract's converse route and the inbox
-request box's answer both call `Runtime.converse`, so no endpoint can answer a waiting user
-outside the bound, and a new one would have to bypass converse to do it (#773).
+request box's answer both call `Runtime.converse`, so no endpoint can answer a waiting user without
+the waits the router gives each leg, and a new one would have to bypass converse to do it (#773).
 
 **The local engine is a separate binding, never a third slot.** It has its own provider, loopback
 endpoint, model and trust, and it joins no dispatch roster and no mission. `PUT

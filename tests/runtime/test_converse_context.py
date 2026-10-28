@@ -42,7 +42,8 @@ async def test_a_greeting_keeps_the_surface_out_of_the_reply_ask(
         assert sum(len(block.content) for block in ask.context) < 3000
         assert "UNRELATED" not in "".join(block.content for block in ask.context)
         assert ask.sensitivity == SENSITIVE
-        assert ask.deadline is not None
+        # §8.3.3: the runtime stamps no reply deadline; the legs' own waits bound the turn.
+        assert ask.deadline is None
         assert "TURN" in {block.label for block in ask.context}
         assert "MISSIONS" not in {block.label for block in ask.context}
         assert "COMMITTED_TASK_ARTIFACTS" not in {block.label for block in ask.context}
