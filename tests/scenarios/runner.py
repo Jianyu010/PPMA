@@ -16,10 +16,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic_ns
 from typing import Any
+from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from tests.scenarios import case_checks, invariants
 from tests.scenarios.child_usage import wait_with_child_usage
@@ -149,6 +151,103 @@ the token shapes any key recognisably has, and the exact values this child was g
 provider keys, which a self-hosted or OpenAI-compatible endpoint may choose without any
 recognisable shape, and the base URL it was pointed at, whose query may hold the secret.
 """
+
+
+ESCAPE = re.compile(r"%[0-9A-F]{2}")
+"""One canonical percent escape, the only form :func:`quote` emits."""
+
+# Only credential-named parameters are D9 needles. Provider URLs also contain ordinary
+# routing/version parameters; matching those as secrets would falsely fail legitimate
+# attempts (#1918 F2/F3). A bare query segment is still treated as a token.
+SECRET_QUERY_SUFFIXES = (
+    "apikey",
+    "accesskey",
+    "secretkey",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "signature",
+    "credential",
+)
+SECRET_QUERY_NAMES = {"key", "sig", "pwd", "auth", "authorization", "bearer"}
+
+
+def _credential_query_name(name: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", unquote(name).lower())
+    return normalized in SECRET_QUERY_NAMES or normalized.endswith(SECRET_QUERY_SUFFIXES)
+
+
+def _configured_forms(values: Iterable[str]) -> list[str]:
+    """Configured, decoded and canonical/lowercase percent-escape spellings.
+
+    A provider can normalize a userinfo password or query credential in a
+    declined reason or an attempt log. In particular, quote(raw) double-encodes
+    percent signs and cannot by itself find the canonical spelling (#1918 F6).
+    """
+    forms: list[str] = []
+    for value in values:
+        decoded = unquote(value)
+        canonical = quote(decoded, safe="")
+        forms.extend(
+            (
+                value,
+                ESCAPE.sub(lambda match: match.group(0).lower(), value),
+                decoded,
+                canonical,
+                ESCAPE.sub(lambda match: match.group(0).lower(), canonical),
+                quote_plus(decoded),
+            )
+        )
+    return forms
+
+
+def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
+    """Credential-named query values, bare query tokens and userinfo passwords.
+
+    Ordinary routing/model/version query values and the basic-auth username are
+    not D9 secrets: a log may legitimately contain them. The complete URL is
+    still checked separately for verbatim declined reasons. Unknown parameter
+    names are not assumed to be credentials; recognizable token shapes are
+    independently screened by the invariant checker. Unscreenably short actual
+    credentials and malformed/oversized endpoints fail closed before execution.
+    """
+    if not base_url:
+        return ()
+    if len(base_url) > 2048:
+        raise ValueError("endpoint is too large to screen")
+    parsed = urlsplit(base_url)
+    # Preserve the password as one value, even when it contains colons.
+    userinfo = parsed.netloc.rpartition("@")[0] if "@" in parsed.netloc else ""
+    _username, separator, password = userinfo.partition(":")
+    values = _configured_forms((password,)) if separator and password else []
+    parts = parsed.query.split("&") if parsed.query else []
+    if len(parts) > 64:
+        raise ValueError("endpoint has too many query fields")
+    for part in parts:
+        if not part:
+            continue
+        if "=" in part:
+            raw_name, _equals, raw_value = part.partition("=")
+            if not _credential_query_name(raw_name):
+                continue
+        else:
+            # A nameless query segment can itself be an opaque bearer token.
+            raw_value = part
+        values.extend(_configured_forms((raw_value,)))
+    candidates: list[str] = []
+    for value in values:
+        if not value:
+            continue
+        # Do not use a one-character secret as a substring needle: it would
+        # poison nearly every JSON artifact. Refuse to run rather than silently
+        # omit an actual credential or invent a D9 failure.
+        if len(unquote(value)) < 4:
+            raise ValueError("endpoint credential too short for reliable screening")
+        for variant in (value, unquote(value), quote(value, safe=""), quote_plus(value)):
+            if variant and variant not in candidates:
+                candidates.append(variant)
+    return tuple(candidates)
 
 
 def _declined(
@@ -330,6 +429,12 @@ def _case_result(
         if backend == "fake":
             for secret in ("PPMA_LLM_BASE_URL", "PPMA_LLM_API_KEY", "OPENAI_API_KEY"):
                 env.pop(secret, None)
+        # Validate the endpoint before the child can receive it or emit artifacts.
+        try:
+            endpoint_secrets = _endpoint_secret_values(env.get("PPMA_LLM_BASE_URL", ""))
+        except ValueError:
+            result["reason"] = "endpoint configuration could not be screened"
+            return result
         env["HOME"] = str(location)
         env["TMPDIR"] = str(location)
         # Windows resolves `~` and the child's temp through USERPROFILE/TEMP, not HOME/TMPDIR;
@@ -425,11 +530,16 @@ def _case_result(
         handed = tuple(
             value for key in ("PPMA_LLM_API_KEY", "OPENAI_API_KEY") if (value := env.get(key))
         )
-        # The receipt screen covers the endpoint as well as the keys: a self-hosted base URL may
-        # carry its secret in the query. D9's redaction stays keys-only, since a recorded endpoint
-        # is configuration rather than a leaked credential (#1284 F2).
-        screen = handed + ((env["PPMA_LLM_BASE_URL"],) if env.get("PPMA_LLM_BASE_URL") else ())
-        d9, hard_failure = _d9_attempt(scenario, artifact_dir, secrets=handed)
+        # A self-hosted endpoint may contain opaque query credentials. The child
+        # can quote a parsed value without quoting the full URL (#1915 F1/F2).
+        # The full URL is a decline-screen input, but only its credential values
+        # enter D9, so a credential-free endpoint is not itself a leak.
+        screen = (
+            handed
+            + endpoint_secrets
+            + ((env["PPMA_LLM_BASE_URL"],) if env.get("PPMA_LLM_BASE_URL") else ())
+        )
+        d9, hard_failure = _d9_attempt(scenario, artifact_dir, secrets=handed + endpoint_secrets)
         result["d9_invariants"] = d9
         result["case_invariants"] = _case_invariants(artifact_dir)
 
