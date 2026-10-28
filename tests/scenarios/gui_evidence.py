@@ -4,6 +4,7 @@ The scenario runner stores each receipt under a versioned per-run, per-attempt
 root. Never infer the path from a case name or adopt a stale sibling attempt.
 This is advisory browser observation, not release/promotion evidence.
 """
+
 from __future__ import annotations
 
 import json
