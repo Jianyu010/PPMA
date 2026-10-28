@@ -1043,8 +1043,9 @@ class Events:
 
         A burst commits several events together (#859), so every member's event is folded into
         one record in the order the burst committed them: a verdict is the fold, not the first
-        member's alone (#1821 F1). A verdict continues the review of the mission that proposed
-        the effect, and a contradiction wakes the Commander for it (#1810).
+        member's alone (#1821 F1). Only a *changed* verdict continues the review of the mission
+        that proposed the effect, and only a change *to* contradicted wakes the Commander for it
+        (#1849 F4): further evidence under a verdict already on the record says nothing new.
         """
         reported = tuple(
             (message, item, is_removal(message))
@@ -1073,6 +1074,8 @@ class Events:
             if updated == effect:
                 continue
             deltas.append(effects.record(updated))
+            if updated.verdict == effect.verdict:
+                continue  # the evidence grew; the answer did not, so nothing follows it
             await self._continue_reviews(space, updated, continued)
             if updated.verdict == effects.CONTRADICTED:
                 deltas.append(self._contradiction_wake(updated))
@@ -1086,12 +1089,17 @@ class Events:
     async def _continue_reviews(
         self, space: str, effect: effects.Effect, into: dict[str, WorkerRecord]
     ) -> None:
-        """Continue each proposing mission's review with what the app said of ``effect``."""
+        """Continue each proposing mission's review with what the app said of ``effect``.
+
+        A mission whose Worker is still running it has no review to continue: its report-time
+        review reads this answer itself, and continuing here too would append a second held
+        verdict and a second wake for one contradiction (#1849 F2).
+        """
         if effect.verdict is None:
             return
         for dispatch_id in effect.proposed_by:
             worker = await self._worker_of(space, dispatch_id)
-            if worker is None:
+            if worker is None or worker.running == dispatch_id:
                 continue
             before = into.get(worker.key, worker)
             after = reported(
@@ -1502,10 +1510,10 @@ class Events:
         ``also`` are the other events this same commit carries — the rest of a burst (#859), so
         their app reports give their effects a verdict too (#1821 F1).
         """
-        # The app's own report about an effect's item (#774, #1809): read once here, inside the
-        # ingest lock, and carried by every path below — a skipped proposal still records the
-        # event, and what the app said is a typed fact whether or not it changed a belief.
-        extra = (*extra, *await self._effect_verdicts(space, (message, *also)))
+        # The app's own report about an effect's item (#774, #1809). What the app said is a typed
+        # fact whether or not it changed a belief, so every path records it; the applied path
+        # reads it inside ``build`` instead, where a stale-version re-apply must read the effect
+        # and the Worker afresh rather than write a snapshot taken before the conflict (#1849 F3).
         trigger_ref = trigger or message.id
         refusal_key = f"{REFUSALS_PREFIX}{message.id}"
         refused = await self._commit.state.get(space, refusal_key) if allow_reread else None
@@ -1529,11 +1537,12 @@ class Events:
         if proposal.skipped is not None:
             failed_id = decision_id or self._ids()
             progress = self._progress(message, proposal, failed_id, prior=prior, early=early)
+            verdicts = await self._effect_verdicts(space, (message, *also))
             kept = (
                 answering.skipped(failed_id, at=self._commit.clock())
                 if answering is not None
                 else ()
-            ) + extra
+            ) + (*extra, *verdicts)
             refusal_deltas: tuple[Delta, ...] = ()
             if allow_reread and proposal.refusal is not None:
                 engine, missing = proposal.refusal.engine, proposal.refusal.missing
@@ -1599,21 +1608,27 @@ class Events:
                                 },
                             ),
                         )
+                    stale = {delta.key for delta in verdicts}
                     base_deltas = tuple(
                         delta
                         for delta in failed.deltas
-                        if delta.key != refusal_key and delta.key not in tally_keys
+                        if delta.key != refusal_key
+                        and delta.key not in tally_keys
+                        and delta.key not in stale
                     )
+                    # Read afresh at this attempt's version, like the main path's ``build``: a
+                    # re-apply must not write the snapshots the first attempt read (#1849 F3).
+                    fresh_verdicts = await self._effect_verdicts(space, (message, *also))
                     tally = await gate_tally(
                         self._commit.state,
                         space,
-                        (*base_deltas, *rebuilt_refusal),
+                        (*base_deltas, *rebuilt_refusal, *fresh_verdicts),
                         now=self._commit.clock(),
                         ids=self._ids,
                     )
                     base = replace(
                         failed,
-                        deltas=(*base_deltas, *rebuilt_refusal, *tally),
+                        deltas=(*base_deltas, *rebuilt_refusal, *fresh_verdicts, *tally),
                         expected_version=version,
                     )
                     return await learn_policy(self._commit, space, message, base)
@@ -1710,10 +1725,11 @@ class Events:
                 )
             # ADR-0042: every gate verdict this commit records is counted against its patterns
             # here, read at this build's version, so a rebuild never counts one twice.
+            fresh_verdicts = await self._effect_verdicts(space, (message, *also))
             tally = await gate_tally(
                 self._commit.state,
                 space,
-                current.deltas,
+                (*current.deltas, *fresh_verdicts),
                 now=self._commit.clock(),
                 ids=self._ids,
             )
@@ -1721,7 +1737,7 @@ class Events:
                 chosen,
                 rationale=current.rationale,
                 basis=current.basis,
-                deltas=(*current.deltas, *tally),
+                deltas=(*current.deltas, *fresh_verdicts, *tally),
                 expected_version=version,
             )
             return await learn_policy(self._commit, space, message, built)

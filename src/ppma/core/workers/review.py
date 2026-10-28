@@ -76,14 +76,18 @@ def judge(
 ) -> Review:
     """The verdict on ``result``, from how its report's intake went and the app's answers.
 
-    A report with no answered effect leaves the verdict exactly as the intake alone gave it.
+    A report with no answered effect leaves the verdict exactly as the intake alone gave it. A
+    contradiction holds an outcome the Core accepted; it never upgrades a rejection, whose own
+    reason stands though the app is still heard beside it (``own_failure`` keeps counting).
     """
     review = _judged_shape(result, skipped=skipped, changed=changed)
     answered = [report for report in reports if report.said is not None]
     if not answered:
         return review
     why = "; ".join((review.why, *(_said(report) for report in answered)))
-    held = any(report.said == effects.CONTRADICTED for report in answered)
+    held = review.verdict is not Verdict.REJECTED and any(
+        report.said == effects.CONTRADICTED for report in answered
+    )
     return Review(Verdict.HELD if held else review.verdict, why, review.own_failure)
 
 

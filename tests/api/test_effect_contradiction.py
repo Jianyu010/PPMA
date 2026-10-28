@@ -87,6 +87,12 @@ async def _contradicted(app: Any, command_id: str) -> dict[str, Any] | None:
     return record if record is not None and record["verdict"] == CONTRADICTED else None
 
 
+async def _wakes(app: Any) -> list[dict[str, Any]]:
+    """The Commander's wakes for a contradicted effect, oldest first."""
+    found = await v0.records(app, "surface/wake/")
+    return [wake for wake in found.values() if "effect_contradicted" in wake.get("kinds", [])]
+
+
 def _verdicts(workers: dict[str, Any]) -> list[str]:
     return [
         message["text"]
@@ -99,6 +105,14 @@ def _verdicts(workers: dict[str, Any]) -> list[str]:
 async def _held(app: Any) -> list[str] | None:
     texts = _verdicts(await v0.records(app, "workers/live/"))
     return texts if any("held" in text and "blk-1" in text for text in texts) else None
+
+
+async def _continued(app: Any) -> list[str] | None:
+    """The transcript's continuations, once one says what the app reported of ``blk-1``."""
+    texts = [
+        text for text in _verdicts(await v0.records(app, "workers/live/")) if "continued" in text
+    ]
+    return texts if any("blk-1" in text for text in texts) else None
 
 
 def _agent() -> FakeAgent:
@@ -157,3 +171,46 @@ async def test_the_apps_removal_holds_the_mission_and_wakes_the_commander(tmp_pa
         # for by its ref, since an answered command is no longer open work.
         assert "blk-1" in worked["text"]
         assert command.id in worked["refs"]
+
+
+@pytest.mark.anyio
+async def test_a_further_report_of_the_same_contradiction_wakes_the_commander_once(
+    tmp_path: Path,
+) -> None:
+    """The removal is answered once: later evidence under the same verdict wakes nobody (#1849 F4).
+
+    An app that reports the item gone again (a second removal, a repeated sync) adds evidence the
+    effect already carries; a second wake for it would be the same news twice.
+    """
+    agent = _agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Thesis"}))
+        await v0.wait_for(lambda: _reported(app))
+        command = await _issued_command(app)
+        await v0.post(app, v0.outcome(command, result={"id": "blk-1"}))
+
+        async def named() -> dict[str, Any] | None:
+            record = await _effect_record(app, command.id)
+            return record if record is not None and "blk-1" in record["item_ids"] else None
+
+        await v0.wait_for(named)
+        await v0.post(app, v0.event("notes.block_created", payload={"id": "blk-1"}))
+        await v0.wait_for(lambda: _confirmed(app, command.id))
+        await v0.post(app, v0.event("notes.block_removed", payload={"id": "blk-1"}))
+        await v0.wait_for(lambda: _contradicted(app, command.id))
+        await v0.wait_for(lambda: _held(app))
+        # The confirmation and the contradiction each continued the review once.
+        before = await v0.wait_for(lambda: _continued(app))
+        assert [text.split(": ", 1)[1][:8] for text in before] == ["the app ", "held — t"]
+
+        async def evidenced() -> dict[str, Any] | None:
+            record = await _effect_record(app, command.id)
+            return record if record is not None and len(record["evidence"]) == 3 else None
+
+        await v0.post(app, v0.event("notes.block_removed", payload={"id": "blk-1"}))
+        # The second report is recorded — it is evidence — and says nothing new: the review is not
+        # continued again, and the Commander is not woken again (#1849 F4).
+        assert (await v0.wait_for(evidenced))["verdict"] == CONTRADICTED
+        assert await _continued(app) == before
+        assert await _wakes(app) == []  # the one wake was taken up, and no second was left

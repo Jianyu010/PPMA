@@ -115,6 +115,22 @@ def test_a_rejected_report_stays_rejected_though_its_effect_was_confirmed() -> N
     assert review.own_failure is True
 
 
+def test_a_contradiction_holds_an_accepted_outcome_never_upgrades_a_rejection() -> None:
+    # A failed mission whose item the app later reports gone is still the mission's failure: the
+    # app's record is heard beside it, but holding it would read as "its change committed" and
+    # would let the failed mission's handoff note through (#1849 F1).
+    review = judge(
+        h.result("d1", outcome=DispatchOutcome.FAILED),
+        skipped=None,
+        changed=(),
+        reports=(_report(effects.CONTRADICTED, _answered(removal=True)),),
+    )
+    assert review.verdict is Verdict.REJECTED
+    assert review.own_failure is True
+    assert "gone" in review.why
+    assert "ended failed" in review.why
+
+
 def test_the_apps_answer_is_appended_to_the_mission_it_answers() -> None:
     async def scenario() -> None:
         state = h.store()
