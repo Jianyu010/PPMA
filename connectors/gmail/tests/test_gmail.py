@@ -416,7 +416,10 @@ def test_fake_window_includes_its_boundary() -> None:
 
 def test_every_emitted_event_is_labelled_so_it_is_not_unknown_to_the_flow_policy() -> None:
     emits = {declared.type: declared.sensitivity for declared in manifest().emits}
-    assert emits == {"gmail.message_received": Sensitivity.PERSONAL}
+    assert emits == {
+        "gmail.message_received": Sensitivity.PERSONAL,
+        "gmail.assignment_notice": Sensitivity.PERSONAL,
+    }
 
 
 def test_snapshot_window_defaults_to_thirty_days() -> None:

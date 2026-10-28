@@ -5,6 +5,11 @@ one thread is ``gmail://thread/<threadId>`` and is closed when it is archived (I
 every message) or trashed, so a mail Worker retires (ADR-0041 point 8). A reply or a read is an
 ordinary delta, never a close, and silence is never one. The report is sent once per state change:
 a small per-thread memory of the last payload keeps later syncs silent.
+
+A mail that reads as coursework also yields one ``gmail.assignment_notice`` (``education``): the
+task, its course and every deadline candidate, with nothing guessed and nothing written back to
+Gmail. It is keyed by thread and task, so the same assignment is reported once and a later mail
+that moves its deadline is one change (#1003).
 """
 
 import asyncio
@@ -18,7 +23,7 @@ from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, Clock, SystemClock
 from ppma_bridge.sync import read_value, stable_id, write_value
 
-from ppma_gmail import reconcile, state
+from ppma_gmail import education, reconcile, state
 from ppma_gmail.api import GmailAPI
 from ppma_gmail.history import History, parse
 from ppma_gmail.models import Mail
@@ -30,6 +35,24 @@ def _cursor(value: Any) -> str:
     if not isinstance(value, str) or not value.isascii() or not value.isdigit():
         raise ProviderError(502, "Gmail returned an invalid history cursor.")
     return value
+
+
+def _stored(value: Any) -> dict[str, Any] | None:
+    """A stored assignment payload, or ``None`` when it is unreadable (so it is reported again)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _due_at(payload: dict[str, Any]) -> str | None:
+    """The instant a stored payload settled, if it settled one."""
+    due = payload.get("due")
+    at = due.get("at") if isinstance(due, dict) else None
+    return at if isinstance(at, str) else None
 
 
 class _InstallChanged(Exception):
@@ -91,6 +114,17 @@ class GmailConnector:
                     "ALTER TABLE gmail_refresh ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
                 )
             conn.execute("CREATE TABLE IF NOT EXISTS gmail_dirty (thread_id TEXT PRIMARY KEY)")
+            # The assignment last reported per (thread, task), so a quoted reply, a forward, a
+            # restart or a reset repeats nothing, and a moved deadline is one change (#1003).
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gmail_assignments "
+                "(key TEXT PRIMARY KEY, thread_id TEXT NOT NULL, slug TEXT NOT NULL, "
+                "payload TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS gmail_assignments_thread "
+                "ON gmail_assignments (thread_id)"
+            )
         self._generation = 0
         """Bumped by a move to another PPMA install; a sync that overlapped one is dropped and
         redone as the new install's first import (#1060)."""
@@ -118,6 +152,7 @@ class GmailConnector:
             "gmail_holder_state",
             "gmail_refresh",
             "gmail_dirty",
+            "gmail_assignments",
         ):
             conn.execute(f"DELETE FROM {table}")
         conn.execute("DELETE FROM kv WHERE key=?", ("gmail/cursor",))
@@ -238,8 +273,71 @@ class GmailConnector:
                     occurred_at=mail.occurred_at,
                     message_id=stable_id(self.instance, mail.id, "received", mail.occurred_at),
                 )
+                self._assignment(conn, mail)
             if cursor is not None:
                 write_value(conn, "gmail/cursor", cursor)
+
+    def _assignment(self, conn: sqlite3.Connection, mail: Mail) -> None:
+        """Report a course notice once per task; a later mail that moves the deadline is a change.
+
+        The assignment is keyed by its thread and its task's words, so a quoted reply, a forward,
+        a restart or a history re-read of the same thread updates one assignment instead of
+        creating another (#1003). A mail that does not read as coursework reports nothing, and
+        nothing here ever writes to Gmail.
+        """
+        notice = education.extract(mail)
+        if notice is None:
+            return
+        row = conn.execute(
+            "SELECT key, payload FROM gmail_assignments WHERE key=?", (notice.key,)
+        ).fetchone()
+        if row is None:
+            row = self._same_task(conn, notice)
+        previous = _stored(row[1]) if row is not None else None
+        content = notice.fact()
+        if previous == content:
+            return  # The same notice again: a quoted reply, a restart or an unchanged re-read.
+        body = {
+            **content,
+            "change": "new" if previous is None else "changed",
+            "previous_due": None if previous is None else _due_at(previous),
+        }
+        key = str(row[0]) if row is not None else notice.key
+        conn.execute(
+            "INSERT OR REPLACE INTO gmail_assignments (key, thread_id, slug, payload) "
+            "VALUES (?,?,?,?)",
+            (key, notice.thread_id, notice.slug, json.dumps(content, sort_keys=True)),
+        )
+        self.runtime.queue_event(
+            conn,
+            "gmail.assignment_notice",
+            body,
+            [notice.work],
+            occurred_at=notice.received_at,
+            message_id=stable_id(self.instance, key, notice.digest(), notice.received_at),
+        )
+
+    def _same_task(
+        self, conn: sqlite3.Connection, notice: education.Notice
+    ) -> tuple[Any, ...] | None:
+        """The stored assignment ``notice`` extends, when one thread holds the same task.
+
+        A reply keeps the thread and usually most of the subject; the task's words decide, so
+        "Problem Set 3" and "Problem set 3 — revised" stay one assignment while "Homework 3" and
+        "Homework 4" in one thread stay two.
+        """
+        wanted = set(notice.slug.split())
+        best: tuple[float, tuple[Any, ...]] | None = None
+        for key, slug, payload in conn.execute(
+            "SELECT key, slug, payload FROM gmail_assignments WHERE thread_id=?",
+            (notice.thread_id,),
+        ).fetchall():
+            other = set(str(slug).split())
+            union = wanted | other
+            overlap = len(wanted & other) / len(union) if union else 0.0
+            if overlap >= 0.5 and (best is None or overlap > best[0]):
+                best = (overlap, (key, payload))
+        return best[1] if best is not None else None
 
     async def sync(self) -> bool:
         async with self._lock:
