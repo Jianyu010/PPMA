@@ -1367,7 +1367,8 @@ class _Assembly:
         possible = [
             index
             for index, a in enumerate(answers)
-            if self._runs(a.target, a.type, self._capped(a)) or self._is_claim(a.target, a.type)
+            if (self._is_effect(a.target, a.type) and self._runs(a.target, a.type, a.expires_at))
+            or self._is_claim(a.target, a.type)
         ]
         later = [
             index
@@ -1418,8 +1419,10 @@ class _Assembly:
         or the reason's labels. Rule 15 asks the user itself about a hold it can hand over, so a
         claim it withheld for that ask is not told twice.
         """
+        # Rule 15 binds the hold through premises and the work URI in args too (#1783 F2).
+        bound = self.rule15.bound((*withheld.about, *withheld.premises), (withheld.args,))
         if reason.startswith(RULE_15_WITHHELD) and any(
-            entry_id in self.rule15.wanted for entry_id in withheld.about
+            entry_id in self.rule15.wanted for entry_id in bound
         ):
             return
         manifest = self._view.manifests.get(withheld.target)
@@ -2584,7 +2587,8 @@ def assemble(
             "confirmation, and the Core sends its own result",
         )
     work.issue_commands(commands)
-    issued_by_model = len(work.commands)
+    # The Core's own notice for a withheld effect is issued in there too: not the model's (#1783).
+    issued_by_model = len(work.model_drafts)
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
     filter_ops = work.filters(answer)
