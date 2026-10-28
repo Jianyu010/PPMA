@@ -1654,6 +1654,7 @@ def test_attempt_os_error_keeps_unknown_cost_without_fictitious_wall_time(
     assert report["attempts_skipped"] == 0
     assert report["counted_passes"] == 0
 
+
 @pytest.mark.parametrize(
     "reason",
     [
