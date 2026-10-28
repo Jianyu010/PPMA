@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from ppma.api.engine_settings import router_for
 from ppma.bootstrap.engine_runtime import EngineManager
@@ -34,12 +35,25 @@ from ppma.hyper_agent.ports.ask import (
     OptionsShape,
     TextShape,
 )
+from ppma.hyper_agent.ports.engine_profiles import (
+    ProfileActivation,
+    ProfileCreate,
+    ProvidedCredential,
+)
 from ppma.hyper_agent.ports.errors import (
     EngineUnavailableError,
     NotClearedError,
     ProviderUnavailableError,
 )
-from ppma.hyper_agent.ports.settings import DispatchCheckIn, EngineUpdate, Kind, Slot
+from ppma.hyper_agent.ports.settings import (
+    DispatchCheckIn,
+    EngineUpdate,
+    Kind,
+    SettingsConflict,
+    Slot,
+    TokenPrices,
+    TrustUpdate,
+)
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -2663,3 +2677,210 @@ def test_a_same_process_reconnect_keeps_a_plain_key_the_load_could_not_rewrite(
     )
     assert not other.has_api_key
     assert "main" not in keychain.data
+
+
+def test_a_slot_keeps_the_prices_the_owner_typed(tmp_path: Path) -> None:
+    """#1861: the three numbers survive a save, a restart, and an explicit zero."""
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    url = "https://models.example.test/v1"
+    view = manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url=url,
+            model="priced-model",
+            prices=TokenPrices(
+                input_usd_per_million=1.25,
+                output_usd_per_million=10.0,
+                cache_read_usd_per_million=0,
+            ),
+        ),
+    )
+    assert view.prices is not None
+    assert view.prices.input_usd_per_million == 1.25
+    assert view.prices.output_usd_per_million == 10.0
+    # A typed 0 is a real price ("this endpoint is free"), never "not priced".
+    assert view.prices.cache_read_usd_per_million == 0
+
+    reopened = EngineManager(path=path, secrets=MemorySecrets())
+    assert reopened.views()[0].prices == view.prices
+
+    # A save that names no prices clears them: a save replaces the slot's settings.
+    cleared = reopened.update(
+        "main", EngineUpdate(kind="openai", base_url=url, model="priced-model")
+    )
+    assert cleared.prices is None
+
+
+def test_prices_ride_along_when_the_slot_switches_backend(tmp_path: Path) -> None:
+    """#1861: a remembered backend offers its prices again, like the rest of its settings."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://models.example.test/v1",
+            model="priced-model",
+            prices=TokenPrices(output_usd_per_million=2),
+        ),
+    )
+    view = manager.update("main", EngineUpdate(kind="claude-code"))
+    remembered = view.remembered["openai"]
+    assert remembered.prices is not None
+    assert remembered.prices.output_usd_per_million == 2
+
+
+def test_an_unconfigured_slot_refuses_prices(tmp_path: Path) -> None:
+    """#1861: prices belong to a configured backend, not to an empty slot."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    with pytest.raises(ValueError, match="API settings"):
+        manager.update("main", EngineUpdate(kind=None, prices=TokenPrices(input_usd_per_million=1)))
+
+
+def test_a_negative_price_is_refused() -> None:
+    """#1861: a price is never negative; the field refuses it before a save."""
+    with pytest.raises(ValidationError):
+        TokenPrices(input_usd_per_million=-1)
+
+
+def test_unreadable_prices_in_the_file_read_as_not_priced(tmp_path: Path) -> None:
+    """#1861: a hand-edited price this build cannot read never fails the settings read."""
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://models.example.test/v1",
+            model="m",
+            prices=TokenPrices(input_usd_per_million=1),
+        ),
+    )
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["slots"]["main"]["prices"] = {"input_usd_per_million": "a lot"}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert EngineManager(path=path, secrets=MemorySecrets()).views()[0].prices is None
+
+
+def test_a_priced_slot_can_still_save_its_trust(tmp_path: Path) -> None:
+    """#1861 F1: a price model must never reach the JSON writer a trust save uses."""
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://models.example.test/v1",
+            model="m",
+            prices=TokenPrices(input_usd_per_million=1.25),
+        ),
+    )
+    view = manager.set_trust("main", TrustUpdate(trust="local"))
+    assert view.trust == "local"
+    # The write is JSON-shaped, so the pin lands in the file and the prices survive it.
+    stored = json.loads(path.read_text(encoding="utf-8"))["slots"]["main"]
+    assert stored["trust"] == "local"
+    assert stored["prices"] == {"input_usd_per_million": 1.25}
+    assert EngineManager(path=path, secrets=MemorySecrets()).views()[0].prices is not None
+
+
+def test_a_saved_connection_at_the_same_endpoint_keeps_the_prices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1861 F2: activation has no price boxes, so it must not drop what the slot already priced."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("stub"))
+    url = "https://models.example.test/v1"
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url=url,
+            model="m",
+            prices=TokenPrices(input_usd_per_million=2, output_usd_per_million=8),
+        ),
+    )
+    profile = manager.create_profile(
+        ProfileCreate(
+            name="Work",
+            base_url=url,
+            model="m",
+            credential=ProvidedCredential(kind="provided", api_key="key-1"),
+        )
+    )
+    view = manager.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=profile.id,
+            expected_profile_revision=profile.revision,
+            expected_slot_revision=manager.views()[0].settings_revision,
+        ),
+    )
+    assert view.prices is not None
+    assert view.prices.output_usd_per_million == 8
+    assert view.remembered["openai"].prices is not None
+    assert view.remembered["openai"].prices.output_usd_per_million == 8
+
+
+def test_a_price_only_save_moves_the_settings_revision(tmp_path: Path) -> None:
+    """#1861 F3: a save that only changes prices is still a settings change to another window."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    url = "https://models.example.test/v1"
+    first = manager.update("main", EngineUpdate(kind="openai", base_url=url, model="m"))
+    priced = manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url=url,
+            model="m",
+            prices=TokenPrices(input_usd_per_million=3),
+        ),
+    )
+    assert priced.settings_revision > first.settings_revision
+    # A save based on the pre-price revision is refused rather than silently clearing them.
+    with pytest.raises(SettingsConflict):
+        manager.update(
+            "main",
+            EngineUpdate(
+                kind="openai", base_url=url, model="m", expected_revision=first.settings_revision
+            ),
+        )
+
+
+def test_activating_the_endpoint_a_remembered_api_backend_still_prices_keeps_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1861 F5: the prices for an endpoint survive while the slot runs another kind."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("stub"))
+    url = "https://models.example.test/v1"
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url=url,
+            model="m",
+            prices=TokenPrices(input_usd_per_million=4),
+        ),
+    )
+    # The slot now runs a CLI; the openai backend it remembers still holds the prices.
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    profile = manager.create_profile(
+        ProfileCreate(
+            name="Work",
+            base_url=url,
+            model="m",
+            credential=ProvidedCredential(kind="provided", api_key="key-1"),
+        )
+    )
+    view = manager.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=profile.id,
+            expected_profile_revision=profile.revision,
+            expected_slot_revision=manager.views()[0].settings_revision,
+        ),
+    )
+    assert view.prices is not None
+    assert view.prices.input_usd_per_million == 4

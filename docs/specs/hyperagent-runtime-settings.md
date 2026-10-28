@@ -1148,6 +1148,54 @@ This does not implement cheaper prompts, shared Claude sessions, complete
 billing accounting, or cross-request cache management. Those require separate,
 bounded work that preserves per-request trust and context isolation.
 
+### Token prices the owner types (#1861)
+
+An OpenAI-compatible engine reports tokens and no money, so `cost_usd` is unknown
+for its asks and PPMA will not guess (ADR-0028 §5: the HyperAgent never prices an
+attempt). The owner, however, knows what they pay. Settings → Configure your model
+shows three optional fields for an **API** backend — **Input price**, **Output
+price** and **Cache-read price** — each in **USD per million tokens**. They travel
+through `EngineUpdate.prices`, are stored per slot under `prices` in `engines.json`,
+and are returned as `EngineView.prices`; a slot's remembered backends keep their own
+(`RememberedEngine.prices`), so switching back offers the numbers again.
+
+Blank means *not priced*, which is not the same as `0`: an explicit zero is a real
+answer ("this endpoint is free"), and the file keeps the two apart — a stored `0`
+survives a save and a restart, while a blank field is absent. The fields refuse a
+negative or non-finite value, and the GUI refuses to save with a message naming the
+box, rather than letting the server reject the whole form.
+
+Cache **writes** carry no price of their own. An OpenAI-compatible provider bills a
+write as ordinary input, so the price of a write is the input price; a provider that
+charges a write premium is not modelled, and PPMA says so rather than quietly
+changing what the owner typed. A save replaces the slot's settings like every other
+field, so saving a form with all three boxes blank clears the prices; a Disconnect
+keeps them with the remembered backend (#1344), and so does the gateway form, which
+shows no price inputs but preserves what an API caller set. Activating a saved
+connection at the base URL the slot already prices keeps the slot's prices too —
+including while the slot runs another backend, whose remembered API entry still
+prices that URL: the saved-connection row has no price boxes to resend them, so
+dropping them would lose the numbers silently. A connection at another URL activates
+as that connection is — its own remembered prices if it has any, otherwise "not
+priced".
+
+Prices are part of the slot's settings, so a save that changes only prices moves
+`settings_revision` like any other change and a second window's stale
+`expected_revision` is refused. They are not one of the keys that clear the slot's
+saved-connection marker: pricing a provider is not switching away from the connection
+the slot runs.
+
+A hand-edited `prices` object this build cannot read (a non-numeric string, an
+unknown key) reads as "not priced" rather than failing the settings page, the same
+way a malformed remembered entry is dropped.
+
+This change stores the prices and offers them back; it does not yet spend them. The
+estimate that reads them is the second half of #1861, at the atoms the Core and
+Missions build: `cost_usd` keeps reporting only what the engine itself measured, an
+estimate is labelled as one, and no estimate ever settles a `MonetaryLedger` entry or
+acts as a budget (#157). Until that lands, saving a price changes nothing about what
+a call records.
+
 ### Token usage warning (#677 phase 2)
 
 The home screen checks the existing owner-only `GET /_local/status?space=me`
