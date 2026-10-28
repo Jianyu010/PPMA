@@ -768,7 +768,10 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .folders .hint { margin-top: 8px; }
 .facts { display: grid; grid-template-columns: 140px 1fr; gap: 8px 12px; margin: 18px 0 22px; font-size: 14px; }
 .facts dt { color: var(--muted); }
-.facts dd { margin: 0; }
+/* #1842: a value is often one unbreakable token (the profiler's log path, a list of apps), so it
+   wraps inside its cell; `anywhere` also drops the track's min-content width, which a `1fr` column
+   otherwise takes as its minimum and widens the sheet past its own edge. */
+.facts dd { margin: 0; overflow-wrap: anywhere; }
 
 /* desktop shell: leave room for the macOS traffic lights */
 .in-shell.os-darwin .titlebar { padding-left: 76px; }
