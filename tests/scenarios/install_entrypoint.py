@@ -33,10 +33,12 @@ minutes of download, and a fixed window expired under it on the gate box (#1284)
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -135,6 +137,58 @@ class _Installed(Server):
         return dict(self._clean)
 
 
+def _descendants(root: int) -> list[int]:
+    """Every pid below ``root`` that ``/proc`` reports now, shallowest first.
+
+    ``/proc`` is Linux's, and this case runs only on Linux; elsewhere there is no tree to walk and
+    the caller falls back to signalling the installer alone.
+    """
+    parents: dict[int, int] = {}
+    try:
+        entries = list(Path("/proc").iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            # `pid (comm) state ppid …`: the command name may contain spaces and parentheses, so
+            # the fields after it are what can be split safely.
+            fields = (entry / "stat").read_text("utf-8", "replace").rsplit(")", 1)[1].split()
+            parents[int(entry.name)] = int(fields[1])
+        except (OSError, IndexError, ValueError):
+            continue
+    found: list[int] = []
+    frontier = [root]
+    while frontier:
+        pid = frontier.pop()
+        children = [child for child, parent in parents.items() if parent == pid]
+        found.extend(children)
+        frontier.extend(children)
+    return found
+
+
+def _stop_installer(process: subprocess.Popen[bytes]) -> None:
+    """Kill the installer and everything it started, deepest first.
+
+    ``install.sh`` is a shell around ``uv tool install``, so signalling only the direct child of a
+    stopped attempt leaves ``uv`` and its build children downloading against a home this attempt is
+    about to delete, and they stack on the gate box across this case's repeats (#1284).
+
+    The installer is *not* given its own session: the worker starts the entrypoint in one of its
+    own, and the runner ends a timed-out case by killing that group (`runner.py`), so a detached
+    installer would outlive the very kill this must not survive (#1284 F1). It stays in the
+    worker's group, and the tree below it is walked and killed here while the pids are still
+    children of the installer — before ``process.kill()`` orphans them to init.
+    """
+    for pid in reversed(_descendants(process.pid)):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        process.kill()
+    process.wait()
+
+
 def _install(src: Path, ref: str, env: dict[str, str], log: Path, window: float) -> bool:
     """Run the release's own installer through its hand-over; whether it exited 0."""
     handed = {
@@ -146,20 +200,24 @@ def _install(src: Path, ref: str, env: dict[str, str], log: Path, window: float)
         "PPMA_NO_OPEN": "1",
     }
     with log.open("ab") as out:
+        process = subprocess.Popen(
+            ["sh", str(src / "scripts" / "install.sh")],
+            env=handed,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+        )
         try:
-            done = subprocess.run(
-                ["sh", str(src / "scripts" / "install.sh")],
-                env=handed,
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                timeout=window,
-                check=False,
-            )
+            return process.wait(timeout=window) == 0
         except subprocess.TimeoutExpired:
+            _stop_installer(process)
             out.write(f"\ninstall.sh did not finish within {window:.0f} s\n".encode())
             return False
-    return done.returncode == 0
+        except BaseException:
+            # Every other way out of the wait — an interrupt, a closed log — must not leave the
+            # installer running against a work tree the caller is about to delete (#1284 F2).
+            _stop_installer(process)
+            raise
 
 
 def _installed(home: Path, ref: str) -> tuple[Path | None, list[str]]:
@@ -268,6 +326,12 @@ def _install_window(until: float) -> float:
     box three times in a row at 240.29 s with 1.35 s of CPU, and the row read as a failed
     installer (#1284). What is left after this share is the start's, the barrier's and the
     evidence's.
+
+    The floor is not clamped to the worker's own kill (``until + EVIDENCE_RESERVE_S``, #1284 F2):
+    the two can only disagree once the budget is already spent, and there the kill has effectively
+    arrived — a window shorter than the floor would not save the receipt, it would only turn an
+    installer that had no time to run into a timeout, which is what
+    ``test_the_settle_wait_never_spends_the_evidence_budget`` forbids.
     """
     return max(INSTALL_FLOOR_S, until - time.monotonic() - START_RESERVE_S)
 
