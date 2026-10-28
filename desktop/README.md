@@ -74,3 +74,39 @@ Install it for real: `PPMA_SOURCE=. sh scripts/install.sh` on macOS/Linux, or
 the Electron runtime as `%LOCALAPPDATA%\Programs\PPMA\PPMA.exe` and creates Start menu and desktop
 shortcuts. The bundled GUI is still PPMA's `/app/`; Electron owns the native window and starts the
 backend sidecar.
+
+
+### Approved code missions in the desktop
+
+The desktop reads `mission_repos` (an object of GitHub `owner/repo` names to absolute local Git
+worktree paths) and `mission_code` (a boolean) from `~/.config/ppma/desktop.json`. For example,
+merge these fields into the existing file, keeping its other settings:
+
+```json
+{
+  "mission_repos": {"owner/repository": "C:\\projects\\repository"},
+  "mission_code": true
+}
+```
+
+Quit PPMA from its tray and reopen it after editing. This approves execution only in the named
+repositories; it does not switch on the experimental managed Missions stack. With no fields,
+no repository is approved and code execution stays off. `PPMA_MISSION_REPOS` and
+`PPMA_MISSION_CODE` override the saved fields independently, including `off` and `{}`. Invalid
+saved field types or nonabsolute paths produce a startup error; the backend validates that each
+approved path is a Git worktree. An already-running backend must be restarted separately: attaching
+the desktop does not reconfigure it.
+
+On native Windows, choose **Allow unisolated CLI for this session** from the tray when using a
+trusted CLI. The permission lasts only until PPMA quits; the saved mission settings never disable
+the isolation check. Commands then run with your Windows user permissions, not in a Claude sandbox.
+Check the CLI in **Configure model → Dispatch agents**, choose its allowed data labels, and set a
+custom gateway's Mission model to an ID that actually works. A CLI login check or a custom-model
+context-window warning does not prove inference works: run a bounded `claude -p` probe with that
+model, then a disposable mission. Do not replace model names at random after a provider rejection.
+
+A successful mission returns a report and patch for Core review. Publishing remains a separate,
+owner-confirmed `POST /_local/deliveries` step: `PPMA_GITHUB_TOKEN` must be available to the backend
+process (never put it in desktop.json). A `gh` login alone does not configure that environment
+variable. The target creates a draft PR; neither these desktop fields nor checking in an agent
+publish automatically. See `docs/contract.md` for the delivery request and artifact rules.

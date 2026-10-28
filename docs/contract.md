@@ -731,6 +731,12 @@ complete, so a resumed attempt keeps the checkout it was working on and never ad
 A staging failure — no such work tree, an unsafe entry, the bounds — is reviewed as a failed run
 on both the managed and the legacy path; an unusable setting refuses to start.
 
+The desktop can persist the same owner approvals as `mission_repos` (repository-to-absolute-path
+object) and `mission_code` (boolean) in `~/.config/ppma/desktop.json` (#1878). It passes them
+to the existing bootstrap settings when it starts a sidecar; explicit environment values win.
+These fields do not disable isolation, enable managed Missions or authorize publishing.
+The backend still validates the Git worktrees; restart it after editing desktop settings.
+
 `PPMA_MISSION_CODE` (`on|off`, default `off`) lets a mission execute in an approved checkout
 (#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git
 identity and a `mission/<dispatch>` branch, and the harness tool scope gains `Bash` for a
