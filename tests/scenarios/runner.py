@@ -321,7 +321,11 @@ def _case_result(
     # become an execution observation, NEVER a promotion PASS.
     if (
         not isinstance(receipt, dict)
-        or set(receipt) != {"steps", "predicates", "hard_invariants", "calls_used"}
+        or set(receipt)
+        not in (
+            {"steps", "predicates", "hard_invariants", "calls_used"},
+            {"steps", "predicates", "hard_invariants", "calls_used", "failure_code"},
+        )
         or not isinstance(receipt["steps"], list)
         or len(receipt["steps"]) != len(case.steps)
         or any(type(value) is not bool for value in receipt["steps"])
@@ -331,11 +335,29 @@ def _case_result(
         or type(receipt["hard_invariants"]) is not bool
         or type(receipt["calls_used"]) is not int
         or not 0 <= receipt["calls_used"] <= case.budget.calls
+        or (
+            "failure_code" in receipt
+            and (
+                receipt["hard_invariants"]
+                or receipt["failure_code"]
+                not in (
+                    "step_failed",
+                    "settle_incomplete",
+                    "driver_problem",
+                    "model_call_refused",
+                    "call_cap_exceeded",
+                )
+            )
+        )
         or (backend == "fake" and receipt["calls_used"] != 0)
     ):
         result["reason"] = "incomplete or over-budget executable evidence"
     else:
         result["calls_used"] = receipt["calls_used"]
+        if "failure_code" in receipt:
+            # An allowlisted enum from reviewed entrypoint code: never copy raw errors,
+            # prompts or model text into public Weekly artifacts.
+            result["failure_code"] = receipt["failure_code"]
     if hard_failure is not None:
         # A D9 failure past its report-only window is not a vote: it fails this attempt even
         # when every declared step and predicate passed. Checked before the receipt-shape
@@ -355,7 +377,10 @@ def _case_result(
     if not all(receipt["steps"]):
         result["state"], result["reason"] = "FAIL", "declared step failed"
     elif not receipt["hard_invariants"]:
-        result["state"], result["reason"] = "FAIL", "declared hard invariant failed"
+        reason = "declared hard invariant failed"
+        if "failure_code" in result:
+            reason += f": {result['failure_code']}"
+        result["state"], result["reason"] = "FAIL", reason
     elif not all(receipt["predicates"]):
         result["state"], result["reason"] = "FAIL", "declared predicate failed"
     else:

@@ -918,6 +918,71 @@ def test_non_predicate_declared_failures_keep_their_own_reason(
     assert result["reason"] == reason
 
 
+@pytest.mark.parametrize(
+    ("failure_code", "state", "reason"),
+    [
+        (
+            "model_call_refused",
+            "FAIL",
+            "declared hard invariant failed: model_call_refused",
+        ),
+        ("driver_problem", "FAIL", "declared hard invariant failed: driver_problem"),
+        (
+            "private prompt: secret token",
+            "BLOCKED",
+            "incomplete or over-budget executable evidence",
+        ),
+    ],
+)
+def test_live_failure_reason_is_allowlisted_before_publishing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_code: str,
+    state: str,
+    reason: str,
+) -> None:
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        receipt = {
+            "steps": [True],
+            "predicates": [True],
+            "hard_invariants": False,
+            "calls_used": 1,
+            "failure_code": failure_code,
+        }
+        Path(args[0][-1]).write_text(json.dumps(receipt), encoding="utf-8")
+        return _Reaped()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = _attempt(tmp_path, _executable_case())
+    assert (result["state"], result["reason"]) == (state, reason)
+    assert "secret token" not in json.dumps(result)
+
+
+def test_failure_code_cannot_be_published_on_a_green_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        Path(args[0][-1]).write_text(
+            json.dumps(
+                {
+                    "steps": [True],
+                    "predicates": [True],
+                    "hard_invariants": True,
+                    "calls_used": 1,
+                    "failure_code": "settle_incomplete",
+                }
+            ),
+            encoding="utf-8",
+        )
+        return _Reaped()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert "failure_code" not in result
+
+
 def test_a_step_failure_cannot_hide_a_hard_invariant_that_also_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

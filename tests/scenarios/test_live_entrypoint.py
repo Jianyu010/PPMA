@@ -142,6 +142,7 @@ def test_a_failing_predicate_is_reported_false(tmp_path: Path) -> None:
 def test_the_call_cap_refusal_fails_the_hard_invariants(tmp_path: Path) -> None:
     receipt = _attempt(tmp_path, _case(), _acting(), max_calls=1)
     assert receipt["hard_invariants"] is False
+    assert receipt["failure_code"] == "model_call_refused"
     assert receipt["calls_used"] <= 1
 
 
@@ -358,3 +359,29 @@ def test_an_unreadable_fixture_is_unsupported(
     monkeypatch.setattr(Path, "read_bytes", unreadable)
     with pytest.raises(live.Unsupported, match="unreadable"):
         live.fixtures(case)
+
+
+@pytest.mark.parametrize(
+    ("steps", "problems", "unsettled", "sent", "refused", "cap", "expected"),
+    [
+        ([True], [], 0, 1, 0, 4, None),
+        ([True], [], 1, 1, 0, 4, None),
+        ([True], ["driver failed"], 1, 1, 1, 4, "model_call_refused"),
+        ([True], ["driver failed"], 1, 1, 0, 4, "driver_problem"),
+        ([True], [], 1, 5, 0, 4, "call_cap_exceeded"),
+        ([False], ["driver failed"], 1, 1, 1, 4, "step_failed"),
+    ],
+)
+def test_redacted_failure_code_precedence_matches_hard_verdict(
+    steps: list[bool],
+    problems: list[str],
+    unsettled: int,
+    sent: int,
+    refused: int,
+    cap: int,
+    expected: str | None,
+) -> None:
+    seen = driver.Observation(problems=problems, unsettled=unsettled)
+    code = live._failure_code(steps, seen, sent, refused, cap)
+    assert code == expected
+    assert (code is None) == (all(steps) and not problems and not refused and sent <= cap)
