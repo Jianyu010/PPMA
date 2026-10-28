@@ -396,6 +396,12 @@ def test_a_move_is_the_task_the_mail_named_and_no_other(body: str, at: str) -> N
         "December 10, 2026.",
         "Problem Set 3 is due November 3, 2026; the problem set's deadline was extended to "
         "December 10, 2026.",
+        # A modifier before the deadline noun, or a modal before the move, does not hide it
+        # either (#1886 F44).
+        "Problem Set 3 is due November 3, 2026, but the problem set's final deadline was "
+        "extended to December 10, 2026.",
+        "Problem Set 3 is due November 3, 2026, but the problem set must be moved to "
+        "December 10, 2026.",
     ],
 )
 def test_a_determiner_does_not_hide_the_deadlines_own_task(body: str) -> None:

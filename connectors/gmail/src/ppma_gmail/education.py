@@ -161,7 +161,10 @@ _LEAD = re.compile(
 """Separators and the determiner in front of the subject a clause after a break writes."""
 _WORD = re.compile(r"\s*([a-z]+)", re.I)
 """The first word after a task a clause writes as its subject."""
-_POSSESSIVE = re.compile(r"\s*(?:'s|\u2019s)\s*(\w+)", re.I)
+_POSSESSIVE = re.compile(
+    r"\s*(?:'s|\u2019s)\s*(?:(?:final|new|revised|official|late|original|first|actual|updated)\s+)*(\w+)",
+    re.I,
+)
 """A task written as a modifier of another subject ("Problem Set 3's review session"), which is
 that subject's, not the deadline's \u2014 unless what it modifies is the deadline itself ("the
 problem set's deadline") (#1886 F40, F41)."""
@@ -180,6 +183,13 @@ _FOLLOW = frozenset(
         "been",
         "gets",
         "got",
+        "must",
+        "should",
+        "can",
+        "may",
+        "might",
+        "could",
+        "shall",
         "moved",
         "move",
         "moves",
@@ -191,11 +201,20 @@ _FOLLOW = frozenset(
         "now",
         "also",
         "however",
+        "final",
+        "new",
+        "revised",
+        "official",
+        "late",
+        "original",
+        "first",
+        "actual",
+        "updated",
     }
 )
-"""What may follow the task when it is a clause's subject: a verb of its own, or the deadline it
-names. "the Problem Set 3 review session was moved" follows the task with another noun, so that
-clause moves the session (#1886 F43)."""
+"""What may follow the task when it is a clause's subject: a verb of its own (modal included), a
+modifier of the deadline it names, or that deadline. "the Problem Set 3 review session was moved"
+follows the task with another noun, so that clause moves the session (#1886 F43, F44)."""
 _BETWEEN = re.compile(r"\b(?:to|until|till|through)\b|→|->", re.I)
 """The range connector between the day a deadline moved from and the day it moved to."""
 _SOURCE = re.compile(r"\bfrom\W*$", re.I)
