@@ -295,6 +295,12 @@ def _case_result(
         if backend == "fake":
             for secret in ("PPMA_LLM_BASE_URL", "PPMA_LLM_API_KEY", "OPENAI_API_KEY"):
                 env.pop(secret, None)
+        # Validate the endpoint before the child can receive it or emit artifacts.
+        try:
+            endpoint_secrets = _endpoint_secret_values(env.get("PPMA_LLM_BASE_URL", ""))
+        except ValueError:
+            result["reason"] = "endpoint configuration could not be screened"
+            return result
         env["HOME"] = str(location)
         env["TMPDIR"] = str(location)
         # Windows resolves `~` and the child's temp through USERPROFILE/TEMP, not HOME/TMPDIR;
@@ -394,11 +400,6 @@ def _case_result(
         # can quote a parsed value without quoting the full URL (#1915 F1/F2).
         # The full URL is a decline-screen input, but only its credential values
         # enter D9, so a credential-free endpoint is not itself a leak.
-        try:
-            endpoint_secrets = _endpoint_secret_values(env.get("PPMA_LLM_BASE_URL", ""))
-        except ValueError:
-            result["reason"] = "endpoint configuration could not be screened"
-            return result
         screen = handed + endpoint_secrets + (
             (env["PPMA_LLM_BASE_URL"],) if env.get("PPMA_LLM_BASE_URL") else ()
         )
