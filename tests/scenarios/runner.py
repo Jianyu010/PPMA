@@ -490,6 +490,7 @@ def run(
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
         "d9_invariants": "NOT_VERIFIED",
+        "case_invariants": "NOT_VERIFIED",
     }
     try:
         _write_report(out, report)
