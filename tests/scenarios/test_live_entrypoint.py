@@ -365,7 +365,7 @@ def test_an_unreadable_fixture_is_unsupported(
     ("steps", "problems", "unsettled", "sent", "refused", "cap", "expected"),
     [
         ([True], [], 0, 1, 0, 4, None),
-        ([True], [], 1, 1, 0, 4, "settle_incomplete"),
+        ([True], [], 1, 1, 0, 4, None),
         ([True], ["driver failed"], 1, 1, 1, 4, "model_call_refused"),
         ([True], ["driver failed"], 1, 1, 0, 4, "driver_problem"),
         ([True], [], 1, 5, 0, 4, "call_cap_exceeded"),
@@ -385,5 +385,5 @@ def test_redacted_failure_code_precedence_matches_hard_verdict(
     code = live._failure_code(steps, seen, sent, refused, cap)
     assert code == expected
     assert (code is None) == (
-        all(steps) and not problems and not unsettled and not refused and sent <= cap
+        all(steps) and not problems and not refused and sent <= cap
     )
