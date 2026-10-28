@@ -784,6 +784,22 @@ def test_a_torn_last_line_never_swallows_the_next_record(tmp_path: Path) -> None
     assert json.loads(raw.splitlines()[-1])["event"] == "trace_summary"
 
 
+def test_the_log_is_written_with_lf_endings_on_every_platform(tmp_path: Path) -> None:
+    """A byte payload through a text-mode descriptor gains CRLF on Windows (#466).
+
+    ``os.open`` without ``O_BINARY`` opens in text mode there, so every record would carry
+    ``\\r\\n`` — endings no POSIX run writes, and two bytes a size bound does not expect.
+    """
+    log = tmp_path / "logs" / "profile.jsonl"
+    writer = ProfileWriter(log, flush_records=1, flush_seconds=0.01)
+    writer.start()
+    assert writer.submit({"schema_version": 1, "event": "trace_summary"}) is True
+    assert writer.stop(timeout=5.0) is True
+    raw = log.read_bytes()
+    assert raw.endswith(b"}\n")
+    assert b"\r" not in raw
+
+
 def test_a_writer_that_cannot_write_degrades_and_never_claims_a_flush(tmp_path: Path) -> None:
     """A refused disk is visible and bounded: one fixed code, counted loss, no false success."""
     if hasattr(os, "geteuid") and os.geteuid() == 0:

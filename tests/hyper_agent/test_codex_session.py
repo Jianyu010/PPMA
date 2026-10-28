@@ -859,6 +859,18 @@ async def test_an_overlap_with_an_ask_of_the_same_task_logs_busy_and_its_slot(
     assert codex.calls[1].cwd.name.endswith("-slot-1")
 
 
+def test_a_zero_idle_bound_expires_even_when_the_clock_did_not_advance() -> None:
+    """``idle_seconds=0`` means "never resume" (#466).
+
+    ``time.monotonic()`` ticks at ~15.6 ms on Windows, so two asks can read the same instant: a
+    strict bound would call that pair not idle and resume the session anyway.
+    """
+    session = CodexSession(thread_id="t1", shown={}, base_tokens=1, last_tokens=1, used_at=5.0)
+    assert session.idle(SessionPolicy(idle_seconds=0.0), 5.0) is True
+    assert session.idle(SessionPolicy(idle_seconds=0.0), 5.001) is True
+    assert session.idle(SessionPolicy(idle_seconds=0.5), 5.0) is False
+
+
 def test_a_session_swept_as_idle_by_another_partition_reports_idle(tmp_path: Path) -> None:
     """#1382 F3: another partition's ``take`` retires idle sessions; their next ask says why."""
     store = SessionStore(SessionPolicy(idle_seconds=10.0))
