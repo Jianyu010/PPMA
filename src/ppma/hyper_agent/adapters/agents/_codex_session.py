@@ -157,10 +157,20 @@ class CodexSession:
     turns: int = 1
     totals: Totals = field(default_factory=Totals)
 
+    def idle(self, policy: SessionPolicy, now: float) -> bool:
+        """Whether this session has been idle at or past ``policy.idle_seconds``.
+
+        ``>=``, not ``>``: ``idle_seconds=0`` means "never resume", and ``time.monotonic()``
+        advances in ticks of ~15.6 ms on Windows, so two asks of the same partition can read the
+        same tick. With a strict bound that pair measured as zero idle time and the Windows
+        session was resumed anyway (#466). At any other bound the difference is one tick.
+        """
+        return now - self.used_at >= policy.idle_seconds
+
     def expiry(self, policy: SessionPolicy, now: float) -> str | None:
         """Why this session must not be resumed, whatever the next ask holds (``IDLE``,
         ``MAX_TURNS`` or ``GROWTH``), or ``None`` while it may be (#1380)."""
-        if now - self.used_at > policy.idle_seconds:
+        if self.idle(policy, now):
             return IDLE
         if self.turns >= policy.max_turns:
             return MAX_TURNS
@@ -357,9 +367,7 @@ class SessionStore:
             busy = self._busy.get(key, 0) > 0
             self._busy[key] = self._busy.get(key, 0) + 1
             stale = [
-                other
-                for other, session in self._sessions.items()
-                if now - session.used_at > self.policy.idle_seconds
+                other for other, session in self._sessions.items() if session.idle(self.policy, now)
             ]
             retired = [self._sessions.pop(other) for other in stale]
             for other in stale:

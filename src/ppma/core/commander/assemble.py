@@ -1672,10 +1672,11 @@ class _Assembly:
         return answered.model_copy(update={"args": args})
 
     def _may_carry(self, target: str, text: str) -> bool:
-        """Whether ``text`` copies no entry ``target`` is not cleared for (rule 13)."""
+        """Whether ``text`` copies no entry ``target`` is not cleared for (rule 13). The parts of
+        work URIs ``target`` reported are its own information, as in the args (#1764, #1782)."""
         if flow_check.to_owner(target, UI_ASK, self._view.space):
             return True
-        copied = self.content.copied_from({"options": [text]})
+        copied = self.content.copied_from({"options": [text]}, known=self._known_to(target))
         pairs = self._view.labeller.pairs(entry_sources(self._view.entries, copied))
         return not copied or not flow_check.holds(target, pairs, self._view.flow)
 

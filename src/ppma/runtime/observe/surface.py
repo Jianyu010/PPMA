@@ -13,7 +13,9 @@ trigger comes from ``surface/size``, the last trim's result.
 ``model_created`` / ``new_reason`` (#697) count the entries model-written verbs created and how
 many of those gave the ``new:`` reason the top resistance level asks for; refs written before
 that field existed carry neither key and count in neither, which the report says in its
-``limitations`` rather than reading as an unjustified creation.
+``limitations`` rather than reading as an unjustified creation. A creation the Core turned into
+an update of the item's own entry (§4, ``applying.OVERWRITE_REASON``) counts in neither: the
+model faced no admission question.
 
 The scan reads every decision record of the space once, O(decisions), never O(``days``): the
 latest size is reported even when it was measured before the window. A ref that does not parse

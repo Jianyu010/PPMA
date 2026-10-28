@@ -123,6 +123,19 @@ jobs:
           # runners set --frozen, where a hardcoded --locked cannot match the lock (#342).
           UV_PROJECT_ENVIRONMENT="$RUN_ROOT/.venv" uv sync ${PPMA_UV_LOCK:---locked}
 
+      # #1288: the route and its session name a required capability, so the executor that will
+      # carry the receipt records what it can actually prove. A probe that cannot be written
+      # leaves the receipt without one, and the release matrix refuses that row.
+      - name: Probe the executor's session capability
+        id: capability
+        if: ${{ steps.install.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$ARTIFACT"
+          cd "$SOURCE"
+          python3 scripts/ci_capability_probe.py --out "$ARTIFACT/capabilities.json"
+
       - name: Route the bounded evidence run
         id: evidence
         if: ${{ steps.install.outcome == 'success' }}
@@ -146,7 +159,7 @@ jobs:
             --runner-arch "$RUNNER_ARCH_INPUT" --runner-environment "$RUNNER_ENV_INPUT" \
             --agent "$SOAK_AGENT" --model "$PPMA_LLM_MODEL" \
             --max-calls "$MAX_CALLS_INPUT" --timeout-seconds 9000 \
-            --confirm "$CONFIRM_INPUT"
+            --confirm "$CONFIRM_INPUT" --capabilities "$ARTIFACT/capabilities.json"
 
       - name: Record a bootstrap, source or install block
         if: ${{ always() }}

@@ -40,8 +40,46 @@ def _is_busy(exc: sqlite3.Error) -> bool:
     return (exc.sqlite_errorcode & 0xFF) == sqlite3.SQLITE_BUSY
 
 
+SCHEMA_VERSION = 2
+"""The shared PPMA SQLite layout (#461, #157 B4).
+
+1 — ``events``, ``state`` and ``space_versions``.
+2 — the build that stamped the file knows the System-2 budget obligations (``budget_days``,
+``budget_dispatches`` and ``budget_reservations``, created by ``SqliteMonetaryBudget`` when it
+first opens the file, plus the revision that tracks them), which is :data:`BUDGET_LAYOUT`. A
+file stamped 2 must not be read by a build that knows only 1: the obligations in it are money
+already promised, and an older build would read the file happily while spending as if nothing
+had been promised.
+
+The version lives in the file itself (``PRAGMA user_version``), is stamped transactionally with
+the schema, and a backup records the version of the copy it holds (read from that copy, not from
+this constant). A file that reads 0 predates the stamp: its schema is this build's older layout,
+which the idempotent DDL below brings up to date.
+"""
+
+BUDGET_LAYOUT = 2
+"""The first layout that carries the System-2 budget obligations (#157 B4).
+
+A file from before the stamp can already hold them — a build wrote the tables and never stamped
+the file — and a backup of it must name the layout that reads the money, not merely whatever its
+header says. This constant, not :data:`SCHEMA_VERSION`, is that minimum: after a later layout
+change raises the current constant, a backup of such a file still names the oldest layout that
+can read it, so the build that reads layout 2 is not locked out of a backup it can read (#157
+B4, F6).
+"""
+
+
 class StorageClosedError(RuntimeError):
     """An operation was attempted after ``close()`` had run."""
+
+
+class StorageSchemaError(RuntimeError):
+    """The file's layout is newer than this build's: refusing to read what it cannot understand.
+
+    Raised instead of opening a database a newer PPMA wrote (#157 B4). Opening it read-write
+    would apply this build's older DDL over a newer layout; reading it would let this build
+    spend past budget obligations it cannot see. Both are worse than an explicit refusal.
+    """
 
 
 def utc(value: datetime) -> datetime:
@@ -135,6 +173,10 @@ class SqliteStoreBase:
             with self._db_lock:
                 self._conn.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
                 self._conn.execute("PRAGMA foreign_keys = ON")
+                # A newer layout is refused before anything writes to the file (#157 B4, F1):
+                # the WAL switch below persists in the header, so a refused open must not get
+                # that far. `_create_schema` re-checks inside its transaction to close the race.
+                self._refuse_newer_schema()
                 self._switch_to_wal(busy_timeout)
                 try:
                     self._create_schema(deadline)
@@ -204,10 +246,13 @@ class SqliteStoreBase:
             self._conn.execute("BEGIN IMMEDIATE")
             began = True
         try:
+            self._wait_at_most(deadline)
+            written = self._refuse_newer_schema()
             for statement in self._SCHEMA_SQL.split(";"):
                 if statement.strip():
                     self._wait_at_most(deadline)
                     self._conn.execute(statement)
+            self._stamp_schema(written)
             if began:
                 self._wait_at_most(deadline)
                 self._conn.execute("COMMIT")
@@ -220,6 +265,33 @@ class SqliteStoreBase:
                 with contextlib.suppress(sqlite3.Error):
                     self._conn.execute("ROLLBACK")
             raise
+
+    def _refuse_newer_schema(self) -> int:
+        """The file's layout version, refusing one this build cannot read (#157 B4).
+
+        Read once before the journal-mode switch — the first thing that writes to the file — so
+        a refused open leaves a newer file exactly as it was, then again inside the schema
+        transaction, so a file replaced between the two reads is still caught. A newer layout is
+        not something this build may touch, and refusing here says which versions are involved
+        instead of failing later on a statement it cannot parse.
+        """
+        written = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        if written > SCHEMA_VERSION:
+            raise StorageSchemaError(
+                f"this database was written with storage schema {written}; this PPMA reads up "
+                f"to {SCHEMA_VERSION} — open it with the PPMA that wrote it, or a later one"
+            )
+        return written
+
+    def _stamp_schema(self, written: int) -> None:
+        """Record this build's layout once the schema above is applied (#157 B4).
+
+        Stamped in the DDL's own transaction, so a file never claims a version whose tables a
+        failed commit rolled back. A backup's manifest names the same number, and that is what
+        refuses a restore into a build that reads less than the file needs.
+        """
+        if written < SCHEMA_VERSION:
+            self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     async def _run(self, fn: Callable[..., _T], *args: Any) -> _T:
         """Run synchronous ``fn(conn, *args)`` in a worker thread, serialized and close-safe.

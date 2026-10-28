@@ -5,7 +5,15 @@ import json
 from typing import Any
 
 from ppma.core.commander.plans import Plan, Step, StepCommand, install
-from ppma.core.commander.wakes import APP_REF_PREFIX, WokeBy, render_woke_by, woke_by_from
+from ppma.core.commander.wakes import (
+    APP_REF_PREFIX,
+    WokeBy,
+    dispatch_proposers,
+    mission_report_ids,
+    render_woke_by,
+    woke_by_from,
+)
+from ppma.core.commander.work import parse_all
 from ppma.core.surface.entry import Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -170,6 +178,55 @@ def test_woke_by_from_folds_wake_records_without_duplicates() -> None:
         assert woke_by.refs == ("s1", "ev1", "ev2", f"{APP_REF_PREFIX}{SHELL}")
         assert woke_by.requesting_apps == (SHELL,)
         assert woke_by.plain_refs == ("s1", "ev1", "ev2")
+
+    asyncio.run(scenario())
+
+
+def test_mission_report_ids_names_only_the_dispatch_work_it_answered() -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed(
+            state,
+            SPACE,
+            [
+                # A report's wake names the answered work beside the entry and event refs
+                # ingestion wrote; only the work id is the dispatch.
+                wake_delta("d1", ["mission_report"], ["w1", "e1", "from:notes"]),
+                # A coalesced wake names both reports, in order, without duplicates.
+                wake_delta("d2", ["mission_report"], ["w2", "w1", "e2", "from:notes"]),
+                wake_delta("d3", ["surface_change"], ["w3"]),
+                wake_delta("d4", ["mission_report", "surface_change"], ["w3"]),
+            ],
+        )
+        records = await state.list(SPACE, prefix="surface/wake/")
+        assert mission_report_ids(records, {"w1", "w2", "w3"}) == ("w1", "w2", "w3")
+        assert mission_report_ids(records, ()) == ()
+
+    asyncio.run(scenario())
+
+
+def test_dispatch_proposers_read_settled_dispatches_and_never_a_command() -> None:
+    """#774 review F1, F2: the fresh work read, settled dispatches included, dispatches only."""
+
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed(
+            state,
+            SPACE,
+            [
+                # A report's wake and an outcome folded into one record: both ids are refs, and
+                # only the dispatch is a mission.
+                wake_delta("d1", ["mission_report", "outcome"], ["w1", "c9", "e1"]),
+                # The dispatch settled between the ask and the commit: it is still the mission
+                # that proposed the effect, so it is still found.
+                work_delta("w1", about=("s1",), kind="dispatch", status="settled"),
+                work_delta("c9", about=("s1",)),
+            ],
+        )
+        records = await state.list(SPACE, prefix="surface/wake/")
+        work = parse_all(await state.list(SPACE, prefix="surface/work/"))
+        assert dispatch_proposers(records, work) == ("w1",)
+        assert dispatch_proposers(records, {}) == ()
 
     asyncio.run(scenario())
 

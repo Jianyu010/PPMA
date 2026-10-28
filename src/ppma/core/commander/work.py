@@ -63,6 +63,10 @@ class WorkRecord(BaseModel):
     answers_to: tuple[str, ...] = ()
     """The answered ``ui.ask`` work ids the issuing decision woke on (``CommandDraft.answers_to``,
     #1091); ``()`` on records written before it, and for every decision no answer woke."""
+    proposed_by: tuple[str, ...] = ()
+    """The dispatch work ids whose reports the issuing decision answered (the ``mission_report``
+    wakes it woke on, #774): the missions that proposed this work. ``()`` for work no mission
+    proposed, and on records written before it."""
     event_ids: tuple[str, ...] = ()
     event_sources: tuple[EventSource, ...] = ()
     phase: str = "normal"

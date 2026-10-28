@@ -24,8 +24,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ppma.storage.adapters._sqlite_common import (
+    BUDGET_LAYOUT,
+    SCHEMA_VERSION,
     SqliteStoreBase,
     StorageClosedError,
+    StorageSchemaError,
     dump_provenance,
     load_provenance,
     utc,
@@ -41,11 +44,14 @@ from ppma.storage.ports.write import (
 )
 from ppma_contracts.envelope import Message
 
-__all__ = ["SCHEMA_VERSION", "SqliteEventLedger", "SqliteStateStore", "StorageClosedError"]
-
-SCHEMA_VERSION = 1
-"""The stores' table layout, recorded in a backup's manifest (#461). Bump it with the startup
-migration that brings an older file up to date; a backup of a newer schema is refused."""
+__all__ = [
+    "BUDGET_LAYOUT",
+    "SCHEMA_VERSION",
+    "SqliteEventLedger",
+    "SqliteStateStore",
+    "StorageClosedError",
+    "StorageSchemaError",
+]
 
 _LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (

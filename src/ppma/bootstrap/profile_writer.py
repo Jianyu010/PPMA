@@ -64,6 +64,11 @@ _RETRY_LIMIT = 1
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 
+_BINARY = getattr(os, "O_BINARY", 0)
+"""``os.open`` without this opens in text mode on Windows, and ``os.write`` then turns each
+``\\n`` of a record into ``\\r\\n``: the JSONL log would carry CRLF endings that no POSIX run
+writes, and its size bound would count the extra bytes (#466). Absent elsewhere, so it is 0."""
+
 _DISK_FULL = (28,)  # errno.ENOSPC
 _PERMISSION = (1, 13)  # errno.EPERM, errno.EACCES
 
@@ -117,7 +122,7 @@ class ProfileWriter:
             _ensure_mode(parent, _DIR_MODE)
             fd = os.open(
                 self._path,
-                os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0),
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0) | _BINARY,
                 _FILE_MODE,
             )
             try:
@@ -364,7 +369,7 @@ class ProfileWriter:
         os.replace(self._path, oldest)
         self._fd = os.open(
             self._path,
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_CLOEXEC", 0),
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_CLOEXEC", 0) | _BINARY,
             _FILE_MODE,
         )
 

@@ -4,9 +4,12 @@ each stick, to update what PPMA holds rather than add to it. Adding is never ref
 import pytest
 
 from ppma.core.ingestor import prompts
+from ppma.core.surface.entry import Handle, Origin, Tier
 from tests.core.ingestor.helpers import (
     DECISION,
+    EVENT,
     SPACE,
+    at,
     build,
     entries_of,
     entry,
@@ -72,6 +75,55 @@ async def test_a_large_surface_is_told_to_update_and_still_may_add() -> None:
     assert " level=2 " in str(seen["size"])
     assert "created=1" in str(seen["size"])
     assert "e0001" in seen["entries"]  # type: ignore[operator]  # a dict of entries
+
+
+async def test_a_creation_turned_into_the_apps_own_update_is_not_the_models() -> None:
+    """#697: a creation the Core turned into an update faced no admission question, so it is
+    neither a model creation nor a missing ``new:`` reason."""
+    script = {
+        "ingest.gate": gate("digest", ["preference"], "a stated preference"),
+        "ingest.extract": extract(
+            record(
+                "preference",
+                "Prefers evening runs",
+                asserted=True,
+                person="user",
+                dimension="running time",
+                context="regular",
+                value="evening",
+            )
+        ),
+        "ingest.jurisdiction": jurisdiction(observe(0, 0.9)),
+    }
+    ingestor, _, state = build(script, size_base=1)
+    held = entry(
+        "p1",
+        category="preference",
+        text="Prefers morning runs",
+        data={
+            "person": "user",
+            "dimension": "running time",
+            "context": "regular",
+            "value": "morning",
+        },
+        origin=Origin.APP,
+        source_app="fitness",
+        confidence=1.0,
+        tier=Tier.PROFILE,
+    ).model_copy(
+        update={"handles": (Handle(app="fitness", item_id="f-1", event_id=EVENT, seen_at=at(-24)),)}
+    )
+    await seed(state, held)
+    proposal = await ingestor.ingest(
+        SPACE,
+        message(app="fitness", payload={"id": "f-1"}),
+        skip_gate=False,
+        decision_id=DECISION,
+    )
+    size = next(ref.ref for ref in proposal.basis if ref.kind == "size")
+    assert str(size).endswith("created=1 changed=1 model_created=0 new_reason=0")
+    made = entries_of(proposal)
+    assert made["p1"].lifecycle.state == "retired"
 
 
 def test_the_wording_is_fixed_per_level_and_the_last_level_holds() -> None:

@@ -1095,7 +1095,10 @@ Three levels, raw to meaning:
    observed as its own entry, never lost (spec §14 rule 20, #1318). One item several apps
    report is one entry holding each app's handle: its item id, container and `changeable`
    (ADR-0046, `core/surface/handles.py`, `core/ingestor/handles.py`). Only the Core sets
-   handles; the Commander sees them and the read-only guard reads the target app's.
+   handles; the Commander sees them and the read-only guard reads the target app's. An app's own
+   attested report that changes an item it already holds the handle for updates that entry
+   (`replace` a situation's claim, `supersede` a profile entry) instead of adding a second entry
+   for one item (#697, spec §4).
 3. **Skeleton** — the permanent record of what PPMA did and why: a node per event, entry,
    decision, command, outcome, mission, plan and plug-in version, with typed links and a one-line
    summary, written in the same commit as the change. `explain` reads it.

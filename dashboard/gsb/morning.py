@@ -151,13 +151,33 @@ def nightly_runs(runs, rules=None):
 
     The configured ``daily`` patterns are used when they name something; an
     exact ``Nightly`` workflow wins over a looser match such as ``Nightly
-    watch``, which is a different workflow and not the nightly build.
+    watch``, which is a different workflow and not the nightly build. The
+    scheduled fallback is cancelled by the duplicate guard when the external
+    nightly timer already dispatched that Beijing-calendar night's run; that
+    guard-only cancellation is not another Nightly result.
     """
     patterns = (rules or {}).get("daily") or (r"^Nightly$",)
     candidates = [run for run in latest_attempts(runs or ())
                   if run.get("event") != "workflow_call" and _matches(run.get("name"), patterns)]
     exact = [run for run in candidates if (run.get("name") or "").strip().lower() == "nightly"]
-    return exact or candidates
+    selected = exact or candidates
+
+    def night_slot(run):
+        stamp = _parse(run.get("created_at"))
+        if not stamp or stamp.tzinfo is None:
+            return None  # Missing/ambiguous dates cannot authorize deduplication.
+        return (run.get("branch"), stamp.astimezone(DISPLAY).date())
+
+    # The scheduled fallback sometimes starts hours *after* the real nightly,
+    # sees that the dispatch already ran, then cancels itself (#1304). Only a
+    # resolved, same-branch, same-local-night dispatch proves a duplicate. A
+    # cancelled night without such proof stays visible as a cancelled night.
+    dispatched = {night_slot(run) for run in selected
+                  if run.get("event") == "workflow_dispatch"
+                  and _outcome(run) in ("success", "failure") and night_slot(run) is not None}
+    return [run for run in selected if not (
+        run.get("event") == "schedule" and _outcome(run) == "cancelled"
+        and night_slot(run) in dispatched)]
 
 
 def _run_brief(run):
