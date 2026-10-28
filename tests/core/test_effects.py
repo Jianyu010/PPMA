@@ -13,6 +13,7 @@ from ppma.core.effects import (
     CONTRADICTED,
     EFFECT_WINDOW,
     UNCONFIRMED,
+    Effect,
     answered,
     issued,
     record,
@@ -34,7 +35,7 @@ def _draft(args: dict[str, object]) -> CommandDraft:
     )
 
 
-def _effect(args: dict[str, object] | None = None) -> object:
+def _effect(args: dict[str, object] | None = None) -> Effect:
     return issued(
         "c1",
         _draft({"text": "deadline?"} if args is None else args),
@@ -62,8 +63,10 @@ def test_an_issued_effect_names_the_ids_its_args_carry_and_its_window() -> None:
     assert effect.window_ends_at == NOW + EFFECT_WINDOW
     assert effect.verdict is None
     assert effect.evidence == ()
-    assert record(effect).key == "surface/effects/c1"
-    assert record(effect).value["verdict"] is None
+    issued_record = record(effect)
+    assert issued_record.key == "surface/effects/c1"
+    assert issued_record.value is not None
+    assert issued_record.value["verdict"] is None
 
 
 def test_the_outcomes_report_ids_join_the_effects_own() -> None:
