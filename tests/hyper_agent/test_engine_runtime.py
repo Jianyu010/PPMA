@@ -2735,3 +2735,41 @@ def test_a_price_only_save_moves_the_settings_revision(tmp_path: Path) -> None:
                 kind="openai", base_url=url, model="m", expected_revision=first.settings_revision
             ),
         )
+
+
+def test_activating_the_endpoint_a_remembered_api_backend_still_prices_keeps_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1861 F5: the prices for an endpoint survive while the slot runs another kind."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("stub"))
+    url = "https://models.example.test/v1"
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url=url,
+            model="m",
+            prices=TokenPrices(input_usd_per_million=4),
+        ),
+    )
+    # The slot now runs a CLI; the openai backend it remembers still holds the prices.
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    profile = manager.create_profile(
+        ProfileCreate(
+            name="Work",
+            base_url=url,
+            model="m",
+            credential=ProvidedCredential(kind="provided", api_key="key-1"),
+        )
+    )
+    view = manager.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=profile.id,
+            expected_profile_revision=profile.revision,
+            expected_slot_revision=manager.views()[0].settings_revision,
+        ),
+    )
+    assert view.prices is not None
+    assert view.prices.input_usd_per_million == 4

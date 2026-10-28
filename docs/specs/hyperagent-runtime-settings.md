@@ -485,10 +485,12 @@ changing what the owner typed. A save replaces the slot's settings like every ot
 field, so saving a form with all three boxes blank clears the prices; a Disconnect
 keeps them with the remembered backend (#1344), and so does the gateway form, which
 shows no price inputs but preserves what an API caller set. Activating a saved
-connection at the base URL the slot already prices keeps the slot's prices too: the
-saved-connection row has no price boxes to resend them, so dropping them would lose
-the numbers silently. A connection at another URL activates as that connection is —
-its own remembered prices if it has any, otherwise "not priced".
+connection at the base URL the slot already prices keeps the slot's prices too —
+including while the slot runs another backend, whose remembered API entry still
+prices that URL: the saved-connection row has no price boxes to resend them, so
+dropping them would lose the numbers silently. A connection at another URL activates
+as that connection is — its own remembered prices if it has any, otherwise "not
+priced".
 
 Prices are part of the slot's settings, so a save that changes only prices moves
 `settings_revision` like any other change and a second window's stale

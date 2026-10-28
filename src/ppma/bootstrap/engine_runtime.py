@@ -2255,11 +2255,22 @@ class EngineManager:
                         )
                     self._credential_states[record.credential_ref] = ("present", self._clock())
                 old = dict(self._config[slot])
-                if old.get("base_url") == config["base_url"] and old.get("prices"):
-                    # A connection at the endpoint the slot already prices keeps the prices the
-                    # owner typed for it (#1861): the saved-connection row has no price boxes to
-                    # resend them, so dropping them here would lose the numbers silently.
-                    config = {**config, "prices": dict(old["prices"])}
+                # A connection at the endpoint the slot already prices keeps the prices the
+                # owner typed for it (#1861): the saved-connection row has no price boxes to
+                # resend them, so dropping them here would lose the numbers silently. While the
+                # slot runs another kind the live config names no endpoint, so the prices it had
+                # for that URL live in the ``openai`` backend it remembers.
+                prior = (
+                    old
+                    if old.get("base_url") == config["base_url"]
+                    else self._remembered[slot].get("openai")
+                )
+                if (
+                    isinstance(prior, dict)
+                    and prior.get("base_url") == config["base_url"]
+                    and isinstance(prior.get("prices"), dict)
+                ):
+                    config = {**config, "prices": dict(prior["prices"])}
                 config |= _carried_pin(old, config, self._pins[slot])
                 next_config = dict(self._config)
                 next_config[slot] = config
