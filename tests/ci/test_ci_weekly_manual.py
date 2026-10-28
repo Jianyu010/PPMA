@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import urllib.error
 from datetime import UTC, datetime
+from email.message import Message
 from typing import Any
 
 import pytest
@@ -44,7 +45,7 @@ class FakeGitHub:
         if method == "GET" and path.startswith("/git/ref/tags/"):
             name = path.split("/")[-1]
             if name not in self.tag_refs:
-                raise urllib.error.HTTPError(path, 404, "missing", None, io.BytesIO())
+                raise urllib.error.HTTPError(path, 404, "missing", Message(), io.BytesIO())
             return {
                 "ref": f"refs/tags/{name}",
                 "object": {"type": "tag", "sha": self.tag_refs[name]},
