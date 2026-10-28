@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 
 import pytest
 
+from ppma.core.ingestor.closeness import content_words
 from ppma.core.retrieval.search import search_entries
 from ppma.core.retrieval.types import EntryHit, EntryQuery, EntryView, MatchReason, entry_version
 from ppma.core.surface.entry import Entries, Handle, Link, LinkKind, Origin
@@ -173,6 +174,47 @@ def test_one_entry_matched_twice_is_one_hit_with_every_reason() -> None:
     assert _ids(hits) == ["a"]
     assert hits[0].reasons == (MatchReason.ENTRY_ID, MatchReason.LEXICAL)
     assert hits[0].strongest is MatchReason.ENTRY_ID
+
+
+def test_the_same_name_in_two_facts_is_two_candidates() -> None:
+    """ID04: a name several entries carry is several candidates, not one merged record.
+
+    The score says how well the words matched the entry; it is neither an identity nor a
+    confidence. So the two facts stay two IDs at their own versions, and each keeps the confidence
+    it was committed with: a match score must never be read as one fact confirming another.
+    """
+    entries: Entries = {}
+    clinic = add(
+        entries,
+        app_actor("clinic"),
+        entry_id="clinic",
+        text="Chen Wei's appointment is on Friday",
+        confidence=0.9,
+    )
+    allergy = add(
+        entries,
+        app_actor("diet", when=at(1)),
+        entry_id="allergy",
+        text="Chen Wei is allergic to shellfish",
+        confidence=0.4,
+    )
+    # the fixture's premises: both facts carry the words the query uses, and their confidences
+    # really differ (``create_entry`` forces a USER or APP entry to 1, rule 3, so these are
+    # inferred: an inferred entry keeps the confidence it was asked for)
+    shared = content_words([clinic.claim.text]) & content_words([allergy.claim.text])
+    assert {"chen", "wei"} <= shared
+    assert (clinic.confidence, allergy.confidence) == (0.9, 0.4)
+    hits = search_entries(EntryQuery(text="Chen Wei"), _view(entries), limit=5)
+    assert sorted(_ids(hits)) == ["allergy", "clinic"]
+    assert all(hit.reasons == (MatchReason.LEXICAL,) for hit in hits)
+    assert {hit.version for hit in hits} == {entry_version(clinic), entry_version(allergy)}
+    # the words alone cannot tell the two apart: the ranking falls through to a documented key
+    assert hits[0].score == hits[1].score
+    # the earlier fact comes first, not the alphabetically smaller ID
+    assert _ids(hits) == ["clinic", "allergy"]
+    # what each fact was committed with survives the match: no merged ID, no borrowed confidence
+    assert {entries[entry_id].confidence for entry_id in _ids(hits)} == {0.9, 0.4}
+    assert not any(hasattr(hit, "confidence") for hit in hits)
 
 
 def test_the_limit_bounds_the_candidates_the_search_discovered() -> None:
