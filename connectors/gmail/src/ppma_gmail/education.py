@@ -240,7 +240,8 @@ class Candidate:
 
     ``days`` is every month/day the statement can name, even when the year, the zone or the order
     of a numeric date is open. It is what lets a restatement of the same day stay one assignment
-    while a statement naming another day is a move (#1886).
+    while a statement naming another day is a move (#1886). ``clock`` is the time of day it wrote,
+    when it wrote one: a statement with a clock never confirms an instant the mail does not settle.
     """
 
     text: str
@@ -250,6 +251,7 @@ class Candidate:
     timezone: str | None
     reason: str | None
     days: tuple[tuple[int, int], ...] = ()
+    clock: str | None = None
 
     def fact(self) -> dict[str, Any]:
         return {
@@ -552,12 +554,14 @@ def _dated(sentence: str, parsed: _Parsed) -> Candidate:
         return Candidate(parsed.text, evidence, day, "date", None, None, days)
     written = sentence[min(parsed.start, clock.start) : max(parsed.end, clock.end)].strip()
     if clock.hour is None:
-        return Candidate(written, evidence, None, None, None, clock.reason or "relative", days)
+        return Candidate(
+            written, evidence, None, None, None, clock.reason or "relative", days, clock.text
+        )
     zone = _zone_near(sentence, clock)
     if zone is None:
-        return Candidate(written, evidence, None, None, None, "timezone", days)
+        return Candidate(written, evidence, None, None, None, "timezone", days, clock.text)
     if zone.name in _AMBIGUOUS_ZONES:
-        return Candidate(written, evidence, None, None, zone.name, "timezone", days)
+        return Candidate(written, evidence, None, None, zone.name, "timezone", days, clock.text)
     try:
         moment = datetime(
             parsed.year,
@@ -569,7 +573,9 @@ def _dated(sentence: str, parsed: _Parsed) -> Candidate:
         )
     except (ValueError, ZoneInfoNotFoundError):
         return Candidate(written, evidence, None, None, zone.name, "timezone", days)
-    return Candidate(written, evidence, moment.isoformat(), "datetime", zone.name, None, days)
+    return Candidate(
+        written, evidence, moment.isoformat(), "datetime", zone.name, None, days, clock.text
+    )
 
 
 def _clock_near(sentence: str, parsed: _Parsed) -> _Clock | None:
@@ -720,12 +726,15 @@ def _deadline(candidates: list[Candidate]) -> tuple[Candidate | None, dict[str, 
         first = (timed or resolved)[0]
         assert first.at is not None
         settled = (int(first.at[5:7]), int(first.at[8:10]))
+        # A statement naming another day can move the deadline, and so can one naming a clock the
+        # mail never turns into an instant: "correction: November 3 at 5:00 pm" overrides a time
+        # even though the day is the one already settled (#1886 F2).
         moving = {
             candidate.reason
             for candidate in candidates
             if candidate.at is None
             and candidate.reason in _MOVING
-            and settled not in candidate.days
+            and (settled not in candidate.days or candidate.clock is not None)
         }
         if moving:
             return None, {"reason": next(answer for answer in _MOVING if answer in moving)}

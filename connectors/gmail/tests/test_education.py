@@ -217,6 +217,20 @@ def test_an_unresolved_statement_of_another_day_is_not_overridden() -> None:
     assert notice.candidates[-1].days == ((11, 10),)
 
 
+def test_a_same_day_clock_the_mail_never_settles_is_not_a_restatement() -> None:
+    # The day is the one already stated, but the clock is new and has no zone (#1886 F2, F13).
+    notice = education.extract(
+        mail(
+            "CS 101 Assignment 2 due November 3, 2026 at 11:59 pm PST",
+            "Correction: the deadline is November 3, 2026 at 5:00 pm.",
+        )
+    )
+    assert notice is not None
+    assert notice.due is None
+    assert notice.ambiguous == {"reason": "timezone"}
+    assert [candidate.clock for candidate in notice.candidates] == ["11:59 pm", "5:00 pm"]
+
+
 def test_marketing_and_unrelated_mail_is_never_homework() -> None:
     assert (
         education.extract(
@@ -584,6 +598,79 @@ async def test_a_moved_unresolved_deadline_is_still_a_change(tmp_path: Path) -> 
     assert second["payload"]["previous_due"] is None
     assert second["payload"]["due"] is None
     assert second["payload"]["due_candidates"][0]["days"] == [[11, 10]]
+
+
+@pytest.mark.anyio
+async def test_an_older_notice_in_one_snapshot_never_overwrites_a_newer_one(
+    tmp_path: Path,
+) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    # A snapshot lists newer mail first, so the moved deadline is read before the mail it moved
+    # from (#1886 F12).
+    receive(
+        upstream,
+        "reply",
+        "Re: CS 101 Problem Set 3 — new deadline November 10, 2026 at 11:59 pm PST",
+        "The deadline moved.",
+        thread="ps3",
+        received_at=upstream.now - timedelta(days=1),
+    )
+    receive(
+        upstream,
+        "original",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="ps3",
+        received_at=upstream.now - timedelta(days=2),
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 1
+    assert found[0]["payload"]["due"]["at"] == "2026-11-10T23:59:00-08:00"
+    assert found[0]["payload"]["change"] == "new"
+
+
+@pytest.mark.anyio
+async def test_a_same_day_correction_without_a_zone_is_reported(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(
+        upstream,
+        "hw1",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="ps3",
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        receive(
+            upstream,
+            "hw2",
+            "Re: CS 101 Problem Set 3",
+            "Correction: the deadline is November 3, 2026 at 4:30 pm.",
+            thread="ps3",
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 2
+    first, second = found
+    assert first["payload"]["change"] == "new"
+    assert second["payload"]["change"] == "changed"
+    assert second["payload"]["due"] is None
+    assert second["payload"]["ambiguous"] == {"reason": "timezone"}
+    assert second["payload"]["previous_due"] == "2026-11-03T23:59:00-08:00"
 
 
 @pytest.mark.anyio

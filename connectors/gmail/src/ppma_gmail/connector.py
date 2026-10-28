@@ -16,6 +16,7 @@ import asyncio
 import json
 import sqlite3
 import uuid
+from datetime import datetime
 from typing import Any
 
 from ppma_bridge.connector_specs import IncompleteSync
@@ -88,6 +89,18 @@ def _assignment_state(payload: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+def _when(payload: dict[str, Any]) -> datetime | None:
+    """When the mail behind a stored payload arrived, when that is readable."""
+    value = payload.get("received_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
 def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
     """Whether ``content`` says the same assignment, the same day, as ``previous`` said."""
     if _assignment_state(previous) == _assignment_state(content):
@@ -95,9 +108,16 @@ def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
     settled = previous.get("due")
     if not isinstance(settled, dict):
         return False
-    # The same day with less precision: a reminder naming only the day, or one that leaves the
-    # year, zone or numeric order open. A mail that settles another instant, or another day, is a
-    # move, and keeping the earlier instant must never swallow it.
+    # Only a day that leaves the year or a numeric order open is the earlier day restated. A clock
+    # the mail never turns into an instant, a conflict, or no date at all is the mail's own state,
+    # and reporting it must not be skipped (#1886 F13).
+    ambiguous = content.get("ambiguous")
+    reason = ambiguous.get("reason") if isinstance(ambiguous, dict) else None
+    if reason not in (None, "year", "date_order"):
+        return False
+    # The same day with less precision: a reminder naming only the day. A mail that settles
+    # another instant, or another day, is a move, and keeping the earlier instant must not
+    # swallow it.
     at = _due_at(content)
     earlier = _due_at(previous)
     if at is not None and not (len(at) == 10 and earlier is not None and earlier.startswith(at)):
@@ -344,6 +364,13 @@ class GmailConnector:
         if row is None:
             row = self._same_task(conn, notice)
         previous = _stored(row[1]) if row is not None else None
+        if previous is not None:
+            sent = _when(previous)
+            arrived = notice.received_at
+            if sent is not None and arrived.tzinfo is not None and sent > arrived:
+                # A snapshot lists newer mail first, so an older notice than the one already
+                # stored must not overwrite a deadline that was moved after it was written (#1886).
+                return
         content = notice.fact()
         key = str(row[0]) if row is not None else notice.key
         if previous is not None and _restates(previous, content):
