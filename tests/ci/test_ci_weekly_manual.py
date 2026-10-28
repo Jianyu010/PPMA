@@ -199,3 +199,82 @@ def test_manual_workflow_can_read_issue_attestation_without_broadening_write_sco
     )
     permissions = workflow["jobs"]["manual"]["permissions"]
     assert permissions == {"contents": "write", "issues": "read"}
+
+
+def _run_manual_shell(
+    tmp_path: Path, *, ancestor: bool, login: str, publish: bool
+) -> tuple[int, str, str]:
+    """Run the shell entrypoint with fake CLIs; never clone or spend tokens."""
+    import os
+    import subprocess
+
+    sha = "a" * 40
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    gh = bin_dir / "gh"
+    gh.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo \"gh $*\" >> \"$FAKE_LOG\"\n"
+        "if [[ \"$1 $2\" == 'repo clone' ]]; then mkdir -p \"$4\"; fi\n"
+        "if [[ \"$1 $2\" == 'api user' ]]; then echo \"$FAKE_LOGIN\"; fi\n",
+        encoding="utf-8",
+    )
+    git = bin_dir / "git"
+    git.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo \"git $*\" >> \"$FAKE_LOG\"\n"
+        "if [[ \"$*\" == *'rev-parse HEAD'* ]]; then echo \"$FAKE_SHA\"; fi\n"
+        "if [[ \"$*\" == *'merge-base --is-ancestor'* ]]; then "
+        "[[ \"$FAKE_ANCESTOR\" == 1 ]]; fi\n",
+        encoding="utf-8",
+    )
+    for name in ("uv", "make"):
+        tool = bin_dir / name
+        tool.write_text(
+            f"#!/usr/bin/env bash\necho '{name} '$* >> \"$FAKE_LOG\"\n",
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+    gh.chmod(0o755)
+    git.chmod(0o755)
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{bin_dir}:{env['PATH']}",
+            "TMPDIR": str(tmp_path),
+            "FAKE_LOG": str(log),
+            "FAKE_SHA": sha,
+            "FAKE_ANCESTOR": "1" if ancestor else "0",
+            "FAKE_LOGIN": login,
+        }
+    )
+    script = Path(__file__).resolve().parents[2] / "scripts/weekly-manual.sh"
+    cmd = ["bash", str(script), sha]
+    if publish:
+        cmd.append("--publish")
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, env=env, check=False, timeout=30
+    )
+    return proc.returncode, proc.stdout + proc.stderr, log.read_text(encoding="utf-8")
+
+
+def test_manual_shell_refuses_non_main_commit_before_running_checks(tmp_path: Path) -> None:
+    code, output, calls = _run_manual_shell(
+        tmp_path, ancestor=False, login=manual.OWNER, publish=False
+    )
+    assert code == 2
+    assert "not on main" in output
+    assert "merge-base --is-ancestor" in calls
+    assert "uv sync" not in calls
+    assert "make check" not in calls
+
+
+def test_manual_shell_does_not_publish_as_non_owner(tmp_path: Path) -> None:
+    code, output, calls = _run_manual_shell(
+        tmp_path, ancestor=True, login="tester", publish=True
+    )
+    assert code == 0
+    assert "only" in output.lower() and "owner" in output.lower()
+    assert "make check" in calls
+    assert "gh issue comment" not in calls
