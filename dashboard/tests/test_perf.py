@@ -57,6 +57,52 @@ def run(ident, created, *, attempt=1, branch="main", event="schedule", name="Nig
 
 
 class ParseArtifactTests(unittest.TestCase):
+    @staticmethod
+    def with_metrics(**metrics):
+        report = soak_report()
+        report["metrics"].update({"asks": 6, "input_tokens": 100, "output_tokens": 10})
+        report["metrics"].update(metrics)
+        return parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc()),
+                                      REPORT: json.dumps(report)}))
+
+    def test_provider_cache_breakdown_is_derived_from_input_and_never_double_counts_write(self):
+        parsed = self.with_metrics(cache_read_tokens=60, cache_write_tokens=15,
+                                   cache_read_unreported=0, cache_write_unreported=0,
+                                   cache_miss_tokens=999, cache_hit_ratio=0.999)
+        observed = parsed["observed"]
+        self.assertEqual(observed["cache_read_tokens"], 60)
+        self.assertEqual(observed["cache_miss_tokens"], 40)
+        self.assertEqual(observed["cache_hit_ratio"], 0.6)
+        self.assertEqual(observed["cache_write_tokens"], 15)
+        self.assertEqual(observed["input_tokens"] + observed["output_tokens"], 110)
+        self.assertEqual(parsed["status"], "STABLE", "cache breakdown is not a fourth release gate")
+
+    def test_cache_unknown_partial_and_invalid_are_never_reported_as_misses(self):
+        cases = [
+            {},  # legacy report: no cache telemetry
+            {"cache_read_tokens": 60},  # no coverage counter
+            {"cache_read_tokens": 60, "cache_read_unreported": 2},  # partial provider usage
+            {"cache_read_tokens": 101, "cache_read_unreported": 0},  # impossible read > input
+            {"cache_read_tokens": -5, "cache_read_unreported": 0},
+            {"cache_read_tokens": True, "cache_read_unreported": 0},
+            {"cache_read_tokens": 0, "cache_read_unreported": "0"},
+            {"cache_read_tokens": 0, "cache_read_unreported": 7},  # more missing than asks
+        ]
+        for values in cases:
+            with self.subTest(values=values):
+                observed = self.with_metrics(**values)["observed"]
+                self.assertNotIn("cache_miss_tokens", observed)
+                self.assertNotIn("cache_hit_ratio", observed)
+
+    def test_reported_zero_hits_are_zero_not_unknown(self):
+        observed = self.with_metrics(cache_read_tokens=0, cache_read_unreported=0)["observed"]
+        self.assertEqual(observed["cache_miss_tokens"], 100)
+        self.assertEqual(observed["cache_hit_ratio"], 0.0)
+
+    def test_cache_without_any_input_tokens_has_no_ratio(self):
+        observed = self.with_metrics(input_tokens=0, cache_read_tokens=0, cache_read_unreported=0)["observed"]
+        self.assertNotIn("cache_hit_ratio", observed)
+
     def test_assessment_and_measurements(self):
         parsed = parse_artifact(archive({"soak-perf.json": json.dumps(perf_doc()), REPORT: json.dumps(soak_report())}))
         self.assertEqual(parsed["status"], "STABLE")
@@ -297,6 +343,16 @@ class FrontendWiringTests(unittest.TestCase):
         script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("safe('perf', () => renderPerf(snap.sections.perf))", script)
         self.assertIn("'tests', 'perf', 'coverage'", script)
+
+    def test_cache_split_is_only_a_card_detail_and_unknown_is_distinct_from_zero(self):
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("perfCacheBreakdown(records[0])", script)
+        self.assertIn("o.cache_read_unreported > 0 ? 'partial' : 'missing'", script)
+        self.assertIn("不视为 0% 命中", script)
+        self.assertIn("['缓存写入（输入子集）'", script)
+        self.assertIn("key: 'cache_hit_ratio'", script)
+        from gsb.perf import METRICS
+        self.assertEqual(METRICS, ("model_latency_p95_s", "tokens_per_ask", "failed_ask_rate"))
 
     def test_dashboard_has_freshness_scope_and_missing_reason_guardrails(self):
         script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
