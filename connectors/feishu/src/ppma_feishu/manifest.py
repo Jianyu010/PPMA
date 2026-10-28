@@ -37,6 +37,15 @@ CHAT_ID = r"^oc_[A-Za-z0-9_-]{1,120}$"
 """Feishu chat ids are ``oc_`` prefixed; the shape is checked before any network call."""
 
 
+class ReadDocument(BaseModel):
+    """An explicitly requested Feishu or Lark upgraded document URL."""
+
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(
+        min_length=1, max_length=2048, description="HTTPS link to a shared docx document."
+    )
+
+
 class SendText(BaseModel):
     """Args of ``feishu.send_text``: one chat and one bounded plain-text message."""
 
@@ -98,12 +107,22 @@ def manifest() -> AppManifest:
         ],
         tools=[
             ToolDecl(
+                name="feishu.read_document",
+                description=(
+                    "Read bounded plain text from a Feishu/Lark docx URL shared with "
+                    "this application. Reports truncation."
+                ),
+                effect=ToolEffect.NONE,
+                reversible=True,
+                input_schema=ReadDocument.model_json_schema(),
+            ),
+            ToolDecl(
                 name="feishu.send_text",
                 description="Send one bounded plain-text message to a Feishu/Lark chat as PPMA.",
                 effect=ToolEffect.SEND,
                 reversible=False,
                 input_schema=SendText.model_json_schema(),
-            )
+            ),
         ],
         resources=[
             ResourceDecl(
