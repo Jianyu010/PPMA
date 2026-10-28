@@ -98,7 +98,7 @@ def test_provider_cache_hit_miss_output_and_write_are_not_double_counted() -> No
     assert metrics["tokens_per_ask"] == round((60 + 40 + 10) / 6, 3)
 
 
-@pytest.mark.parametrize("read,missing", [(60, 1), (0, None), (None, 0), (101, 0), (True, 0)])
+@pytest.mark.parametrize(("read", "missing"), [(60, 1), (0, None), (None, 0), (101, 0), (True, 0)])
 def test_partial_missing_or_invalid_prompt_cache_is_not_zero_miss(read, missing) -> None:
     seen = _observation()
     seen.status["inference"]["live"].update({
