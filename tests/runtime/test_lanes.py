@@ -6,22 +6,37 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from hashlib import sha256
+from typing import get_args
 
 import pytest
 
+from ppma.common.profiling import TRIGGER_KINDS, UNKNOWN_TRIGGER_KIND
 from ppma.core.commit import Applied
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind
 from ppma.core.triggers import (
     BACKGROUND,
+    ContinuationTrigger,
+    DispatchResultTrigger,
     EventTrigger,
+    MissionMessageTrigger,
     Profile,
     SurfaceChangedTrigger,
     TimerTrigger,
     Trigger,
+    UserMessageTrigger,
 )
 from ppma.hyper_agent.ports import TransientInferenceError
-from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy, _FairQueue, _trigger_token
+from ppma.runtime.lanes import (
+    Lane,
+    LaneItem,
+    RetryPolicy,
+    _cause_count,
+    _FairQueue,
+    _trigger_kind,
+    _trigger_token,
+)
+from tests.mission_contract import fixtures
 from tests.runtime import helpers
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
@@ -401,6 +416,54 @@ def test_coalesced_surface_wake_never_inherits_a_single_request_token() -> None:
     # additional pending wake records after this trigger was submitted.
     assert _trigger_token(single) is None
     assert _trigger_token(multiple) is None
+
+
+KIND_BY_TRIGGER: tuple[tuple[type, str], ...] = (
+    (EventTrigger, "event"),
+    (UserMessageTrigger, "user_message"),
+    (TimerTrigger, "timer"),
+    (DispatchResultTrigger, "dispatch_result"),
+    (SurfaceChangedTrigger, "surface_change"),
+    (ContinuationTrigger, "continuation"),
+    (MissionMessageTrigger, "mission_message"),
+)
+
+
+def test_every_trigger_in_the_union_names_one_profiler_kind() -> None:
+    """#1839: a new trigger type fails here until it names itself in the closed vocabulary.
+
+    ``_trigger_kind`` reads the type and nothing else, so a blank instance is enough. The union is
+    the list that grows; this is what keeps it from drifting away from the vocabulary a reader of
+    the log is promised.
+    """
+    assert set(get_args(Trigger)) == {cls for cls, _ in KIND_BY_TRIGGER}
+    for cls, name in KIND_BY_TRIGGER:
+        assert name in TRIGGER_KINDS
+        assert _trigger_kind(object.__new__(cls)) == name
+    assert _trigger_kind(object.__new__(object)) == UNKNOWN_TRIGGER_KIND  # type: ignore[arg-type]
+
+
+def test_only_a_wake_reports_how_many_changes_it_coalesced() -> None:
+    """#1839: a count of the changes a wake stands for, and never an id that names them."""
+    wake = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, ("a", "b", "c"))
+    assert _cause_count(wake) == 3
+    # Zero is a real answer: a wake rebuilt on recovery reviews every unreviewed change.
+    assert _cause_count(SurfaceChangedTrigger("s1", (), _NOW, 1)) == 0
+    assert _cause_count(TimerTrigger(space="s1", timer_id="t1", fired_at=_NOW)) is None
+    assert _cause_count(ContinuationTrigger(space="s1", event_id="e1")) is None
+
+
+def test_a_finished_ingestion_and_a_mission_message_name_their_cause() -> None:
+    """#1838: the two triggers that used to record no token now record what a reader needs."""
+    message = helpers.event("s1", "user.request", payload={"text": "private"})
+    continuation = ContinuationTrigger(space="s1", event_id=str(message.id))
+    assert _trigger_token(continuation) == sha256(str(message.id).encode("utf-8")).hexdigest()[:16]
+    mission_message = fixtures.route_request()
+    mission = MissionMessageTrigger(space="s1", message=mission_message)
+    expected = sha256(mission_message.message_id.encode("utf-8")).hexdigest()[:16]
+    assert _trigger_token(mission) == expected
+    # A wake still coalesces, so it must not inherit the token of the one event that started it.
+    assert _trigger_token(SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, ("a",))) is None
 
 
 @pytest.mark.anyio

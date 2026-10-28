@@ -76,6 +76,8 @@ RECORD_KEYS = frozenset(
         "generation",
         "recovered",
         "trigger_token",
+        "trigger_kind",
+        "cause_count",
         "linked_trace_id",
         "linked_span_id",
         # span_end
@@ -696,6 +698,28 @@ def test_a_trigger_token_that_is_not_a_digest_is_hashed_not_copied() -> None:
     token = str(writer.of("trace_start")[0]["trigger_token"])
     assert token != "a user's own words"
     assert re.fullmatch(r"[0-9a-f]{32}", token)
+
+
+def test_a_trigger_kind_outside_the_vocabulary_is_recorded_as_unknown() -> None:
+    """#1839: a name the record layer does not know becomes ``unknown``, never a stored string."""
+    writer = MemoryWriter()
+    host, _, _ = make(writer)
+    with host.trace("runtime.accept", trigger_kind="a user's own words", cause_count=4):
+        pass
+    record = writer.of("trace_start")[0]
+    assert record["trigger_kind"] == "unknown"
+    assert record["cause_count"] == 4
+
+
+def test_a_trace_with_no_trigger_kind_records_no_field() -> None:
+    """A root that is not an accepted trigger (a dispatch, a delivery) says nothing about one."""
+    writer = MemoryWriter()
+    host, _, _ = make(writer)
+    with host.trace("dispatch.run"):
+        pass
+    record = writer.of("trace_start")[0]
+    assert "trigger_kind" not in record
+    assert "cause_count" not in record
 
 
 def test_a_linked_id_is_kept_verbatim_so_it_joins_its_own_trace() -> None:

@@ -197,10 +197,18 @@ class Profiler(Protocol):
         kind: str,
         *,
         trigger_token: str | None = None,
+        trigger_kind: str | None = None,
+        cause_count: int | None = None,
         linked: TraceLink | None = None,
         recovered: bool = False,
     ) -> TraceScope:
-        """Start one finite root trace; ``linked`` names the cause when this is a new root."""
+        """Start one finite root trace; ``linked`` names the cause when this is a new root.
+
+        ``trigger_kind`` is one name from :data:`TRIGGER_KINDS`, and ``cause_count`` is how many
+        changes a coalesced wake stands for. Both exist so a reader can tell what opened a trace
+        without inferring it from the shape of the spans (#1839); neither carries an identifier or
+        a user's words.
+        """
         ...
 
     def span(self, name: str, *, component: Component, attempt: int | None = None) -> ProfileScope:
@@ -288,6 +296,8 @@ class NullProfiler:
         kind: str,
         *,
         trigger_token: str | None = None,
+        trigger_kind: str | None = None,
+        cause_count: int | None = None,
         linked: TraceLink | None = None,
         recovered: bool = False,
     ) -> TraceScope:
@@ -418,3 +428,25 @@ SPAN_NAMES: frozenset[str] = frozenset(
     }
 )
 """Every span name a record may carry: a fixed enumeration, never a dynamic id (tested)."""
+
+UNKNOWN_TRIGGER_KIND = "unknown"
+"""The name a trigger outside :data:`TRIGGER_KINDS` is recorded under (#1839)."""
+
+TRIGGER_KINDS: frozenset[str] = frozenset(
+    {
+        "event",
+        "user_message",
+        "timer",
+        "dispatch_result",
+        "surface_change",
+        "continuation",
+        "mission_message",
+        UNKNOWN_TRIGGER_KIND,
+    }
+)
+"""The closed vocabulary a ``trace_start`` names the kind of its trigger with (#1839).
+
+It lives in ``common`` rather than next to the triggers it describes because the record layer
+below has to be able to reject a name it does not know, and ``common`` may import nothing: the
+mapping from a ``Trigger`` to one of these names stays in ``runtime``.
+"""

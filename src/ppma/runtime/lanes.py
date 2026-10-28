@@ -28,14 +28,17 @@ from time import monotonic
 
 from ppma.common.profiling import (
     NO_PROFILING,
+    UNKNOWN_TRIGGER_KIND,
     Component,
     ProfilingWiring,
     QueueHandle,
 )
 from ppma.core.core import Handled
 from ppma.core.triggers import (
+    ContinuationTrigger,
     DispatchResultTrigger,
     EventTrigger,
+    MissionMessageTrigger,
     Profile,
     SurfaceChangedTrigger,
     TimerTrigger,
@@ -105,7 +108,52 @@ def _trigger_token(trigger: Trigger) -> str | None:
         raw = trigger.timer_id
     elif isinstance(trigger, DispatchResultTrigger):
         raw = trigger.dispatch_id
+    elif isinstance(trigger, ContinuationTrigger):
+        # The rest of one event's ingestion: the event id is what the reader needs to find the
+        # user's message the early response already answered (#1838).
+        raw = trigger.event_id
+    elif isinstance(trigger, MissionMessageTrigger):
+        raw = trigger.message.message_id
     return sha256(raw.encode("utf-8")).hexdigest()[:16] if raw is not None else None
+
+
+def _trigger_kind(trigger: Trigger) -> str:
+    """Which member of the profiler's closed vocabulary this trigger is (#1839).
+
+    A subclass nothing maps is ``unknown`` rather than absent: a new trigger type then shows up in
+    the log as a name worth adding, instead of as a trace that cannot say what started it.
+    """
+    if isinstance(trigger, EventTrigger):
+        return "event"
+    if isinstance(trigger, UserMessageTrigger):
+        return "user_message"
+    if isinstance(trigger, TimerTrigger):
+        return "timer"
+    if isinstance(trigger, DispatchResultTrigger):
+        return "dispatch_result"
+    if isinstance(trigger, SurfaceChangedTrigger):
+        return "surface_change"
+    if isinstance(trigger, ContinuationTrigger):
+        return "continuation"
+    if isinstance(trigger, MissionMessageTrigger):
+        return "mission_message"
+    return UNKNOWN_TRIGGER_KIND
+
+
+def _cause_count(trigger: Trigger) -> int | None:
+    """How many changes a wake coalesced; ``None`` for a trigger that is not a wake.
+
+    Zero is a real answer: a wake rebuilt on recovery reviews every unreviewed change.
+    """
+    return len(trigger.causes) if isinstance(trigger, SurfaceChangedTrigger) else None
+
+
+def _diagnostic_trace(trigger: Trigger) -> tuple[str | None, str, int | None]:
+    """The trigger's trace diagnostics: a broken one never strands the already-dequeued work."""
+    try:
+        return _trigger_token(trigger), _trigger_kind(trigger), _cause_count(trigger)
+    except Exception:
+        return None, UNKNOWN_TRIGGER_KIND, None
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,15 +169,6 @@ class LaneItem:
     trigger: Trigger
     on_delta: Callable[[str], Awaitable[None]] | None = None
     handle: QueueHandle | None = None
-
-
-def _diagnostic_token(trigger: Trigger) -> str | None:
-    """The hashed trigger token for the diagnostics only: a broken one never strands an item."""
-    try:
-        return _trigger_token(trigger)
-    except Exception:
-        # The token is a log/diagnostic aid; losing it cannot lose the queued work itself.
-        return None
 
 
 def _fair_key(trigger: Trigger) -> str:
@@ -361,7 +400,7 @@ class Lane:
             item, future, queued_at = await self._queue.get()
             self._queued.discard(future)
             try:
-                token = _diagnostic_token(item.trigger)
+                token, trigger_kind, cause_count = _diagnostic_trace(item.trigger)
                 self._log_dequeue(item, queued_at, token)
                 try:
                     # One bounded root per dequeued item, carrying this item's retries. The
@@ -369,7 +408,12 @@ class Lane:
                     # joins it rather than opening a second one for the same work (#1530 §6).
                     with (
                         self._profiler.adopt(item.handle),
-                        self._profiler.trace("runtime.accept", trigger_token=token),
+                        self._profiler.trace(
+                            "runtime.accept",
+                            trigger_token=token,
+                            trigger_kind=trigger_kind,
+                            cause_count=cause_count,
+                        ),
                     ):
                         result = await self._attempt(item)
                 except Exception as exc:
