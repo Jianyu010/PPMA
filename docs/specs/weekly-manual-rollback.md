@@ -17,11 +17,16 @@ of a commit on `main` (the chosen Nightly SHA is a good starting point), then:
 bash scripts/weekly-manual.sh FULL_MAIN_SHA --publish
 ```
 
-The script clones into a new temporary directory, checks out that exact detached
-commit and runs `uv sync --locked` plus `make check`. It leaves its checkout and
-redacted Markdown receipt for inspection and posts the receipt to
-[Issue #1893](https://github.com/Jianyu010/PPMA/issues/1893). The script alone
-cannot create a tag. This is a short local verification, **not** a full Weekly.
+The script clones into a new temporary directory, fetches the candidate and
+`main` history, **rejects a SHA not ancestral to main before executing any
+candidate code**, then checks out the exact detached commit and runs
+`uv sync --locked` plus `make check`. It leaves its checkout and redacted
+Markdown receipt for inspection. With `--publish`, it posts to
+[Issue #1893](https://github.com/Jianyu010/PPMA/issues/1893) **only when the
+signed-in `gh` account is `Jianyu010`**. A tester signed in as another account
+can still run local checks; the receipt remains local for the owner to post.
+The script alone cannot create a tag. This is a short local verification,
+**not** a full Weekly.
 
 - `--full` also runs `make soak` and `make live` on the configured real
   engine. It costs actual model calls and is still not the entire scenario matrix.
