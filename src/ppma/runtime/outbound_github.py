@@ -105,12 +105,17 @@ class GitHubPullRequestTarget:
         if request.repository is None or repository != repository_key(request.repository):
             raise _Refusal("the target names another repository", retryable=False)
         owner = repository.split("/", 1)[0]
+        self._require_base(repository, request.base, token)
         base_branch = chosen_base or self._default_branch(repository, token)
-        env = _git_environment(token, request.created_at)
         with tempfile.TemporaryDirectory(prefix="ppma-delivery-") as temporary:
             root = Path(temporary)
             workspace = root / "repo"
             workspace.mkdir(mode=0o700)
+            hooks = root / "no-hooks"
+            hooks.mkdir(mode=0o700)
+            empty_config = root / "empty.gitconfig"
+            empty_config.write_text("", encoding="utf-8")
+            env = _git_environment(token, request.created_at, hooks=hooks, config=empty_config)
             patch = root / "mission.patch"
             patch.write_bytes(request.patch)
             self._run_git(workspace, ["init", "-q"], env)
@@ -122,8 +127,9 @@ class GitHubPullRequestTarget:
             self._run_git(workspace, ["fetch", "--depth", "1", "origin", request.base], env)
             self._run_git(workspace, ["checkout", "-q", "--detach", "FETCH_HEAD"], env)
             self._apply(workspace, patch, env, token)
-            message = _commit_message(request)
-            self._run_git(workspace, ["commit", "-q", "-m", message], env)
+            message_file = root / "commit-message.txt"
+            message_file.write_text(_commit_message(request), encoding="utf-8")
+            self._run_git(workspace, ["commit", "-q", "-F", str(message_file)], env)
             commit = self._run_git(workspace, ["rev-parse", "HEAD"], env).strip()
             self._push(workspace, request.branch, commit, env, token)
             url = self._open_pull_request(
@@ -139,12 +145,13 @@ class GitHubPullRequestTarget:
     def _apply(self, workspace: Path, patch: Path, env: Mapping[str, str], token: str) -> None:
         """Apply the patch to the fetched base; a conflict is the owner's, not a retry."""
         try:
+            # ``--index`` stages exactly the patch, so a path the repository ignores still
+            # reaches the commit; ``git add -A`` would silently drop it (#1826 review F4).
             self._run_git(
                 workspace,
-                ["apply", "--binary", "--whitespace=nowarn", str(patch)],
+                ["apply", "--binary", "--index", "--whitespace=nowarn", str(patch)],
                 env,
             )
-            self._run_git(workspace, ["add", "-A"], env)
             changed = self._run_git(workspace, ["status", "--porcelain"], env)
         except _Refusal as exc:
             raise _Refusal(
@@ -200,6 +207,26 @@ class GitHubPullRequestTarget:
                 retryable=status >= 500,
             )
         return branch
+
+    def _require_base(self, repository: str, base: str, token: str) -> None:
+        """Refuse a base GitHub does not hold, instead of fetching an impossible ref (#1826 F3).
+
+        An approved checkout can sit ahead of the pushed repository, or on an unpushed branch.
+        ``git fetch <sha>`` then fails with an opaque error that no retry can fix; naming the
+        base here tells the owner to push it first.
+        """
+        status, _ = self._api("GET", f"{API}/repos/{repository}/commits/{base}", token, None)
+        if status == 200:
+            return
+        if status in (404, 422):
+            raise _Refusal(
+                f"the approved base {base} is not on {repository}; push that commit first",
+                retryable=False,
+            )
+        raise _Refusal(
+            f"GitHub could not check the approved base {base} (HTTP {status})",
+            retryable=status >= 500,
+        )
 
     def _open_pull_request(
         self,
@@ -271,20 +298,49 @@ def _parse_target(target: str) -> tuple[str, str | None]:
     return repository_key(match.group(0)), base
 
 
-def _git_environment(token: str, created_at: datetime) -> dict[str, str]:
+_INHERITED_GIT_VARIABLES = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
+)
+"""Variables that would point ``git -C <temp>`` at the owner's repository instead (#1826 F2)."""
+
+
+def _git_environment(
+    token: str, created_at: datetime, *, hooks: Path, config: Path
+) -> dict[str, str]:
     """The child Git environment: auth from env, a PPMA identity, and a stable commit date.
 
     ``GIT_CONFIG_COUNT`` keeps the token out of argv, the remote URL and ``.git/config``; the
     stable author/committer date makes a retry produce the same commit SHA, so a repeated push
     is a no-op instead of a conflict.
+
+    The child reads no owner configuration (system, global or ``GIT_*`` pointers): a global
+    ``commit.gpgsign`` would change the SHA on every attempt, and a hook or filter would not
+    only run the owner's code but also receive the token from the environment (#1826 F2).
+    ``hooks`` is an empty directory and ``config`` an empty file created for this delivery.
     """
     when = created_at.isoformat()
     environment = {
-        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_COUNT": "4",
         "GIT_CONFIG_KEY_0": "credential.helper",
         "GIT_CONFIG_VALUE_0": "",
         "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader",
         "GIT_CONFIG_VALUE_1": f"Authorization: Bearer {token}",
+        "GIT_CONFIG_KEY_2": "commit.gpgsign",
+        "GIT_CONFIG_VALUE_2": "false",
+        "GIT_CONFIG_KEY_3": "core.hooksPath",
+        "GIT_CONFIG_VALUE_3": str(hooks),
+        "GIT_CONFIG_GLOBAL": str(config),
+        "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_AUTHOR_NAME": "PPMA mission",
         "GIT_AUTHOR_EMAIL": "mission@ppma.invalid",
@@ -294,11 +350,13 @@ def _git_environment(token: str, created_at: datetime) -> dict[str, str]:
         "GIT_COMMITTER_DATE": when,
     }
     # Never let a child see the token through the inherited environment: Git only needs it in
-    # the extraheader above, and a repository hook must not be able to read it.
-    return {
-        **{key: value for key, value in os.environ.items() if key != TOKEN_ENV},
-        **environment,
+    # the extraheader above, and nothing the child runs can read it from there.
+    inherited = {
+        key: value
+        for key, value in os.environ.items()
+        if key != TOKEN_ENV and key not in _INHERITED_GIT_VARIABLES
     }
+    return {**inherited, **environment}
 
 
 def _commit_message(request: DeliveryRequest) -> str:
@@ -356,6 +414,8 @@ def _github_api(
         headers={
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {token}",
+            # Without this, urllib labels the JSON body form-urlencoded and GitHub refuses it.
+            "Content-Type": "application/json",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "ppma",
         },

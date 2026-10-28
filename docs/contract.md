@@ -785,7 +785,9 @@ owner-triggered and never autonomous:
   The response is the committed delivery record, `200` on success. `409` names a refusal (the
   dispatch did not complete, produced no patch, or the target names another repository); `503`
   means delivery is not wired in this build. `PPMA_GITHUB_TOKEN` must be set for the GitHub
-  target; without it the request is refused, not retried blindly.
+  target; without it the request is refused, not retried blindly. The recorded base commit must
+  already be on GitHub: an approved checkout can be ahead of the pushed repository, and that
+  refusal says to push the base first (retrying cannot create it).
 - `GET /_local/deliveries?space=me` → the committed records, newest first. A record under
   `deliveries/` carries `state` (`requested`, `succeeded`, `failed`), the repository, base,
   branch, attempts, and on success the pull-request `url` and `commit`; on failure the `error`
@@ -793,8 +795,9 @@ owner-triggered and never autonomous:
 
 The delivery id is derived from `(dispatch_id, target)`: repeating the same request returns the
 recorded success instead of opening a second pull request, and a retry after a failure reuses the
-same branch and commit date. See ADR-0049. The routes require loopback plus owner
-authentication and are outside the published `/v0` contract.
+same branch, commit date, title and body, so the target's commit stays identical. See ADR-0049.
+The routes require loopback plus owner authentication and are outside the published `/v0`
+contract.
 
 Blocked Mission route observations are retained as reference/reason only, without unauthorized
 content. They do not consume the 1,000 pending-input capacity or eligible delivery batch (#1477).

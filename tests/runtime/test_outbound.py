@@ -124,10 +124,10 @@ class _Wired:
         )
 
     async def request(
-        self, *, target: str = _TARGET, title: str = "Fix the lock"
+        self, *, target: str = _TARGET, title: str = "Fix the lock", body: str = "why"
     ) -> DeliveryRecord:
         await self.add_dispatch()
-        return await self.service.request(_SPACE, _DISPATCH, target, title=title, body="why")
+        return await self.service.request(_SPACE, _DISPATCH, target, title=title, body=body)
 
 
 async def _stored(state: InMemoryStateStore, delivery: str) -> DeliveryRecord:
@@ -190,6 +190,24 @@ async def test_a_retryable_refusal_is_recorded_and_a_retry_can_succeed() -> None
     assert retried.attempts == 2
     assert retried.created_at == failed.created_at, "a retry keeps the first request's time"
     assert len(wired.target.requests) == 2
+
+
+@pytest.mark.anyio
+async def test_a_retry_reuses_the_first_attempts_title_and_body() -> None:
+    """The commit message must not change between attempts, or the push stops being a no-op."""
+    wired = _Wired()
+    wired.target.receipt = DeliveryReceipt(ok=False, message="GitHub was busy", retryable=True)
+    first = await wired.request(title="Fix the lock", body="First reason")
+    wired.target.receipt = DeliveryReceipt(
+        ok=True, url="https://github.com/owner/repo/pull/7", commit="b" * 40
+    )
+    retried = await wired.request(title="A different title", body="A different reason")
+
+    assert retried.state is DeliveryState.SUCCEEDED
+    assert retried.title == first.title == "Fix the lock"
+    assert retried.body == first.body == "First reason"
+    assert wired.target.requests[1].title == "Fix the lock"
+    assert wired.target.requests[1].body == "First reason"
 
 
 @pytest.mark.anyio

@@ -7,6 +7,8 @@
   hands one request to the target adapter wired in `bootstrap`, and commits a `deliveries/<id>`
   record through the Core before and after the external write. The id is derived from the dispatch
   and target, so a repeated confirmation returns the recorded success instead of opening a second
-  pull request and a retry reuses the same branch. The first target opens a **draft** pull request
-  from `ppma/mission/<dispatch>` with `PPMA_GITHUB_TOKEN`, passed to Git through `GIT_CONFIG_*`
-  rather than argv or `.git/config`; PPMA never merges or force-pushes. ADR-0049.
+  pull request and a retry reuses the same branch, title and body. The first target opens a
+  **draft** pull request from `ppma/mission/<dispatch>` with `PPMA_GITHUB_TOKEN`, passed to Git
+  through `GIT_CONFIG_*` rather than argv or `.git/config`; it requires the recorded base commit
+  to be on GitHub, and its child Git reads none of the owner's configuration, hooks or `GIT_*`
+  pointers. PPMA never merges or force-pushes. ADR-0049.

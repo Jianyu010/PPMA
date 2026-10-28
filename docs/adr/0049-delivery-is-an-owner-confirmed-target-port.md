@@ -53,10 +53,12 @@ Four constraints shape the answer:
    `actor="delivery"` — `requested` before the external write, then `succeeded` (with URL and
    commit) or `failed` (with its reason and whether a retry can help). A repeated request that
    finds `succeeded` returns the record without calling the target; a retry after a failure keeps
-   the same id, branch, and `created_at`, so the target's deterministic commit is reused. A crash
-   between the external write and the result commit leaves `requested`, and the retry converges on
-   the same branch. One `asyncio` lock per delivery serializes two simultaneous clicks in one
-   process.
+   the same id, branch, `created_at`, **and the title, body and base of the first attempt**, even
+   when the owner edits the form before clicking again. The commit message is part of the commit
+   object, so reusing them is what makes the target's deterministic commit a no-op rather than a
+   different commit on the same branch. A crash between the external write and the result commit
+   leaves `requested`, and the retry converges on the same branch. One `asyncio` lock per delivery
+   serializes two simultaneous clicks in one process.
 
 5. **A repo-bound target and the dispatch must name the same repository.**
    `adapter.repository(target)` is compared with the dispatch's work key
@@ -65,16 +67,27 @@ Four constraints shape the answer:
    repo-bound and is not restricted to repository work; its record's `repository` is then `None`.
 
 6. **GitHub is the first target, and it opens a draft only.** `ppma/runtime/outbound_github.py`
-   accepts `github://owner/name[?base=branch]`, fetches the recorded base commit, applies the
-   patch with `git apply --binary`, pushes `ppma/mission/<dispatch>`, and opens a **draft** pull
-   request through GitHub's REST API with the standard library. It never merges, never force-pushes
-   and never writes outside the `ppma/mission/` namespace. A push that finds its own commit on the
-   branch is a no-op; a branch with other content is a non-retryable refusal. A `422` on PR
-   creation is adopted when an open PR with the same head exists. The token comes from
-   `PPMA_GITHUB_TOKEN` at call time and reaches Git through
+   accepts `github://owner/name[?base=branch]`, checks through the API that the recorded base
+   commit exists on GitHub (an approved checkout can be ahead of the pushed repository; the
+   refusal names the base and says to push it first, because no retry can create it), fetches it,
+   applies the patch with `git apply --binary --index` so a path `.gitignore` matches is still
+   committed, pushes `ppma/mission/<dispatch>`, and opens a **draft** pull request through
+   GitHub's REST API with the standard library. It never merges, never force-pushes and never
+   writes outside the `ppma/mission/` namespace. A push that finds its own commit on the branch
+   is a no-op; a branch with other content is a non-retryable refusal. A `422` on PR creation is
+   adopted when an open PR with the same head exists.
+
+   The token comes from `PPMA_GITHUB_TOKEN` at call time and reaches Git through
    `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, never argv, the remote URL or
-   `.git/config`; the child environment is stripped of the variable, and every message is scrubbed
-   of the token before it is recorded or logged.
+   `.git/config`; the child environment is stripped of the variable, and every message is
+   scrubbed of the token before it is recorded or logged. The child is also isolated from the
+   owner's Git configuration: an empty global config, no system config, empty hooks directory,
+   `commit.gpgsign=false`, and no inherited `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` pointers.
+   Otherwise signing would change the SHA on every attempt and the owner's hooks and filters
+   would run with the bearer token in their environment (review F2). The commit message reaches
+   Git as a file (`git commit -F`), so a body up to `MAX_BODY_CHARS` never meets the Windows
+   command-line limit, and the API request declares `Content-Type: application/json` so GitHub
+   parses the payload.
 
 7. **What is deliberately absent.** There is no GUI control yet (the route is callable by the
    desktop's local owner), no automatic recovery scan for `requested` records after a restart (a

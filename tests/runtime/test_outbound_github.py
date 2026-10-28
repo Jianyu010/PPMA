@@ -1,6 +1,8 @@
 """The GitHub draft-pull-request target: token handling and deterministic retries (#1826)."""
 
+import json
 import subprocess
+import urllib.request
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,7 +11,11 @@ from typing import Any
 import pytest
 
 from ppma.common.delivery import DeliveryRequest
-from ppma.runtime.outbound_github import TOKEN_ENV, GitHubPullRequestTarget
+from ppma.runtime.outbound_github import (
+    TOKEN_ENV,
+    GitHubPullRequestTarget,
+    _github_api,
+)
 
 _NOW = datetime(2026, 10, 28, 9, 0, tzinfo=UTC)
 _DISPATCH = "01K8Z3Q4R5S6T7V8W9X0Y1Z2A3"
@@ -44,6 +50,7 @@ class _Git:
         self.calls: list[list[str]] = []
         self.env: Mapping[str, str] = {}
         self.applied = b""
+        self.message: str | None = None
         self.push_error: Exception | None = None
         self.remote: str | None = None
 
@@ -52,6 +59,8 @@ class _Git:
         self.env = env
         if args[0] == "apply":
             self.applied = Path(args[-1]).read_bytes()
+        if args[0] == "commit":
+            self.message = Path(args[-1]).read_text(encoding="utf-8")
         if args[0] == "rev-parse":
             return f"{_COMMIT}\n"
         if args[0] == "status":
@@ -72,11 +81,13 @@ class _Api:
     def __init__(
         self,
         *,
+        commit: tuple[int, Any] = (200, {"sha": "a" * 40}),
         default_branch: tuple[int, Any] = (200, {"default_branch": "main"}),
         pull: tuple[int, Any] = (201, {"html_url": _PR_URL}),
         existing: tuple[int, Any] | None = None,
     ) -> None:
         self.calls: list[tuple[str, str, Any]] = []
+        self.commit = commit
         self.default_branch = default_branch
         self.pull = pull
         self.existing = existing
@@ -87,6 +98,8 @@ class _Api:
         self.calls.append((method, url, payload))
         if method == "GET" and "/pulls?" in url:
             return self.existing if self.existing is not None else (200, [])
+        if method == "GET" and "/commits/" in url:
+            return self.commit
         if method == "GET":
             return self.default_branch
         return self.pull
@@ -138,6 +151,14 @@ async def test_a_delivery_pushes_a_branch_and_opens_a_draft_pull_request() -> No
     assert receipt.url == _PR_URL
     assert receipt.commit == _COMMIT
     assert git.applied == _PATCH, "the collected patch is what gets applied"
+    apply = next(call for call in git.calls if call[0] == "apply")
+    assert "--index" in apply, "the patch is staged directly, so .gitignore cannot drop a file"
+    assert not any(call[0] == "add" for call in git.calls)
+    commit = next(call for call in git.calls if call[0] == "commit")
+    assert commit[:3] == ["commit", "-q", "-F"], "a long body must not travel on the command line"
+    assert git.message is not None
+    assert "Fix the lock" in git.message
+    assert f"Mission: {_DISPATCH}" in git.message
     push = ["push", "origin", "HEAD:refs/heads/ppma/mission/01K8Z3Q4R5S6T7V8W9X0Y1Z2A3"]
     assert push in git.calls
 
@@ -160,6 +181,70 @@ async def test_the_token_travels_in_git_env_not_in_argv_or_the_remote() -> None:
     argv = [" ".join(call) for call in git.calls]
     assert all(_TOKEN not in line for line in argv)
     assert "https://github.com/owner/repo.git" in argv[1]
+
+
+@pytest.mark.anyio
+async def test_the_child_git_reads_no_owner_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_DIR", "C:/owner/repo/.git")
+    monkeypatch.setenv("GIT_WORK_TREE", "C:/owner/repo")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'commit.gpgsign'='true'")
+    git, api = _Git(), _Api()
+    await _target(git, api).deliver(_request())
+
+    assert git.env["GIT_CONFIG_COUNT"] == "4"
+    assert (git.env["GIT_CONFIG_KEY_2"], git.env["GIT_CONFIG_VALUE_2"]) == (
+        "commit.gpgsign",
+        "false",
+    )
+    assert git.env["GIT_CONFIG_KEY_3"] == "core.hooksPath"
+    assert "no-hooks" in git.env["GIT_CONFIG_VALUE_3"]
+    assert git.env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert git.env["GIT_CONFIG_GLOBAL"].endswith("empty.gitconfig")
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS"):
+        assert name not in git.env, f"{name} must not point the delivery at the owner's repository"
+
+
+class _Response:
+    """A minimal ``urlopen`` response, enough for ``_github_api`` to read."""
+
+    status = 200
+
+    def read(self, size: int) -> bytes:
+        return b"{}"
+
+    def __enter__(self) -> "_Response":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+def test_the_github_request_declares_a_json_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[urllib.request.Request] = []
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float) -> _Response:
+        captured.append(request)
+        return _Response()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    status, _ = _github_api("POST", "https://api.github.com/x", _TOKEN, {"draft": True})
+
+    assert status == 200
+    assert captured[0].get_header("Content-type") == "application/json"
+    assert captured[0].data is not None
+    assert json.loads(captured[0].data) == {"draft": True}
+    assert captured[0].get_header("Authorization") == f"Bearer {_TOKEN}"
+
+
+@pytest.mark.anyio
+async def test_a_base_that_is_not_on_github_is_refused_without_retrying() -> None:
+    git, api = _Git(), _Api(commit=(404, {"message": "Not Found"}))
+    receipt = await _target(git, api).deliver(_request())
+
+    assert receipt.ok is False
+    assert receipt.retryable is False
+    assert "push that commit first" in receipt.message
+    assert git.calls == [], "nothing is fetched when the base does not exist"
 
 
 @pytest.mark.anyio

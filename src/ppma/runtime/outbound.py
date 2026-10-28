@@ -109,14 +109,6 @@ class OutboundDelivery:
         ``ValueError`` names a refusal before any external write: an unknown target, a dispatch
         that did not complete, a repository mismatch, or a missing patch/base artifact.
         """
-        title = title.strip()
-        body = body.strip()
-        if not title:
-            raise ValueError("a delivery needs a title")
-        if len(title) > MAX_TITLE_CHARS:
-            raise ValueError(f"a delivery title is at most {MAX_TITLE_CHARS} characters")
-        if len(body) > MAX_BODY_CHARS:
-            raise ValueError(f"a delivery body is at most {MAX_BODY_CHARS} characters")
         adapter = self._adapter(target)
         delivery = make_delivery_id(dispatch_id, target)
         async with self._lock(delivery):
@@ -128,10 +120,23 @@ class OutboundDelivery:
             )
             if existing is not None and existing.state is DeliveryState.SUCCEEDED:
                 return existing
+            title = title.strip()
+            body = body.strip()
+            if existing is None:
+                if not title:
+                    raise ValueError("a delivery needs a title")
+                if len(title) > MAX_TITLE_CHARS:
+                    raise ValueError(f"a delivery title is at most {MAX_TITLE_CHARS} characters")
+                if len(body) > MAX_BODY_CHARS:
+                    raise ValueError(f"a delivery body is at most {MAX_BODY_CHARS} characters")
+            else:
+                # A retry keeps what the owner first confirmed, because the commit message and
+                # tree must stay identical for the push to be a no-op (#1826 review F6).
+                title, body = existing.title, existing.body
             repository = await self._dispatch_repository(space, dispatch_id, adapter, target)
             patch, base = await self._patch(space, dispatch_id)
-            if not _BASE.fullmatch(base):
-                raise ValueError("the mission recorded no usable base revision")
+            if existing is not None:
+                base = existing.base
             now = self._clock()
             created_at = existing.created_at if existing is not None else now
             record = DeliveryRecord(
