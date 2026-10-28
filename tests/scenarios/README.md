@@ -130,10 +130,14 @@ calls `function(case_dict, context_dict)` and expects exactly
 entrypoint really knows what it spent: the runner records `BLOCKED` with the validated reason and
 that spend, and an omitted count stays unaccounted (#1284). A reason that matches a secret shape
 (tests/scenarios/invariants.py's `SECRET_SHAPES`) or carries a value the runner handed this
-attempt's child — either provider key or the base URL it was pointed at, which may carry a
-query secret — is never republished: the row says `reason withheld: secret-shaped text` and
-still records the spend, so a live child cannot hand a provider key or transcript excerpt to the
-public artifact (#1284 F1, F2). Each boolean corresponds to
+attempt's child — either provider key, the base URL it was pointed at, or the URL's
+parsed query/userinfo credential values (including percent-encoded forms) — is never
+republished: the row says `reason withheld: secret-shaped text` and still records the
+spend. The same credential values enter D9's `no_secrets` scan of attempt evidence,
+without treating an ordinary credential-free endpoint path as a secret. An endpoint with
+an ambiguous short query value or malformed URL is refused before the child starts.
+This is local fail-closed evidence screening, not authorization to upload raw attempt
+directories or claim an authenticated regression baseline (#1284 F1/F2, #1915 F1/F2). Each boolean corresponds to
 one declared manifest step/predicate. The child cannot print raw prompts or
 transcripts into the redacted report. A successful local assertion is only
 `OBSERVED_PASS`: it is **not** trusted physical-request accounting, a
