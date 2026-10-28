@@ -82,7 +82,7 @@ class FakeGH:
                 for name, step in (
                     ("check / check", None),
                     ("soak", "Soak night (make soak)"),
-                    ("live", "Live tests (make live)"),
+                    ("Live model (synthetic inputs, real engine)", "Live tests (make live)"),
                 )
             ]
         assert key == "artifacts"
