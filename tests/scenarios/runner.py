@@ -170,7 +170,18 @@ SECRET_QUERY_SUFFIXES = (
     "signature",
     "credential",
 )
-SECRET_QUERY_NAMES = {"key", "sig", "pwd", "auth", "authorization", "bearer"}
+SECRET_QUERY_NAMES = {
+    "key",
+    "sig",
+    "pwd",
+    "auth",
+    "authorization",
+    "bearer",
+    "code",
+    "subscriptionkey",
+    "xfunctionskey",
+    "authkey",
+}
 
 
 def _credential_query_name(name: str) -> bool:
@@ -202,6 +213,35 @@ def _configured_forms(values: Iterable[str]) -> list[str]:
     return forms
 
 
+def _opaque_token(value: str) -> bool:
+    """Recognize long token-shaped values for ambiguous cloud code parameters."""
+    decoded = unquote(value)
+    return (
+        len(decoded) >= 20
+        and re.fullmatch(r"[A-Za-z0-9_+/=-]+", decoded) is not None
+        and any(char.isalpha() for char in decoded)
+        and (any(char.isdigit() for char in decoded) or any(char in "_+/=-" for char in decoded))
+    )
+
+
+def _opaque_userinfo_token(value: str) -> bool:
+    """Require stronger evidence than length for a username-only bearer credential.
+
+    A long descriptive basic-auth username is public; JWT-shaped userinfo and
+    mixed-case alphanumeric bearer values are not (#1931 F5/F6).
+    """
+    decoded = unquote(value)
+    jwt = re.fullmatch(
+        r"[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", decoded
+    )
+    return jwt is not None or (
+        _opaque_token(decoded)
+        and any(char.islower() for char in decoded)
+        and any(char.isupper() for char in decoded)
+        and any(char.isdigit() for char in decoded)
+    )
+
+
 def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
     """Credential-named query values, bare query tokens and userinfo passwords.
 
@@ -219,22 +259,37 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
     parsed = urlsplit(base_url)
     # Preserve the password as one value, even when it contains colons.
     userinfo = parsed.netloc.rpartition("@")[0] if "@" in parsed.netloc else ""
-    _username, separator, password = userinfo.partition(":")
+    username, separator, password = userinfo.partition(":")
     values = _configured_forms((password,)) if separator and password else []
+    # Some gateways place an opaque bearer token in username-only userinfo.
+    # Do not treat ordinary short usernames as secrets (#1918 F8).
+    if not password and _opaque_userinfo_token(username):
+        values.extend(_configured_forms((username,)))
     parts = parsed.query.split("&") if parsed.query else []
     if len(parts) > 64:
         raise ValueError("endpoint has too many query fields")
     for part in parts:
         if not part:
             continue
-        if "=" in part:
-            raw_name, _equals, raw_value = part.partition("=")
-            if not _credential_query_name(raw_name):
-                continue
-        else:
+        if "=" not in part:
             # A nameless query segment can itself be an opaque bearer token.
-            raw_value = part
-        values.extend(_configured_forms((raw_value,)))
+            values.extend(_configured_forms((part,)))
+            continue
+        raw_name, _equals, raw_value = part.partition("=")
+        if _credential_query_name(raw_name):
+            # Azure Functions' "code" is ambiguous with ordinary configuration.
+            # Require a long token shape, unlike explicit key/token names (F4).
+            if (
+                re.sub(r"[^a-z0-9]", "", unquote(raw_name).lower()) == "code"
+                and not _opaque_token(raw_value)
+            ):
+                continue
+            values.extend(_configured_forms((raw_value,)))
+        elif part.rstrip("=") == raw_name and raw_value.strip("=") == "":
+            # Only a truly nameless token with base64 padding is a credential.
+            # Keep both padded and stripped spellings: providers may echo either.
+            # A named "t=BASE64==" value is ordinary configuration (F1-F3).
+            values.extend(_configured_forms((part, raw_name)))
     candidates: list[str] = []
     for value in values:
         if not value:

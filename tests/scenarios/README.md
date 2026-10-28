@@ -133,10 +133,16 @@ that spend, and an omitted count stays unaccounted (#1284). A reason that matche
 attempt's child — either provider key, the base URL it was pointed at, or the URL's
 parsed query/userinfo credential values (including percent-encoded forms) — is never
 republished: the row says `reason withheld: secret-shaped text` and still records the
-spend. Only credential-named query parameters (e.g. `api_key`, `access_token`,
-`signature`), bare query tokens and userinfo passwords become D9 needles. Ordinary
-routing/version/model query values and the basic-auth username are not secret needles
-merely because they appear in the URL. Configured, decoded, canonical and lower-case
+spend. Credential-named query parameters (e.g. `api_key`, `access_token`,
+`signature`, `subscription-key`, `x-functions-key`), long token-shaped
+`code` values, bare query tokens (including Base64-padded and unpadded
+spellings), userinfo passwords, and strongly token-shaped username-only
+userinfo (including JWTs) become D9 needles. Ordinary routing/version/model
+query values, short `code` configuration, and descriptive basic-auth usernames
+are not secret needles merely because they appear in the URL. Unknown named
+query parameters with padded values are not confused with nameless tokens.
+Ambiguous long userinfo/query tokens are recognized conservatively; unknown short
+query configuration is not classified as a secret by length alone. Configured, decoded, canonical and lower-case
 percent-escape spellings of credential values are screened. The complete URL remains
 a declined-reason needle, and token-shaped leaks have an independent D9 screen.
 An endpoint with an ambiguous short **credential** value or malformed URL is
