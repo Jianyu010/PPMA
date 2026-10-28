@@ -7,14 +7,17 @@ request. It never merges, never force-pushes and never writes to a branch outsid
 
 The token comes from ``PPMA_GITHUB_TOKEN`` at call time. It is passed to Git through
 ``GIT_CONFIG_COUNT``/``GIT_CONFIG_KEY_n`` environment variables (never argv, never the remote
-URL, never ``.git/config``), and GitHub's API receives it as a bearer header. Every message this
-module returns is scrubbed of the token before it reaches a delivery record or the log.
+URL, never ``.git/config``), and GitHub's API receives it as a bearer header. Git's own HTTP
+endpoint accepts only Basic credentials, so the header built for Git is
+``Basic <base64(x-access-token:token)>`` while the API's is ``Bearer <token>``. Every message
+this module returns is scrubbed of the token before it reaches a delivery record or the log.
 
 Only ``ppma.bootstrap`` constructs this class (AGENTS.md invariant 6); the Runtime depends on the
 port, not on this adapter.
 """
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -314,6 +317,17 @@ _INHERITED_GIT_VARIABLES = frozenset(
 """Variables that would point ``git -C <temp>`` at the owner's repository instead (#1826 F2)."""
 
 
+def _git_authorization(token: str) -> str:
+    """The ``http.extraheader`` value Git sends (#1862).
+
+    GitHub's git endpoint rejects ``Authorization: Bearer`` with ``remote: invalid credentials``
+    and then asks for a username, which no delivery can answer; the REST API is the one that
+    accepts a bearer token. Git's credential is ``Basic`` over ``x-access-token:<token>``.
+    """
+    credential = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+    return f"Authorization: Basic {credential}"
+
+
 def _git_environment(
     token: str, created_at: datetime, *, hooks: Path, config: Path
 ) -> dict[str, str]:
@@ -334,7 +348,7 @@ def _git_environment(
         "GIT_CONFIG_KEY_0": "credential.helper",
         "GIT_CONFIG_VALUE_0": "",
         "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader",
-        "GIT_CONFIG_VALUE_1": f"Authorization: Bearer {token}",
+        "GIT_CONFIG_VALUE_1": _git_authorization(token),
         "GIT_CONFIG_KEY_2": "commit.gpgsign",
         "GIT_CONFIG_VALUE_2": "false",
         "GIT_CONFIG_KEY_3": "core.hooksPath",

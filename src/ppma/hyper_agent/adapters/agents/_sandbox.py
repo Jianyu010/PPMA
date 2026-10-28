@@ -35,8 +35,9 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
-ENV_SECRETS = ("PPMA_OWNER_TOKEN", "PPMA_BRIDGE_TOKEN")
-"""Environment variables that hold a PPMA secret (ADR-0030's owner token)."""
+ENV_SECRETS = ("PPMA_OWNER_TOKEN", "PPMA_BRIDGE_TOKEN", "PPMA_GITHUB_TOKEN")
+"""Environment variables that hold a PPMA secret (ADR-0030's owner token, ADR-0049's delivery
+token): no agent child inherits one."""
 
 REFUSED_SECRETS = ("PPMA_OWNER_TOKEN",)
 """The secrets whose exposure on macOS refuses the run: only the ones the owner can file away.

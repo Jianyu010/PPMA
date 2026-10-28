@@ -1,5 +1,6 @@
 """The GitHub draft-pull-request target: token handling and deterministic retries (#1826)."""
 
+import base64
 import json
 import subprocess
 import urllib.request
@@ -176,7 +177,11 @@ async def test_the_token_travels_in_git_env_not_in_argv_or_the_remote() -> None:
     git, api = _Git(), _Api()
     await _target(git, api).deliver(_request())
 
-    assert git.env["GIT_CONFIG_VALUE_1"] == f"Authorization: Bearer {_TOKEN}"
+    header = git.env["GIT_CONFIG_VALUE_1"]
+    assert header.startswith("Authorization: Basic "), "Git's HTTP endpoint rejects a bearer token"
+    assert base64.b64decode(header.removeprefix("Authorization: Basic ")).decode("ascii") == (
+        f"x-access-token:{_TOKEN}"
+    )
     assert TOKEN_ENV not in git.env, "the child never inherits the token variable"
     argv = [" ".join(call) for call in git.calls]
     assert all(_TOKEN not in line for line in argv)

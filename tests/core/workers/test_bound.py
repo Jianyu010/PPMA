@@ -42,6 +42,38 @@ def test_two_work_uris_give_no_key() -> None:
     assert dispatch_work(entries, ("c1", "c2")) is None
 
 
+def test_the_goal_names_the_work_when_the_uris_disagree() -> None:
+    """Every commitment that shaped the dispatch is bound; the goal picks the one it is about."""
+    entries = _entries(_commitment("c1", ISSUE), _commitment("c2", OTHER))
+    assert dispatch_work(entries, ("c1", "c2"), text="Fix #8 before the release") == OTHER
+    assert dispatch_work(entries, ("c1", "c2"), text="Fix #7 before the release") == ISSUE
+
+
+def test_the_goal_may_name_the_work_by_its_whole_uri() -> None:
+    entries = _entries(_commitment("c1", ISSUE), _commitment("c2", OTHER))
+    assert dispatch_work(entries, ("c1", "c2"), text=f"work on {OTHER}") == OTHER
+
+
+def test_a_goal_naming_no_bound_work_keeps_the_refusal() -> None:
+    entries = _entries(_commitment("c1", ISSUE), _commitment("c2", OTHER))
+    assert dispatch_work(entries, ("c1", "c2"), text="Update the docs") is None
+
+
+def test_a_goal_naming_two_bound_works_keeps_the_refusal() -> None:
+    entries = _entries(_commitment("c1", ISSUE), _commitment("c2", OTHER))
+    assert dispatch_work(entries, ("c1", "c2"), text="Close #7 and #8 together") is None
+
+
+def test_a_longer_number_is_not_the_work() -> None:
+    entries = _entries(_commitment("c1", ISSUE), _commitment("c2", OTHER))
+    assert dispatch_work(entries, ("c1", "c2"), text="Fix #70 only") is None
+
+
+def test_the_goal_does_not_override_a_single_uri() -> None:
+    entries = _entries(_commitment("c1", ISSUE), _commitment("c2", OTHER))
+    assert dispatch_work(entries, ("c1",), text="Fix #8") == ISSUE
+
+
 def test_one_goal_gives_its_entry_key() -> None:
     entries = _entries(_goal("g1"), entry("s1"))
     assert dispatch_work(entries, ("g1", "s1", "g1")) == "entry:g1"
