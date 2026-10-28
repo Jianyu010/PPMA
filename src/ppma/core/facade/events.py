@@ -19,13 +19,15 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core import effects
 from ppma.core.artifacts import MissionArtifacts
 from ppma.core.asking import Asks, Cost, now_block, text_block
 from ppma.core.commander import mission_ops
 from ppma.core.commander.tools import awaits_answer, holding_tool, load_manifests
-from ppma.core.commander.wakes import APP_REF_PREFIX
+from ppma.core.commander.wakes import APP_REF_PREFIX, EFFECT_CONTRADICTED
 from ppma.core.commander.work import WorkRecord
 from ppma.core.commit import refusal_delta
 from ppma.core.core import Handled
@@ -56,6 +58,8 @@ from ppma.core.records import (
     INBOX_APP,
     NOTHING_TO_ADD,
     decision_delta,
+    dispatch_key,
+    dispatch_request,
     flow_sources,
 )
 from ppma.core.reply_language import HANS, HANT, instruction, needs_recent, select
@@ -63,6 +67,9 @@ from ppma.core.surface.entry import UNKNOWN_SOURCE, Entry, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.surface.size import SIZE_KEY, failed_record, retry_at, trigger_of
 from ppma.core.triggers import ContinuationTrigger, TimerTrigger
+from ppma.core.workers.keys import parse_worker, worker_record_key
+from ppma.core.workers.model import WorkerRecord
+from ppma.core.workers.review import EffectReport, reported
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import (
     InferenceError,
@@ -1028,15 +1035,16 @@ class Events:
         return None if answered == effect else effects.record(answered)
 
     async def _effect_verdicts(self, space: str, messages: Sequence[Message]) -> tuple[Delta, ...]:
-        """The effect records these app events give a verdict to (#774, #1809).
+        """The effect records these app events give a verdict to, and what follows (#774, #1809).
 
         Only an event naming an item says anything: the app's report of the item it made, or of
         it gone. An event outside an effect's window, or naming another app's item, says
         nothing.
 
-        A burst commits several events together (#859), so every member's event is read here, in
-        the order the burst committed them, and one record carries all of their evidence: a
-        verdict is the fold, not the first member's alone (#1821 F1).
+        A burst commits several events together (#859), so every member's event is folded into
+        one record in the order the burst committed them: a verdict is the fold, not the first
+        member's alone (#1821 F1). A verdict continues the review of the mission that proposed
+        the effect, and a contradiction wakes the Commander for it (#1810).
         """
         reported = tuple(
             (message, item, is_removal(message))
@@ -1046,6 +1054,7 @@ class Events:
         if not reported:
             return ()
         deltas: list[Delta] = []
+        continued: dict[str, WorkerRecord] = {}
         for record in await self._commit.state.list(space, prefix=effects.EFFECTS_PREFIX):
             effect = effects.parse(record)
             updated = effect
@@ -1061,9 +1070,65 @@ class Events:
                     )
                     or updated
                 )
-            if updated != effect:
-                deltas.append(effects.record(updated))
+            if updated == effect:
+                continue
+            deltas.append(effects.record(updated))
+            await self._continue_reviews(space, updated, continued)
+            if updated.verdict == effects.CONTRADICTED:
+                deltas.append(self._contradiction_wake(updated))
+        # One write per Worker: an item two effects share still continues each review in order.
+        deltas.extend(
+            Delta(key=worker_record_key(worker.key), value=worker.model_dump(mode="json"))
+            for worker in continued.values()
+        )
         return tuple(deltas)
+
+    async def _continue_reviews(
+        self, space: str, effect: effects.Effect, into: dict[str, WorkerRecord]
+    ) -> None:
+        """Continue each proposing mission's review with what the app said of ``effect``."""
+        if effect.verdict is None:
+            return
+        for dispatch_id in effect.proposed_by:
+            worker = await self._worker_of(space, dispatch_id)
+            if worker is None:
+                continue
+            before = into.get(worker.key, worker)
+            after = reported(
+                before, dispatch_id=dispatch_id, reports=(EffectReport(effect, effect.verdict),)
+            )
+            if after is not None:
+                into[worker.key] = after
+
+    async def _worker_of(self, space: str, dispatch_id: str) -> WorkerRecord | None:
+        """The Worker the dispatch ``dispatch_id`` ran on, if its record is readable."""
+        dispatch = await self._commit.state.get(space, dispatch_key(dispatch_id))
+        request = dispatch_request(dispatch.value) if dispatch is not None else None
+        if request is None or request.work is None:
+            return None  # a mission that ran on no Worker has no review to continue
+        stored = await self._commit.state.get(space, worker_record_key(request.work))
+        if stored is None:
+            return None
+        try:
+            return parse_worker(stored.value)
+        except ValidationError:
+            return None  # a record that does not parse holds no review to continue (#1810)
+
+    def _contradiction_wake(self, effect: effects.Effect) -> Delta:
+        """The wake telling the Commander the app's record contradicts a mission's effect.
+
+        The report said the app was changed and the app's own record says the item is not
+        there: what the mission's outcome really is, only the Commander decides (#774, #1810).
+        """
+        note = WakeNote(
+            kinds=(EFFECT_CONTRADICTED,),
+            refs=(*effect.proposed_by, effect.command_id),
+            at=self._commit.clock(),
+        )
+        return Delta(
+            key=wake_key(self._ids()),
+            value={**note.model_dump(mode="json"), "text": effects.contradiction_text(effect)},
+        )
 
     async def mission_report(
         self, space: str, dispatch_id: str, result: DispatchResult, *, message: Message

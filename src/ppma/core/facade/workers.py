@@ -10,20 +10,21 @@ but whose review commit a restart cut off (ADR-0041 point 10): it settles the Wo
 the dispatch record, and hands the next mission it starts to the Runtime as a resumed dispatch.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from pydantic import ValidationError
 
-from ppma.core import records
+from ppma.core import effects, records
+from ppma.core.commander.wakes import EFFECT_CONTRADICTED, wake_key
 from ppma.core.commander.work import WorkRecord
 from ppma.core.core import Handled, ResumedDispatch
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.flow.load import load_labeller
-from ppma.core.ingestor.proposal import SurfaceProposal
+from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.workers.keys import parse_worker, worker_record_key
-from ppma.core.workers.review import Review, judge
+from ppma.core.workers.review import EffectReport, Review, judge
 from ppma.core.workers.settle import settle
 from ppma.hyper_agent.ports.harness import DispatchOutcome, DispatchResult
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
@@ -59,8 +60,28 @@ async def review_worker(
         current = None  # a record that does not parse runs nothing to review (#973 F6)
     if current is None or current.running != dispatch_id:
         return None
-    review = judge(result, skipped=proposal.skipped, changed=proposal.changed)
-    return await _commit_review(commit, ids, space, key, dispatch_id, result, review)
+    reports = await _reports(commit, space, dispatch_id)
+    review = judge(result, skipped=proposal.skipped, changed=proposal.changed, reports=reports)
+    return await _commit_review(
+        commit, ids, space, key, dispatch_id, result, review, reports=reports
+    )
+
+
+async def _reports(commit: Commit, space: str, dispatch_id: str) -> tuple[EffectReport, ...]:
+    """What the app has said of the effects ``dispatch_id``'s mission proposed (#1810).
+
+    The review runs before the Commander issues the commands the report asked for, so an effect
+    usually has no answer yet and this is empty; an effect a plan step fired earlier is what it
+    can already read. The answers that arrive later continue the review
+    (:func:`ppma.core.workers.review.reported`).
+    """
+    now = commit.clock()
+    found: list[EffectReport] = []
+    for record in await commit.state.list(space, prefix=effects.EFFECTS_PREFIX):
+        effect = effects.parse(record)
+        if dispatch_id in effect.proposed_by:
+            found.append(EffectReport(effect, effects.verdict_at(effect, now)))
+    return tuple(found)
 
 
 async def settle_interrupted(
@@ -121,6 +142,7 @@ async def _commit_review(
     result: DispatchResult,
     review: Review,
     *,
+    reports: Sequence[EffectReport] = (),
     after_restart: bool = False,
 ) -> Handled:
     """The review's one commit: ``settle`` read at the commit's version, plus the next mission's
@@ -128,6 +150,7 @@ async def _commit_review(
     state = commit.state
     decision_id = ids()
     next_id = ids()
+    wake_id = ids()
     factor = commit.committer.worker_settings.compact_factor
     floor = commit.committer.worker_settings.compact_floor
     when = " after a restart" if after_restart else ""
@@ -161,6 +184,18 @@ async def _commit_review(
                 expected_version=version,
             )
         deltas: list[Delta] = list(settled.deltas)
+        held = [report for report in reports if report.said == effects.CONTRADICTED]
+        if held:
+            # The app's record contradicts an effect: the Commander decides the outcome (#1810).
+            note = WakeNote(
+                kinds=(EFFECT_CONTRADICTED,),
+                refs=(dispatch_id, *(report.effect.command_id for report in held)),
+                at=now,
+            )
+            said = " ".join(effects.contradiction_text(report.effect) for report in held)
+            deltas.append(
+                Delta(key=wake_key(wake_id), value={**note.model_dump(mode="json"), "text": said})
+            )
         run = settled.request
         rationale = f"Reviewed the mission on {key}{when}: {review.verdict.value} — {review.why}"
         if settled.applied:

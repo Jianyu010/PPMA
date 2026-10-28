@@ -54,6 +54,9 @@ FOLLOW_THROUGH = frozenset(
         "flow_cleared",
         "missed",
         "worker_retired",
+        # The app's record contradicts an effect a mission already proposed: finishing what is
+        # out includes hearing that it did not hold (#774, #1810).
+        "effect_contradicted",
         # ADR-0042: PPMA's own intake housekeeping, never a new matter for the user.
         "noise_pattern",
         "filter_probe",
