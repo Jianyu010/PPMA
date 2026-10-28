@@ -59,6 +59,15 @@ tag for a failed Weekly. The automatic observer still needs full authenticated
 scenarios + soak + live and an active counted case. Never use a manual-only tag
 in `release-ppma.yml` or the candidate freeze.
 
+### Runner activation (one-time administrator action)
+
+This workflow uses the protected `ppma-gate` self-hosted runner, **not** a PR
+runner. The PR updates `tools/ci/gate-job-started` with the exact workflow ref
+on `main`. Once merged, a runner administrator must install that new reviewed
+hook version on the protected host (the procedure in `AGENTS.md` §11). The
+repository change alone does not update the host-side hook; never bypass or
+disable it to force a dispatch.
+
 ### Recovery
 
 If the owner-only job is skipped, confirm `main` was selected and the signed-in
