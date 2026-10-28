@@ -122,7 +122,9 @@ def test_missing_evidence_blocks_the_attempt(
     assert "calls_used" not in receipt
     result = _through_runner(tmp_path / "runner", receipt)
     assert result["state"] == "BLOCKED"
-    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert result["reason"] == (
+        f"{runner.REFUSED}: the reviewed form has four or five fields; this receipt names 3"
+    )
 
 
 def test_a_live_row_over_its_call_budget_fails_the_hard_invariant(
