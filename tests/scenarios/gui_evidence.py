@@ -12,6 +12,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 _REQUIRED = {("gui-controls", "web-request-box"), ("gui-controls", "settings-controls")}
 _ROOT = re.compile(r"cases/v2/[0-9]{8}T[0-9]{6}Z-[0-9]+-[a-f0-9]{8}\Z")
@@ -23,7 +24,7 @@ class EvidenceError(ValueError):
     """A missing, mismatched or unsafe GUI observation."""
 
 
-def _read_json(path: Path) -> dict:
+def _read_json(path: Path) -> dict[str, Any]:
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as error:
