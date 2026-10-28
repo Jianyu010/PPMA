@@ -23,7 +23,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.retrieval.lookup import lookup_entries
 from ppma.core.retrieval.types import MENU_FORMAT, entry_version
-from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind, Origin, Times
+from ppma.core.surface.entry import Entry, EventSource, Lifecycle, Link, LinkKind, Origin, Times
 from ppma.core.surface.layout import (
     SURFACE_DETAILS_EXTERNAL,
     SURFACE_EXTERNAL,
@@ -763,6 +763,46 @@ async def test_a_wake_naming_a_departed_entry_reads_nothing_of_it() -> None:
     assert _details(part) == [], "a retired id expands nothing"
     assert "4417" not in "".join(block.content for block in part.blocks), (
         "no line of the departed entry is sent, so no label has to cover one"
+    )
+
+
+def test_a_retired_entry_that_names_a_successor_is_not_read_as_it() -> None:
+    # ID10: a handover leaves two records, not one. The retired entry keeps its own id and says
+    # which entry took its place; the successor is a separate entry, with its own text, read under
+    # its own id. So the old id reads as "it exists and you may not read it", with the lifecycle as
+    # the reason, and is never resolved to ``replaced_by``: a redirect would hand a decision the
+    # successor's text while the read set went on claiming the old id was what it read.
+    old = _plain(entry("plan-v1", "Runs on Tuesdays")).model_copy(
+        update={
+            "lifecycle": Lifecycle(
+                state="retired", reason="the new plan replaces it", replaced_by="plan-v2"
+            )
+        }
+    )
+    new = _plain(entry("plan-v2", "Runs on Thursdays"))
+    view = _view([new], internal=[old])
+
+    # The fixture really is a handover: an off-surface record that names a successor on the
+    # surface, so a redirect would have somewhere to go.
+    assert old.active is False
+    assert old.lifecycle.replaced_by == new.entry_id
+    assert [shown.entry_id for shown in view.external] == ["plan-v2"]
+
+    held = reading.entry_view(view)
+    bundle = lookup_entries(("plan-v1", "plan-v2"), held)
+
+    assert bundle.not_allowed == ("plan-v1",), "the old id exists; this view may not read it"
+    assert held.unreadable["plan-v1"] == "retired", "the lifecycle says why, not a substitute"
+    assert bundle.missing == (), "it is not a reference the view cannot resolve at all"
+    assert bundle.entry_ids == ("plan-v2",), "the successor reads under its own id, not the old one"
+    assert set(bundle.render_digests) == {"plan-v2"}
+
+    part = _read(view, _wake("plan-v1"))
+
+    assert _lines(part) == ["plan-v2"], "the menu lists the live side of the handover only"
+    assert _details(part) == [], "the retired id expands nothing, successor or not"
+    assert "Tuesdays" not in "".join(block.content for block in part.blocks), (
+        "no text of the retired record is sent in its place or its own"
     )
 
 
