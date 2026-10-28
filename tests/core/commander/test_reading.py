@@ -94,8 +94,13 @@ def _view(
     *,
     internal: Sequence[Entry] = (),
     open_work: Mapping[str, Sequence[OpenWorkItem]] | None = None,
+    waking_requests: Sequence[str] = (),
 ) -> call.SpaceView:
-    """A space whose external surface is ``entries``; ``internal`` is held but not on it."""
+    """A space whose external surface is ``entries``; ``internal`` is held but not on it.
+
+    ``waking_requests`` are ``user.request`` events on record that no entry holds (#1695): an event
+    can be in the record while ingest has committed nothing that renders it.
+    """
     return call.SpaceView(
         space="space",
         entries={item.entry_id: item for item in (*entries, *internal)},
@@ -107,6 +112,7 @@ def _view(
         usage={},
         guide="",
         plugin_refs=(),
+        waking_requests=tuple(waking_requests),
     )
 
 
@@ -700,3 +706,30 @@ async def test_a_wake_naming_a_departed_entry_reads_nothing_of_it() -> None:
     assert "4417" not in "".join(block.content for block in part.blocks), (
         "no line of the departed entry is sent, so no label has to cover one"
     )
+
+
+def test_an_event_on_record_whose_ingest_has_committed_nothing_is_not_read_as_an_entry() -> None:
+    # A25: an event can be on record while ingest has committed no entry for it - a waking
+    # ``user.request`` is exactly that, since intake may keep a fact from it and no entry holds it
+    # (#1695). The reading's only authority is the committed view, so such an id reads as absent:
+    # it is not in the catalogue, nothing is expanded for it, and a lookup says "no such entry"
+    # rather than "you may not read it". Nothing is invented to stand in for it, and nothing is
+    # written back into the view the reading was given.
+    recorded = "evt_only_in_the_record"
+    view = _view([_plain(entry("named", "A named change"))], waking_requests=(recorded,))
+    entries_before = dict(view.entries)
+
+    part = _read(view, _wake(recorded))
+
+    assert _lines(part) == ["named"], "the catalogue is the committed surface, never the record"
+    assert _details(part) == [], "an event with no committed entry expands nothing"
+    assert part.coverage.full_versions == {}
+    assert not any(recorded in block.content for block in part.blocks), (
+        "no block names it, so nothing has to be accounted for as read"
+    )
+
+    bundle = lookup_entries((recorded,), reading.entry_view(view))
+
+    assert bundle.missing == (recorded,), "no committed entry: it is not a thing this view holds"
+    assert bundle.not_allowed == (), "it is not an entry this view refuses either"
+    assert dict(view.entries) == entries_before, "the reading wrote no entry into the view it read"
