@@ -1,7 +1,9 @@
 """Offline negatives for Nightly fake GUI per-attempt evidence verification (#1293)."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,7 +14,7 @@ RUN = "cases/v2/20261028T010203Z-1234-1a2b3c4d"
 REQUIRED = ("web-request-box", "settings-controls")
 
 
-def fixture(tmp_path: Path):
+def fixture(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
     root = tmp_path / "scenario-runner"
     root.mkdir()
     cases = []
@@ -47,11 +49,11 @@ def fixture(tmp_path: Path):
     return root, report
 
 
-def write(root: Path, report):
+def write(root: Path, report: dict[str, Any]) -> None:
     (root / "scenario-execution.json").write_text(json.dumps(report), encoding="utf-8")
 
 
-def test_reads_the_versioned_attempts_from_the_receipt(tmp_path):
+def test_reads_the_versioned_attempts_from_the_receipt(tmp_path: Path) -> None:
     root, _ = fixture(tmp_path)
     verify(root, SHA)
 
@@ -74,7 +76,9 @@ def test_reads_the_versioned_attempts_from_the_receipt(tmp_path):
         lambda r: r["cases"][0].update(case_id="settings-controls"),
     ],
 )
-def test_rejects_stale_or_mismatched_case_evidence(tmp_path, change):
+def test_rejects_stale_or_mismatched_case_evidence(
+    tmp_path: Path, change: Callable[[dict[str, Any]], None]
+) -> None:
     root, report = fixture(tmp_path)
     change(report)
     write(root, report)
@@ -82,7 +86,7 @@ def test_rejects_stale_or_mismatched_case_evidence(tmp_path, change):
         verify(root, SHA)
 
 
-def test_rejects_missing_or_wrong_language(tmp_path):
+def test_rejects_missing_or_wrong_language(tmp_path: Path) -> None:
     root, report = fixture(tmp_path)
     path = (
         root
@@ -97,7 +101,7 @@ def test_rejects_missing_or_wrong_language(tmp_path):
         verify(root, SHA)
 
 
-def test_rejects_missing_result_even_when_receipt_claims_pass(tmp_path):
+def test_rejects_missing_result_even_when_receipt_claims_pass(tmp_path: Path) -> None:
     root, report = fixture(tmp_path)
     path = (
         root
@@ -112,7 +116,7 @@ def test_rejects_missing_result_even_when_receipt_claims_pass(tmp_path):
         verify(root, SHA)
 
 
-def test_rejects_attempt_symlink_to_old_evidence(tmp_path):
+def test_rejects_attempt_symlink_to_old_evidence(tmp_path: Path) -> None:
     root, report = fixture(tmp_path)
     attempt = root / report["cases"][0]["evidence_path"]
     old = tmp_path / "previous-run"
@@ -122,7 +126,7 @@ def test_rejects_attempt_symlink_to_old_evidence(tmp_path):
         verify(root, SHA)
 
 
-def test_old_unversioned_layout_cannot_be_adopted(tmp_path):
+def test_old_unversioned_layout_cannot_be_adopted(tmp_path: Path) -> None:
     root, report = fixture(tmp_path)
     report["evidence_root"] = "cases/gui-controls"
     write(root, report)
