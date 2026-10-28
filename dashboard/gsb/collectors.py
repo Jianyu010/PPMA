@@ -87,6 +87,15 @@ def _user(obj: dict | None) -> str | None:
     return (obj or {}).get("login")
 
 
+def stable_release(tag: str | None, prerelease: bool = False) -> bool:
+    """A stable PPMA release: the tag ``ppma-vX.Y.0``, not a prerelease (ADR-0021 Amendment 14).
+
+    A nightly (``X.Y.Z`` with ``Z > 0``) publishes a prerelease every night (#1896), so a list
+    of the newest releases can hold none; the cards that name a stable version keep one anyway.
+    """
+    return not prerelease and bool(re.fullmatch(r"ppma-v\d+\.\d+\.0", str(tag or "")))
+
+
 def _labels(items: list | None) -> list[dict]:
     return [{"name": l.get("name"), "color": l.get("color")} for l in (items or [])]
 
@@ -1276,15 +1285,53 @@ def collect_tests(ctx: Context) -> dict:
 # Each block is independent and talks to different endpoints, so collect_ops runs them in a
 # small thread pool; a block that raises is recorded in notes and shows as unavailable.
 
+def _release_row(release: dict, now: datetime) -> dict:
+    return {"tag": release.get("tag_name"), "name": release.get("name"), "url": release.get("html_url"),
+            "draft": release.get("draft"), "prerelease": release.get("prerelease"),
+            "published_at": release.get("published_at"), "author": _user(release.get("author")),
+            "assets": [{"name": a.get("name"), "downloads": a.get("download_count"), "size": a.get("size")}
+                       for a in release.get("assets", [])],
+            "age_days": days_between(now, release.get("published_at"))}
+
+
+def _newest_stable(gh, repo: str, page: list[dict], now: datetime, notes: list) -> dict | None:
+    """The newest stable PPMA release (``ppma-vX.Y.0``) as a card row, read from outside ``page``.
+
+    The newest releases page can hold none of them: a nightly publishes a prerelease every night
+    (#1896), and a contracts release can be GitHub's *Latest*. So when the page has none, ask for
+    GitHub's latest and then for one wider page — the stable release is behind the nightlies.
+    """
+    found = next((row for row in page if stable_release(row["tag"], row["prerelease"])), None)
+    if found is not None or not page:  # nothing published at all: nothing to ask for
+        return found
+    reads = (
+        lambda: [gh.get(f"/repos/{repo}/releases/latest")],
+        lambda: gh.get(f"/repos/{repo}/releases", {"per_page": 100}),
+    )
+    failure = None
+    for read in reads:
+        try:
+            rows = [row for row in read() if not row.get("draft")]
+        except GitHubError as err:
+            failure = err
+            continue
+        found = next((_release_row(row, now) for row in rows
+                      if stable_release(row.get("tag_name"), row.get("prerelease"))), None)
+        if found is not None:
+            return found
+    if failure is not None:
+        note(notes, "latest_release", failure, "最新稳定 release")
+    return None
+
+
 def _ops_releases(ctx: Context, notes: list) -> dict:
     gh, repo, now, default = ctx.gh, ctx.repo, ctx.now, ctx.default_branch
     releases = [r for r in gh.paginate(f"/repos/{repo}/releases", {"per_page": 20}, max_pages=1) if not r.get("draft")]
     tags = gh.paginate(f"/repos/{repo}/tags", {"per_page": 30}, max_pages=1)
-    rel_list = [{"tag": r.get("tag_name"), "name": r.get("name"), "url": r.get("html_url"), "draft": r.get("draft"),
-                 "prerelease": r.get("prerelease"), "published_at": r.get("published_at"), "author": _user(r.get("author")),
-                 "assets": [{"name": a.get("name"), "downloads": a.get("download_count"), "size": a.get("size")} for a in r.get("assets", [])],
-                 "age_days": days_between(now, r.get("published_at"))} for r in releases]
-    latest = next((r for r in rel_list if not r["draft"] and not r["prerelease"]), rel_list[0] if rel_list else None)
+    rel_list = [_release_row(r, now) for r in releases]
+    latest = _newest_stable(gh, repo, rel_list, now, notes)
+    # Cadence and downloads cover the stable release too, even when a page of nightlies hides it.
+    known = rel_list if latest is None or any(r["tag"] == latest["tag"] for r in rel_list) else [*rel_list, latest]
     since = None
     if latest:
         try:
@@ -1293,15 +1340,18 @@ def _ops_releases(ctx: Context, notes: list) -> dict:
                      "files_changed": len(cmp.get("files", []) or [])}
         except GitHubError as err:
             note(notes, "compare_release", err, "最新 release 到默认分支的差异")
+    # Stable releases only: a nightly ships every night and its interval says nothing about the
+    # card's "every N days" (ADR-0021 Amendment 18), while mixing the two is no cadence at all.
+    stables = sorted([dt for dt in (parse_ts(r["published_at"]) for r in known
+                                    if stable_release(r["tag"], r["prerelease"])) if dt], reverse=True)
     cadence = None
-    published = sorted([dt for dt in (parse_ts(r["published_at"]) for r in rel_list) if dt], reverse=True)
-    if len(published) >= 2:
-        gaps = [(published[i] - published[i + 1]).days for i in range(len(published) - 1)]
+    if len(stables) >= 2:
+        gaps = [(stables[i] - stables[i + 1]).days for i in range(len(stables) - 1)]
         cadence = round(statistics.mean(gaps), 1)
     return {"latest": latest, "count": len(rel_list), "items": rel_list[:10],
             "tags": [{"name": t.get("name"), "sha": (t.get("commit") or {}).get("sha", "")[:7]} for t in tags[:15]],
             "unreleased": since, "cadence_days": cadence,
-            "total_downloads": sum(a["downloads"] or 0 for r in rel_list for a in r["assets"])}
+            "total_downloads": sum(a["downloads"] or 0 for r in known for a in r["assets"])}
 
 
 def _ops_branches(ctx: Context, notes: list) -> dict:

@@ -1868,7 +1868,11 @@ class _Assembly:
             flow_sources=sorted_sources(sources),
             sensitivity=self._view.labeller.sensitivity(sources) | self._view.missions.labels,
             difficulty=answered.difficulty,
-            work=dispatch_work(self._view.entries, self._entry_ids((*answered.about, *holds))),
+            work=dispatch_work(
+                self._view.entries,
+                self._entry_ids((*answered.about, *holds)),
+                text=answered.goal,
+            ),
         )
 
     def filters(self, answered: CommanderAnswer) -> tuple[FilterOp, ...]:

@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from ppma.bootstrap.shadow import ShadowRecords
+from ppma.core.facade import SCHEDULING_NOOPS
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.shadow import ShadowRecord
 from ppma.storage.adapters.shadow_log import SqliteShadowLog
@@ -47,7 +48,8 @@ async def _decisions(app: Any, expected: int) -> list[tuple[str, str]]:
 
     Waits until the take produced at least ``expected`` decisions and then until the list stops
     growing, so the comparison against the un-shadowed run sees a finished take rather than a
-    still-running one.
+    still-running one. Known scheduling-only NOOPs follow lane interleaving and are excluded;
+    semantic NOOPs, commands, their counts and their rationales remain in the comparison.
     """
     settled: list[tuple[str, str]] = []
     for _ in range(500):
@@ -55,6 +57,7 @@ async def _decisions(app: Any, expected: int) -> list[tuple[str, str]]:
         current = sorted(
             (str(value["kind"]), _ULID.sub("<id>", str(value["rationale"])))
             for value in found.values()
+            if not (value["kind"] == "noop" and value.get("rationale") in SCHEDULING_NOOPS)
         )
         if len(current) >= expected and current == settled:
             return current
@@ -133,3 +136,26 @@ async def test_shadowing_is_off_unless_the_deployment_asks(
         assert await ShadowRecords(store).recent() == ()
     finally:
         await store.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("rationale", sorted(SCHEDULING_NOOPS))
+async def test_decision_comparison_keeps_business_noops_and_commands(
+    monkeypatch: pytest.MonkeyPatch, rationale: str
+) -> None:
+    found = {
+        "wake": {"kind": "noop", "rationale": rationale},
+        "semantic": {"kind": "noop", "rationale": "The user chose not to act."},
+        "command": {"kind": "issue_command", "rationale": rationale},
+    }
+
+    async def records(*args: Any, **kwargs: Any) -> dict[str, dict[str, str]]:
+        return found
+
+    monkeypatch.setattr(v0, "records", records)
+    assert await _decisions(None, expected=1) == sorted(
+        [
+            ("noop", "The user chose not to act."),
+            ("issue_command", rationale),
+        ]
+    )

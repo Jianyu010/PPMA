@@ -111,6 +111,70 @@ def _zip_json(blob: bytes, filename: str) -> Mapping[str, Any]:
     return value
 
 
+# Spec §15 D4: the Weekly bar is at least one counted (active, non-probation) case with a
+# pass, its rate reported with a warning below two thirds, and a probation-only lane can
+# never create a checkpoint. The same rows decide the fake lane, which has no rate bar.
+ROW_STATES = frozenset({"OBSERVED_PASS", "FAIL", "BLOCKED"})
+RATE_WARN = 2 / 3
+
+
+def _case_verdicts(rows: Any, *, repeats: Any, planned: Any) -> list[dict[str, Any]]:
+    """Spec §15 D4's per-case verdicts, re-derived from the lane's own attempt rows.
+
+    The runner publishes the same summary; the proof recomputes it rather than trusting it,
+    so a duplicated repeat, a case missing a planned repeat, or a rate that quietly counted
+    a hard-invariant failure cannot survive the read. A case passes at two of three decided
+    repeats, and §13 keeps a counted pass that came with a hard failure out of the count.
+    Every planned slot must be present: an empty or truncated row list is incomplete
+    evidence, never an empty pass (#1901 F1).
+    """
+    if type(repeats) is not int or repeats <= 0 or not isinstance(rows, list) or not rows:
+        raise ValueError("malformed scenario rows")
+    if type(planned) is not int or planned <= 0 or planned != len(rows):
+        raise ValueError("planned attempts do not match the rows")
+    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for row in rows:
+        if (
+            not isinstance(row, Mapping)
+            or not isinstance(row.get("scenario_id"), str)
+            or not row["scenario_id"]
+            or not isinstance(row.get("case_id"), str)
+            or not row["case_id"]
+            or type(row.get("counts")) is not bool
+            or type(row.get("repeat")) is not int
+            or row.get("retry") != 0
+            or row.get("state") not in ROW_STATES
+            or type(row.get("hard_invariant_failed", False)) is not bool
+        ):
+            raise ValueError("malformed scenario attempt row")
+        groups.setdefault((row["scenario_id"], row["case_id"]), []).append(row)
+    verdicts: list[dict[str, Any]] = []
+    for (scenario_id, case_id), group in groups.items():
+        if sorted(row["repeat"] for row in group) != list(range(1, repeats + 1)):
+            raise ValueError("case repeats missing or duplicated")
+        if len({row["counts"] for row in group}) != 1:
+            raise ValueError("case counted flag disagrees with itself")
+        passes = sum(
+            1
+            for row in group
+            if row["state"] == "OBSERVED_PASS" and not row.get("hard_invariant_failed", False)
+        )
+        verdicts.append(
+            {
+                "scenario_id": scenario_id,
+                "case_id": case_id,
+                "counts": group[0]["counts"],
+                "attempts": repeats,
+                "passes": passes,
+                "hard_failures": sum(1 for row in group if row.get("hard_invariant_failed", False)),
+                "state": "PASS" if passes * 3 >= repeats * 2 else "FAIL",
+            }
+        )
+    if len(verdicts) * repeats != len(rows):
+        raise ValueError("case rows disagree with the planned attempts")
+    return verdicts
+
+
 def inspect(
     gh: Any, download: Callable[[int], bytes], *, repo: str, run_id: int, attempt: int, sha: str
 ) -> dict[str, Any]:
@@ -132,6 +196,8 @@ def inspect(
         "job_results": {},
         "artifact_sha256": {},
         "weekly_verdict": None,
+        "pass_rate": None,
+        "pass_rate_warning": False,
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "latest_weekly_pass": "NOT_AUTHORIZED",
         "biweekly_candidate": "NOT_AUTHORIZED",
@@ -281,48 +347,72 @@ def inspect(
                     else "weekly-fake/scenario-execution.json"
                 )
                 scenario = _zip_json(blob, scenario_path)
-                observed = scenario.get("cases")
-                count = scenario.get("planned_attempts")
+                repeats = scenario.get("repeats_per_case")
                 if (
                     scenario.get("candidate_sha") != nightly_sha
                     or scenario.get("tier") != "weekly"
                     or scenario.get("state") != "BLOCKED"
                     or scenario.get("weekly_checkpoint") != "NOT_AUTHORIZED"
-                    or type(count) is not int
-                    or count <= 0
-                    or not isinstance(observed, list)
-                    or len(observed) != count
-                    or any(
-                        not isinstance(row, dict)
-                        or row.get("state") != "OBSERVED_PASS"
-                        # ``counts`` is the runner's active-vs-probation flag; a
-                        # receipt without it cannot support the D4 counted bar.
-                        or type(row.get("counts")) is not bool
-                        for row in observed
-                    )
                 ):
+                    return block(f"{job_name}: receipt disagrees with proven Nightly")
+                try:
+                    verdicts = _case_verdicts(
+                        scenario.get("cases"),
+                        repeats=repeats,
+                        planned=scenario.get("planned_attempts"),
+                    )
+                except ValueError:
                     return block(f"{job_name}: complete scenario attempts not proven")
-                counted = sum(1 for row in observed if row["counts"])
+                counted = [item for item in verdicts if item["counts"]]
+                counted_passes = [
+                    item
+                    for item in counted
+                    if item["state"] == "PASS" and not item["hard_failures"]
+                ]
+                rate = len(counted_passes) / len(counted) if counted else None
+                warning = rate is not None and rate < RATE_WARN
                 if job_name == "weekly" and (
                     scenario.get("backend") not in ("openai-compat", "claude-code", "jiuwenswarm")
-                    or scenario.get("repeats_per_case") != 3
-                    or count % 3 != 0
+                    or repeats != 3
                     or type(scenario.get("observed_calls_used")) is not int
                     or scenario["observed_calls_used"] <= 0
                     or scenario.get("observed_calls_complete") is not True
                 ):
                     return block("weekly: real three-repeat paid lane not proven")
-                # #1283 D4: a Weekly PASS needs at least one counted (active) case;
-                # a probation-only lane runs but may not authorize a rollback point.
-                if job_name == "weekly" and counted < 1:
+                if job_name == "weekly":
+                    # The lane publishes this same summary; the proof compares it with its
+                    # own reading of the rows, so a rosy rate cannot outrun its samples.
+                    reported = (
+                        scenario.get("counted_cases"),
+                        scenario.get("counted_passes"),
+                        scenario.get("pass_rate"),
+                        scenario.get("pass_rate_warning"),
+                    )
+                    derived = (len(counted), len(counted_passes), rate, warning)
+                    if any(
+                        type(left) is not type(right) or left != right
+                        for left, right in zip(reported, derived, strict=True)
+                    ):
+                        return block("weekly: reported rate disagrees with its own rows")
+                # #1283 D4 / §13: a Weekly PASS needs at least one counted (active) case
+                # that really passed; a probation-only lane runs but never authorizes a
+                # rollback point, and a counted pass carrying a hard failure is no pass.
+                if job_name == "weekly" and not counted_passes:
                     return block("weekly: no counted (active) case passed")
                 if job_name == "weekly":
-                    verdict_attempts, verdict_counted = count, counted
+                    result["pass_rate"] = rate
+                    result["pass_rate_warning"] = warning
+                    # Every case's repeats are validated, so these are the lane's own counts.
+                    verdict_attempts = sum(item["attempts"] for item in verdicts)
+                    verdict_counted = sum(item["attempts"] for item in counted)
                 if job_name == "weekly_fake" and (
                     scenario.get("backend") != "fake"
-                    or scenario.get("repeats_per_case") != 1
+                    or repeats != 1
                     or scenario.get("observed_calls_used") != 0
                     or scenario.get("observed_calls_complete") is not True
+                    or not all(
+                        item["state"] == "PASS" and not item["hard_failures"] for item in verdicts
+                    )
                 ):
                     return block("weekly_fake: not a complete zero-call observation")
             result["artifact_sha256"][job_name] = match.group(1)

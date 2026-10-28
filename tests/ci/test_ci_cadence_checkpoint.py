@@ -148,7 +148,16 @@ class FakeGH:
             "backend": "fake",
             "repeats_per_case": 1,
             "planned_attempts": 1,
-            "cases": [{"state": "OBSERVED_PASS", "counts": True}],
+            "cases": [
+                {
+                    "scenario_id": "core-confidence",
+                    "case_id": "clear-command",
+                    "repeat": 1,
+                    "retry": 0,
+                    "counts": True,
+                    "state": "OBSERVED_PASS",
+                }
+            ],
             "observed_calls_used": 0,
             "observed_calls_complete": True,
         }
@@ -157,7 +166,21 @@ class FakeGH:
             "backend": "openai-compat",
             "repeats_per_case": 3,
             "planned_attempts": 3,
-            "cases": [{"state": "OBSERVED_PASS", "counts": True} for _ in range(3)],
+            "cases": [
+                {
+                    "scenario_id": "missions-delegation",
+                    "case_id": "real-engine-request-to-review",
+                    "repeat": repeat,
+                    "retry": 0,
+                    "counts": True,
+                    "state": "OBSERVED_PASS",
+                }
+                for repeat in (1, 2, 3)
+            ],
+            "counted_cases": 1,
+            "counted_passes": 1,
+            "pass_rate": 1.0,
+            "pass_rate_warning": False,
             "observed_calls_used": 3,
         }
         payloads: dict[str, dict[str, object]] = {
@@ -347,8 +370,11 @@ class WeeklyCheckpointTests(unittest.TestCase):
         """#1283 D4/F1: a lane without a counted (active) case cannot authorize a tag."""
 
         def probation(payload: dict[str, Any]) -> None:
-            for row in payload["weekly-scenarios/scenario-execution.json"]["cases"]:
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            for row in live["cases"]:
                 row["counts"] = False
+            # The lane's own D4 summary agrees: no counted case, so no rate to report.
+            live.update(counted_cases=0, counted_passes=0, pass_rate=None, pass_rate_warning=False)
 
         self.gh.replace("weekly", probation)
         result = self.assess()

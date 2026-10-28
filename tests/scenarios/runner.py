@@ -21,7 +21,7 @@ from pathlib import Path
 from time import monotonic_ns
 from typing import Any
 
-from tests.scenarios import invariants
+from tests.scenarios import case_checks, invariants
 from tests.scenarios.child_usage import wait_with_child_usage
 from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
 
@@ -84,6 +84,55 @@ def _d9_attempt(
     else:
         receipt["state"] = "VERIFIED"
     return receipt, failure
+
+
+def _case_invariants(artifact_dir: Path) -> dict[str, Any]:
+    """Spec §8.1's hard invariants over the same attempt evidence (#1287).
+
+    A name the evidence cannot decide stays listed as unverified: an absent signal is not a
+    signal that stayed quiet. Like ``d9_invariants`` this is a local observation — it records
+    what the attempt left behind and never promotes one.
+    """
+    try:
+        verdicts = case_checks.assess(artifact_dir)
+    except invariants.MissingEvidence as exc:
+        return {"state": "NOT_VERIFIED", "missing": list(exc.missing)}
+    except Exception:  # malformed evidence must not abort the cadence run
+        return {"state": "NOT_VERIFIED", "reason": "unreadable attempt evidence"}
+    state = "VERIFIED" if verdicts.verified() else "NOT_VERIFIED"
+    return {
+        "state": state,
+        "decided": dict(verdicts.decided),
+        "unverified": list(verdicts.unverified),
+    }
+
+
+def _case_verdict(
+    passes: int, decided: int, *, rate_bar: bool, hard_failures: int
+) -> dict[str, Any]:
+    """One case's own verdict: two of three repeats on a rate bar, all of them otherwise.
+
+    §1283 D4 sets the Weekly bar at two of three repeats, so a single bad sample leaves the case
+    passing while a case that failed twice does not. §13 still refuses a counted pass that came
+    with a hard-invariant failure, whatever the rate says: ``hard_invariant_failed`` marks the
+    verdict for every consumer and the run's ``counted_passes`` excludes it (#1897 F2).
+
+    ``decided`` is the number of planned repeats this verdict decides, not every attempt row: a
+    nightly retry replaces its slot's decision and its own row stays in ``cases`` (#1897 F3).
+    """
+    if decided == 0:
+        state = "NOT_RUN"
+    elif rate_bar:
+        state = "PASS" if passes * 3 >= decided * 2 else "FAIL"
+    else:
+        state = "PASS" if passes == decided else "FAIL"
+    return {
+        "decided": decided,
+        "passes": passes,
+        "hard_failures": hard_failures,
+        "hard_invariant_failed": hard_failures > 0,
+        "state": state,
+    }
 
 
 def _nightly_retry_is_allowed(tier: str, observation: dict[str, Any]) -> bool:
@@ -265,6 +314,7 @@ def _case_result(
         )
         d9, hard_failure = _d9_attempt(scenario, artifact_dir, secrets=handed)
         result["d9_invariants"] = d9
+        result["case_invariants"] = _case_invariants(artifact_dir)
 
     # These assertions come from checked-in test code, not independently
     # authenticated Actions or physical-model cost accounting. They can only
@@ -313,9 +363,15 @@ def _case_result(
         # when every declared step and predicate passed. Checked before the receipt-shape
         # return, so a broken receipt cannot mask a broken invariant.
         result["state"], result["reason"] = "FAIL", f"hard invariant failed: {hard_failure.name}"
+        result["hard_invariant_failed"] = True
         return result
     if "calls_used" not in result:
         return result
+    # The §13 marker is recorded from the declared invariant alone, before the reason is
+    # chosen: a repeat that failed a step *and* a hard invariant must still never count as a
+    # pass, and the step branch would otherwise hide it (#1897 F1).
+    if not receipt["hard_invariants"]:
+        result["hard_invariant_failed"] = True
     # Keep the failure kinds apart: only a predicate-only failure may earn the nightly retry
     # (spec §7.2), and a step or declared hard assertion must never look retryable.
     if not all(receipt["steps"]):
@@ -493,6 +549,7 @@ def run(
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
         "d9_invariants": "NOT_VERIFIED",
+        "case_invariants": "NOT_VERIFIED",
     }
     try:
         _write_report(out, report)
@@ -597,8 +654,15 @@ def run(
         _write_report(out, report)
         # One recorded decision per planned (case, repeat) slot. A nightly retry replaces the
         # slot's decision but stays in ``cases`` as its own auditable attempt (§7.2).
+        # Owner #1283 D4: the Weekly bar is two of three repeats per case, so every planned
+        # slot is decided and the run can report its rate; the reserved ceiling, taken before
+        # any child started, bounds the spend. The nightly bar is all-green instead, so there
+        # a failure still stops the paid work rather than buying more samples of a red tree.
+        rate_bar = tier in ("weekly", "biweekly")
         decisions: list[dict[str, Any]] = []
+        verdicts: list[dict[str, Any]] = []
         for scenario, case, digest in selected:
+            passes = hard_failures = decided = 0
             for repeat in range(1, repeats + 1):
                 observation = _record_attempt(
                     root=root,
@@ -633,13 +697,42 @@ def run(
                         retry=1,
                     )
                 decisions.append(observation)
-                # Any other failure, and a retry that still failed, must stop further paid
-                # work. A hard failure is never voted away.
-                if observation["state"] != "OBSERVED_PASS":
+                decided += 1
+                if observation["state"] == "OBSERVED_PASS":
+                    passes += 1
+                if observation.get("hard_invariant_failed"):
+                    hard_failures += 1
+                # A hard failure is never voted away. On the rate bar it costs its own slot
+                # and shows up in the reported rate; where the bar is all-green it ends the
+                # run. A retry that still failed counts the same way.
+                if observation["state"] != "OBSERVED_PASS" and not rate_bar:
                     break
-            if report["cases"][-1]["state"] != "OBSERVED_PASS":
+            verdicts.append(
+                {
+                    "scenario_id": scenario.id,
+                    "case_id": case.id,
+                    "counts": case.status == "active",
+                    **_case_verdict(
+                        passes, decided, rate_bar=rate_bar, hard_failures=hard_failures
+                    ),
+                }
+            )
+            report["case_verdicts"] = verdicts
+            if verdicts[-1]["state"] != "PASS" and not rate_bar:
                 break
         observations = report["cases"]
+        report["case_verdicts"] = verdicts
+        counted = [item for item in verdicts if item["counts"]]
+        report["counted_cases"] = len(counted)
+        # §13: a counted pass that came with a hard-invariant failure is not a counted pass.
+        report["counted_passes"] = sum(
+            1 for item in counted if item["state"] == "PASS" and not item["hard_invariant_failed"]
+        )
+        report["pass_rate"] = report["counted_passes"] / len(counted) if counted else None
+        # D4 reports the rate and warns below two thirds; a warning never rewrites a red row.
+        report["pass_rate_warning"] = (
+            report["pass_rate"] is not None and report["pass_rate"] < 2 / 3
+        )
         report["retried_attempts"] = sum(1 for item in observations if item.get("retry"))
         # VERIFIED only when every planned (case, repeat) slot was decided -- a retry row
         # does not cover a slot -- and every recorded attempt carried the spec §7.3 evidence
@@ -656,11 +749,40 @@ def run(
             )
             else "NOT_VERIFIED"
         )
+        # The same rule for spec §8.1's names: every planned slot decided, every attempt's
+        # evidence carrying every name it can decide (#1287).
+        report["case_invariants"] = (
+            "VERIFIED"
+            if decisions
+            and len(decisions) == report["planned_attempts"]
+            and all(
+                isinstance(item.get("case_invariants"), dict)
+                and item["case_invariants"].get("state") == "VERIFIED"
+                for item in observations
+            )
+            else "NOT_VERIFIED"
+        )
+        if rate_bar:
+            # §15 decides the Weekly bar, not this stage: every planned slot was decided, so
+            # the run reports its rows and rate, and the checkpoint observer refuses a lane
+            # without a counted pass. A lane with counted cases still fails here when none of
+            # them passed; a probation-only lane runs and leaves that verdict to the observer.
+            if len(decisions) == report["planned_attempts"] and (
+                report["counted_passes"] >= 1 or not counted
+            ):
+                # Exit success means the scenario execution stage completed, not
+                # that the report grants Weekly checkpoint or release authorization.
+                report["reason"] = "local observations only; authenticated proof pending"
+                return 0
+            report["reason"] = (
+                "not every planned Weekly slot was decided"
+                if len(decisions) != report["planned_attempts"]
+                else "no counted case passed; the Weekly bar is not met"
+            )
+            return 2
         if len(decisions) == report["planned_attempts"] and all(
             item["state"] == "OBSERVED_PASS" for item in decisions
         ):
-            # Exit success means the scenario execution stage completed, not
-            # that the report grants Weekly checkpoint or release authorization.
             report["reason"] = "local observations only; authenticated proof pending"
             return 0
         report["reason"] = "one or more scenario observations failed or were blocked"

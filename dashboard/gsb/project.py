@@ -17,7 +17,7 @@ from .morning import PROOF_STEPS, build_morning, nightly_runs
 from .perf import collect as collect_perf
 from .review_rounds import collect as collect_review_rounds
 from .tagged import TaggedStore
-from .collectors import Context, collect_issues, collect_prs
+from .collectors import Context, collect_issues, collect_prs, stable_release
 from .config import Config
 from .github import GitHubError
 from .reports import artifact_layer, parse_report_zip
@@ -188,6 +188,37 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     return run
 
 
+def collect_releases(gh, repo, runs=()):
+    """The newest releases (one page), plus the newest stable one when that page holds none.
+
+    A nightly publishes a prerelease every night (#1896), so a fortnight of them pushes the
+    newest stable release out of the window; ``gsb.morning`` would then read "no stable release
+    yet" and owe one every night. One more read keeps the newest stable in the window.
+    """
+    def entry(release):
+        tag = release["tag_name"]
+        try:
+            sha = gh.get(f"/repos/{repo}/commits/{quote(tag, safe='')}")["sha"]
+        except GitHubError:
+            sha = None
+        matched = [r for r in runs if sha and r["sha"] == sha and r["channel"] == "release"]
+        return {"tag": tag, "name": release.get("name") or tag, "prerelease": release.get("prerelease"),
+                "published_at": release.get("published_at"), "url": release["html_url"], "sha": sha,
+                "validation_run_ids": [r["id"] for r in matched]}
+
+    found = [entry(release) for release in gh.get(f"/repos/{repo}/releases", {"per_page": 15})
+             if not release.get("draft")]
+    if any(stable_release(r["tag"], r["prerelease"]) for r in found):
+        return found
+    try:
+        stable = next((release for release in gh.get(f"/repos/{repo}/releases", {"per_page": 100})
+                       if not release.get("draft")
+                       and stable_release(release.get("tag_name"), release.get("prerelease"))), None)
+    except GitHubError:
+        return found
+    return found + ([entry(stable)] if stable is not None else [])
+
+
 def select_detailed_runs(runs, rules, default_branch, limit=DETAILED_RUNS):
     """Pick the runs whose jobs and artifacts are worth reading.
 
@@ -346,18 +377,7 @@ def build_project(gh, repo, settings=None, *, history=None):
     except GitHubError:
         pass
     try:
-        for release in gh.get(f"/repos/{repo}/releases", {"per_page": 15}):
-            if release.get("draft"):
-                continue
-            tag = release["tag_name"]
-            try:
-                sha = gh.get(f"/repos/{repo}/commits/{quote(tag, safe='')}")["sha"]
-            except GitHubError:
-                sha = None
-            matched = [r for r in doc["quality"]["runs"] if sha and r["sha"] == sha and r["channel"] == "release"]
-            doc["releases"].append({"tag": tag, "name": release.get("name") or tag, "prerelease": release.get("prerelease"),
-                                    "published_at": release.get("published_at"), "url": release["html_url"], "sha": sha,
-                                    "validation_run_ids": [r["id"] for r in matched]})
+        doc["releases"].extend(collect_releases(gh, repo, doc["quality"]["runs"]))
     except GitHubError:
         doc["notices"].append({"section": "releases", "message": "版本列表读取失败。"})
     # Never accidentally include the collector credential in public output.

@@ -11,9 +11,12 @@ around it.
 
 The case names the App by a handle (``native_app``); the stand-in's real id is the namespace of the
 case's event types (``fake.note`` → ``fake``), because a manifest may only declare its own
-namespace. The four §7.3 evidence files are written before the receipt. When they cannot be, or
-the engine's call count cannot be read, the receipt omits ``calls_used`` and the runner keeps the
-attempt BLOCKED: nothing was proven either way.
+namespace. The four §7.3 evidence files are written before the receipt. ``log.txt`` ends with the
+attempt's driver-side tail — its ERROR records, the stall it saw if any, and the settle barrier's
+outcome — so ``tests/scenarios/case_checks.py`` can decide ``no_errors`` and ``settles`` from it
+(#1287). When the evidence cannot be written, or the engine's call count cannot be read, the
+receipt omits ``calls_used`` and the runner keeps the attempt BLOCKED: nothing was proven either
+way.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from ppma.bootstrap import build
 from ppma.bootstrap.wiring import AGENTS
 from scripts import conformance_linking
 from tests.scenarios.schema import Case
+from tests.soak import driver
 
 SPACE = "me"
 POLL_SECONDS = 0.1
@@ -44,6 +48,9 @@ WAIT_SECONDS = 45.0
 """Ceiling of one wait (a link reaching ``connected``, a server starting), as the conformance."""
 MARGIN_SECONDS = 20.0
 """Kept back from the case's budget for collecting evidence and stopping the servers."""
+ASK_SECONDS = 120.0
+"""The engine's default bound for one ask: a stall window shorter than it would call a slow model
+a dead end (#564)."""
 APP_ID = re.compile(r"^[a-z][a-z0-9]*$")
 COUNT = re.compile(r"^(>=|<=|==|>|<)?(\d+)$")
 SECRETS = ("PPMA_OWNER_TOKEN", "PPMA_LLM_API_KEY", "OPENAI_API_KEY", "PPMA_BRIDGE_TOKEN")
@@ -193,10 +200,39 @@ def _status(owner: httpx.Client) -> dict[str, Any]:
     return body
 
 
-def _settle(owner: httpx.Client, app_id: str, kind: str, deadline: float) -> None:
-    """Wait for the App's fact in the ledger, then for an idle PPMA whose ledger stopped growing."""
+def _stall_seconds(deadline: float) -> float:
+    """How long a wait may see no progress before it is a stall (#1287).
+
+    The soak driver's floor is two asks plus a lane backoff (600 s at the 120 s default bound)
+    because a night lasts hours; this barrier only has its case's own budget left, so the window is
+    capped at half of that, and never below one ask's bound: one slow model call is not a dead end,
+    and a barrier that cannot see a stall before its deadline records the deadline's give-up.
+    """
+    left = max(0.0, deadline - time.monotonic())
+    return max(ASK_SECONDS, min(max(600.0, 2 * ASK_SECONDS + 120.0), left / 2))
+
+
+def _settle(
+    owner: httpx.Client, app_id: str, kind: str, deadline: float
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Wait for the App's fact in the ledger, then for an idle PPMA whose ledger stopped growing.
+
+    Returns whether the barrier settled before ``deadline`` and every stall it saw: no movement of
+    the ledger head, the status head or the state for :func:`_stall_seconds` while PPMA was not
+    idle. A stall is kept when progress resumes after it — ``checks.no_stall`` fails ``settles`` on
+    any stall, so a wait that stalled and then recovered is still not settled evidence (#1287 F1).
+    A wait that runs out of deadline without a stall is a give-up too; the caller records both as an
+    unsettled barrier, never a settlement.
+    """
     previous: Any = None
     stable = 0
+    # The window is fixed when a no-progress stretch starts: recomputing it each poll would shrink
+    # the threshold under the wait and trip it a third of the budget in (#1287 F2).
+    window = _stall_seconds(deadline)
+    since: float | None = None
+    recorded = False
+    last_marks: tuple[Any, ...] | None = None
+    stalls: list[dict[str, Any]] = []
     while time.monotonic() < deadline:
         ledger = _ledger(owner)
         seen = any(
@@ -206,9 +242,31 @@ def _settle(owner: httpx.Client, app_id: str, kind: str, deadline: float) -> Non
         )
         stable = stable + 1 if seen and ledger.get("head") == previous else 0
         previous = ledger.get("head")
-        if stable >= STABLE_POLLS and _status(owner).get("state") == "idle":
-            return
+        status = _status(owner)
+        if stable >= STABLE_POLLS and status.get("state") == "idle":
+            return True, stalls
+        marks = (ledger.get("head"), status.get("head"), status.get("state"))
+        now = time.monotonic()
+        if marks != last_marks:
+            last_marks, since, recorded = marks, now, False
+        elif (
+            since is not None
+            and not recorded
+            and status.get("state") != "idle"
+            and now - since >= window
+        ):
+            recorded = True
+            stalls.append(
+                {
+                    "phase": kind,
+                    "state": status.get("state"),
+                    "waiting_for": status.get("waiting_for"),
+                    "current": status.get("current"),
+                    "seconds": round(now - since, 1),
+                }
+            )
         time.sleep(POLL_SECONDS)
+    return False, stalls
 
 
 def _evidence(owner: httpx.Client) -> dict[str, Any] | None:
@@ -239,11 +297,14 @@ def _attempt(
     owner_token = secrets.token_urlsafe(32)
     # The Bridge PPMA starts reads the discovery directory from the environment, and strict auth
     # reads the owner token there; both are restored once the attempt ends.
-    with patch.dict(
-        os.environ, {"PPMA_OWNER_TOKEN": owner_token, "PPMA_NATIVE_DIR": str(root / "native")}
+    with (
+        driver.capture_errors() as captured,
+        patch.dict(
+            os.environ, {"PPMA_OWNER_TOKEN": owner_token, "PPMA_NATIVE_DIR": str(root / "native")}
+        ),
     ):
         steps = _serve(checked, app_id, context, root, log, owner_token, deadline)
-    return {**steps, "live": live, "budget": budget}
+    return {**steps, "errors": list(captured.lines), "live": live, "budget": budget}
 
 
 def _steps(
@@ -254,10 +315,13 @@ def _steps(
     owner: httpx.Client,
     deadline: float,
     steps: list[bool],
+    settle: dict[str, Any],
 ) -> Any:
     """Start the App, link it, send its notes and settle; marks each step in ``steps``.
 
     Returns the App's process once started (the caller stops it), even when a later step raises.
+    ``settle`` records the barrier's own outcome (:func:`_settle`), or stays empty when a step
+    failed first and no barrier ever ran (#1287).
     """
     app_env = {key: value for key, value in os.environ.items() if key not in SECRETS}
     log.write(b"link: starting the native App\n")
@@ -276,7 +340,9 @@ def _steps(
                 steps[index] = sent.status_code == 201
                 log.write(f"event {index}: app answered {sent.status_code}\n".encode())
         if all(steps):
-            _settle(owner, app_id, f"{app_id}.note", deadline)
+            settle["ran"] = True
+            settle["settled"], settle["stalls"] = _settle(owner, app_id, f"{app_id}.note", deadline)
+            log.write(f"link: settle {'reached' if settle['settled'] else 'gave up'}\n".encode())
     except BaseException:
         conformance_linking.stop(child)
         raise
@@ -305,6 +371,7 @@ def _serve(
         max_calls=checked.budget.calls if live else None,
     )
     steps = [False] * len(checked.steps)
+    settle: dict[str, Any] = {}
     server = _Server(app)
     child = None
     try:
@@ -315,7 +382,7 @@ def _serve(
             timeout=10,
         ) as owner:
             try:
-                child = _steps(checked, app_id, root, log, owner, deadline, steps)
+                child = _steps(checked, app_id, root, log, owner, deadline, steps, settle)
             except (httpx.HTTPError, ValueError, RuntimeError) as error:
                 # A step cut short is a failed step, not a crashed worker: the steps not reached
                 # stay False, and the evidence (with the App's own output) is still read and kept.
@@ -329,7 +396,36 @@ def _serve(
         if child is not None:
             conformance_linking.stop(child)
         server.stop()
-    return {"steps": steps, "evidence": evidence}
+    return {"steps": steps, "evidence": evidence, "settle": settle}
+
+
+def _tail(seen: dict[str, Any]) -> str:
+    """The driver-side tail of ``log.txt``: the attempt's errors, stalls and settle outcome (#1287).
+
+    ``tests/scenarios/case_checks.py`` decides ``no_errors`` and ``settles`` from the trailing
+    ``unsettled: <n>`` line and the ``error:``/``stall:`` lines above it, so a barrier that ran is
+    reported whole, and one that never ran (a step failed first) reports no settle outcome at all
+    rather than a settlement it did not observe.
+    """
+    lines = [f"error: {line}" for line in seen.get("errors") or ()]
+    settle = seen.get("settle")
+    if not isinstance(settle, dict) or not settle.get("ran"):
+        return "".join(f"{line}\n" for line in lines)
+    for stall in settle.get("stalls") or ():
+        lines.append(f"stall: {json.dumps(stall, sort_keys=True)}")
+    lines.append(f"unsettled: {0 if settle.get('settled') else 1}")
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _settled(seen: dict[str, Any]) -> bool:
+    """Whether the attempt's settle barrier reached an idle, still PPMA and never stalled.
+
+    ``case_checks`` decides §8.1 ``settles`` from the same log as "no barrier gave up *and* no
+    stall", so a barrier that recovered from a stall is not a clean one here either: the receipt
+    may not say the hard invariants held while the attempt's own evidence fails them (#1287 F6).
+    """
+    settle = seen.get("settle")
+    return isinstance(settle, dict) and settle.get("settled") is True and not settle.get("stalls")
 
 
 def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
@@ -351,9 +447,11 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         try:
             for name in ("ledger.json", "status.json", "feed.json"):
                 (output / name).write_text(json.dumps(evidence[name], indent=2), encoding="utf-8")
-            (output / "log.txt").write_text(
-                log_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8"
-            )
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+            tail = _tail(seen)
+            if tail and text and not text.endswith("\n"):
+                text += "\n"
+            (output / "log.txt").write_text(text + tail, encoding="utf-8")
         except (OSError, TypeError, ValueError):
             return _blocked(checked)
     entries = evidence["ledger.json"]["entries"]
@@ -362,7 +460,8 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         return {
             "steps": seen["steps"],
             "predicates": predicates,
-            "hard_invariants": True,
+            # A barrier that gave up never reached an idle, still PPMA: never a pass (§8.1).
+            "hard_invariants": _settled(seen),
             "calls_used": 0,
         }
     cap = (evidence["status.json"].get("inference") or {}).get("cap") or {}
@@ -374,8 +473,9 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     return {
         "steps": seen["steps"],
         "predicates": predicates,
-        # Spec §7.2 `within_cap`: PPMA asked for more than the case's budget allowed.
-        "hard_invariants": refused == 0,
+        # Spec §7.2 `within_cap`: PPMA asked for more than the case's budget allowed; §8.1
+        # `settles`: a barrier that gave up never reached an idle, still PPMA.
+        "hard_invariants": refused == 0 and _settled(seen),
         "calls_used": sent,
     }
 

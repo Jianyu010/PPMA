@@ -1,5 +1,6 @@
 """The GitHub draft-pull-request target: token handling and deterministic retries (#1826)."""
 
+import base64
 import json
 import subprocess
 import urllib.request
@@ -176,7 +177,11 @@ async def test_the_token_travels_in_git_env_not_in_argv_or_the_remote() -> None:
     git, api = _Git(), _Api()
     await _target(git, api).deliver(_request())
 
-    assert git.env["GIT_CONFIG_VALUE_1"] == f"Authorization: Bearer {_TOKEN}"
+    header = git.env["GIT_CONFIG_VALUE_1"]
+    assert header.startswith("Authorization: Basic "), "Git's HTTP endpoint rejects a bearer token"
+    assert base64.b64decode(header.removeprefix("Authorization: Basic ")).decode("ascii") == (
+        f"x-access-token:{_TOKEN}"
+    )
     assert TOKEN_ENV not in git.env, "the child never inherits the token variable"
     argv = [" ".join(call) for call in git.calls]
     assert all(_TOKEN not in line for line in argv)
@@ -301,11 +306,16 @@ async def test_a_rejected_credential_is_not_retried() -> None:
 
 @pytest.mark.anyio
 async def test_a_message_never_contains_the_token() -> None:
+    """The raw token, the encoded credential and the header that carries them all go (#1883 F3)."""
+    credential = base64.b64encode(f"x-access-token:{_TOKEN}".encode()).decode("ascii")
     git = _Git()
-    git.push_error = subprocess.SubprocessError(f"denied {_TOKEN}")
+    git.push_error = subprocess.SubprocessError(
+        f"denied {_TOKEN} via Authorization: Basic {credential}"
+    )
     receipt = await _target(git, _Api()).deliver(_request())
     assert receipt.ok is False
     assert _TOKEN not in receipt.message
+    assert credential not in receipt.message
     assert "***" in receipt.message
 
 
