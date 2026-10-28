@@ -139,17 +139,6 @@ def _proves_the_stop(
     return bool(answered) or payload.task_scoped
 
 
-def _restates_unknown(payload: ControlResultPayload) -> bool:
-    """Whether a result adds no evidence: ``unknown`` for the control and every attempt it names.
-
-    Such a result is an inspection, not an answer. It is neither refused nor recorded over the
-    control's own state, because it would replace what the record already holds with less (§6.1).
-    """
-    return payload.result is ControlResultValue.UNKNOWN and all(
-        item.disposition is ControlResultValue.UNKNOWN for item in payload.attempts
-    )
-
-
 def _targets(control: MissionControl) -> frozenset[str]:
     """The attempt ids a control names, so a result cannot answer for a different one.
 
@@ -647,13 +636,13 @@ class MissionMessages:
             control.state is ControlState.UNKNOWN and _proves_the_stop(control, message, payload)
         ):
             # An ``unknown`` control is retried until its inspections are used up
-            # (``transport_plan``), and every retry is another observation that still proves
-            # nothing. Count it as one: refusing it recorded no progress, so the send intent
-            # stayed pending and the same control was re-delivered forever (#1939).
+            # (``transport_plan``), and every retry is another look that still proves nothing —
+            # whichever shape it takes. Count it as one: refusing it recorded no progress, so the
+            # send intent stayed pending and the same control was re-delivered forever (#1939).
             if (
                 control.state is ControlState.UNKNOWN
                 and control.inspects < inputs.MAX_INSPECTS
-                and _restates_unknown(payload)
+                and await self._inspection(space, task, message, control, payload)
             ):
                 return _outcome(
                     message,
@@ -859,6 +848,44 @@ class MissionMessages:
         return _outcome(
             message, SubmitStatus.COMMITTED, records=records, task=task, deletes=releases
         )
+
+    async def _inspection(
+        self,
+        space: str,
+        task: MissionTask,
+        message: MissionToCore,
+        control: MissionControl,
+        payload: ControlResultPayload,
+    ) -> bool:
+        """Whether a repeated result is a look at this control, and not an answer to another.
+
+        The budget ``transport_plan`` spends buys retries of this control, so only a result that
+        answers *this* control may spend it: every attempt it names must be one the control
+        targets, each named once. A result about an attempt the control never asked for observes
+        something else; counting it would empty the budget and block the send intent without a
+        single look at a target (F2). What the answer *says* does not matter — a partial stop, an
+        ``unknown``, or a scoped result naming no disposition all prove nothing on their own, and
+        refusing every one of them is what kept the control in the retry loop (#1939).
+        """
+        dispositions = [item.attempt_id for item in payload.attempts]
+        if not _unique(dispositions):
+            return False
+        named = set(dispositions)
+        if message.attempt_id is not None:
+            named.add(message.attempt_id)
+        if not named:
+            # A revoke of the task as a whole names no attempt; there is nothing narrower than
+            # the task itself to check the claim against.
+            return payload.task_scoped
+        targets = _targets(control)
+        if targets:
+            return named <= targets
+        # A task-wide control names no attempt either, so the task's own attempts are its fence.
+        for attempt_id in named:
+            attempt = await self._attempt(space, attempt_id)
+            if attempt is None or attempt.task_id != task.task_id:
+                return False
+        return True
 
     def _lifecycle_record(
         self, task: MissionTask, step: lifecycle.LifecycleStep, *, now: datetime

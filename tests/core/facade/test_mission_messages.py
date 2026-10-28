@@ -1703,6 +1703,132 @@ def test_a_repeated_unknown_answer_is_refused_once_the_inspections_are_spent() -
     _run(scenario())
 
 
+def test_a_repeated_partial_stop_counts_an_inspection() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            await harness.attempt(attempt_id=SECOND_ATTEMPT_ID),
+            _control(
+                state=ControlState.UNKNOWN,
+                target_attempts=(ATTEMPT_ID, SECOND_ATTEMPT_ID),
+                dispositions=(
+                    _disposition(ATTEMPT_ID),
+                    _disposition(SECOND_ATTEMPT_ID, result=ControlResultValue.UNKNOWN),
+                ),
+                inspects=1,
+            ),
+        )
+        # Only the pure all-unknown answer used to be counted, so a revoke whose Host keeps
+        # re-sending this mixed result was refused on every retry and re-delivered forever
+        # (F1, #1939). It proves no more than the record holds, so it is an inspection all the same.
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(
+                    _disposition(ATTEMPT_ID),
+                    _disposition(SECOND_ATTEMPT_ID, result=ControlResultValue.UNKNOWN),
+                ),
+            )
+        )
+        await harness.handle(message)
+
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["receipt"]["status"] == SubmitStatus.COMMITTED.value
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["state"] == ControlState.UNKNOWN.value
+        assert control["inspects"] == 2
+        assert [item["attempt_id"] for item in control["dispositions"]] == [
+            ATTEMPT_ID,
+            SECOND_ATTEMPT_ID,
+        ]
+
+    _run(scenario())
+
+
+def test_a_repeated_answer_for_an_attempt_the_control_never_named_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            await harness.attempt(attempt_id=SECOND_ATTEMPT_ID),
+            _control(
+                state=ControlState.UNKNOWN,
+                target_attempts=(ATTEMPT_ID,),
+                dispositions=(_disposition(ATTEMPT_ID, result=ControlResultValue.UNKNOWN),),
+                inspects=1,
+            ),
+        )
+        # Nothing here looks at the control's target, so it is not an inspection of this control:
+        # counting it would spend the budget, and block the send intent, on an answer the control
+        # never received (F2, #1939).
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(SECOND_ATTEMPT_ID),),
+            )
+        )
+        await harness.handle(message)
+
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "invalid_message"
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["state"] == ControlState.UNKNOWN.value
+        assert control["inspects"] == 1
+
+    _run(scenario())
+
+
+def test_a_repeated_answer_for_a_task_wide_control_checks_the_task() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            await harness.attempt(attempt_id=OTHER_ATTEMPT_ID, task_id=OTHER_TASK_ID),
+            _control(
+                state=ControlState.UNKNOWN,
+                target_attempts=(),
+                dispositions=(),
+                inspects=1,
+            ),
+        )
+        # A task-wide revoke names no attempt, so the task's own attempts are the only fence: an
+        # attempt of another task is not a look at this control, while one of its own is.
+        elsewhere = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.UNKNOWN,
+                attempts=(_disposition(OTHER_ATTEMPT_ID, result=ControlResultValue.UNKNOWN),),
+            )
+        )
+        await harness.handle(elsewhere)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), elsewhere.message_id))
+        assert recorded["error"]["code"] == "invalid_message"
+        assert (await harness.stored(keys.control_key(CONTROL_ID)))["inspects"] == 1
+
+        own = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.UNKNOWN,
+                attempts=(_disposition(ATTEMPT_ID, result=ControlResultValue.UNKNOWN),),
+            )
+        )
+        await harness.handle(own)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), own.message_id))
+        assert recorded["receipt"]["status"] == SubmitStatus.COMMITTED.value
+        assert (await harness.stored(keys.control_key(CONTROL_ID)))["inspects"] == 2
+
+    _run(scenario())
+
+
 def test_a_control_left_unknown_for_missing_evidence_still_settles_on_a_proven_stop() -> None:
     harness = Harness()
 
