@@ -520,7 +520,7 @@ def _candidates(texts: list[str]) -> list[Candidate]:
         if cue is None:
             continue
         dates = _dates(text)
-        target, relative = _moved_to(text, dates)
+        target, relative = _moved_to(text, dates, cue.start())
         candidate: Candidate | None
         if relative is not None:
             candidate = Candidate(relative, text[:CHUNK], None, None, None, "relative")
@@ -546,24 +546,33 @@ def _nearest(parsed: list[_Parsed], cue: int) -> _Parsed | None:
     return min(parsed, key=lambda value: (abs(value.start - cue), value.start))
 
 
-def _moved_to(text: str, dates: list[_Parsed]) -> tuple[_Parsed | None, str | None]:
+def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None, str | None]:
     """Where a "moved from X to Y" statement puts the deadline: Y, not the day it left.
 
     Instructors write the superseded day and the new one in one sentence. The date nearest the cue
     is then the day the mail replaced, and when that day carries no year the move reads as an
-    unresolved statement of it, so a movement word before a "from ... to" range makes the target
-    the deadline (#1886 F21). The target may also be a relative expression, which is reported as
-    the thing PPMA must ask about rather than as the day it left.
+    unresolved statement of it, so a movement word between the cue and a "from ... to" range makes
+    the target the deadline (#1886 F21). Only the date the cue itself dates can start that range:
+    an unrelated range elsewhere in the sentence is a room, a session or a week, not the deadline
+    (#1886 F24). A target the mail does not write as a date is reported as the text PPMA must ask
+    about, never as the day it left (#1886 F25).
     """
+    nearest = _nearest(dates, cue)
     for index, before in enumerate(dates):
+        if before is not nearest:
+            continue
         end = dates[index + 1].start if index + 1 < len(dates) else len(text)
         between = text[before.end : end]
-        if not _BETWEEN.match(between) or not _MOVE.search(text[: before.start]):
-            continue
+        connector = _BETWEEN.match(between)
+        if connector is None or not _MOVE.search(text[cue : before.start]):
+            return None, None
         if index + 1 < len(dates):
             return dates[index + 1], None
         target = _RELATIVE.search(between)
-        return None, target.group(0) if target is not None else None
+        if target is not None:
+            return None, target.group(0)
+        written = _trim(between[connector.end() :])
+        return None, written[:CHUNK] if written else None
     return None, None
 
 

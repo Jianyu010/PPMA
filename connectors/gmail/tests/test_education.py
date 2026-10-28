@@ -233,6 +233,38 @@ def test_a_moved_from_to_statement_reports_the_day_it_moved_to() -> None:
     assert relative.ambiguous == {"reason": "relative"}
 
 
+def test_a_range_that_is_not_the_deadline_is_not_a_move() -> None:
+    # A "from ... to ..." range elsewhere in the sentence is a session, not the deadline: the date
+    # the cue dates stays the deadline and the range's end is never reported as due (#1886 F24).
+    notice = education.extract(
+        mail(
+            "CS 101 Problem Set 3",
+            "Problem Set 3 is due November 17, 2026; review sessions run from November 18, 2026 "
+            "to November 20, 2026.",
+        )
+    )
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-11-17"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "The deadline has been moved from November 3, 2026 to next week.",
+        "The deadline was moved from November 3, 2026 to early December.",
+        "The deadline was postponed from November 3, 2026 to sometime after the break.",
+    ],
+)
+def test_a_move_whose_target_cannot_be_read_is_not_the_day_it_left(body: str) -> None:
+    # A target the mail writes as prose is what PPMA must ask about; falling back to the day the
+    # mail says the deadline left would report the superseded date (#1886 F25).
+    notice = education.extract(mail("Re: CS 101 Problem Set 3", body))
+    assert notice is not None
+    assert notice.due is None
+    assert notice.ambiguous == {"reason": "relative"}
+
+
 def test_an_unresolved_statement_of_another_day_is_not_overridden() -> None:
     # A correction whose clock has no zone still names another day (#1886 F2).
     notice = education.extract(
