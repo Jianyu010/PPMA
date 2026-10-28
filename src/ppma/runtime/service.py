@@ -56,7 +56,7 @@ from ppma.runtime.lanes import (
     Lanes,
     RetryCallback,
     RetryPolicy,
-    _trigger_token,
+    _diagnostic_trace,
 )
 from ppma.runtime.mission_bridge import LaneTriggerSink, build_mission_bridge
 from ppma.runtime.mission_delivery import (
@@ -1006,15 +1006,22 @@ class Runtime:
     ) -> Handled:
         board = self.activity
         activity = _observe(lambda: board.start(trigger, profile.name)) if board else None
-        # Diagnostics only: use the same hashed token as the lane dequeue log.
+        # Diagnostics only: the same hashed token the lane dequeue log uses, plus what started
+        # this run. ``_diagnostic_trace`` swallows its own failures, so nothing here can strand
+        # the work.
         # ContextVar confines the token to this asyncio task, including its awaits.
-        token = _observe(lambda: _trigger_token(trigger))
+        token, trigger_kind, cause_count = _diagnostic_trace(trigger)
         trace_scope = TRACE_TOKEN.set(token)
         profiler = self._profiler
         # A joined root when the lane already opened one for this item, a new root otherwise.
         link: TraceLink | None = None
         try:
-            with profiler.trace("runtime.accept", trigger_token=token):
+            with profiler.trace(
+                "runtime.accept",
+                trigger_token=token,
+                trigger_kind=trigger_kind,
+                cause_count=cause_count,
+            ):
                 try:
                     with profiler.span("runtime.trigger", component=Component.RUNTIME):
                         handled = await self._core.handle(trigger, profile, on_delta=on_delta)

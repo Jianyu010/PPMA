@@ -19,7 +19,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 
-from ppma.common.profiling import Component, UsageMode, UsageObservation, UsageStatus
+from ppma.common.profiling import (
+    TRIGGER_KINDS,
+    UNKNOWN_TRIGGER_KIND,
+    Component,
+    UsageMode,
+    UsageObservation,
+    UsageStatus,
+)
 
 SCHEMA_VERSION: Final = 1
 """The log's internal schema version; a reader refuses a line it does not know."""
@@ -29,6 +36,9 @@ MAX_KIND_CHARS: Final = 32
 MAX_ERROR_CHARS: Final = 40
 MAX_LABEL_CHARS: Final = 16
 """A hashed model identity is this long; never a display name a provider chose."""
+
+MAX_CAUSE_COUNT: Final = 10_000
+"""How many coalesced causes a wake may report; a count, and the only number this record adds."""
 
 CONTROL_CHARS = re.compile(r"[^a-z0-9_.:-]+")
 _HEX = frozenset("0123456789abcdef")
@@ -148,6 +158,8 @@ def trace_start(
     at: str,
     generation: int,
     trigger_token: str | None = None,
+    trigger_kind: str | None = None,
+    cause_count: int | None = None,
     linked_trace_id: str | None = None,
     linked_span_id: str | None = None,
     recovered: bool = False,
@@ -167,6 +179,15 @@ def trace_start(
     token = hashed_token(trigger_token)
     if token is not None:
         record["trigger_token"] = token
+    if trigger_kind is not None:
+        # A name outside the vocabulary is written as ``unknown`` instead of dropped: the reader
+        # must still learn that this trace's trigger was not recognised (#1839).
+        record["trigger_kind"] = (
+            trigger_kind if trigger_kind in TRIGGER_KINDS else UNKNOWN_TRIGGER_KIND
+        )
+    if cause_count is not None:
+        # A wake's coalesced changes: a count, never the cause ids, which name the owner's events.
+        record["cause_count"] = max(0, min(int(cause_count), MAX_CAUSE_COUNT))
     if linked_trace_id is not None:
         record["linked_trace_id"] = bounded_id(linked_trace_id)
     if linked_span_id is not None:

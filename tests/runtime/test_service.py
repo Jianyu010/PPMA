@@ -332,6 +332,39 @@ async def test_a_resumed_dispatch_runs_in_a_root_of_its_own(tmp_path: Path) -> N
 
 
 @pytest.mark.anyio
+async def test_an_accepted_trigger_records_what_started_it(tmp_path: Path) -> None:
+    """#1838/#1839: an accept root names its trigger's kind, and a wake counts what it coalesced.
+
+    A reader of ``profile.jsonl`` could not tell why a trace existed: the wakes recorded no token,
+    and no trace said which kind of trigger opened it. The kind is now recorded for every trigger,
+    and a wake also records how many changes it stands for — a count, never the cause ids, which
+    name the owner's events.
+    """
+    profiler = RecordingProfiler()
+    built = helpers.build_runtime(tmp_path, profiling=ProfilingWiring(profiler=profiler))
+    await built.runtime.start()
+    try:
+        await built.runtime.doorbell.ingest(
+            _SPACE,
+            MessageBatch(
+                messages=[helpers.event(_SPACE, "user.request", payload={"text": "hello"})]
+            ),
+        )
+        assert await built.runtime.settle(10.0)
+    finally:
+        await built.runtime.stop()
+
+    accepts = [trace for trace in profiler.traces if trace.kind == "runtime.accept"]
+    by_kind = {trace.trigger_kind: trace for trace in accepts}
+    assert "event" in by_kind, "the ingest names the app event that started it"
+    wake = by_kind.get("surface_change")
+    assert wake is not None, "the committed surface change opened its own wake"
+    assert wake.cause_count is not None, "a wake always says how many changes it coalesced"
+    assert wake.cause_count >= 1
+    assert by_kind["event"].cause_count is None, "only a wake coalesces changes"
+
+
+@pytest.mark.anyio
 async def test_converse_streams_deltas_that_join_to_the_reply(tmp_path: Path) -> None:
     built = helpers.build_runtime(
         tmp_path, agent=helpers.fake_agent({"converse.reply": "fake: hello world"})

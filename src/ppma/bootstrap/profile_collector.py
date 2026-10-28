@@ -234,6 +234,8 @@ class ProfileCollector:
         kind: str,
         *,
         trigger_token: str | None = None,
+        trigger_kind: str | None = None,
+        cause_count: int | None = None,
         linked: TraceLink | None = None,
         recovered: bool = False,
     ) -> TraceScope:
@@ -250,6 +252,8 @@ class ProfileCollector:
             self,
             kind=kind,
             trigger_token=trigger_token,
+            trigger_kind=trigger_kind,
+            cause_count=cause_count,
             linked=linked,
             recovered=recovered,
         )
@@ -419,6 +423,8 @@ class ProfileCollector:
         *,
         kind: str,
         trigger_token: str | None,
+        trigger_kind: str | None,
+        cause_count: int | None,
         linked: TraceLink | None,
         recovered: bool,
     ) -> tuple[str, str] | None:
@@ -448,6 +454,8 @@ class ProfileCollector:
                 at=utc_now(),
                 generation=generation,
                 trigger_token=trigger_token,
+                trigger_kind=trigger_kind,
+                cause_count=cause_count,
                 linked_trace_id=linked.trace_id if linked else None,
                 linked_span_id=linked.span_id if linked else None,
                 recovered=recovered,
@@ -564,6 +572,7 @@ class _RootTrace:
     """One finite execution root: registers on entry, writes its summary on exit."""
 
     __slots__ = (
+        "_cause_count",
         "_collector",
         "_kind",
         "_link",
@@ -571,6 +580,7 @@ class _RootTrace:
         "_recovered",
         "_token",
         "_trace_id",
+        "_trigger_kind",
         "_trigger_token",
     )
 
@@ -580,12 +590,16 @@ class _RootTrace:
         *,
         kind: str,
         trigger_token: str | None,
+        trigger_kind: str | None,
+        cause_count: int | None,
         linked: TraceLink | None,
         recovered: bool,
     ) -> None:
         self._collector = collector
         self._kind = kind
         self._trigger_token = trigger_token
+        self._trigger_kind = trigger_kind
+        self._cause_count = cause_count
         self._linked = linked
         self._recovered = recovered
         self._token: Token[ActiveProfile | None] | None = None
@@ -601,6 +615,8 @@ class _RootTrace:
             begun = self._collector._begin_root(
                 kind=self._kind,
                 trigger_token=self._trigger_token,
+                trigger_kind=self._trigger_kind,
+                cause_count=self._cause_count,
                 linked=self._linked,
                 recovered=self._recovered,
             )
