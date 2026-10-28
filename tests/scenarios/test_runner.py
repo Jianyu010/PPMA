@@ -100,6 +100,7 @@ def test_documented_cases_block_before_process_or_network(
     assert report["attempts_skipped"] == 3
     assert report["cases"][0]["repeat"] is None
     assert report["cases"][0]["attempted"] is False
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def test_probation_cases_run_but_are_never_counted(
@@ -137,6 +138,7 @@ def test_over_budget_blocks_before_execution(
     assert report["planned_attempts"] == 3
     assert report["attempts_skipped"] == 3
     assert report["cases"] == []
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def test_ui_web_cases_are_selected_only_by_a_gui_run(
@@ -528,6 +530,7 @@ def test_interrupted_attempt_has_atomic_inflight_receipt_before_finally(
             assert snapshot["observed_calls_complete"] is False
             assert snapshot["attempts_skipped"] == 1
             assert snapshot["stable_release"] == "NOT_AUTHORIZED"
+            assert snapshot["case_invariants"] == "NOT_VERIFIED"
             raise SystemExit(9)
         return {"state": "OBSERVED_PASS", "calls_used": 1}
 
@@ -571,6 +574,7 @@ def test_invalid_sha_is_never_reported_as_candidate(
     report = json.loads((out / "scenario-execution.json").read_text())
     assert report["candidate_sha"] is None
     assert report["state"] == "BLOCKED"
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def _executable_case() -> Any:
@@ -740,6 +744,40 @@ def test_declared_invariant_the_runner_cannot_check_is_not_verified(
     assert result["state"] == "OBSERVED_PASS"
 
 
+def test_case_invariants_are_recorded_from_the_attempt_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec §8.1's names are decided where their evidence is, and never guessed (#1287)."""
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer(log="unsettled: 0\n"))
+    recorded = _attempt(tmp_path, _executable_case())["case_invariants"]
+    assert recorded["state"] == "NOT_VERIFIED"
+    assert recorded["decided"]["settles"] is True
+    assert recorded["decided"]["requests_answered"] is True
+    assert recorded["unverified"] == [
+        "ends_idle",
+        "flow_policy",
+        "no_failed_dispatches",
+        "within_cap",
+    ], "an empty status never wrote the fields those names judge"
+
+
+def test_a_log_that_never_said_how_it_settled_decides_neither_errors_nor_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absent signal is not a signal that stayed quiet, so the names stay unverified."""
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer())
+    recorded = _attempt(tmp_path, _executable_case())["case_invariants"]
+    assert recorded["unverified"] == [
+        "ends_idle",
+        "flow_policy",
+        "no_errors",
+        "no_failed_dispatches",
+        "settles",
+        "within_cap",
+    ]
+    assert "no_errors" not in recorded["decided"]
+
+
 def test_malformed_evidence_is_recorded_instead_of_aborting_the_run(tmp_path: Path) -> None:
     """Parseable wrong-shaped evidence is an unverified attempt, not a crashed cadence run."""
     scenario = cast(Scenario, SimpleNamespace(id="family"))
@@ -764,6 +802,7 @@ def test_run_claim_requires_every_planned_attempt_even_when_one_verified(
     assert report["cases"][0]["d9_invariants"]["state"] == "VERIFIED"
     assert report["attempts_skipped"] == 2
     assert report["d9_invariants"] == "NOT_VERIFIED"
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def test_predicate_only_failure_is_named_for_the_nightly_retry(
@@ -1090,6 +1129,7 @@ def test_outside_pinned_repo_reservoir_blocks_without_loading(
     report = json.loads((tmp_path / "receipt" / "scenario-execution.json").read_text())
     assert report["reason"] == "scenario root outside pinned repository"
     assert report["d9_invariants"] == "NOT_VERIFIED"
+    assert report["case_invariants"] == "NOT_VERIFIED"
 
 
 def test_child_cannot_forge_wall_seconds_in_receipt(

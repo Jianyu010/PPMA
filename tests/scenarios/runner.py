@@ -21,7 +21,7 @@ from pathlib import Path
 from time import monotonic_ns
 from typing import Any
 
-from tests.scenarios import invariants
+from tests.scenarios import case_checks, invariants
 from tests.scenarios.child_usage import wait_with_child_usage
 from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
 
@@ -84,6 +84,27 @@ def _d9_attempt(
     else:
         receipt["state"] = "VERIFIED"
     return receipt, failure
+
+
+def _case_invariants(artifact_dir: Path) -> dict[str, Any]:
+    """Spec §8.1's hard invariants over the same attempt evidence (#1287).
+
+    A name the evidence cannot decide stays listed as unverified: an absent signal is not a
+    signal that stayed quiet. Like ``d9_invariants`` this is a local observation — it records
+    what the attempt left behind and never promotes one.
+    """
+    try:
+        verdicts = case_checks.assess(artifact_dir)
+    except invariants.MissingEvidence as exc:
+        return {"state": "NOT_VERIFIED", "missing": list(exc.missing)}
+    except Exception:  # malformed evidence must not abort the cadence run
+        return {"state": "NOT_VERIFIED", "reason": "unreadable attempt evidence"}
+    state = "VERIFIED" if verdicts.verified() else "NOT_VERIFIED"
+    return {
+        "state": state,
+        "decided": dict(verdicts.decided),
+        "unverified": list(verdicts.unverified),
+    }
 
 
 def _nightly_retry_is_allowed(tier: str, observation: dict[str, Any]) -> bool:
@@ -265,6 +286,7 @@ def _case_result(
         )
         d9, hard_failure = _d9_attempt(scenario, artifact_dir, secrets=handed)
         result["d9_invariants"] = d9
+        result["case_invariants"] = _case_invariants(artifact_dir)
 
     # These assertions come from checked-in test code, not independently
     # authenticated Actions or physical-model cost accounting. They can only
@@ -468,6 +490,7 @@ def run(
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
         "d9_invariants": "NOT_VERIFIED",
+        "case_invariants": "NOT_VERIFIED",
     }
     try:
         _write_report(out, report)
@@ -627,6 +650,19 @@ def run(
             and all(
                 isinstance(item.get("d9_invariants"), dict)
                 and item["d9_invariants"].get("state") == "VERIFIED"
+                for item in observations
+            )
+            else "NOT_VERIFIED"
+        )
+        # The same rule for spec §8.1's names: every planned slot decided, every attempt's
+        # evidence carrying every name it can decide (#1287).
+        report["case_invariants"] = (
+            "VERIFIED"
+            if decisions
+            and len(decisions) == report["planned_attempts"]
+            and all(
+                isinstance(item.get("case_invariants"), dict)
+                and item["case_invariants"].get("state") == "VERIFIED"
                 for item in observations
             )
             else "NOT_VERIFIED"
