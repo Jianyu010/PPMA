@@ -61,14 +61,13 @@ def _tag(gh: Any, name: str) -> dict[str, Any] | None:
 
 
 def _receipt(
-    *, candidate_sha: str, run_sha: str, actor: str, outcome: str,
+    *, candidate_sha: str, actor: str, outcome: str,
     evidence: str, reason: str, comment_digest: str,
 ) -> str:
     """Canonical durable annotation: never claim an automated Weekly PASS."""
     return (
         "PPMA MANUAL WEEKLY ROLLBACK — NOT AUTOMATED PASS\n"
         f"candidate_sha: {candidate_sha}\n"
-        f"dispatch_main_sha: {run_sha}\n"
         f"operator: {actor}\n"
         f"manual_outcome: {outcome}\n"
         f"evidence_comment: {evidence}\n"
@@ -169,7 +168,7 @@ def attest(
             return block("manual evidence comment identity or attestation mismatch")
         comment_digest = hashlib.sha256(comment["body"].encode("utf-8")).hexdigest()
         message = _receipt(
-            candidate_sha=candidate_sha, run_sha=run_sha, actor=actor,
+            candidate_sha=candidate_sha, actor=actor,
             outcome=outcome, evidence=evidence_url, reason=reason,
             comment_digest=comment_digest,
         )
