@@ -43,6 +43,13 @@ added for the Nightly/release watch). It contains:
 - **Trends** — Nightly success rate, green streak, MTTR, median/p95 duration, open findings, and
   the main branch's red streak.
 
+A scheduled fallback may start hours after the `night=true` dispatch and cancel itself
+when the duplicate guard detects the existing nightly (#1304). For Morning, E2E and
+Nightly trends, the board drops only a cancelled **schedule** with a completed
+**dispatch** from the same branch and Beijing-local night. An unpaired cancellation
+remains cancelled; an underlying failed dispatch remains failed. Raw Actions
+run history is unchanged.
+
 The brief is a projection over the same snapshot: no extra API calls, no writes, and a failure is
 contained to `sections.morning` (`status: "error"`) so the rest of the board still renders. The
 collector spends its detailed-run budget on the Nightly first (`select_detailed_runs`), so the

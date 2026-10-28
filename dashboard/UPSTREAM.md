@@ -82,6 +82,11 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
     of showing empty ScienceDiscovery-specific Playwright/Real E2E sections. Synthetic model,
     fake GUI and external real-app status remain distinct; missing receipts fail closed.
 
+16. `gsb/morning.py`, `tests/test_nightly_duplicate.py`: a delayed cancelled `schedule` fallback is
+    ignored in Nightly-derived views only when the same Beijing night and branch has a
+    completed, exact-workflow `workflow_dispatch` result. Real cancellations stay visible;
+    the morning brief, E2E panel and Nightly trends use the same canonical result (#1829).
+
 ## Added, not patched
 
 - `board-config.ppma.json`: PPMA's workflows, branch line and self-deployment mapping. The
@@ -90,7 +95,8 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 - `gsb/run_window.py`: PPMA's lane run window (patch 6 above); upstream has no equivalent module.
 - `tests/test_run_window.py`: the tests for that module (its paging, the per-trigger bound, the
   refused and truncated slices, and the feeds each lane reads).
-- `gsb/morning.py` and `tests/test_morning.py`: the morning brief (patch 8 above) and its tests;
+- `gsb/morning.py`, `tests/test_morning.py`, `tests/test_nightly_duplicate.py`: the morning
+  brief (patches 8 and 16 above) and its tests;
   upstream has no equivalent.
 - `gsb/daily_history.py`, `gsb/history_sync.py`, `backfill.py`: the local per-day store and the
   reads that fill it (patches 9 and 10 above).

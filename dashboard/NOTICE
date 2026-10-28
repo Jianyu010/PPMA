@@ -28,7 +28,9 @@ upstream and unchanged:
   gsb/ppma_e2e.py        new: PPMA-specific Nightly E2E status, provenance and
                          bounded real-app classifier receipt projection
   gsb/morning.py         new: read-only morning brief (verdict, soak/live proof,
-                         release readiness, deduplicated triage, trends)
+                         release readiness, deduplicated triage, trends; late
+                         cancelled schedule duplicates do not override the
+                         same-night completed dispatch (#1829)
   gsb/collectors.py      bounded per-person Issue/PR search totals and lifecycle attribution (#1726);
                          the CI section reads the same merged window
   gsb/ci_lanes.py        each lane reports its own collected_since and the
@@ -55,6 +57,7 @@ upstream and unchanged:
 README.md replaces the template's own README with PPMA's integration notes.
 board-config.ppma.json, gsb/run_window.py, gsb/daily_history.py,
 gsb/history_sync.py, backfill.py, gsb/morning.py, tests/test_morning.py,
+tests/test_nightly_duplicate.py,
 gsb/ppma_e2e.py, tests/test_ppma_e2e.py,
 tests/test_person_lifecycle.py,
 UPSTREAM.md and this NOTICE are new files.
