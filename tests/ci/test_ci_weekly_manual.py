@@ -14,7 +14,7 @@ from scripts import ci_weekly_manual as manual
 SHA = "a" * 40
 MAIN = "b" * 40
 NOW = datetime(2026, 10, 28, 10, 0, tzinfo=UTC)
-URL = f"https://github.com/Jianyu010/PPMA/issues/1893#issuecomment-12345"
+URL = "https://github.com/Jianyu010/PPMA/issues/1893#issuecomment-12345"
 BODY = f"MANUAL_WEEKLY_RUN\nCandidate SHA: {SHA}\nOutcome: PASS\nRun checks: make check\n"
 
 
