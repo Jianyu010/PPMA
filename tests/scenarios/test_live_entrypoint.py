@@ -384,4 +384,4 @@ def test_redacted_failure_code_precedence_matches_hard_verdict(
     seen = driver.Observation(problems=problems, unsettled=unsettled)
     code = live._failure_code(steps, seen, sent, refused, cap)
     assert code == expected
-    assert (code is None) == (expected is None)
+    assert (code is None) == (all(steps) and not problems and not unsettled and not refused and sent <= cap)
