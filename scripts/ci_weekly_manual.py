@@ -9,6 +9,7 @@ prove an automated full run. No untrusted candidate code is executed.
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -163,7 +164,7 @@ def attest(
             or f"Candidate SHA: {candidate_sha}" not in comment["body"].splitlines()
             or f"Outcome: {outcome}" not in comment["body"].splitlines()
             or "MANUAL_WEEKLY_RUN" not in comment["body"].splitlines()
-            or f"Run checks: " not in comment["body"]
+            or "Run checks: " not in comment["body"]
         ):
             return block("manual evidence comment identity or attestation mismatch")
         comment_digest = hashlib.sha256(comment["body"].encode("utf-8")).hexdigest()
@@ -192,16 +193,23 @@ def attest(
             return block("annotation creation not confirmed")
         # Create-only Git ref. Never use PATCH/DELETE and never retry an
         # ambiguous POST: reread it to distinguish success from failure.
-        try:
+        with suppress(OSError, ValueError, TypeError, urllib.error.HTTPError):
             gh.call(
                 "POST", "/git/refs", {"ref": f"refs/tags/{name}", "sha": tag["sha"]}
             )
-        except (OSError, ValueError, TypeError, urllib.error.HTTPError):
-            pass
         final = _tag(gh, name)
-        if final is None or final["object"].get("sha") != candidate_sha or final["message"] != message:
+        if (
+            final is None
+            or final["object"].get("sha") != candidate_sha
+            or final["message"] != message
+        ):
             return block("manual ref unconfirmed or conflicting")
-        result.update(tag=name, state="MANUAL_ATTESTED", reason="create-only manual rollback ref", created=True)
+        result.update(
+            tag=name,
+            state="MANUAL_ATTESTED",
+            reason="create-only manual rollback ref",
+            created=True,
+        )
         return result
     except (OSError, ValueError, TypeError, KeyError, urllib.error.HTTPError):
         return block("GitHub manual attestation evidence unavailable")
