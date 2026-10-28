@@ -111,7 +111,7 @@ def test_retry_new_run_id_does_not_mutate_ref() -> None:
     gh = FakeGitHub()
     assert run(gh)["state"] == "MANUAL_ATTESTED"
     gh.calls.clear()
-    result = run(gh, run_id=999, attempt=2)
+    result = run(gh, run_id=999, attempt=2, run_sha="d" * 40)
     assert result["state"] == "MANUAL_ATTESTED"
     assert result["created"] is False
     assert all(method == "GET" for method, _ in gh.calls)
