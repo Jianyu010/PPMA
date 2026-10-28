@@ -25,7 +25,7 @@ from ppma.hyper_agent.adapters.agents.latency import (
     p95,
     percentile,
 )
-from ppma.hyper_agent.ports.shadow_pair import EngineIdentity
+from ppma.hyper_agent.ports.types import EngineIdentity
 
 _ENGINE_A = EngineIdentity(provider="ollama", model="qwen3:4b", digest="sha256:aaaa")
 _ENGINE_B = EngineIdentity(provider="ollama", model="qwen3:0.6b", digest="sha256:b0b0")

@@ -1476,8 +1476,8 @@ offline. See `docs/specs/hyperagent-runtime-settings.md`.
 
 The optional local-model install and managed-runtime restart are separate GUI actions (#773),
 with distinct client methods and rendered-button regression tests. HyperAgent's process-local
-diagnostics also estimate API tokens replaced by direct live local replies, excluding fallback,
-shadow and replay. Bootstrap joins these content-free counters to `/_local/status` for the home
+diagnostics also estimate API tokens replaced by direct live local replies, excluding fallback
+and replay. Bootstrap joins these content-free counters to `/_local/status` for the home
 token dock; actual usage is preserved and no Core/Storage commit or shared ask-port change is made.
 
 The home dock also reads CPU/RSS for the configured local Ollama service (#773). Bootstrap owns
@@ -1492,8 +1492,9 @@ HyperAgent admits conversation, event gating and extraction; exit checks, jurisd
 Commander decisions and mission execution retain their existing chain. Native Ollama uses bounded
 async streaming, a RAM-sized per-request context, and runtime generation counters for tokens/s.
 The 120-second interactive deadline includes queue, repair and backup; longer background budgets
-stay separate. Dial 100 is API-only, including failures and shadow work. Per-task live/replay
-usage and the five-row numeric home dock are observations; they add no business commit authority.
+stay separate. With the switch off, routing is API-only, failures included (#1767 §8.3.1).
+Per-task live/replay usage and the five-row numeric home dock are observations; they add no
+business commit authority.
 
 ### Experimental fast-event rollout (#405)
 

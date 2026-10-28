@@ -584,12 +584,16 @@ blocks nothing (a guess is not a limit), and the estimate is a floor rather than
 the text — instructions, question, context, history, a shape's schema, a tool's description — and
 leaves attachments out, because a picture is bytes rather than characters.
 
-**The comparison is cancelled in both states.** §8.3.4 stopped local/API parallel comparison, so
-the paragraphs below describe a subsystem that no longer runs: the switch has no shadow field for a
-client to set, a saved enable is forced off on every read, and the router offers no pair in either
-state (SW04/SW13). The modules and the `shadow` diagnostics block still exist in the tree and are
-deleted next; until then they are inert, and the block reports zeros. The sampling rules below are
-kept as the record of what was cancelled, not as behaviour.
+**The comparison is cancelled in both states, and its code is gone.** §8.3.4 stopped local/API
+parallel comparison, so the paragraphs below describe a subsystem that no longer runs: the switch
+has no shadow field for a client to set, a saved enable is forced off on every read, and the router
+offers no pair in either state (SW04/SW13). The modules that drew, stored, compared and profiled a
+pair are deleted, along with the `shadow` block of the diagnostics answer and the pair store the
+runtime wired: there is no sampler to switch off, which is a stronger statement than a sampler that
+stays off, and the settings field remains only so an old file is read rather than rejected. The
+sampling rules below are kept as the record of what was cancelled, not as behaviour: the file,
+class and field names in them are the names the cancelled code had, and none of them is read by
+this build.
 
 **Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
 engine may later be asked the same frozen request the API is answering anyway — after the reply,
