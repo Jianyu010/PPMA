@@ -205,9 +205,10 @@ class Profiler(Protocol):
         """Start one finite root trace; ``linked`` names the cause when this is a new root.
 
         ``trigger_kind`` is one name from :data:`TRIGGER_KINDS`, and ``cause_count`` is how many
-        changes a coalesced wake stands for. Both exist so a reader can tell what opened a trace
-        without inferring it from the shape of the spans (#1839); neither carries an identifier or
-        a user's words.
+        cause ids a coalesced wake carries — ``0`` when it names none, as on recovery. Both exist
+        so a reader can tell what opened a trace without inferring it from the shape of the spans
+        (#1839); neither carries an identifier or a user's words, and the count is never the ids
+        themselves.
         """
         ...
 

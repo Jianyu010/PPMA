@@ -65,7 +65,7 @@ and pays one attribute read.
 | `span_id` | ULID minted per span | One stage inside a trace |
 | `trigger_token` | the existing hashed `TRACE_TOKEN` (hex), else a 32-hex digest | Ties a trace to the *same* trigger the server already logs; never a raw user string |
 | `trigger_kind` | one name from a closed vocabulary | Which kind of trigger opened the trace; see §3.1 |
-| `cause_count` | integer | How many surface changes a coalesced wake stands for; a count only, never the ids |
+| `cause_count` | integer | How many cause ids a coalesced wake carries; a count only, never the ids |
 | `parent_span_id` | a span in the same trace | Nesting; `null` only on a root's own first span |
 
 ### 3.1 What opened a trace
@@ -79,9 +79,12 @@ trigger type then shows up in the log as a name worth adding. The vocabulary liv
 does not know, while the mapping from a `Trigger` to one of these names stays in `ppma.runtime`
 (`common` imports nothing, §4).
 
-`cause_count` is how many unreviewed changes a `surface_change` wake coalesced. Zero is a real
-answer — a wake rebuilt on recovery reviews every unreviewed change — so it is recorded as `0`, not
-omitted. It is a count of the causes, never their ids: those are ledger ids of the owner's events.
+`cause_count` is how many cause ids a `surface_change` wake carries — the unreviewed changes its
+pass reviews. Zero is a real answer, so it is recorded as `0` and not omitted, and it means the
+wake names no cause at all: a wake rebuilt on recovery, which reviews every unreviewed change, but
+also a wake derived from a trigger whose change has no ledger id to give (a converse turn, a
+mission message). The count therefore says how many causes were *named*, not how many changes one
+pass merged. It is a count, never the ids themselves: those are ledger ids of the owner's events.
 
 Both fields are optional and appear only when the caller knows them. A `dispatch.run`, a delivery
 root or a mission stage names no accepted trigger, so its `trace_start` carries neither.

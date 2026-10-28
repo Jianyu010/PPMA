@@ -27,11 +27,13 @@ from ppma.core.triggers import (
     UserMessageTrigger,
 )
 from ppma.hyper_agent.ports import TransientInferenceError
+from ppma.runtime import lanes
 from ppma.runtime.lanes import (
     Lane,
     LaneItem,
     RetryPolicy,
     _cause_count,
+    _diagnostic_trace,
     _FairQueue,
     _trigger_kind,
     _trigger_token,
@@ -443,14 +445,36 @@ def test_every_trigger_in_the_union_names_one_profiler_kind() -> None:
     assert _trigger_kind(object.__new__(object)) == UNKNOWN_TRIGGER_KIND  # type: ignore[arg-type]
 
 
-def test_only_a_wake_reports_how_many_changes_it_coalesced() -> None:
-    """#1839: a count of the changes a wake stands for, and never an id that names them."""
+def test_only_a_wake_reports_how_many_causes_it_names() -> None:
+    """#1839: a count of the cause ids a wake carries, and never an id that names them."""
     wake = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, ("a", "b", "c"))
     assert _cause_count(wake) == 3
-    # Zero is a real answer: a wake rebuilt on recovery reviews every unreviewed change.
+    # Zero is a real answer, and it does not mean "recovery": a wake that names no cause reviews
+    # every unreviewed change, whether it was rebuilt after a crash or derived from a trigger
+    # whose change has no ledger id to give (#1846 F1).
     assert _cause_count(SurfaceChangedTrigger("s1", (), _NOW, 1)) == 0
     assert _cause_count(TimerTrigger(space="s1", timer_id="t1", fired_at=_NOW)) is None
     assert _cause_count(ContinuationTrigger(space="s1", event_id="e1")) is None
+
+
+def test_a_broken_token_does_not_relabel_the_trigger_or_drop_its_cause_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1846 F2: only the token encodes an id, so only the token may fail.
+
+    A mission-protocol drift that leaves ``message.message_id`` unreadable must still tell a
+    reader that a mission message opened the trace, and must not erase the wake's cause count.
+    """
+
+    def broken(trigger: Trigger) -> str | None:
+        raise AttributeError("message_id")
+
+    monkeypatch.setattr(lanes, "_trigger_token", broken)
+    wake = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, ("a", "b"))
+    token, kind, count = _diagnostic_trace(wake)
+    assert token is None
+    assert kind == "surface_change"
+    assert count == 2
 
 
 def test_a_finished_ingestion_and_a_mission_message_name_their_cause() -> None:

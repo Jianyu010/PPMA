@@ -141,19 +141,35 @@ def _trigger_kind(trigger: Trigger) -> str:
 
 
 def _cause_count(trigger: Trigger) -> int | None:
-    """How many changes a wake coalesced; ``None`` for a trigger that is not a wake.
+    """How many cause ids a wake carries; ``None`` for a trigger that is not a wake.
 
-    Zero is a real answer: a wake rebuilt on recovery reviews every unreviewed change.
+    Zero is a real answer: a wake that names no cause reviews every unreviewed change. That is a
+    recovery wake, but also a wake derived from a trigger whose change has no ledger id to name (a
+    converse turn, a mission message), so the count says how many were *named*, not how many were
+    merged into this pass.
     """
     return len(trigger.causes) if isinstance(trigger, SurfaceChangedTrigger) else None
 
 
-def _diagnostic_trace(trigger: Trigger) -> tuple[str | None, str, int | None]:
-    """The trigger's trace diagnostics: a broken one never strands the already-dequeued work."""
+def _diagnosed[T](call: Callable[[], T]) -> T | None:
+    """Run one diagnostic derivation; a broken one reports ``None`` instead of raising."""
     try:
-        return _trigger_token(trigger), _trigger_kind(trigger), _cause_count(trigger)
+        return call()
     except Exception:
-        return None, UNKNOWN_TRIGGER_KIND, None
+        return None
+
+
+def _diagnostic_trace(trigger: Trigger) -> tuple[str | None, str, int | None]:
+    """The trigger's trace diagnostics: a broken one never strands the already-dequeued work.
+
+    Each value is derived on its own: only the token can fail (it encodes an id), so a broken id
+    must not relabel a perfectly known trigger as ``unknown`` or drop its cause count.
+    """
+    return (
+        _diagnosed(lambda: _trigger_token(trigger)),
+        _diagnosed(lambda: _trigger_kind(trigger)) or UNKNOWN_TRIGGER_KIND,
+        _diagnosed(lambda: _cause_count(trigger)),
+    )
 
 
 @dataclass(frozen=True, slots=True)
