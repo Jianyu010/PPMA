@@ -120,6 +120,11 @@ def test_probation_cases_run_but_are_never_counted(
     )
     assert [row["counts"] for row in report["cases"]] == [False, False, False]
     assert all(row["state"] == "OBSERVED_PASS" for row in report["cases"])
+    # §15: the lane reports its rows and rate; its checkpoint observer is what refuses it.
+    assert report["counted_cases"] == 0
+    assert report["counted_passes"] == 0
+    assert report["pass_rate"] is None
+    assert report["pass_rate_warning"] is False
 
     documented = _invoke(tmp_path, monkeypatch, [_case()])
     assert documented["cases"][0]["counts"] is True
@@ -185,8 +190,10 @@ def test_failed_local_assertion_cannot_unblock_soak(
 
     monkeypatch.setattr(runner, "_case_result", failed)
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
-    assert report["cases"][0]["state"] == "FAIL"
-    assert report["observed_calls_used"] == 1
+    assert [row["state"] for row in report["cases"]] == ["FAIL", "FAIL", "FAIL"]
+    assert report["observed_calls_used"] == 3
+    assert report["counted_passes"] == 0
+    assert report["reason"] == "no counted case passed; the Weekly bar is not met"
     assert report["state"] == "BLOCKED"
 
 
@@ -330,9 +337,10 @@ def test_three_repeats_reserve_budget_before_any_model_call(
     assert report["observed_calls_used"] == 0
 
 
-def test_failure_on_second_repeat_stops_remaining_paid_attempts(
+def test_a_failing_repeat_costs_its_slot_and_the_rate_still_counts_the_case(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """D4's bar is two of three, so the third sample is bought and one bad one still passes."""
     calls: list[int] = []
 
     def observed(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -342,13 +350,68 @@ def test_failure_on_second_repeat_stops_remaining_paid_attempts(
         return {"state": "OBSERVED_PASS", "calls_used": 1}
 
     monkeypatch.setattr(runner, "_case_result", observed)
-    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
-    assert calls == [1, 2]
-    assert [item["repeat"] for item in report["cases"]] == [1, 2]
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
+    assert calls == [1, 2, 3]
+    assert [item["repeat"] for item in report["cases"]] == [1, 2, 3]
     assert report["planned_attempts"] == 3
-    assert report["observed_calls_used"] == 2
-    assert report["attempts_skipped"] == 1
+    assert report["observed_calls_used"] == 3
+    assert report["attempts_skipped"] == 0
+    assert report["counted_passes"] == 1
+    assert report["case_verdicts"] == [
+        {
+            "scenario_id": "synthetic-family",
+            "case_id": "synthetic",
+            "counts": True,
+            "attempts": 3,
+            "passes": 2,
+            "hard_failures": 0,
+            "state": "PASS",
+        }
+    ]
     assert report["stable_release"] == "NOT_AUTHORIZED"
+
+
+def test_a_case_that_fails_two_of_three_repeats_does_not_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two red samples are a failed case, whatever the third one found."""
+    samples = iter(["OBSERVED_PASS", "FAIL"])
+
+    monkeypatch.setattr(
+        runner,
+        "_case_result",
+        lambda *args, **kwargs: {"state": next(samples, "FAIL"), "calls_used": 1},
+    )
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert [item["state"] for item in report["cases"]] == ["OBSERVED_PASS", "FAIL", "FAIL"]
+    assert report["counted_passes"] == 0
+    assert report["case_verdicts"][0]["state"] == "FAIL"
+    assert report["pass_rate"] == 0.0
+    assert report["pass_rate_warning"] is True
+
+
+def test_a_counted_pass_that_came_with_a_hard_failure_is_not_a_counted_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§13 refuses a counted pass carrying a hard-invariant failure, whatever the rate says."""
+    samples = iter(
+        [
+            {"state": "OBSERVED_PASS", "calls_used": 1},
+            {
+                "state": "FAIL",
+                "reason": "declared hard invariant failed",
+                "hard_invariant_failed": True,
+                "calls_used": 1,
+            },
+            {"state": "OBSERVED_PASS", "calls_used": 1},
+        ]
+    )
+    monkeypatch.setattr(runner, "_case_result", lambda *args, **kwargs: dict(next(samples)))
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert report["case_verdicts"][0]["state"] == "PASS"
+    assert report["case_verdicts"][0]["hard_failures"] == 1
+    assert report["counted_passes"] == 0
+    assert report["pass_rate"] == 0.0
 
 
 def test_nightly_predicate_failure_is_retried_once_and_the_second_decides(
@@ -455,7 +518,8 @@ def test_weekly_predicate_failure_is_not_retried(
 
     monkeypatch.setattr(runner, "_case_result", failed)
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite", calls=1)])
-    assert attempted == [1]
+    # Three independent samples, and not one of them a retry of another (§7.2, D4).
+    assert attempted == [1, 1, 1]
     assert report["retried_attempts"] == 0
 
 
@@ -493,13 +557,17 @@ def test_second_attempt_os_error_preserves_prior_evidence_and_unknown_cost(
 
     monkeypatch.setattr(runner, "_case_result", interrupted)
     monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
-    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
-    assert attempted == 2
-    assert [item["state"] for item in report["cases"]] == ["OBSERVED_PASS", "BLOCKED"]
-    assert [item["repeat"] for item in report["cases"]] == [1, 2]
-    assert report["observed_calls_used"] == 1
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
+    assert attempted == 3
+    assert [item["state"] for item in report["cases"]] == [
+        "OBSERVED_PASS",
+        "BLOCKED",
+        "OBSERVED_PASS",
+    ]
+    assert [item["repeat"] for item in report["cases"]] == [1, 2, 3]
+    assert report["observed_calls_used"] == 2
     assert report["observed_calls_complete"] is False
-    assert report["attempts_skipped"] == 1
+    assert report["attempts_skipped"] == 0
     assert "physical call count unknown" in report["cases"][1]["reason"]
     assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
 
@@ -792,17 +860,23 @@ def test_malformed_evidence_is_recorded_instead_of_aborting_the_run(tmp_path: Pa
     assert failure is None
 
 
-def test_run_claim_requires_every_planned_attempt_even_when_one_verified(
+def test_verified_evidence_does_not_turn_a_red_lane_green(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A verified first attempt followed by a stop is 1 of 3, never a run-level VERIFIED."""
+    """Every repeat is decided, and complete evidence on a failing case never passes the run."""
     monkeypatch.setattr(subprocess, "Popen", _failing_assertion_writer())
     report = _invoke(tmp_path, monkeypatch, [_executable_case()])
-    assert len(report["cases"]) == 1
-    assert report["cases"][0]["d9_invariants"]["state"] == "VERIFIED"
-    assert report["attempts_skipped"] == 2
-    assert report["d9_invariants"] == "NOT_VERIFIED"
+    assert len(report["cases"]) == 3
+    assert all(row["d9_invariants"]["state"] == "VERIFIED" for row in report["cases"])
+    assert report["attempts_skipped"] == 0
+    # The evidence covered every D9 invariant, and the attempt still failed its predicate:
+    # complete evidence never turns a red lane green. §8.1's names stay unverified because
+    # this fixture's empty status never wrote the fields they judge (#1287).
+    assert report["d9_invariants"] == "VERIFIED"
     assert report["case_invariants"] == "NOT_VERIFIED"
+    assert all("case_invariants" in row for row in report["cases"])
+    assert report["counted_passes"] == 0
+    assert report["reason"] == "no counted case passed; the Weekly bar is not met"
 
 
 def test_predicate_only_failure_is_named_for_the_nightly_retry(
@@ -1268,4 +1342,7 @@ def test_attempt_os_error_keeps_unknown_cost_without_fictitious_wall_time(
     assert "wall_seconds" not in report["cases"][0]
     assert report["observed_calls_complete"] is False
     assert "calls_used" not in report["cases"][0]
-    assert report["attempts_skipped"] == 2
+    # D4 decides the slot, not the tree: every planned repeat is still attempted, and the
+    # run is red because no counted case passed.
+    assert report["attempts_skipped"] == 0
+    assert report["counted_passes"] == 0
