@@ -1076,10 +1076,11 @@ class Events:
             deltas.append(effects.record(updated))
             if updated.verdict == effect.verdict:
                 continue  # the evidence grew; the answer did not, so nothing follows it
-            started, pending = await self._continue_reviews(space, updated, continued)
-            if updated.verdict == effects.CONTRADICTED and (started or not pending):
-                # A mission still running this dispatch is woken by its report-time review
-                # instead: one contradiction is one wake (#1849 F2).
+            pending = await self._continue_reviews(space, updated, continued)
+            if updated.verdict == effects.CONTRADICTED and not pending:
+                # A mission still running a dispatch that proposed this effect is woken by that
+                # mission's review instead, which reads the same answer: one contradiction is one
+                # wake, also when the effect has a settled proposer besides (#1849 F2, F8).
                 deltas.append(self._contradiction_wake(updated))
         # One write per Worker: an item two effects share still continues each review in order.
         deltas.extend(
@@ -1090,17 +1091,17 @@ class Events:
 
     async def _continue_reviews(
         self, space: str, effect: effects.Effect, into: dict[str, WorkerRecord]
-    ) -> tuple[int, int]:
+    ) -> int:
         """Continue each proposing mission's review with what the app said of ``effect``.
 
-        Returns what it continued and what it left to a review still to run. A mission whose
-        Worker is still running it has no review to continue: its report-time review reads this
-        answer itself, and continuing here too would append a second held verdict and a second
-        wake for one contradiction (#1849 F2).
+        Returns how many it left to a review still to run. A mission whose Worker is still
+        running it has no review to continue: its report-time review reads this answer itself,
+        and continuing here too would append a second held verdict and a second wake for one
+        contradiction (#1849 F2, F8).
         """
-        started = pending = 0
+        pending = 0
         if effect.verdict is None:
-            return started, pending
+            return pending
         for dispatch_id in effect.proposed_by:
             worker = await self._worker_of(space, dispatch_id)
             if worker is not None and worker.running == dispatch_id:
@@ -1114,8 +1115,7 @@ class Events:
             )
             if after is not None:
                 into[worker.key] = after
-                started += 1
-        return started, pending
+        return pending
 
     async def _worker_of(self, space: str, dispatch_id: str) -> WorkerRecord | None:
         """The Worker the dispatch ``dispatch_id`` ran on, if its record is readable."""

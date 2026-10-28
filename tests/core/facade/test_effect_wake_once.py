@@ -34,7 +34,9 @@ from ppma_contracts.ids import new_ulid
 SPACE = "personal"
 NOW = datetime(2026, 10, 1, 12, tzinfo=UTC)
 WORK = "code://github/acme/notes/issues/1"
+SETTLED_WORK = "code://github/acme/notes/issues/2"
 DISPATCH = "d-running"
+SETTLED = "d-settled"
 COMMAND = "cmd-1"
 ITEM = "blk-1"
 
@@ -52,20 +54,29 @@ def _removal() -> Message:
     )
 
 
-async def _store(*, running: str | None) -> InMemoryStateStore:
-    """An effect of ``DISPATCH``, and its Worker running that dispatch or done with it."""
-    store = InMemoryStateStore(clock=lambda: NOW)
+def _effect(proposed_by: tuple[str, ...]) -> StateChange:
     effect = effects.Effect(
         command_id=COMMAND,
         target="notes",
         type="notes.add_block",
-        proposed_by=(DISPATCH,),
+        proposed_by=proposed_by,
         issued_at=NOW,
         window_ends_at=NOW + effects.EFFECT_WINDOW,
         item_ids=(ITEM,),
     )
+    return StateChange(key=effects.effect_key(COMMAND), value=effect.model_dump(mode="json"))
+
+
+def _dispatch(dispatch_id: str, work: str) -> StateChange:
+    return StateChange(
+        key=dispatch_key(dispatch_id),
+        value={"goal": "check the plan", "budget": {"max_wall_seconds": 300}, "work": work},
+    )
+
+
+def _worker(key: str, *, running: str | None) -> StateChange:
     worker = WorkerRecord(
-        key=WORK,
+        key=key,
         partition=Partition(space=SPACE, engine="roster"),
         transcript=(TranscriptMessage(kind=MessageKind.BASE, text="base"),),
         watermark=0,
@@ -74,19 +85,31 @@ async def _store(*, running: str | None) -> InMemoryStateStore:
         created_at=NOW,
         last_input_at=NOW,
     )
+    return StateChange(key=worker_record_key(key), value=worker.model_dump(mode="json"))
+
+
+async def _store(*, running: str | None) -> InMemoryStateStore:
+    """An effect of ``DISPATCH``, and its Worker running that dispatch or done with it."""
+    store = InMemoryStateStore(clock=lambda: NOW)
+    await store.commit(
+        SPACE,
+        (_effect((DISPATCH,)), _dispatch(DISPATCH, WORK), _worker(WORK, running=running)),
+        CommitProvenance(actor="test", trigger="seed", decision_id=None, basis=(), at=NOW),
+    )
+    return store
+
+
+async def _mixed_store() -> InMemoryStateStore:
+    """One effect two missions proposed: one settled, one still running its dispatch."""
+    store = InMemoryStateStore(clock=lambda: NOW)
     await store.commit(
         SPACE,
         (
-            StateChange(key=effects.effect_key(COMMAND), value=effect.model_dump(mode="json")),
-            StateChange(
-                key=dispatch_key(DISPATCH),
-                value={
-                    "goal": "check the plan",
-                    "budget": {"max_wall_seconds": 300},
-                    "work": WORK,
-                },
-            ),
-            StateChange(key=worker_record_key(WORK), value=worker.model_dump(mode="json")),
+            _effect((SETTLED, DISPATCH)),
+            _dispatch(SETTLED, SETTLED_WORK),
+            _dispatch(DISPATCH, WORK),
+            _worker(SETTLED_WORK, running=None),
+            _worker(WORK, running=DISPATCH),
         ),
         CommitProvenance(actor="test", trigger="seed", decision_id=None, basis=(), at=NOW),
     )
@@ -143,3 +166,20 @@ async def test_the_same_contradiction_continued_by_a_settled_workers_review_wake
     texts = [message["text"] for message in (worker_delta[0].value or {})["transcript"]]
     assert any("continued" in text and ITEM in text for text in texts)
     assert [wake.key for wake in _wakes(deltas)] == [wake_key("id-0")]
+
+
+@pytest.mark.anyio
+async def test_a_settled_proposer_does_not_wake_for_the_running_ones_contradiction() -> None:
+    events = _events(await _mixed_store())
+
+    deltas = await events._effect_verdicts(SPACE, (_removal(),))
+
+    # The settled mission's transcript says what the app reported, and no wake is written for it:
+    # the mission still running the other dispatch wakes the Commander once, at its review, which
+    # reads the same contradiction (#1849 F8).
+    assert _wakes(deltas) == []
+    settled = [delta for delta in deltas if delta.key == worker_record_key(SETTLED_WORK)]
+    assert len(settled) == 1
+    texts = [message["text"] for message in (settled[0].value or {})["transcript"]]
+    assert any("continued" in text and ITEM in text for text in texts)
+    assert all(delta.key != worker_record_key(WORK) for delta in deltas)
