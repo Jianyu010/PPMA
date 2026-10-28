@@ -6,6 +6,7 @@ import unittest
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from scripts.diagnose_one_shot import diagnose
 
@@ -23,7 +24,7 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
                 "message_json TEXT, recorded_at TEXT);"
             )
 
-    def state(self, key: str, value: dict) -> None:
+    def state(self, key: str, value: dict[str, Any]) -> None:
         with sqlite3.connect(self.path) as connection:
             connection.execute(
                 "INSERT INTO state VALUES (?, ?, ?, ?, ?, ?)",
@@ -65,7 +66,7 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
             {"status": "settled", "event_ids": [f"user-on-{day}"], "id": ident},
         )
 
-    def report(self) -> dict:
+    def report(self) -> dict[str, Any]:
         return diagnose(self.path, start=date(2026, 10, 27), days=2)
 
     def test_distinct_cross_day_write_commands_are_visible_without_note_text(self) -> None:
@@ -76,32 +77,32 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
         self.event(2, "command.outcome", 27, cause="first")
         self.event(3, "command.outcome", 28, cause="second")
         report = self.report()
-        self.assertEqual([x["command_id"] for x in report["obsidian_writes"]], ["first", "second"])
-        self.assertEqual(report["counts_per_day"]["writes"], {"2026-10-27": 1, "2026-10-28": 1})
-        self.assertEqual(report["obsidian_writes"][0]["outcomes"][0]["status"], "executed")
-        self.assertTrue(report["obsidian_writes"][1]["outcomes"][0]["verified_on_disk"])
-        self.assertIn("multiple_write_commands", report["signals_not_verdicts"][0])
-        self.assertEqual(len(report["notifications"]), 1)
+        assert [x["command_id"] for x in report["obsidian_writes"]] == ["first", "second"]
+        assert report["counts_per_day"]["writes"] == {"2026-10-27": 1, "2026-10-28": 1}
+        assert report["obsidian_writes"][0]["outcomes"][0]["status"] == "executed"
+        assert report["obsidian_writes"][1]["outcomes"][0]["verified_on_disk"]
+        assert "multiple_write_commands" in report["signals_not_verdicts"][0]
+        assert len(report["notifications"]) == 1
         serialized = json.dumps(report)
         for private in ("PRIVATE_NOTE_TEXT", "PRIVATE_TITLE", "PRIVATE_NOTE_IDENTIFIER"):
-            self.assertNotIn(private, serialized)
+            assert private not in serialized
 
     def test_same_command_redelivery_distinct_from_new_command(self) -> None:
         self.command("first", 27)
         self.event(1, "command.outcome", 27, cause="first")
         self.event(2, "command.outcome", 28, cause="first")
         report = self.report()
-        self.assertEqual(len(report["obsidian_writes"]), 1)
-        self.assertEqual(len(report["obsidian_writes"][0]["outcomes"]), 2)
-        self.assertIn("repeated_outcomes_for_one_command_id", report["signals_not_verdicts"])
+        assert len(report["obsidian_writes"]) == 1
+        assert len(report["obsidian_writes"][0]["outcomes"]) == 2
+        assert "repeated_outcomes_for_one_command_id" in report["signals_not_verdicts"]
 
     def test_fresh_notice_without_new_write_is_not_misclassified(self) -> None:
         self.command("first", 27)
         self.command("notice", 28, operation="ui.notify")
         report = self.report()
-        self.assertEqual(report["counts_per_day"]["writes"], {"2026-10-27": 1})
-        self.assertEqual(report["counts_per_day"]["notifications"], {"2026-10-28": 1})
-        self.assertEqual(len(report["obsidian_writes"]), 1)
+        assert report["counts_per_day"]["writes"] == {"2026-10-27": 1}
+        assert report["counts_per_day"]["notifications"] == {"2026-10-28": 1}
+        assert len(report["obsidian_writes"]) == 1
 
     def test_recurring_plan_evidence_exposes_no_plan_body(self) -> None:
         self.state("surface/plans/private-plan", {
@@ -110,23 +111,31 @@ class DuplicateObsidianDiagnosisTests(unittest.TestCase):
             }}],
         })
         report = self.report()
-        self.assertTrue(report["recurring_plans"][0]["obsidian_effect"])
-        self.assertNotIn("private-plan", json.dumps(report))
-        self.assertNotIn("PRIVATE_NOTE_TEXT", json.dumps(report))
+        assert report["recurring_plans"][0]["obsidian_effect"]
+        assert "private-plan" not in json.dumps(report)
+        assert "PRIVATE_NOTE_TEXT" not in json.dumps(report)
 
     def test_invalid_selected_record_never_masquerades_as_no_command(self) -> None:
         with sqlite3.connect(self.path) as connection:
             connection.execute(
                 "INSERT INTO state VALUES ('me', 'commands/bad', '[1,2]', 1, '', '{}')"
             )
-        with self.assertRaisesRegex(ValueError, "not a JSON object"):
+        try:
             self.report()
+        except ValueError as exc:
+            assert "not a JSON object" in str(exc)
+        else:
+            raise AssertionError("invalid state record was silently accepted")
 
     def test_missing_database_is_not_created(self) -> None:
         missing = self.path.parent / "missing.sqlite"
-        with self.assertRaisesRegex(ValueError, "not an existing regular file"):
+        try:
             diagnose(missing, start=date(2026, 10, 27))
-        self.assertFalse(missing.exists())
+        except ValueError as exc:
+            assert "not an existing regular file" in str(exc)
+        else:
+            raise AssertionError("missing database unexpectedly accepted")
+        assert not missing.exists()
 
 
 if __name__ == "__main__":
