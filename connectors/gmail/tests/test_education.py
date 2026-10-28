@@ -280,6 +280,23 @@ def test_a_move_written_after_the_old_date_is_still_a_move() -> None:
 @pytest.mark.parametrize(
     "body",
     [
+        "The problem set is due November 3, 2026, but the final exam was moved to "
+        "December 10, 2026.",
+        "Assignment 2 is due November 3, 2026; office hours run from 2:00 to 3:00 on November 4.",
+    ],
+)
+def test_another_events_move_does_not_hijack_the_deadline(body: str) -> None:
+    # A movement word after the deadline date only speaks for that date when what sits between
+    # them is the deadline's own clause (#1886 F35).
+    notice = education.extract(mail("CS 101 Problem Set 3", body))
+    assert notice is not None
+    assert notice.due is not None
+    assert notice.due.at == "2026-11-03"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
         "The deadline from the registrar is November 3, 2026.",
         "The deadline from the syllabus is November 3, 2026.",
     ],

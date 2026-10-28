@@ -124,6 +124,19 @@ _MOVE = re.compile(
     re.I,
 )
 """A word that says a deadline is not being one date but moving off one."""
+_SUBJECT = re.compile(
+    r"^(?:[\s,;:.()\[\]|\-]"
+    r"|\s(?:and|but|also|now|then)\b"
+    r"|\s(?:the|a|an|of|for|our|your|its|it|this|that)\b"
+    r"|\s(?:deadline|due|date|dates|submission|assignment|homework|task)\b"
+    r"|\s(?:has|have|had|been|is|are|was|were|will|be|gets|got)\b"
+    r")*$",
+    re.I,
+)
+"""Words that may sit between a dated deadline and its own movement word: the auxiliaries and
+nouns of the deadline's clause, nothing else. "The November 3 deadline was moved to December 10"
+passes; "…, but the final exam was moved to December 10" does not, because the movement there is
+another event's (#1886 F35)."""
 _BETWEEN = re.compile(r"\b(?:to|until|till|through)\b|→|->", re.I)
 """The range connector between the day a deadline moved from and the day it moved to."""
 _SOURCE = re.compile(r"\bfrom\W*$", re.I)
@@ -573,7 +586,9 @@ def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None
     about, never as the day it left (#1886 F25), and a move whose target cannot be read at all is
     still a move: the day it left is never settled in its place (#1886 F30). A date the connector
     introduces with filler in front of it ("to the 10th of November", "to 11:59 pm on December 10",
-    "to Fri, November 10") is that date (#1886 F31).
+    "to Fri, November 10") is that date (#1886 F31). A movement word written after the date only
+    speaks for it when the words between them belong to the deadline's own clause, so a later exam
+    or session that moved is not read as where this deadline went (#1886 F32, F35).
     """
     nearest = _nearest(dates, cue)
     for index, before in enumerate(dates):
@@ -582,9 +597,15 @@ def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None
         end = dates[index + 1].start if index + 1 < len(dates) else len(text)
         between = text[before.end : end]
         lead = text[cue : before.start]
+        after = _MOVE.search(between)
         # The movement may be written before the old date ("moved from Nov 3") or after it ("The
-        # November 3, 2026 deadline was moved to December 10"), so both sides are read (#1886 F32).
-        if not _MOVE.search(lead) and not _MOVE.search(between):
+        # November 3, 2026 deadline was moved to December 10"), so both sides are read — but a
+        # movement word after the date speaks for that date only when the words in front of it are
+        # the deadline's own: "but the final exam was moved to December 10" is another event's
+        # move, and its date is not this deadline (#1886 F32, F35).
+        if after is not None and not _SUBJECT.match(between[: after.start()]):
+            after = None
+        if not _MOVE.search(lead) and after is None:
             return None, None
         connector = _BETWEEN.search(between)
         if connector is None:
@@ -680,9 +701,26 @@ def _dated(sentence: str, parsed: _Parsed) -> Candidate:
 
 
 def _clock_near(sentence: str, parsed: _Parsed) -> _Clock | None:
-    """The clock time written next to ``parsed``, if any."""
-    clocks = [clock for clock in _clocks(sentence) if _gap(clock, parsed) <= 30]
+    """The clock time written next to ``parsed`` in its own clause, if any.
+
+    A statement can carry more than one clause ("due November 3, 2026; office hours run 2:00 to
+    3:00"), and a clock after a semicolon belongs to the other one, not to this date (#1886 F35).
+    """
+    clocks = [
+        clock
+        for clock in _clocks(sentence)
+        if _gap(clock, parsed) <= 30 and ";" not in _apart(sentence, clock, parsed)
+    ]
     return min(clocks, key=lambda clock: _gap(clock, parsed)) if clocks else None
+
+
+def _apart(sentence: str, left: _Span, right: _Span) -> str:
+    """The text between two spans, empty when they touch or overlap."""
+    if left.end <= right.start:
+        return sentence[left.end : right.start]
+    if right.end <= left.start:
+        return sentence[right.end : left.start]
+    return ""
 
 
 def _zone_near(sentence: str, clock: _Clock) -> _Zone | None:
