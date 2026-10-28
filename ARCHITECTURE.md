@@ -657,8 +657,21 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   `.git`, `bootstrap/wiring.py`). The clone carries its own Git identity and no remote, so the
   agent can run tests and linters and commit locally, but still holds no credentials and cannot
   push. Its work reaches the Core as PPMA-collected artifacts — `mission.patch` (the whole work
-  tree against the clone's base) and `mission-commits.txt` — collected by `CheckoutHarness` after
-  the run, not named by the agent, so the result remains a proposal (ADR-0029 decision 3, ADR-0047).
+  tree against the clone's base), `mission-base.txt` (that base commit) and
+  `mission-commits.txt` — collected by `CheckoutHarness` after the run, not named by the agent,
+  so the result remains a proposal (ADR-0029 decision 3, ADR-0047).
+- **Outbound delivery (#1826, ADR-0049):** after review, the owner may ask PPMA to deliver a
+  completed dispatch's patch. `runtime/outbound.py` reads the committed `mission.patch` and
+  `mission-base.txt` from the artifact store, checks that the dispatch completed and that a
+  repo-bound target names the repository the work named, and hands one
+  `common/delivery.DeliveryRequest` to a `DeliveryTarget` wired in `bootstrap`; it then commits a
+  `deliveries/<id>` record through the Core. Nothing delivers on a timer or from a model
+  proposal — only the owner-authenticated `POST /_local/deliveries` starts one. The id is derived
+  from the dispatch and target, so a repeated request returns the recorded success and a retry
+  reuses the same branch: the record is the idempotency key. The first target,
+  `runtime/outbound_github.py`, applies the patch to its base, pushes `ppma/mission/<dispatch>`
+  and opens a **draft** pull request with the owner's `PPMA_GITHUB_TOKEN`; the mission never holds
+  that token, and PPMA never merges or force-pushes.
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions, the Worker key the dispatch runs on. The Core decides it; the Runtime assembles it.
   Missions get context as data in the envelope and never read memory.

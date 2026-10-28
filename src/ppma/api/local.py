@@ -33,6 +33,11 @@ routes read only; the explicitly requested event re-read below commits recovery 
   (ADR-0042 Amendment 2, #1149): the Core commits one decision that lifts the filter and reads
   its newest ``reread`` held events again (0 to 50); ``409`` when it is already lifted, ``404``
   when no filter has that id.
+- ``POST /_local/deliveries`` — the owner confirms that one completed mission's patch goes to a
+  target (``github://owner/name``): PPMA pushes a branch and opens a draft pull request through
+  the target adapter, and commits the delivery record (ADR-0049, #1826). The route is owner-only
+  and does nothing on its own; ``409`` names the refusal and ``503`` means delivery is not wired.
+- ``GET /_local/deliveries`` — the committed deliveries in the space, newest first.
 - ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
   declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
@@ -58,6 +63,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import ppma_contracts
 from ppma.common import mission_protocol as mission_wire
 from ppma.common.version import build_commit, build_version, install_record
+from ppma.core.delivery import MAX_BODY_CHARS, MAX_TITLE_CHARS
 from ppma.core.filters import MAX_REREAD
 from ppma.core.mission_control.models import MissionTask, parse_mission_record
 from ppma.core.records import OWNER_SPACE
@@ -242,6 +248,17 @@ class FilterLiftRequest(BaseModel):
     reread: int = Field(default=0, ge=0, le=MAX_REREAD)
 
 
+class DeliveryConfirmation(BaseModel):
+    """The owner's confirmation that one completed mission may be delivered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dispatch_id: str = Field(min_length=1, max_length=128)
+    target: str = Field(min_length=1, max_length=512)
+    title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
+    body: str = Field(default="", max_length=MAX_BODY_CHARS)
+
+
 class MissionOwnerControl(BaseModel):
     """Local owner's optimistic-concurrency basis and optional explicit data grant."""
 
@@ -305,6 +322,30 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             if read.snapshot is not None:
                 result.append(read.snapshot.model_dump(mode="json"))
         return result
+
+    @router.post("/_local/deliveries")
+    async def deliver(
+        body: DeliveryConfirmation, request: Request, space: str = LOCAL_SPACE
+    ) -> dict[str, Any]:
+        """The owner confirms a completed mission's delivery; the recorded result is returned."""
+        outbound = _runtime(request).outbound
+        if outbound is None:
+            raise HTTPException(status_code=503, detail="outbound delivery is not wired")
+        try:
+            record = await outbound.request(
+                space, body.dispatch_id, body.target, title=body.title, body=body.body
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return record.model_dump(mode="json")
+
+    @router.get("/_local/deliveries")
+    async def deliveries(request: Request, space: str = LOCAL_SPACE) -> list[dict[str, Any]]:
+        """The committed deliveries in the space, newest first."""
+        outbound = _runtime(request).outbound
+        if outbound is None:
+            return []
+        return [record.model_dump(mode="json") for record in await outbound.list(space)]
 
     @router.post("/_local/missions/{task_id}/control/{operation}")
     async def mission_control(

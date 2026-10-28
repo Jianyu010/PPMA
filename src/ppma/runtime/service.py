@@ -16,6 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from ppma.common.delivery import DeliveryTarget
 from ppma.common.mission_protocol import MissionInbox
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring, TraceLink
 from ppma.common.trace import TRACE_TOKEN
@@ -67,10 +68,11 @@ from ppma.runtime.mission_host import MissionHost
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.liveness import Liveness
 from ppma.runtime.observe.owed import OwedAnswers
+from ppma.runtime.outbound import OutboundDelivery
 from ppma.runtime.timers.activation import Sleeper, default_sleep
 from ppma.runtime.timers.backup import BackupTimer
 from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
-from ppma.storage.ports.read import EventLedgerReader, StateReader
+from ppma.storage.ports.read import EventLedgerReader, FileReader, StateReader
 from ppma_contracts.converse import (
     ConverseDelta,
     ConverseDone,
@@ -244,6 +246,8 @@ class Runtime:
         mission_inbox: MissionInbox | None = None,
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        outbound_targets: Mapping[str, DeliveryTarget] | None = None,
+        files: FileReader | None = None,
         profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._core = core
@@ -349,6 +353,22 @@ class Runtime:
         self.mission_delivery: MissionDelivery | None = (
             build_mission_delivery(state, mission_committer, mission_inbox, clock=clock)
             if state is not None and mission_committer is not None and mission_inbox is not None
+            else None
+        )
+        # Outbound delivery is wired only when a composition root supplies both read ports and
+        # at least one target; nothing delivers on its own (ADR-0049).
+        self.outbound: OutboundDelivery | None = (
+            OutboundDelivery(
+                state,
+                files,
+                mission_committer,
+                outbound_targets,
+                clock=clock,
+            )
+            if state is not None
+            and files is not None
+            and mission_committer is not None
+            and outbound_targets
             else None
         )
         self._mission_spaces: tuple[str, ...] = ()
