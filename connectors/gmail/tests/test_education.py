@@ -672,6 +672,60 @@ async def test_an_older_notice_still_settles_a_day_a_newer_one_only_named(tmp_pa
 
 
 @pytest.mark.anyio
+async def test_an_older_notice_never_undoes_a_newer_move_or_correction(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    # Two threads, each read newest first: a relative move and a same-day clock correction. The
+    # older mail behind each must not settle the deadline the newer one superseded (#1886 F18).
+    receive(
+        upstream,
+        "moved",
+        "CS 101 Problem Set 3 due November 3, 2026",
+        "The deadline has been moved to next Friday.",
+        thread="ps3",
+        received_at=upstream.now - timedelta(days=1),
+    )
+    receive(
+        upstream,
+        "corrected",
+        "Re: MATH 2140 Quiz 2",
+        "Correction: the deadline is November 3, 2026 at 4:30 pm.",
+        thread="quiz2",
+        received_at=upstream.now - timedelta(days=1),
+    )
+    receive(
+        upstream,
+        "original-3",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="ps3",
+        received_at=upstream.now - timedelta(days=2),
+    )
+    receive(
+        upstream,
+        "original-2",
+        "MATH 2140 Quiz 2 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="quiz2",
+        received_at=upstream.now - timedelta(days=2),
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert [message["payload"]["change"] for message in found] == ["new", "new"]
+    assert all(message["payload"]["due"] is None for message in found)
+    assert {message["payload"]["ambiguous"]["reason"] for message in found} == {
+        "relative",
+        "timezone",
+    }
+
+
+@pytest.mark.anyio
 async def test_a_same_day_correction_without_a_zone_is_reported(tmp_path: Path) -> None:
     upstream = FakeGmail()
     messages: dict[str, Any] = {}

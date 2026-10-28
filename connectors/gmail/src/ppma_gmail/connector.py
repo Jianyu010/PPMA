@@ -111,6 +111,13 @@ def _refines(previous: dict[str, Any], content: dict[str, Any]) -> bool:
     settled, current = _due_at(previous), _due_at(content)
     if current is None:
         return False  # An older mail that settles nothing has nothing to add.
+    # The newer mail may have moved the deadline or corrected a clock into something the mail
+    # never settles: only a day left open for its year or its numeric order is the older mail's
+    # to fill in, the same rule `_restates` applies (#1886 F18).
+    ambiguous = previous.get("ambiguous")
+    reason = ambiguous.get("reason") if isinstance(ambiguous, dict) else None
+    if reason not in (None, "year", "date_order"):
+        return False
     if settled is not None and (len(settled) != 10 or not current.startswith(settled)):
         # A stored instant is as precise as this assignment gets, and another day is not a
         # refinement: the older mail is history the newer one has already replaced.
