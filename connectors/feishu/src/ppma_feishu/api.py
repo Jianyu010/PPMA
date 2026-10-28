@@ -241,37 +241,21 @@ class FeishuAPI:
         data = body.get("data")
         return data if isinstance(data, dict) else {}
 
-    async def read_document(self, url: str) -> dict[str, object]:
-        """Read an explicitly named upgraded document, bounded before parsing its response."""
-        try:
-            parsed = urlsplit(url)
-            host = parsed.hostname or ""
-            port = parsed.port
-        except ValueError:
-            raise RefusedError(400, "Invalid document URL.") from None
-        match = re.fullmatch(r"/docx/([A-Za-z0-9]{1,128})/?", parsed.path)
-        if (
-            parsed.scheme != "https"
-            or not host.endswith("." + self._region)
-            or parsed.username
-            or parsed.password
-            or port not in (None, 443)
-            or not match
-        ):
-            raise RefusedError(400, "Expected a document URL in the configured Feishu/Lark region.")
-        document_id = match.group(1)
-        token = await self._tokens.token()
+    async def _document_response(
+        self, document_id: str, token: str
+    ) -> tuple[httpx.Response, dict[str, Any]]:
+        """One bounded read of the raw-content route; the caller applies the taxonomy.
+
+        The body is read before the connection closes, so the caller can decide from the status,
+        the business code and ``Retry-After`` together — the same three inputs ``_request`` uses.
+        """
+        chunks = bytearray()
         try:
             async with self._client.stream(
                 "GET",
                 f"/docx/v1/documents/{document_id}/raw_content",
                 headers={"Authorization": f"Bearer {token}"},
             ) as response:
-                if response.status_code >= 400:
-                    raise ProviderError(
-                        response.status_code, "Feishu could not read this document."
-                    )
-                chunks = bytearray()
                 async for chunk in response.aiter_bytes():
                     chunks.extend(chunk)
                     if len(chunks) > 1_000_000:
@@ -283,13 +267,56 @@ class FeishuAPI:
         except httpx.TransportError:
             raise ProviderError(503, "Feishu is unreachable.") from None
         try:
-            body = json.loads(chunks)
+            parsed = json.loads(chunks)
         except (ValueError, UnicodeDecodeError):
-            raise ProviderError(502, "Feishu's document response was invalid.") from None
-        if not isinstance(body, dict) or body.get("code") != 0:
+            parsed = None
+        return response, parsed if isinstance(parsed, dict) else {}
+
+    async def read_document(self, url: str) -> dict[str, object]:
+        """Read an explicitly named upgraded document, bounded before parsing its response."""
+        try:
+            parsed_url = urlsplit(url)
+            host = parsed_url.hostname or ""
+            port = parsed_url.port
+        except ValueError:
+            raise RefusedError(400, "Invalid document URL.") from None
+        match = re.fullmatch(r"/docx/([A-Za-z0-9]{1,128})/?", parsed_url.path)
+        if (
+            parsed_url.scheme != "https"
+            or not host.endswith("." + self._region)
+            or parsed_url.username
+            or parsed_url.password
+            or port not in (None, 443)
+            or not match
+        ):
+            raise RefusedError(400, "Expected a document URL in the configured Feishu/Lark region.")
+        document_id = match.group(1)
+        token = await self._tokens.token()
+        response, body = await self._document_response(document_id, token)
+        code = body.get("code")
+        if response.status_code in {401, 403} or code in TOKEN_CODES:
+            # The same one forced refresh every other route gets before an AuthError.
+            token = await self._tokens.token(force=True)
+            response, body = await self._document_response(document_id, token)
+            code = body.get("code")
+            if response.status_code in {401, 403} or code in TOKEN_CODES:
+                raise AuthError(401, "Feishu refused this app's access token.")
+        if response.status_code == 429:
+            raise RateLimited(429, "Feishu is rate-limiting this app.", _retry_after(response))
+        if response.status_code >= 500:
+            raise ProviderError(
+                response.status_code, f"Feishu is unavailable (HTTP {response.status_code})."
+            )
+        if code in CREDENTIAL_CODES:
+            raise AuthError(401, "Feishu refused the app id or secret.")
+        if code in RATE_CODES:
+            raise RateLimited(429, "Feishu is rate-limiting this app.", _retry_after(response))
+        if code != 0:
             raise ProviderError(
                 502, "Feishu refused the document; check its application access and permissions."
             )
+        if response.status_code >= 400:
+            raise ProviderError(response.status_code, "Feishu could not read this document.")
         data = body.get("data")
         text = data.get("content") if isinstance(data, dict) else None
         if not isinstance(text, str):
