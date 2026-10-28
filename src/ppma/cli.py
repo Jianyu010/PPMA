@@ -7,12 +7,14 @@ an empty one (#461).
 
 import argparse
 import asyncio
+import json
 import logging
 import math
 import socket
 import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
@@ -201,6 +203,15 @@ def main(argv: list[str] | None = None) -> int:
         "--calibration", type=Path, help="Per-command-type calibrated confidence TOML."
     )
     serve.add_argument(
+        "--fake-script",
+        type=Path,
+        help=(
+            "Fake profile only: a JSON object of model answers by task (the fake agent's own "
+            "script), so a run can decide and ask the user deterministically. The GUI lane "
+            "seeds one feed question with it (#1293)."
+        ),
+    )
+    serve.add_argument(
         "--backup-dir",
         help=(
             "Back up the default path here about every --backup-interval seconds, when something "
@@ -252,6 +263,21 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--cassette-reuse is only valid with --inference record")
         if args.synthetic and args.inference != "record":
             parser.error("--synthetic is only valid with --inference record")
+        fake_script: dict[str, Any] | None = None
+        if args.fake_script is not None:
+            if args.profile != "fake" or args.agent not in (None, "fake"):
+                parser.error("--fake-script applies to the fake profile's fake agent only")
+            if args.inference == "replay":
+                parser.error("--fake-script never applies to replay inference")
+            try:
+                loaded: Any = json.loads(args.fake_script.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                parser.error(f"--fake-script cannot read {args.fake_script}: {exc}")
+            if not isinstance(loaded, dict) or not all(
+                isinstance(key, str) and key for key in loaded
+            ):
+                parser.error("--fake-script must be a JSON object keyed by task name")
+            fake_script = loaded
         try:
             agent_clear = parse_cleared(args.agent_clear)
         except ValueError as exc:
@@ -281,6 +307,7 @@ def main(argv: list[str] | None = None) -> int:
             calibration=args.calibration,
             agent=args.agent or ("fake" if args.profile == "fake" else "configured"),
             agent_model=args.agent_model,
+            fake_script=fake_script,
             agent_timeout=args.agent_timeout,
             plugins=args.plugins,
             auth=args.auth,

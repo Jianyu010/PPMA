@@ -51,6 +51,8 @@ screenshot/ledger or broken route is a failure, not a skip or implied success.
 
 The `--spawn-fake` launcher owns an isolated `ppma serve --profile fake --agent fake --auth dev`
 process on `127.0.0.1:<random-port>` with a private HOME and stripped model credentials.
+It boots that server with `gui_seed.SEED_SCRIPT` (the same fake-agent seed the scenario
+worker passes), so a case that answers a feed question runs from this command too (#1293).
 The fake profile is in-memory; no persistent data directory is used. The browser
 runner must never connect to an existing personal instance. Browser automation is
 report-only until #1283's owner-approved policy, and it does not modify `merge-gate`.
@@ -141,7 +143,10 @@ python -m tests.scenarios.gui_browser \
 
 Repeat for `--language zh` and a distinct results directory. `--spawn-fake`
 allocates an ephemeral loopback port, waits for owner-only ledger readiness
-using a direct no-proxy/no-redirect socket, and terminates the process on every outcome. `--base-url` remains for an externally
+using a direct no-proxy/no-redirect socket, and terminates the process on every outcome.
+Because a case may answer a feed question, the disposable backend boots with
+`gui_seed.SEED_SCRIPT` (the same fake-agent seed the scenario worker passes), so this
+invocation runs the checked-in cases unchanged; `--base-url` remains for an externally
 provisioned isolated fake instance, never a personal PPMA instance.
 Do not publish artifacts containing owner tokens, keys or personal data.
 
@@ -235,11 +240,14 @@ Not yet expressible, so deliberately unseeded rather than faked: the model
 page's **Test connection** control is only asserted to render, because a real
 test needs an engine route and a saved `Backend`; the engine-trust rows,
 `Sessions`, the clearance grid and holding choices need linked apps or a
-connected engine that the fake profile does not create; answering a feed
-question needs an `ui.ask` command no fake-profile control or `/_local/*` route
-can create; and answer/dismiss outcomes are recorded as `outcome` rows whose
-`command_type` the ledger predicate does not match. The live-engine main path
-(all four steps end to end) belongs to the nightly row once those exist.
+connected engine that the fake profile does not create. A feed question is no
+longer on that list (#1293): the isolated fake backend boots with a fixed
+fake-agent script (`serve --fake-script`; `gui_seed.SEED_SCRIPT`), whose
+first decision asks one `ui.ask` about the request the case submits, and the
+ledger predicate matches an answer's `outcome` row by its `command_type` — the
+nightly `web-request-box` case clicks the seeded option and proves the recorded
+answer that way. The live-engine main path (all four steps end to end) belongs
+to the nightly row once those exist.
 Do not treat either seed as full main-path coverage. The `gui-controls` scenario
 keeps `floor: weekly` until #1283's owner policy is approved; `implementation:
 automated` does not waive §9 verdicts, and a probation case cannot be counted as
