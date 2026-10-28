@@ -162,9 +162,7 @@ class ActionsTests(unittest.TestCase):
             f"    name: {LIVE_DISPLAY_NAME}\n"
             "    steps:\n      - id: live\n        name: Live tests (make live)\n"
         )
-        quoted = base.replace(
-            f"name: {LIVE_DISPLAY_NAME}", f'name: "{LIVE_DISPLAY_NAME}"  # note'
-        )
+        quoted = base.replace(f"name: {LIVE_DISPLAY_NAME}", f'name: "{LIVE_DISPLAY_NAME}"  # note')
         reordered = (
             "jobs:\n  live:\n    needs: soak\n"
             "    steps:\n      - name: 'Live tests (make live)'\n        id: live\n"
