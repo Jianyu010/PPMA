@@ -12,6 +12,7 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     BudgetExhaustedError,
+    JsonShape,
     ModelProvenance,
     OptionsShape,
     ServiceClass,
@@ -36,6 +37,13 @@ def _system1_request(task: str = "ingest.gate") -> AskRequest:
 
 def _system2_request(task: str = "history.extract") -> AskRequest:
     return AskRequest(task=task, instructions="i", question="q", shape=TextShape())
+
+
+def _gate_request() -> AskRequest:
+    """The Ingestor's gate as ``Asks.json`` builds it: a JSON answer under the gate's task."""
+    return AskRequest(
+        task="ingest.gate", instructions="i", question="q", shape=JsonShape({"type": "object"})
+    )
 
 
 def _answer() -> AskAnswer:
@@ -152,6 +160,31 @@ async def test_a_system1_ask_goes_ahead_of_a_saturated_system2_queue() -> None:
     assert decision.text == "done", "the decision waited for work that had no deadline"
     engine.open_wide()
     await asyncio.wait_for(asyncio.gather(*extractions), timeout=5)
+
+
+@pytest.mark.anyio
+async def test_a_gate_ask_in_its_json_shape_takes_the_system1_lane() -> None:
+    """The gate answers a document, and it is still System 1: the next free slot (#154).
+
+    An event is held until the verdict arrives, so a gate ask must not queue behind System-2
+    work. Classifying by shape alone would leave it waiting behind the extraction already queued.
+    """
+    engine = _Watched()
+    pool = PooledAgent(engine, capacity=2, system1_headroom=1)
+    first = asyncio.create_task(pool.ask(_system2_request()))
+    await _until(lambda: len(engine.calls) == 1)
+    behind = asyncio.create_task(pool.ask(_system2_request()))
+    await asyncio.sleep(0)
+    gate = asyncio.create_task(pool.ask(_gate_request()))
+    await _until(lambda: len(engine.calls) >= 2)
+    assert engine.calls[:2] == [ServiceClass.SYSTEM2, ServiceClass.SYSTEM1], (
+        "the gate ask queued behind the System-2 ask instead of taking a free slot"
+    )
+    assert await asyncio.wait_for(gate, timeout=5) == _answer()
+    assert not behind.done(), "the queued extraction still waits for the System-2 share"
+    engine.open_wide()
+    await asyncio.wait_for(asyncio.gather(first, behind), timeout=5)
+    assert pool.in_flight == {ServiceClass.SYSTEM1: 0, ServiceClass.SYSTEM2: 0}
 
 
 @pytest.mark.anyio
