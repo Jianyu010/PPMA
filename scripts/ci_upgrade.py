@@ -307,7 +307,16 @@ class Server:
         status, body = self.call("GET", path)
         if status != 200:
             raise UpgradeError(f"GET {path} answered {status}: {body[:200]!r}")
-        return dict(json.loads(body))
+        try:
+            value = json.loads(body)
+        except ValueError:
+            raise UpgradeError(f"GET {path} answered no JSON: {body[:200]!r}") from None
+        if not isinstance(value, dict):
+            # ``dict(...)`` on a JSON null or array either raised TypeError out of the caller or
+            # built a mapping out of pairs: a read that answered no object is a refused read
+            # (#1902 F1).
+            raise UpgradeError(f"GET {path} answered no object: {body[:200]!r}")
+        return value
 
     def expect(self, status: int, method: str, path: str, body: bytes, **kw: str) -> None:
         got, answer = self.call(method, path, body, **kw)

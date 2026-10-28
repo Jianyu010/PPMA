@@ -24,6 +24,12 @@ REPO = Path(__file__).resolve().parents[2]
 CASE_YAML = Path(__file__).parent / "install-clean/cases/linux-stable/case.yaml"
 TAG = "ppma-v0.4.0"
 SHA = "c" * 40
+POLICY = {
+    "space": "me",
+    "clearances": [{"label": "health", "target": "diet", "level": "limited"}],
+    "labels": ["health", "financial", "personal"],
+    "pending": [],
+}
 LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="the worker runs the Linux-only case for real"
 )
@@ -34,19 +40,28 @@ if sys.argv[1:2] != ["serve"] or {fail!r}:
     sys.exit(3)
 port = int(sys.argv[sys.argv.index("--port") + 1])
 STATES = {states!r}
+FLOW = {flow!r}
+NULL_AFTER = {null_after!r}
 seen = [0]
-BODIES = {{"/_local/ledger": {{"entries": [], "head": 0}}, "/_local/feed": {{"items": []}}}}
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
+        text = None
         if path == "/_local/status":
-            body = {{"state": STATES[min(seen[0], len(STATES) - 1)]}}
-            seen[0] += 1
-        else:
-            body = BODIES.get(path)
-        self.send_response(200 if body is not None else 404)
+            if NULL_AFTER is not None and seen[0] >= NULL_AFTER:
+                text = "null"
+            else:
+                text = json.dumps({{"state": STATES[min(seen[0], len(STATES) - 1)]}})
+                seen[0] += 1
+        elif path == "/_local/ledger":
+            text = json.dumps({{"entries": [], "head": 0}})
+        elif path == "/_local/feed":
+            text = json.dumps({{"items": []}})
+        elif path == "/v0/spaces/me/flow" and FLOW is not None:
+            text = json.dumps(FLOW)
+        self.send_response(200 if text is not None else 404)
         self.end_headers()
-        self.wfile.write(json.dumps(body or {{}}).encode())
+        self.wfile.write((text or "{{}}").encode())
     def log_message(self, *args):
         pass
 http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
@@ -78,6 +93,8 @@ def _release(
     channel: str = "stable",
     record: dict[str, Any] | None = None,
     states: tuple[str, ...] = ("idle",),
+    flow: dict[str, Any] | None = None,
+    null_after: int | None = None,
 ) -> Path:
     release = tmp_path / "release"
     (release / "src" / "scripts").mkdir(parents=True)
@@ -88,7 +105,9 @@ def _release(
             channel=channel,
         )
     )
-    (release / "src" / "ppma").write_text(SERVE.format(fail=serve_fails, states=list(states)))
+    (release / "src" / "ppma").write_text(
+        SERVE.format(fail=serve_fails, states=list(states), flow=flow, null_after=null_after)
+    )
     (release / "release.json").write_text(
         json.dumps(record or {"channel": "stable", "ref": TAG, "sha": SHA})
     )
@@ -146,6 +165,41 @@ def test_clean_stable_install_that_starts_passes(
     verdicts = case_checks.assess(evidence)
     assert verdicts.decided["settles"] is True
     assert verdicts.decided["no_errors"] is True
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_the_flow_policy_the_installed_server_publishes_is_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``flow.json`` is read from the installed server itself, not assumed (#1287)."""
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, flow=POLICY))
+    assert receipt["predicates"] == [True]
+    written = json.loads((tmp_path / "evidence" / "flow.json").read_text())
+    assert written == POLICY
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_release_without_the_flow_route_still_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older stable release answers 404 there: optional evidence, never a failed install."""
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path))
+    assert receipt["predicates"] == [True]
+    assert not (tmp_path / "evidence" / "flow.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_status_read_that_answers_no_object_is_a_recorded_barrier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 200 whose body is JSON ``null`` must record an unsettled barrier, not crash (#1902 F1)."""
+    monkeypatch.setattr(install_entrypoint, "SETTLE_TIMEOUT_S", 0.4)
+    monkeypatch.setattr(install_entrypoint, "POLL_SECONDS", 0.05)
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, null_after=1))
+    assert receipt["predicates"] == [False]
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert '"state": null' in log, "the stall records the state it could not read"
+    assert log.splitlines()[-1] == "unsettled: 1"
 
 
 @pytest.mark.usefixtures("loopback_only")

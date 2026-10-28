@@ -15,7 +15,8 @@ The entrypoint hands the copied tree to its installer through the installer's ow
 itself does, so the install records ``channel: stable`` and the tag. Then it starts the installed
 ``ppma`` that ``desktop.json`` names, on a fresh data directory with the fake agent (no model
 calls), through ``scripts/ci_upgrade.py``'s ``Server``, waits for its engine to settle to ``idle``
-and writes the four evidence files; an attempt whose server never answered writes only ``log.txt``.
+and writes the four evidence files plus, when the installed server answers that route, the flow
+policy as ``flow.json``; an attempt whose server never answered writes only ``log.txt``.
 
 The attempt records that settle outcome the way ``tests/scenarios/case_checks.py`` reads it
 (#1287): one ``stall: {…}`` line per stretch the server spent not idle without changing state, and
@@ -172,6 +173,23 @@ def _installed(home: Path, ref: str) -> tuple[Path | None, list[str]]:
     return ppma, problems
 
 
+def _object(server: Server, path: str) -> dict[str, Any] | None:
+    """The object ``GET path`` answered, or ``None`` when it answered anything else.
+
+    ``Server.get`` is the strict form: a non-200 or a body that is not an object is an
+    :class:`UpgradeError`. A poll or an optional read uses this instead, because a body it cannot
+    use is "that read said nothing", not a crash that loses the attempt (#1902 F1).
+    """
+    code, body = server.call("GET", path)
+    if code != 200:
+        return None
+    try:
+        value = json.loads(body)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def _evidence(server: Server) -> dict[str, Any]:
     """The three reads every attempt keeps (spec §7.3), from the installed server."""
     feed = server.get(f"/_local/feed?space={SPACE}")
@@ -180,6 +198,16 @@ def _evidence(server: Server) -> dict[str, Any]:
         "ledger.json": server.get(f"/_local/ledger?space={SPACE}"),
         "feed.json": feed.get("items", []) if isinstance(feed, dict) else [],
     }
+
+
+def _flow(server: Server) -> dict[str, Any] | None:
+    """The flow policy the installed server publishes, or ``None`` when it answers none (#1287).
+
+    Optional evidence: §8.1's ``flow_policy`` needs this policy and the rule-13 holds
+    ``status.json`` carries, so a stable release that predates the route leaves that name
+    unverified instead of failing an install that otherwise started (ADR-0033).
+    """
+    return _object(server, f"/v0/spaces/{SPACE}/flow") or None
 
 
 def _deadline(case: dict[str, Any]) -> float:
@@ -215,7 +243,9 @@ def _settle(server: Server, stalls: list[dict[str, Any]], until: float) -> bool:
     since = time.monotonic()
     recorded = False
     while True:
-        status = server.get(f"/_local/status?space={SPACE}")
+        # A status read that answered no object is "no state", not a crashed barrier: the stall
+        # window judges it, and the attempt still writes what it saw (#1902 F1).
+        status: dict[str, Any] = _object(server, f"/_local/status?space={SPACE}") or {}
         moved = status.get("state")
         now = time.monotonic()
         if moved == "idle":
@@ -310,6 +340,8 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
                 settled = _settle(server, stalls, until)
                 read = _evidence(server)
                 started = isinstance(read["status.json"], dict) and bool(read["status.json"])
+                if started and (policy := _flow(server)) is not None:
+                    read["flow.json"] = policy
                 files = read if started else {}
                 if not settled:
                     problems.append("the installed ppma did not settle to idle")

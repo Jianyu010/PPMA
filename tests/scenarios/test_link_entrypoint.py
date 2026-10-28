@@ -73,6 +73,8 @@ def test_a_linked_native_app_note_lands_in_the_ledger(tmp_path: Path) -> None:
         for entry in ledger
     )
     assert "link: connected" in (evidence / "log.txt").read_text(encoding="utf-8")
+    policy = json.loads((evidence / "flow.json").read_text(encoding="utf-8"))
+    assert policy["space"] == "me", "the flow policy the attempt's own PPMA published (#1287)"
     d9, _ = runner._d9_attempt(
         cast(Scenario, SimpleNamespace(id="linking-native-app")), evidence, secrets=()
     )

@@ -11,7 +11,8 @@ around it.
 
 The case names the App by a handle (``native_app``); the stand-in's real id is the namespace of the
 case's event types (``fake.note`` → ``fake``), because a manifest may only declare its own
-namespace. The four §7.3 evidence files are written before the receipt. ``log.txt`` ends with the
+namespace. The four §7.3 evidence files, and the flow policy PPMA publishes as ``flow.json`` when
+it answers that route, are written before the receipt. ``log.txt`` ends with the
 attempt's driver-side tail — its ERROR records, the stall it saw if any, and the settle barrier's
 outcome — so ``tests/scenarios/case_checks.py`` can decide ``no_errors`` and ``settles`` from it
 (#1287). When the evidence cannot be written, or the engine's call count cannot be read, the
@@ -283,6 +284,23 @@ def _evidence(owner: httpx.Client) -> dict[str, Any] | None:
         return None
 
 
+def _flow(owner: httpx.Client) -> dict[str, Any] | None:
+    """The flow policy PPMA publishes, or ``None`` when it answers none (ADR-0033).
+
+    Optional evidence (#1287): §8.1's ``flow_policy`` needs this policy and the rule-13 holds
+    ``status.json`` carries, so a miss leaves the name unverified instead of failing an attempt
+    that otherwise linked and settled.
+    """
+    try:
+        response = owner.get(f"/v0/spaces/{SPACE}/flow")
+        if response.status_code != 200:
+            return None
+        policy = response.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    return policy if isinstance(policy, dict) and policy else None
+
+
 def _attempt(
     checked: Case, app_id: str, context: dict[str, Any], root: Path, log: Any
 ) -> dict[str, Any]:
@@ -392,6 +410,8 @@ def _serve(
                     # Every step answered but the settle was cut short: never a pass.
                     steps[-1] = False
             evidence = _evidence(owner)
+            if evidence is not None and (policy := _flow(owner)) is not None:
+                evidence["flow.json"] = policy
     finally:
         if child is not None:
             conformance_linking.stop(child)
@@ -447,6 +467,10 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         try:
             for name in ("ledger.json", "status.json", "feed.json"):
                 (output / name).write_text(json.dumps(evidence[name], indent=2), encoding="utf-8")
+            if "flow.json" in evidence:
+                (output / "flow.json").write_text(
+                    json.dumps(evidence["flow.json"], indent=2), encoding="utf-8"
+                )
             text = log_path.read_text(encoding="utf-8", errors="replace")
             tail = _tail(seen)
             if tail and text and not text.endswith("\n"):
