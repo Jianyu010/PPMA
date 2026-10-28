@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from scripts.ci_cadence_actions import _REQUIRED_JOBS
 from scripts.ci_cadence_checkpoint import _manifest, advance, summary
 from scripts.ci_weekly_proof import ARTIFACTS
 
@@ -85,7 +86,8 @@ def nightly_jobs() -> list[dict[str, Any]]:
     proof = {
         "check / check": (),
         "soak": ("Soak night (make soak)",),
-        "live": ("Live tests (make live)",),
+        # The display name the Actions API reports, not nightly.yml's job key (#1708).
+        _REQUIRED_JOBS["live"]: ("Live tests (make live)",),
     }
     return [
         {

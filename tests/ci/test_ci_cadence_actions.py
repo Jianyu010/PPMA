@@ -12,8 +12,11 @@ import unittest
 import warnings
 import zipfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+
+import yaml  # type: ignore[import-untyped]
 
 from scripts import ci_cadence_actions
 from scripts.ci_cadence_actions import artifact_from_actions, nightly_from_actions
@@ -37,6 +40,9 @@ else:
 A = "a" * 40
 B = "b" * 40
 RUN = 12
+# nightly.yml's live job, by display name: the API reports names, not keys (#1708).
+LIVE_JOB = "Live model (synthetic inputs, real engine)"
+LIVE_STEP = "Live tests (make live)"
 
 
 def job(name: str, step: str | None = None, state: str = "success") -> dict[str, Any]:
@@ -67,7 +73,7 @@ class FakeGitHub:
         self.jobs = [
             job("check / check"),
             job("soak", "Soak night (make soak)"),
-            job("live", "Live tests (make live)"),
+            job(LIVE_JOB, LIVE_STEP),
         ]
         self.artifacts: list[dict[str, Any]] = []
         self.fail = False
@@ -148,8 +154,8 @@ class ActionsTests(unittest.TestCase):
     def test_missing_duplicate_and_attempt_mismatch(self) -> None:
         self.gh.jobs.pop()
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
-        self.gh.jobs.append(job("live", "Live tests (make live)"))
-        self.gh.jobs.append(job("live", "Live tests (make live)"))
+        self.gh.jobs.append(job(LIVE_JOB, LIVE_STEP))
+        self.gh.jobs.append(job(LIVE_JOB, LIVE_STEP))
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
         self.gh.jobs.pop()
         self.gh.jobs[1]["run_attempt"] = 1
@@ -444,6 +450,26 @@ class ActionsTests(unittest.TestCase):
     def test_zero_network(self) -> None:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
             assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "PASS"
+
+
+NIGHTLY = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly.yml"
+
+
+def test_the_audit_reads_job_names_the_nightly_still_has() -> None:
+    """A renamed job must fail here, not freeze the Weekly candidate (#1708).
+
+    The audit authenticates a Nightly by the display name the Actions API reports, so a job
+    rename silently turned every later Nightly into "missing or duplicate live job".
+    """
+    jobs = yaml.safe_load(NIGHTLY.read_text(encoding="utf-8"))["jobs"]
+    for key, expected in ci_cadence_actions._REQUIRED_JOBS.items():
+        if "uses" in jobs[key]:
+            # A `uses:` job is reported as "<caller> / <inner job>".
+            assert expected.startswith(f"{key} / "), key
+        else:
+            assert jobs[key].get("name", key) == expected, key
+    for key, step in ci_cadence_actions._PROOF_STEPS.items():
+        assert step in [item.get("name") for item in jobs[key]["steps"]], key
 
 
 if __name__ == "__main__":

@@ -16,9 +16,13 @@ from unittest.mock import patch
 
 import pytest
 
+from scripts.ci_cadence_actions import _REQUIRED_JOBS
 from scripts.ci_cadence_audit import _PrivateRedirect, audit, summary
 
 SHA = "a" * 40
+# The audit authenticates a Nightly by the display name the Actions API reports, so this fixture
+# must speak the same name; test_ci_cadence_actions.py ties that name back to nightly.yml (#1708).
+LIVE_JOB = _REQUIRED_JOBS["live"]
 
 
 def archive() -> bytes:
@@ -82,7 +86,7 @@ class FakeGH:
                 for name, step in (
                     ("check / check", None),
                     ("soak", "Soak night (make soak)"),
-                    ("live", "Live tests (make live)"),
+                    (LIVE_JOB, "Live tests (make live)"),
                 )
             ]
         assert key == "artifacts"

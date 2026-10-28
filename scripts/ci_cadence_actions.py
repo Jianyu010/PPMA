@@ -34,7 +34,16 @@ else:
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _DIGEST = re.compile(r"sha256:([0-9a-f]{64})\Z")
 _NIGHTLY_PATH = ".github/workflows/nightly.yml"
-_REQUIRED_JOBS = {"check": "check / check", "soak": "soak", "live": "live"}
+# The Actions API reports a job's *display* name, so these must equal nightly.yml's job names
+# rather than its job keys. #1708 renamed `live` to "Live model (synthetic inputs, real engine)"
+# and left the audit reading a job that no longer existed: every later Nightly was BLOCKED as
+# "missing or duplicate live job", so `latest_proven_nightly` froze and the Weekly lane kept
+# running an old candidate. tests/ci/test_ci_cadence_actions.py re-reads that workflow now.
+_REQUIRED_JOBS = {
+    "check": "check / check",
+    "soak": "soak",
+    "live": "Live model (synthetic inputs, real engine)",
+}
 _PROOF_STEPS = {"soak": "Soak night (make soak)", "live": "Live tests (make live)"}
 _MAX_ZIP = 32 * 1024 * 1024
 _MAX_UNCOMPRESSED = 64 * 1024 * 1024
