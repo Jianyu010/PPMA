@@ -142,6 +142,7 @@ def test_a_failing_predicate_is_reported_false(tmp_path: Path) -> None:
 def test_the_call_cap_refusal_fails_the_hard_invariants(tmp_path: Path) -> None:
     receipt = _attempt(tmp_path, _case(), _acting(), max_calls=1)
     assert receipt["hard_invariants"] is False
+    assert receipt["failure_code"] == "model_call_refused"
     assert receipt["calls_used"] <= 1
 
 
