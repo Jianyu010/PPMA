@@ -1728,7 +1728,7 @@ def test_the_raw_userinfo_is_screened_in_its_configured_form() -> None:
 
 
 @pytest.mark.parametrize(
-    "endpoint, public_value",
+    ("endpoint", "public_value"),
     [
         ("https://gateway.example/v1?v=1", "1"),
         ("https://gateway.example/v1?model=gpt-4o", "gpt-4o"),
