@@ -33,10 +33,12 @@ minutes of download, and a fixed window expired under it on the gate box (#1284)
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -135,6 +137,27 @@ class _Installed(Server):
         return dict(self._clean)
 
 
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill the installer and everything it started, the way the runner cleans up its own children.
+
+    ``install.sh`` is a shell around ``uv tool install``, so signalling only the direct child of a
+    timed-out attempt leaves ``uv`` and its build children downloading against a home this attempt
+    is about to delete, and they stack on the gate box across this case's repeats (#1284 F1). The
+    installer is started in its own session, so one ``killpg`` reaches all of them.
+    """
+    killpg = getattr(os, "killpg", None)
+    if killpg is not None:
+        try:
+            killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            return
+        except (ProcessLookupError, PermissionError):
+            pass
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
+    process.wait()
+
+
 def _install(src: Path, ref: str, env: dict[str, str], log: Path, window: float) -> bool:
     """Run the release's own installer through its hand-over; whether it exited 0."""
     handed = {
@@ -146,20 +169,20 @@ def _install(src: Path, ref: str, env: dict[str, str], log: Path, window: float)
         "PPMA_NO_OPEN": "1",
     }
     with log.open("ab") as out:
+        process = subprocess.Popen(
+            ["sh", str(src / "scripts" / "install.sh")],
+            env=handed,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
         try:
-            done = subprocess.run(
-                ["sh", str(src / "scripts" / "install.sh")],
-                env=handed,
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                timeout=window,
-                check=False,
-            )
+            return process.wait(timeout=window) == 0
         except subprocess.TimeoutExpired:
+            _kill_group(process)
             out.write(f"\ninstall.sh did not finish within {window:.0f} s\n".encode())
             return False
-    return done.returncode == 0
 
 
 def _installed(home: Path, ref: str) -> tuple[Path | None, list[str]]:
@@ -268,6 +291,12 @@ def _install_window(until: float) -> float:
     box three times in a row at 240.29 s with 1.35 s of CPU, and the row read as a failed
     installer (#1284). What is left after this share is the start's, the barrier's and the
     evidence's.
+
+    The floor is not clamped to the worker's own kill (``until + EVIDENCE_RESERVE_S``, #1284 F2):
+    the two can only disagree once the budget is already spent, and there the kill has effectively
+    arrived — a window shorter than the floor would not save the receipt, it would only turn an
+    installer that had no time to run into a timeout, which is what
+    ``test_the_settle_wait_never_spends_the_evidence_budget`` forbids.
     """
     return max(INSTALL_FLOOR_S, until - time.monotonic() - START_RESERVE_S)
 

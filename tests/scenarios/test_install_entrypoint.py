@@ -308,6 +308,35 @@ def test_a_short_budget_kills_the_installer_at_its_floor(
     assert "install.sh did not finish within 1 s" in log
 
 
+@LINUX_ONLY
+def test_a_timed_out_installer_takes_its_children_with_it(tmp_path: Path) -> None:
+    """The window kills the installer's whole group, so no ``uv`` outlives it (#1284 F1)."""
+    src = tmp_path / "src"
+    (src / "scripts").mkdir(parents=True)
+    (src / "scripts" / "install.sh").write_text(
+        '#!/bin/sh\nsleep 60 &\necho $! > "$CHILD_PID"\nwait\n'
+    )
+    pid_file = tmp_path / "child.pid"
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": str(tmp_path / "home"),
+        "TMPDIR": str(tmp_path),
+        "CHILD_PID": str(pid_file),
+    }
+    log = tmp_path / "install.log"
+    assert install_entrypoint._install(src, TAG, env, log, 1.0) is False
+    assert "did not finish within 1 s" in log.read_text()
+    child = int(pid_file.read_text())
+    deadline = time.monotonic() + 5.0
+    while True:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        assert time.monotonic() < deadline, "the installer's child outlived the window"
+        time.sleep(0.05)
+
+
 @pytest.mark.usefixtures("loopback_only")
 def test_a_server_that_never_answered_claims_no_settlement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
