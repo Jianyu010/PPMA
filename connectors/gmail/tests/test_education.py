@@ -377,6 +377,12 @@ def test_another_numbered_tasks_move_is_not_this_deadlines(subject: str, body: s
             "December 10, 2026.",
             "2026-11-03",
         ),
+        # An adjective in front of another noun still names that other noun (#1886 F46).
+        (
+            "Problem Set 3 is due November 3, 2026, but the problem set final exam was moved to "
+            "December 10, 2026.",
+            "2026-11-03",
+        ),
     ],
 )
 def test_a_move_is_the_task_the_mail_named_and_no_other(body: str, at: str) -> None:
@@ -402,6 +408,13 @@ def test_a_move_is_the_task_the_mail_named_and_no_other(body: str, at: str) -> N
         "extended to December 10, 2026.",
         "Problem Set 3 is due November 3, 2026, but the problem set must be moved to "
         "December 10, 2026.",
+        "Problem Set 3 is due November 3, 2026, but the problem set final deadline was extended "
+        "to December 10, 2026.",
+        # Any modifier the deadline carries, not a list of them (#1886 F44).
+        "Problem Set 3 is due November 3, 2026, but the problem set's real deadline was extended "
+        "to December 10, 2026.",
+        "Problem Set 3 is due November 3, 2026, but the problem set's revised final due date was "
+        "extended to December 10, 2026.",
     ],
 )
 def test_a_determiner_does_not_hide_the_deadlines_own_task(body: str) -> None:

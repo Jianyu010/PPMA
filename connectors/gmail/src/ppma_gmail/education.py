@@ -161,14 +161,17 @@ _LEAD = re.compile(
 """Separators and the determiner in front of the subject a clause after a break writes."""
 _WORD = re.compile(r"\s*([a-z]+)", re.I)
 """The first word after a task a clause writes as its subject."""
-_POSSESSIVE = re.compile(
-    r"\s*(?:'s|\u2019s)\s*(?:(?:final|new|revised|official|late|original|first|actual|updated)\s+)*(\w+)",
-    re.I,
-)
+_POSSESSIVE = re.compile(r"\s*(?:'s|\u2019s)\s*", re.I)
 """A task written as a modifier of another subject ("Problem Set 3's review session"), which is
 that subject's, not the deadline's \u2014 unless what it modifies is the deadline itself ("the
 problem set's deadline") (#1886 F40, F41)."""
-_DEADLINE_NOUN = frozenset({"deadline", "deadlines", "due", "date", "submission", "submissions"})
+_DEADLINE_TAIL = re.compile(
+    r"\s*(?:[a-z][\w'-]*\s+){0,3}(?:deadlines?|due|dates?|submissions?)\b", re.I
+)
+"""The deadline a task names as its own subject, however that deadline is modified ("the problem
+set's real deadline", "the problem set's new due date"): a short run of modifiers, then the noun
+itself. A noun that is not a deadline ("the problem set final review session") is another event's
+subject, so the task is only its modifier (#1886 F44, F46)."""
 _FOLLOW = frozenset(
     {
         "has",
@@ -201,20 +204,11 @@ _FOLLOW = frozenset(
         "now",
         "also",
         "however",
-        "final",
-        "new",
-        "revised",
-        "official",
-        "late",
-        "original",
-        "first",
-        "actual",
-        "updated",
     }
 )
-"""What may follow the task when it is a clause's subject: a verb of its own (modal included), a
-modifier of the deadline it names, or that deadline. "the Problem Set 3 review session was moved"
-follows the task with another noun, so that clause moves the session (#1886 F43, F44)."""
+"""The verb of its own a clause's subject may take, a modal or an adverb included. "the Problem
+Set 3 review session was moved" follows the task with another noun, so that clause moves the
+session (#1886 F43, F44)."""
 _BETWEEN = re.compile(r"\b(?:to|until|till|through)\b|→|->", re.I)
 """The range connector between the day a deadline moved from and the day it moved to."""
 _SOURCE = re.compile(r"\bfrom\W*$", re.I)
@@ -681,14 +675,21 @@ def _own_clause(text: str, start: int, prefix: str, subject: str) -> bool:
     named = _TASK.match(lead)
     if named is None:
         return False
-    possessive = _POSSESSIVE.match(lead[named.end() :])
+    rest = lead[named.end() :]
+    possessive = _POSSESSIVE.match(rest)
     if possessive is not None:
-        if possessive.group(1).lower() not in _DEADLINE_NOUN:
-            return False
-    else:
-        word = _WORD.match(lead[named.end() :])
-        if word is not None and word.group(1).lower() not in _FOLLOW | _DEADLINE_NOUN:
-            return False
+        rest = rest[possessive.end() :]
+    word = _WORD.match(rest)
+    # The word after the task is not its own verb, so the clause is only the deadline's while what
+    # follows is that deadline, however it is modified: "the problem set final deadline" moves the
+    # deadline, while "the problem set final exam was moved" moves the exam, and "the problem set's
+    # review session" is the session's (#1886 F44, F46).
+    if (
+        word is not None
+        and word.group(1).lower() not in _FOLLOW
+        and _DEADLINE_TAIL.match(rest) is None
+    ):
+        return False
     return _names(named.group(0), f"{subject}\n{text[:start]}")
 
 
