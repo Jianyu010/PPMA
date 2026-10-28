@@ -6,7 +6,10 @@ implementation: automated
 differs_by: state
 platforms: [linux, macos, windows]
 backends: [openai-compat]
-budget: {calls: 4, minutes: 2}
+# Tuning hypothesis from paid Weekly (40652595351/1, /2): 3–4 calls were observed,
+# but the retained evidence cannot distinguish a cap refusal from a driver/step failure.
+# Verify on the next physical run before claiming this change unblocks the case (#1284).
+budget: {calls: 8, minutes: 2}
 setup: {apps: [{id: fakereceiver, role: receiver, tools: [fakereceiver.act], outcome: executed}]}
 steps:
   - request: "Ask the fictional receiver to do its test operation."
