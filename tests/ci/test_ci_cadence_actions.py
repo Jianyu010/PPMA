@@ -39,6 +39,7 @@ else:
 A = "a" * 40
 B = "b" * 40
 RUN = 12
+LIVE_DISPLAY_NAME = "Live model (synthetic inputs, real engine)"
 
 
 def job(name: str, step: str | None = None, state: str = "success") -> dict[str, Any]:
@@ -69,7 +70,7 @@ class FakeGitHub:
         self.jobs = [
             job("check / check"),
             job("soak", "Soak night (make soak)"),
-            job("Live model (synthetic inputs, real engine)", "Live tests (make live)"),
+            job(LIVE_DISPLAY_NAME, "Live tests (make live)"),
         ]
         self.artifacts: list[dict[str, Any]] = []
         self.fail = False
@@ -164,8 +165,8 @@ class ActionsTests(unittest.TestCase):
     def test_missing_duplicate_and_attempt_mismatch(self) -> None:
         self.gh.jobs.pop()
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
-        self.gh.jobs.append(job("Live model (synthetic inputs, real engine)", "Live tests (make live)"))
-        self.gh.jobs.append(job("Live model (synthetic inputs, real engine)", "Live tests (make live)"))
+        self.gh.jobs.append(job(LIVE_DISPLAY_NAME, "Live tests (make live)"))
+        self.gh.jobs.append(job(LIVE_DISPLAY_NAME, "Live tests (make live)"))
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
         self.gh.jobs.pop()
         self.gh.jobs[1]["run_attempt"] = 1
