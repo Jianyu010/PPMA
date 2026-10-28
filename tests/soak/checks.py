@@ -216,8 +216,8 @@ def ends_idle(seen: Observation) -> Check:
     )
 
 
-def no_owed_answers(seen: Observation) -> Check:
-    """(c) Every command got an outcome, except a ``ui.ask`` or one expired by the end."""
+def _owed(seen: Observation) -> list[str]:
+    """Commands with no outcome that have not expired, apart from a ``ui.ask``."""
     answered = {str(entry.get("command_id")) for entry in _kind(seen, "outcome")}
     now = ledger.instant(seen.status.get("now"))
     owed = []
@@ -228,7 +228,41 @@ def no_owed_answers(seen: Observation) -> Check:
         if expires is not None and now is not None and expires <= now:
             continue
         owed.append(f"{command.get('type')} {command.get('command_id')} to {command.get('target')}")
-    return _check("no_owed_answers", "dead_end", owed)
+    return owed
+
+
+def no_owed_answers(seen: Observation) -> Check:
+    """(c) Every command got an outcome, except a ``ui.ask`` or one expired by the end."""
+    return _check("no_owed_answers", "dead_end", _owed(seen))
+
+
+def owed_outcomes(seen: Observation) -> Check:
+    """(c) The command half of ``no_owed_answers`` (spec §8.1 ``no_owed_outcomes``).
+
+    The soak keeps both halves in the one strict check above so no nightly proof changes; the
+    scenario runner reports this half and ``open_asks`` separately.
+    """
+    return _check("no_owed_outcomes", "dead_end", _owed(seen))
+
+
+def open_asks(seen: Observation) -> Check:
+    """(c) No ``ui.ask`` is still open at the end (spec §8.1 ``no_open_asks``).
+
+    A question is open when no outcome answered it and it had not expired by the end. The
+    per-case waiver for a deliberately silent user (spec §11.1) belongs to the runner: it holds
+    the case manifest, and a check sees only one attempt's observation.
+    """
+    answered = {str(entry.get("command_id")) for entry in _kind(seen, "outcome")}
+    now = ledger.instant(seen.status.get("now"))
+    open_questions = []
+    for command in _kind(seen, "command"):
+        if command.get("type") != "ui.ask" or str(command.get("command_id")) in answered:
+            continue
+        expires = ledger.instant(command.get("expires_at"))
+        if expires is not None and now is not None and expires <= now:
+            continue
+        open_questions.append(f"{command.get('command_id')} to {command.get('target')}")
+    return _check("no_open_asks", "dead_end", open_questions)
 
 
 CHECKS: tuple[Callable[[Observation], Check], ...] = (
@@ -250,3 +284,26 @@ CHECKS: tuple[Callable[[Observation], Check], ...] = (
 def run_checks(seen: Observation) -> list[Check]:
     """Every check, in order."""
     return [check(seen) for check in CHECKS]
+
+
+CASE_INVARIANTS: dict[str, tuple[Callable[[Observation], Check], ...]] = {
+    "no_errors": (error_logs,),
+    "no_failed_triggers": (failed_triggers,),
+    "no_failed_dispatches": (failed_dispatches,),
+    "settles": (unsettled, no_stall),
+    "ends_idle": (ends_idle,),
+    "no_owed_outcomes": (owed_outcomes,),
+    "no_open_asks": (open_asks,),
+    "requests_answered": (requests_answered,),
+    "within_cap": (call_cap,),
+}
+"""Spec §8.1's default hard invariants, each with the checked-in checks that decide it.
+
+Several names share one check (``no_owed_outcomes``/``no_open_asks`` split ``no_owed_answers``;
+``settles`` needs both a given-up barrier and a stall). A name passes only when every check it
+lists passes.
+
+``flow_policy`` is deliberately absent. Its stated source is the flow table, which no attempt
+artifact carries: ``status.flow.holds`` counts what the policy withheld and so can never show a
+command that crossed a denied pair. A caller must report it not-checkable, never pass it (#1287).
+"""

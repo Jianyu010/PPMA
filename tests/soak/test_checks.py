@@ -186,3 +186,41 @@ def test_one_failed_trigger_is_counted_once() -> None:
         ]
     )
     assert [entry["cursor"] for entry in failed_trigger_entries(seen)] == [1, 3]
+
+
+def test_the_two_halves_of_no_owed_answers_do_not_change_the_soak_check() -> None:
+    """Spec §8.1 splits `no_owed_answers` for the scenario runner, not for the soak (#1287)."""
+    from tests.soak.checks import no_owed_answers, open_asks, owed_outcomes
+
+    seen = _healthy()
+    assert owed_outcomes(seen).ok
+    assert open_asks(seen).ok
+    assert no_owed_answers(seen).ok
+
+    owed = _healthy()
+    owed.ledger.append(_command(10, "c9", target="calendar"))
+    assert not owed_outcomes(owed).ok
+    assert open_asks(owed).ok
+    assert not no_owed_answers(owed).ok
+
+    asked = _healthy()
+    asked.ledger.append(_command(10, "c4", type="ui.ask"))
+    assert owed_outcomes(asked).ok
+    assert not open_asks(asked).ok
+    # A quiet ui.ask is not owed: the soak's strict check is unchanged (#330).
+    assert no_owed_answers(asked).ok
+
+
+def test_the_case_invariants_cover_the_voters_default_set_but_not_flow_policy() -> None:
+    """One table for the names `vote.py` requires, with `flow_policy` reported uncheckable."""
+    from tests.scenarios.vote import DEFAULT_HARD_INVARIANTS
+    from tests.soak.checks import CASE_INVARIANTS
+
+    assert set(CASE_INVARIANTS) == set(DEFAULT_HARD_INVARIANTS) - {"flow_policy"}
+    seen = _healthy()
+    for name, checks in CASE_INVARIANTS.items():
+        assert checks, name
+        for check in checks:
+            result = check(seen)
+            assert result.name
+            assert isinstance(result.ok, bool), (name, result)
