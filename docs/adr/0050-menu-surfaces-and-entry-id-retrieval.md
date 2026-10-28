@@ -41,6 +41,14 @@ to be implemented by this documentation change.
 
 ## Decision
 
+Decisions 0 and 13–14 and the two-kind examples describe the **target fact/act stage** (stage 4
+in decision 12). Stage A/#1767 is a separately deployable, Entry-only menu projection. Its exact
+row is `id`, **`category = Entry.category` (the existing fine category)**, `app`, `preview`, with
+no act rows or lifecycle fields. It keeps the existing Commander answer/category interpretation
+and fact-only Entry-ID helper operations. It does not implement the target taxonomy early.
+The Stage A layout and the later fact/act layout are incompatible versions and must be isolated;
+examples of the target are not permission to change #1767's schema or scope.
+
 ### 0. Use fact and act as the two top-level information/work kinds
 
 | Kind | Meaning | Authority |
@@ -82,7 +90,7 @@ When this policy is enabled, both small and large surfaces use menus. Complete c
 separate details blocks only when selected. It must not be smuggled into another block,
 attachment or initial session history after the menu has been shortened.
 
-A fact row has four default fields; `category` is the top-level kind, not the legacy fine category:
+In the target fact/act layout, a fact row has four default fields; `category` is the top-level kind, not the legacy fine category:
 
 ```json
 {
@@ -118,11 +126,14 @@ learn whether work is still open:
 }
 ```
 
-An act uses its actual stable Core identity, not a fabricated Entry ID or the ID of one command.
+An act in the target layout uses its actual stable Core identity, not a fabricated Entry ID or the ID of one command.
 Its preview is the first up to 100 Unicode characters of its committed work description. Its `app`
-is likewise a sorted unique array, derived from its Core-bound facts' source/handle apps and its
-validated, committed command-target app IDs; no association is guessed from free text. With no
-associated app, use `[]`. Association alone never grants access. Failure stage, reasons, criteria, evidence and full
+is likewise a sorted unique array, derived only from Core-bound facts whose entries **and app
+associations are readable in this reader's permitted view**, plus validated committed command
+targets whose app association is readable there. Internal, cross-space or otherwise hidden
+bindings contribute no exposed app ID. With no permitted association, use `[]`; if the work
+description or remaining row still reveals forbidden information, omit the row. Filtering a
+projection does not erase the underlying binding or grant access. Never guess apps from text. Failure stage, reasons, criteria, evidence and full
 bindings stay in details. Fact rows do not gain fake act states.
 
 Rows and previews are built deterministically, with no LLM summarization call. Previews are
@@ -209,9 +220,21 @@ Scanning local state in Core does not consume model input tokens; only carried c
 
 ### 4. Bound menus and optional details without truncating required content
 
-Every allowed entry can produce a menu row. Show the full menu when it fits; otherwise show a
-bounded window with its total, shown count and `menu_incomplete`. Search still ranges over the
-entire authorized view, not just that window. An omitted row is not proof of absence.
+Every allowed fact or act can produce a menu row. **Both kinds share one menu allowance**, one
+stable ordering and one omission-accounting scheme. Stage A applies the same rule to its allowed
+Entries only. Count `total` as the number of rows authorized for this reader before budget
+packing, `shown` as the number actually rendered, and `menu_incomplete = (shown < total)`.
+The counts include both kinds once the target layout is enabled, exclude forbidden records,
+and do not disclose hidden-binding counts. Act lifecycle fields count against the same byte/token
+allowance as fact fields; there is no unbounded second act menu.
+
+Select required wake/open-work rows first, then optional candidates with deterministic relevance
+and typed-ID tie breaks; render the selected set in a stable `(kind, actual ID)` order. The fact
+`must` full-detail protection still applies independently. If required rows themselves exceed the
+allowance, use the explicit capacity/failure path rather than silently dropping them or overflowing.
+Show all authorized rows when they fit, otherwise show the bounded selection with the counts
+above. Search still ranges over the entire authorized view, not just that selection. An omitted
+row is not proof of absence.
 
 Reduce optional details before required full content. If required material still exceeds every
 allowed engine's capacity, use the existing explicit capability/failure path; do not remove
@@ -239,7 +262,10 @@ typed `NeedMore`, mutually exclusive with a final proposal:
 }
 ```
 
-A fact-only Stage A helper using `entry_ids` does not define the future act answer schema.
+Before stage 4, the entry-only stage-2 continuation uses `entry_ids` for actual existing Entries,
+with no act references or category reinterpretation. The typed `refs` example above is the target
+stage-4 form; switching to it requires the aligned answer/prompt and layout version, not an
+implicit upgrade of Stage A/#1767. Neither form is implemented or enabled by this publication.
 A bounded `search_query` variant can be defined when no specific ID is known: Core searches,
 selects IDs and looks up necessary details. It does not grant arbitrary database, file or network
 query access. The following rules apply:
@@ -312,8 +338,12 @@ solve all synchronization involving uncommitted facts.
 
 Previews and app associations can themselves be sensitive. Include their sources with details,
 fixed blocks, attachments and linked provenance; lack of a body does not make a row general.
-Act rows/details derive labels from their work description, bindings and evidence actually
-carried, with no cross-space or internal Entry access through an act reference.
+Act rows/details derive labels from every actually carried field and its derivation sources,
+including app associations, work descriptions and evidence. Bound facts/associations are projected
+only within this reader's permitted view as in decision 1; a Core-internal binding does not make
+its app or existence public. Details likewise do not expand hidden bindings. Omit a row if its
+remaining content cannot be disclosed safely. Apply this filtering before computing authorized
+menu totals; a guessed act ID expands neither visibility nor engine clearance.
 Commander reads only its permitted external view; jurisdiction retains its original two-surface
 scope. Guessing an ID expands neither scope nor engine clearance.
 
@@ -324,7 +354,8 @@ Reading a detail grants no permission to disclose it or execute a tool.
 
 ### 9. Isolate old full-surface layouts from new menu sessions
 
-Switching to menu-v1 or rolling back explicitly isolates incompatible layouts/sessions. Adding
+Switching from the legacy full surface to Stage A's Entry menu, then to the target fact/act
+menu, or rolling back explicitly isolates incompatible layouts/sessions. Adding
 a menu after an old full base does not save its context cost. Initially render bounded menus
 and selected details directly rather than adding another unbounded append-only log.
 
@@ -367,15 +398,21 @@ The proposal contains separate deployable parts. Publishing this revision accept
 implicitly. In particular, #1767 remains the already scoped Commander menu work, not an instruction
 to expand its assignee's implementation into a taxonomy/storage migration.
 
-1. **Commander menu and Core prefetch:** implement search IDs, exact lookup, one business ask,
-   coverage, labels, version checks and session isolation. Keep the old representation only for
-   development rollback, not as another local-participation control.
+1. **Commander Entry menu and Core prefetch (Stage A/#1767):** render exactly the four fields
+   `id`, `category = Entry.category`, `app`, `preview`; preserve legacy fine categories such as
+   `goal` and the current Commander interpretation. No act rows, act lifecycle fields or two-kind
+   classifier change belongs here. Implement Entry-ID search/lookup, one business ask, coverage,
+   labels, version checks and session isolation. Keep the old representation only for development
+   rollback, not as another local-participation control.
 2. **Bounded NeedMore:** after acceptance and the ADR-0026 references, answer shape and prompt
    spec are aligned, permit one continuation. Do not substitute a shape repair beforehand.
 3. **Jurisdiction/intake:** prove full-read and implicit-redirect guards before menu adoption.
    Keep gate's existing slice and extract's no-surface boundary; evaluate other tasks separately.
 4. **Fact/act and lifecycle:** after acceptance, align the Core schema, Commander answer/prompt
-   specs, typed retrieval and persistence/recovery. Preserve Entry IDs, provenance, confidence,
+   specs, typed retrieval and persistence/recovery. This stage changes menu `category` to only
+   `fact|act`, maps legacy declarative Entries to fact, adds act rows/status/result, and upgrades
+   Entry-only references to typed fact/act references under a new layout version. Preserve Entry
+   IDs, provenance, confidence,
    handles, existing links and history. Keep compatible legacy category metadata where consumers
    need it; do not replace the category registry and drop old entries. Audit north memory/event
    contracts and plugin compatibility explicitly; a breaking public change requires the existing
@@ -417,8 +454,9 @@ retain idempotency and restart reconciliation.
 Act details must retain the actual ID and revision, parent/occurrence bindings if any, work
 description, **completion criteria fixed before dispatch**, authority/provenance, current status
 and result, command/dispatch/attempt references, evidence references, terminal reason and
-`failure_stage: null | send | execute`. Result, reason, evidence and revision are committed
-atomically. Changing the requested outcome requires an authorized revision, never an executor
+`failure_stage: null | send | execute`. **Status, result, failure_stage, reason, evidence and
+revision are committed atomically as one validated transition**; a crash exposes either the old
+complete state or the new complete state, never a mixed pair. Changing the requested outcome requires an authorized revision, never an executor
 weakening its criteria to declare success. A proposed schema must encode these invariants before
 implementation; the field list is not a new public API or a chosen storage key. `failure_stage`
 is `null` for ongoing/succeed, `send` or `execute` for the corresponding confirmed failure,
@@ -454,8 +492,12 @@ confidence change closes an act or deletes the authority/evidence needed to reco
   recovery policy permit another child. Parent success concerns the required final outcome, not
   whether every historical attempt succeeded. A failed required branch without such recovery
   makes the parent fail. Do not keep a directly failed atomic act ongoing just to hide its error.
-- **Cancellation and stopping:** explicit cancellation can close business work as `acted/fail`,
-  reason `cancelled`, stage `null`; this does not prove execution stopped. Preserve ADR-0044's
+- **Cancellation and stopping:** for an open act with no already proven send/execution failure,
+  cancellation can close business work as `acted/fail`, reason `cancelled`, stage `null`. If such
+  a failure is already proven at closure, retain its failure reason and `send`/`execute` stage
+  and audit the cancellation separately. The first successful terminal commit wins; later
+  cancellation does not rewrite an already failed/successful act. Concurrent requests use the
+  expected revision/CAS and reconcile with that committed result. This does not prove execution stopped. Preserve ADR-0044's
   pause/revoke/stop reconciliation, ownership and conflict locks until termination is confirmed.
   The same applies when a failed composite act has other effects in flight. A separate "stop the
   task" act succeeds only when the required stop confirmation exists, not when stop is requested.
@@ -605,6 +647,8 @@ parallel API/local production comparison.
 | Case | Required evidence |
 |---|---|
 | Compact menu | Four fact fields and two required act lifecycle fields, deterministic previews, stable real IDs; no unselected bodies in hidden blocks or initial history |
+| Stage boundary | Stage A retains Entry.category and has no act fields; stage 4 introduces fact/act category, typed references and act rows with session isolation; #1767 is not silently expanded |
+| Shared menu bound | Facts and acts share total/shown/menu_incomplete, stable order and one allowance; forbidden rows/associations do not leak through counts; required-row overflow is explicit |
 | Two kinds | Legacy goal/preference/constraint information is fact in the top-level view; accepted work is act; a mixed message can yield both; mentioning a goal grants no action authority |
 | Several/no apps | `app` is always a sorted unique string array: facts use source_app/handles; acts use validated bound-fact/command-target associations. Retain all associated IDs; no-app is `[]`, with no inferred permission or general label |
 | Exact references | Same names do not merge IDs; namespaced item IDs do not collide; missing IDs are not replaced fuzzily |
@@ -619,13 +663,13 @@ parallel API/local production comparison.
 | Cache transition | New menu sessions do not inherit a full-surface base; compatible reuse and history costs remain bounded |
 | Functionality | Enough information still yields appropriate positive action, not always noop/ask |
 | Typed act identity | An act ID cannot read an Entry or arbitrary state key; colliding ID strings remain distinct by kind and space; unknown kinds fail closed |
-| State invariants | Accept only ongoing/null, acted/succeed or acted/fail; act rows show the authoritative pair; terminal result/evidence commit atomically |
+| State invariants | Accept only ongoing/null, acted/succeed or acted/fail; status/result/failure_stage/reason/evidence/revision are one atomic transition; crash injection leaves the complete old or new state, never a mixed pair |
 | Send and execution failure | Confirmed non-delivery is fail/send; accepted command followed by execution failure is fail/execute; partial effects remain recorded |
 | Command vs act success | Push/PR/ACK/answered/settled alone cannot complete publication-to-main; verified final merge/readback can; an atomic proven task can succeed immediately |
 | Ambiguous timeout | Lost ACK or API disconnect does not prove failure, success or permission to resend; reconcile with the stable attempt identity |
 | Stale and repeated evidence | Duplicates are idempotent; wrong revision/attempt/epoch/source cannot close current work; terminal corrections retain the original audit |
 | Retry and partial completion | Failed child stays failed; a recovery-capable parent remains ongoing; failed composite work retains stop/lock obligations for other in-flight effects |
-| Cancellation/deadline | Explicit terminal reason gives fail, never false succeed; stop request/ACK does not release running work as stopped |
+| Cancellation/deadline | First terminal commit wins; proven failure reason/stage takes precedence over cancellation at closure; late cancellation cannot rewrite it; stop request/ACK does not release running work as stopped |
 | Recurrence | Parent stays ongoing after one child's success; duplicate timer does not create duplicate work; revision/cancel blocks new occurrences; finite completion and failure policies are honored |
 | Migration | Preserve old Entry IDs/handles/history/plugin interpretation; do not relabel settled as succeed; legacy ten categories are not required as top-level menu kinds |
 | Whole-work cost | Compare current slicing and menu/details including cache, continuation, retries and fallback; do not invent savings when usage/prices are unavailable |
