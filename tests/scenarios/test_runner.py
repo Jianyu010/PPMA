@@ -1719,11 +1719,50 @@ def test_the_raw_userinfo_is_screened_in_its_configured_form() -> None:
     secrets = runner._endpoint_secret_values("https://user:p%2fss@gateway.example/v1")
     assert "p%2fss" in secrets
     assert "p/ss" in secrets
+    assert "p%2Fss" in secrets  # provider may canonicalize lower-case escapes
     # The canonical escape is ``quote``'s answer to the decoded value, the lowered one
     # is the configured token with its escapes downcased (#1918 F6).
     configured = runner._endpoint_secret_values("https://user:p%2Fss@gateway.example/v1")
     assert "p%2Fss" in configured
     assert "p%2fss" in configured
+
+
+@pytest.mark.parametrize(
+    "endpoint, public_value",
+    [
+        ("https://gateway.example/v1?v=1", "1"),
+        ("https://gateway.example/v1?model=gpt-4o", "gpt-4o"),
+        ("https://gateway.example/v1?api-version=2024-02-01", "2024-02-01"),
+        ("https://gateway.example/v1?region=us-east-1", "us-east-1"),
+        ("https://user@gateway.example/v1?api-version=1", "user"),
+    ],
+)
+def test_noncredential_query_configuration_does_not_poison_d9(
+    endpoint: str, public_value: str
+) -> None:
+    """#1918 F2/F3: ordinary query config is neither a secret nor a short-value refusal."""
+    secrets = runner._endpoint_secret_values(endpoint)
+    assert secrets == ()
+    assert invariants.no_secrets(
+        invariants.Observation(logs=[f"provider setting {public_value}"], secrets=secrets)
+    ).ok
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://gateway.example/v1?api_key=opaque-credential-value",
+        "https://gateway.example/v1?access-token=opaque-credential-value",
+        "https://gateway.example/v1?x-amz-signature=opaque-credential-value",
+    ],
+)
+def test_named_query_credentials_still_fail_d9_when_logged(endpoint: str) -> None:
+    """The F2 precision fix must not disable the security invariant."""
+    secrets = runner._endpoint_secret_values(endpoint)
+    assert "opaque-credential-value" in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=["opaque-credential-value"], secrets=secrets)
+    ).ok
 
 
 def test_a_password_containing_colons_is_one_secret_not_a_refusal() -> None:
