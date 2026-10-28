@@ -1072,6 +1072,21 @@ def test_a_decline_carrying_the_key_the_child_was_handed_is_withheld(
     assert key not in json.dumps(result)
 
 
+def test_a_decline_quoting_the_endpoint_it_was_sent_to_is_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1284 F2: a base URL may carry its secret in the query, and the child is pointed at it."""
+    endpoint = "https://gateway.example/v1?key=opaque-query-secret"
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", endpoint)
+    monkeypatch.setattr(
+        subprocess, "Popen", _decliner({"blocked": f"cannot reach {endpoint}", "calls_used": 0})
+    )
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"entrypoint blocked: {runner.WITHHELD}"
+    assert endpoint not in json.dumps(result)
+
+
 @pytest.mark.parametrize(
     "payload",
     [
