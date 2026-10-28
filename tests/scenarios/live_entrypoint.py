@@ -428,7 +428,24 @@ async def attempt(
         return blocked(f"evidence missing: {', '.join(missing)}")
     sent, refused = _calls(seen.status)
     clean = all(run.steps) and not seen.problems
-    return {
+    # The runner cannot safely publish the raw local problem/ledger text: it can contain
+    # prompts, app payloads or endpoint details. Publish only a fixed failure category so
+    # a physical Weekly failure can be triaged without assuming D9 report-only findings
+    # caused it (#1284).
+    failure_code = (
+        "step_failed"
+        if not all(run.steps)
+        else "settle_incomplete"
+        if seen.unsettled
+        else "driver_problem"
+        if seen.problems
+        else "model_call_refused"
+        if refused
+        else "call_cap_exceeded"
+        if max_calls is not None and sent > max_calls
+        else None
+    )
+    receipt = {
         "steps": run.steps,
         "predicates": evaluate(case.predicates, seen.ledger, run.feed),
         "hard_invariants": clean and refused == 0 and (max_calls is None or sent <= max_calls),
@@ -436,6 +453,9 @@ async def attempt(
         # status was read: report the cap, the most it can have spent, never an undercount.
         "calls_used": sent if clean or max_calls is None else max(sent, max_calls),
     }
+    if failure_code is not None:
+        receipt["failure_code"] = failure_code
+    return receipt
 
 
 def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
