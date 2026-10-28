@@ -69,7 +69,9 @@ def _ratio(numerator: float, denominator: float) -> float:
     return round(numerator / denominator, 4) if denominator else 0.0
 
 
-def _cache_usage(live: dict, asks: int, input_tokens: int) -> dict[str, int | float | None]:
+def _cache_usage(
+    live: dict[str, Any], asks: int, input_tokens: int
+) -> dict[str, int | float | None]:
     """Cache *read* is a subset of prompt input; unreported is not a miss.
 
     ``hits`` in inference status are cassette replay answers, unrelated to the
@@ -78,21 +80,25 @@ def _cache_usage(live: dict, asks: int, input_tokens: int) -> dict[str, int | fl
     unreported = live.get("cache_unreported")
     unreported = unreported if isinstance(unreported, dict) else {}
 
-    def count(value, *, ceiling: int) -> int | None:
+    def count(value: Any, *, ceiling: int) -> int | None:
         return value if type(value) is int and 0 <= value <= ceiling else None
 
     read = count(live.get("cache_read_tokens"), ceiling=input_tokens)
     write = count(live.get("cache_write_tokens"), ceiling=input_tokens)
     missing_read = count(unreported.get("read"), ceiling=asks)
     missing_write = count(unreported.get("write"), ceiling=asks)
-    complete = read is not None and missing_read == 0 and asks > 0 and input_tokens > 0
+    miss: int | None = None
+    ratio: float | None = None
+    if read is not None and missing_read == 0 and asks > 0 and input_tokens > 0:
+        miss = input_tokens - read
+        ratio = _ratio(read, input_tokens)
     return {
         "cache_read_tokens": read,
         "cache_write_tokens": write,
         "cache_read_unreported": missing_read,
         "cache_write_unreported": missing_write,
-        "cache_miss_tokens": input_tokens - read if complete else None,
-        "cache_hit_ratio": _ratio(read, input_tokens) if complete else None,
+        "cache_miss_tokens": miss,
+        "cache_hit_ratio": ratio,
     }
 
 
