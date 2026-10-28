@@ -622,6 +622,7 @@ class Events:
             decision_id=decision_id,
             trigger=None,
             extra=(*streams, *self._member_deltas(members, decision_id, proposal, streams)),
+            also=tuple(item.message for item in prepared[1:]),
             allow_reread=True,
         )
 
@@ -1026,27 +1027,41 @@ class Events:
         answered = effects.answered(effect, *reported)
         return None if answered == effect else effects.record(answered)
 
-    async def _effect_verdicts(self, space: str, message: Message) -> tuple[Delta, ...]:
-        """The effect records this app event gives a verdict to (#774, #1809).
+    async def _effect_verdicts(self, space: str, messages: Sequence[Message]) -> tuple[Delta, ...]:
+        """The effect records these app events give a verdict to (#774, #1809).
 
         Only an event naming an item says anything: the app's report of the item it made, or of
-        it gone. An event past an effect's window, or naming another app's item, says nothing.
+        it gone. An event outside an effect's window, or naming another app's item, says
+        nothing.
+
+        A burst commits several events together (#859), so every member's event is read here, in
+        the order the burst committed them, and one record carries all of their evidence: a
+        verdict is the fold, not the first member's alone (#1821 F1).
         """
-        item = item_of(message)
-        if item is None:
+        reported = tuple(
+            (message, item, is_removal(message))
+            for message in messages
+            if (item := item_of(message)) is not None
+        )
+        if not reported:
             return ()
-        removal = is_removal(message)
         deltas: list[Delta] = []
         for record in await self._commit.state.list(space, prefix=effects.EFFECTS_PREFIX):
-            updated = effects.verdict(
-                effects.parse(record),
-                app=item.app,
-                item_id=item.item_id,
-                removal=removal,
-                event_id=message.id,
-                at=message.occurred_at,
-            )
-            if updated is not None:
+            effect = effects.parse(record)
+            updated = effect
+            for message, item, removal in reported:
+                updated = (
+                    effects.verdict(
+                        updated,
+                        app=item.app,
+                        item_id=item.item_id,
+                        removal=removal,
+                        event_id=message.id,
+                        at=message.occurred_at,
+                    )
+                    or updated
+                )
+            if updated != effect:
                 deltas.append(effects.record(updated))
         return tuple(deltas)
 
@@ -1405,6 +1420,7 @@ class Events:
         trigger: str | None = None,
         answering: Answering | None = None,
         extra: tuple[Delta, ...] = (),
+        also: Sequence[Message] = (),
         prior: ingest_progress.IngestProgress | None = None,
         early: ingest_progress.EarlyWake | None = None,
         allow_reread: bool = False,
@@ -1418,11 +1434,13 @@ class Events:
         and re-added on every rebuild like the rest of the facade's own deltas. ``prior`` is what
         was on record before (a continuation's), and ``early`` the early-wake status to write;
         neither is needed on the ordinary path, where this commit is the whole of the event.
+        ``also`` are the other events this same commit carries — the rest of a burst (#859), so
+        their app reports give their effects a verdict too (#1821 F1).
         """
         # The app's own report about an effect's item (#774, #1809): read once here, inside the
         # ingest lock, and carried by every path below — a skipped proposal still records the
         # event, and what the app said is a typed fact whether or not it changed a belief.
-        extra = (*extra, *await self._effect_verdicts(space, message))
+        extra = (*extra, *await self._effect_verdicts(space, (message, *also)))
         trigger_ref = trigger or message.id
         refusal_key = f"{REFUSALS_PREFIX}{message.id}"
         refused = await self._commit.state.get(space, refusal_key) if allow_reread else None

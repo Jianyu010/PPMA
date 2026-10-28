@@ -76,10 +76,10 @@ async def _attribute(app: Any) -> tuple[Any, str]:
     """Run the mission through to its effect, and record the item the app made.
 
     The item's id reaches the effect with the outcome — a create names it nowhere else — so the
-    app's own event is posted only once the record holds it: an event naming an id the effect
-    never named is evidence for nothing, and waiting here keeps that from being a coincidence.
+    app's own event is made only once the record holds it: an event naming an id the effect never
+    named is evidence for nothing, and an event whose ``occurred_at`` predates the effect is not
+    evidence for it either (#1821 F2). Both wait here so neither is a coincidence.
     """
-    confirmation = v0.event("notes.block_created", payload={"id": "blk-1", "title": "deadline?"})
     command = await _issued_command(app)
     await v0.post(app, v0.outcome(command, result={"id": "blk-1"}))
 
@@ -88,6 +88,7 @@ async def _attribute(app: Any) -> tuple[Any, str]:
         return record if record is not None and "blk-1" in record["item_ids"] else None
 
     await v0.wait_for(names_the_item)
+    confirmation = v0.event("notes.block_created", payload={"id": "blk-1", "title": "deadline?"})
     await v0.post(app, confirmation)
     return command, confirmation.id
 

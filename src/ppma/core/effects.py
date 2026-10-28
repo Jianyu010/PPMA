@@ -12,10 +12,12 @@ its printed ``modified_args``): apps disagree on the key — gcal reports ``upst
 and outlook report ``id`` — so the value is the join, not the field. Text is never an id, and
 neither is what the app accepted or rejected from the args.
 
-**The window** is one constant: ``issued_at + EFFECT_WINDOW``. An event counts as evidence only
-inside it. There, an event naming an ``item_ids`` value confirms the effect, and a removal report
-naming it contradicts; the later event's verdict stands and the earlier evidence stays on the
-record. An event past the window is evidence for nothing. No timer marks the window's end: the
+**The window** is one constant: ``[issued_at, issued_at + EFFECT_WINDOW)``. An event counts as
+evidence only inside it: not before the effect was issued, and not at the moment the window
+closes — the same instant :func:`verdict_at` calls a closed, unanswered window (#1821 F2, F6).
+There, an event naming an ``item_ids`` value confirms the effect, and a removal report naming it
+contradicts; the later event's verdict stands and the earlier evidence stays on the record. No
+timer marks the window's end: the
 record holds ``window_ends_at``, so :func:`verdict_at` reads "unconfirmed" from it wherever the
 ledger is read, after a restart too, and an effect is never contradicted by silence.
 
@@ -156,12 +158,14 @@ def verdict(
 ) -> Effect | None:
     """``effect`` with the verdict this app event gives it, else ``None`` (not about it).
 
-    Not about it: another app, an id the effect never named, or a moment past its window. The
-    event's verdict stands even when the effect already had one, and both stay as evidence.
+    Not about it: another app, an id the effect never named, or a moment outside its window —
+    before the effect was issued, or at or after the instant the window closes (the instant
+    :func:`verdict_at` already calls an unanswered, closed window). The event's verdict stands
+    even when the effect already had one, and both stay as evidence.
     """
     if app != effect.target or item_id not in effect.item_ids:
         return None
-    if at > effect.window_ends_at:
+    if not effect.issued_at <= at < effect.window_ends_at:
         return None
     if any(report.event_id == event_id for report in effect.evidence):
         # The same event counted twice (a refused event read again) says nothing new.

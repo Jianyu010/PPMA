@@ -116,6 +116,31 @@ def test_an_app_event_naming_the_item_confirms_the_effect() -> None:
         )
         is None
     )
+    # The window is half-open on its own boundaries (#1821 F2, F6): an event that predates the
+    # effect is evidence for nothing, and neither is one at the instant ``verdict_at`` calls the
+    # window closed and unanswered.
+    assert (
+        verdict(
+            effect,
+            app="notes",
+            item_id="blk-1",
+            removal=False,
+            event_id="e5",
+            at=NOW - timedelta(seconds=1),
+        )
+        is None
+    )
+    assert (
+        verdict(
+            effect,
+            app="notes",
+            item_id="blk-1",
+            removal=False,
+            event_id="e6",
+            at=NOW + EFFECT_WINDOW,
+        )
+        is None
+    )
 
 
 def test_a_removal_contradicts_and_keeps_the_earlier_confirmation() -> None:
