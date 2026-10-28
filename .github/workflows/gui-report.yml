@@ -212,36 +212,8 @@ jobs:
           UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          uv run ${PPMA_UV_LOCK:---locked} python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          root = Path(".ppma/gui-results/scenario-runner")
-          report = json.loads((root / "scenario-execution.json").read_text())
-          required = {("gui-controls", "web-request-box"), ("gui-controls", "settings-controls")}
-          observed = {
-              (case["scenario_id"], case["case_id"])
-              for case in report["cases"]
-              if case["state"] == "OBSERVED_PASS" and case.get("calls_used") == 0
-          }
-          if (
-              report.get("candidate_sha") != os.environ["CANDIDATE_SHA"]
-              or report.get("backend") != "fake"
-              or report.get("observed_calls_used") != 0
-              or not required.issubset(observed)
-              or len(report["cases"]) != report.get("selected_cases")
-          ):
-              raise SystemExit("fake GUI scenario receipt is incomplete or mismatched")
-          for _, case_id in sorted(required):
-              for language in ("en", "zh"):
-                  outcome = json.loads(
-                      (root / "cases" / "gui-controls" / case_id / language / "result.json").read_text()
-                  )
-                  if outcome.get("status") != "PASS" or outcome.get("language") != language:
-                      raise SystemExit(f"fake GUI case/language did not pass: {case_id}/{language}")
-          print("GUI_SCENARIO_OBSERVED_ONLY: exact SHA, both cases, both languages, zero model calls")
-          PY
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios.gui_evidence \
+            .ppma/gui-results/scenario-runner
 
       - name: Upload synthetic browser evidence (not release evidence)
         id: upload
