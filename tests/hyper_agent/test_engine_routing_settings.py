@@ -72,7 +72,6 @@ from ppma.hyper_agent.ports.settings import (
     RoutingUpdate,
     TrustUpdate,
 )
-from ppma.hyper_agent.ports.shadow_pair import ShadowPair
 from ppma.hyper_agent.ports.trust import SENSITIVE
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.runtime.local_benchmark import plan
@@ -989,12 +988,9 @@ def test_routing_diagnostics_starts_empty_and_is_not_cached(client: TestClient) 
     assert body["last_reason"] is None
     assert body["last_at"] is None
     assert body["last_latency_ms"] is None, "no reply yet, so there is no duration to report"
-    # H03/H05: the shadow block is part of the same answer, and it starts as a readable zero.
-    assert body["shadow"]["stored"] == 0
-    assert body["shadow"]["held"] == 0
-    assert body["shadow"]["skips"] == {}
-    # §18.3: no settled pair means no profile, which is a readable empty map and not a zero score.
-    assert body["shadow"]["profiles"] == {}
+    # §8.3.4: the comparison is cancelled in both states, so the answer carries no block for it —
+    # not an empty one that would read as "a comparison that has not happened yet".
+    assert "shadow" not in body, "a cancelled feature is not reported as a zero"
 
 
 def test_routing_diagnostics_needs_the_setup_token(client: TestClient) -> None:
@@ -1016,82 +1012,6 @@ def test_the_manager_reports_the_counts_the_router_recorded(
     assert counts.reasons == {"timeout": 1}
     assert counts.last_reason == "timeout"
     assert counts.last_latency_ms == 2400, "the duration the router measured reaches the owner"
-
-
-def test_the_diagnostics_say_why_no_shadow_pairs_exist(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """H05: a sample of zero has to carry its reason, or the absence reads as a fault."""
-    manager = _manager(tmp_path / "engines.json", monkeypatch)
-    manager.shadow_pairs.note_skip("switched-off")
-    manager.shadow_pairs.note_skip("not-drawn")
-    shadow = manager.routing_counts().shadow
-    assert shadow.skips == {"switched-off": 1, "not-drawn": 1}
-    assert shadow.stored == 0
-    assert shadow.pending == 0
-
-
-def test_the_diagnostics_carry_what_a_shadow_run_spent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """B08: a comparison's spend is part of the counts the owner reads, not only its coverage.
-
-    The same run pins H09's last hop: the rate the pair was drawn at is on the record, and the
-    report hands it on unchanged. A field that stopped between the store and the diagnostics route
-    would leave §18.3's sampling ratio published on paper only.
-    """
-
-    class Counting:
-        """A local engine that answers at once and reports a spend a reader can check."""
-
-        @property
-        def name(self) -> str:
-            return "counting"
-
-        async def ask(self, request: AskRequest) -> AskAnswer:
-            return AskAnswer(
-                text="from the local",
-                json=None,
-                options=None,
-                calibrated=False,
-                provenance=ModelProvenance(
-                    adapter="counting", model="counting", at=datetime.now(UTC)
-                ),
-                usage=Usage(input_tokens=120, output_tokens=45),
-            )
-
-    manager = _manager(tmp_path / "engines.json", monkeypatch)
-    pair = ShadowPair(
-        request_id="req-1",
-        task="converse.reply",
-        probability=1.0,
-        window="warmup",
-        created_at=datetime.now(UTC),
-        request=AskRequest(
-            task="converse.reply",
-            instructions="reply",
-            question="hello",
-            shape=TextShape(),
-            budget=AskBudget(max_seconds=30),
-        ),
-        api_text="from the api",
-    )
-
-    async def scenario() -> str:
-        outcome = await manager.shadow_pairs.offer(pair, Counting())
-        await manager.shadow_pairs.idle()
-        return outcome
-
-    assert asyncio.run(scenario()) == "stored"
-    shadow = manager.routing_counts().shadow
-    assert (shadow.local_input_tokens, shadow.local_output_tokens) == (120, 45)
-    assert (shadow.costed, shadow.uncosted) == (1, 0)
-    # Non-vacuous: the same run is what the coverage counts, so the spend is not a stray number.
-    assert (shadow.answered, shadow.settled) == (1, 1)
-    # H09: and the rate the pair was drawn at reaches the report beside the share it explains.
-    (profile,) = shadow.profiles.values()
-    assert profile.draw_rates == ((1.0, "warmup", 1),)
-    assert profile.unrated == 0
 
 
 def test_put_routing_saves_the_switch(client: TestClient) -> None:

@@ -6,16 +6,13 @@ request — it stamps a per-attempt ``deadline`` — and if a miss stays a miss:
 permanent failure, so a target with no recording is not an outage to cover with the other target,
 and there is no live engine behind either of them to fall back to.
 
-A02 is the two directions with both tapes present: whichever end of the dial is first answers from
-its own tape, the other is never asked, and neither wrapped agent reaches the engine it was handed
-(the stand-in there would fail the test if it were called). A03 is the half with a tape missing: the
-foreground ask fails with ``ReplayMiss`` rather than falling back, and a comparison leg in replay
-settles from its own tape when the ask is on it and as that miss when it is not.
+A02 is the two directions with both tapes present: whichever target the switch puts first answers
+from its own tape, the other is never asked, and neither wrapped agent reaches the engine it was
+handed (the stand-in there would fail the test if it were called). A03 is the half with a tape
+missing: the foreground ask fails with ``ReplayMiss`` rather than falling back.
 
-One behaviour this file pinned down rather than assumed: **replay draws no comparison pair at all.**
-§18 draws by the id of the request that was answered, and a replayed answer's provenance is the
-recorded one, which has none, so the draw is skipped and counted as ``unnamed`` — not silently, and
-not as "the dice said no".
+The comparison legs this file also pinned are gone with the feature they exercised (§8.3.4): there
+is no pair store left to offer a replayed answer to, so a replay can neither settle nor fail as one.
 
 Offline by construction: every leg is a cassette wrapper; no socket and no provider is involved.
 """
@@ -23,7 +20,6 @@ Offline by construction: every leg is a cassette wrapper; no socket and no provi
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -33,7 +29,6 @@ import pytest
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
-from ppma.hyper_agent.adapters.agents.shadow_pairs import STORED, ShadowPairs
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore, ReplayMiss
 from ppma.hyper_agent.ports.ask import (
     Agent,
@@ -47,7 +42,6 @@ from ppma.hyper_agent.ports.settings import (
     RoutingSettings,
     RoutingView,
 )
-from ppma.hyper_agent.ports.shadow_pair import ShadowPair
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 NOW = datetime(2026, 10, 24, 10, 0, tzinfo=UTC)
@@ -123,18 +117,6 @@ def _replay(path: Path) -> tuple[ReplayAgent, Engine]:
     return ReplayAgent(_store(path, "replay"), engine, clock=_clock), engine
 
 
-def _pairs() -> ShadowPairs:
-    """A pair store on this file's clock, so a pair stamped at ``NOW`` never ages out mid-test.
-
-    The store forgets a pair a day after it was drawn, and ``NOW`` is one fixed moment from
-    2026-10-24. Left on its default clock the store would compare that moment with the day the
-    suite happens to run: the file passed while the real date was still inside the following day,
-    then failed every run afterwards as the pairs expired between the shadow's ask and the
-    promotion that hands its answer back. ``test_shadow_pairs.py::_store`` documents the same trap.
-    """
-    return ShadowPairs(clock=_clock)
-
-
 def _view(*, enabled: bool) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
@@ -200,52 +182,3 @@ def test_a_target_with_no_tape_is_a_miss_rather_than_a_reason_to_fall_back(
     with pytest.raises(ReplayMiss):
         asyncio.run(router.ask(_request()))
     assert spare.seen == [], "a missing tape is not an outage to cover with the other target"
-
-
-def _pair(request: AskRequest) -> ShadowPair:
-    return ShadowPair(
-        request_id="req-1",
-        task=request.task,
-        probability=1.0,
-        window="warmup",
-        created_at=NOW,
-        request=request,
-        api_text="the api said this",
-    )
-
-
-def test_a_taped_comparison_leg_settles_from_its_cassette(tmp_path: Path) -> None:
-    """A02: a shadow offered a request the local tape holds answers from it, not from an engine."""
-    _tape(tmp_path / "local.json", "the local said this")
-    local, local_engine = _replay(tmp_path / "local.json")
-    store = _pairs()
-
-    async def scenario() -> None:
-        assert await store.offer(_pair(_request()), local) == STORED
-        await store.idle()
-
-    asyncio.run(scenario())
-    (record,) = store.records()
-    assert record.local_text == "the local said this"
-    assert record.failure is None
-    assert store.counts().answered == 1
-    assert local_engine.calls == 0
-
-
-def test_an_untaped_comparison_leg_fails_as_a_miss_and_costs_nothing(tmp_path: Path) -> None:
-    """A03/H05: a shadow ask that is not on the tape settles as that failure, not as an answer."""
-    _tape(tmp_path / "local.json", "the local said this")
-    local, local_engine = _replay(tmp_path / "local.json")
-    store = _pairs()
-    unseen = replace(_request(), question="a question the tape never saw")
-
-    async def scenario() -> None:
-        assert await store.offer(_pair(unseen), local) == STORED
-        await store.idle()
-
-    asyncio.run(scenario())
-    (record,) = store.records()
-    assert record.failure == "ReplayMiss"
-    assert record.local_text is None
-    assert store.counts().answered == 0
-    assert local_engine.calls == 0

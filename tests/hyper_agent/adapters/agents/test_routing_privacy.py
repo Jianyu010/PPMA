@@ -40,7 +40,6 @@ from ppma.hyper_agent.ports.settings import (
     RoutingCounts,
     RoutingSettings,
     RoutingView,
-    ShadowCoverage,
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -283,55 +282,8 @@ def test_the_status_models_have_nowhere_to_put_a_prompt() -> None:
         # One duration: how long the last routed ask took, in whole milliseconds (§16). A number
         # about this process's own waiting, so it names nothing that was asked.
         "last_latency_ms",
-        "shadow",
     }
-    assert set(ShadowCoverage.model_fields) == {
-        "stored",
-        "held",
-        "settled",
-        "answered",
-        "failed",
-        "pending",
-        "duplicates",
-        "busy_skips",
-        "dropped",
-        "closed_skips",
-        "skips",
-        # What the comparisons cost the machine, and how many runs reported it: numbers about this
-        # computer, never about what was asked (B07, B08).
-        "local_input_tokens",
-        "local_output_tokens",
-        "costed",
-        "uncosted",
-        # What the comparison said, and why it could not say more: three verdicts and one reason
-        # count. Still nothing that names a request, a label or an answer (H08, §18.5).
-        "equivalent",
-        "differs",
-        "uncomparable",
-        "verdict_reasons",
-        # Which model each settled pair is evidence about, keyed by the short engine spelling. A
-        # model name is not a prompt and not an answer: the routing view already reports the bound
-        # one, so a count beside it adds no disclosure - and without it a sample collected from a
-        # model the owner has since swapped would be read as evidence about the new one (H10, E04).
-        "by_local_model",
-        # How many settled pairs came from each space (§20 A06). A space is a place the owner's
-        # turn happened in, whose name the GUI already shows in its own switcher — not a request, a
-        # question, a label or an answer. It is here because §18.3 forbids mixing the private
-        # samples of different spaces, and a count that cannot be read per space would hide that
-        # mixture inside a total rather than disclose anything.
-        "by_space",
-        # The part of that spend a reply used, so a promoted shadow is charged once and not twice
-        # (line 452). Counts and token counts only: no field here names the request it answered.
-        "promoted",
-        "promoted_input_tokens",
-        "promoted_output_tokens",
-        # One evidence profile per engine: the same identity key as ``by_local_model`` and six
-        # counts plus their derived share. Nothing here is an answer, a question or a request id,
-        # and the profile is rebuilt from the records on every read rather than stored (§18.3).
-        "profiles",
-    }
-    for model in (RoutingCounts, ShadowCoverage):
-        assert model.model_config.get("extra") == "forbid"
+    assert RoutingCounts.model_config.get("extra") == "forbid"
     # And an unknown field is refused rather than carried along with the counts, so a caller
     # cannot attach the question to the report it hands to the UI.
     with pytest.raises(ValidationError):

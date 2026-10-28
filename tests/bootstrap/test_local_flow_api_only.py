@@ -103,8 +103,7 @@ def test_a_local_first_switch_still_answers_from_the_api_when_nothing_is_install
     assert (counts.asks, counts.switched, counts.failed) == (0, 0, 0)
     assert (counts.first_api, counts.first_local) == (0, 0)
 
-    # A comparison is not drawn either: the store the runtime owns is still empty after the ask, so
-    # "no pairs" is a fact about what ran rather than an unexplained zero. It is also the proof that
-    # the router found no local target to prefer (§8.3.4 cancels the comparison in both states).
-    assert manager.shadow_pairs.records() == ()
-    assert manager.shadow_pairs.counts().held == 0
+    # A comparison is not drawn either, and there is no longer a store that could draw one: the
+    # absence is structural rather than a count that happens to be zero (§8.3.4 cancels the
+    # comparison in both states), which is also the proof that the router found no local target.
+    assert not hasattr(manager, "shadow_pairs"), "no comparison store is wired in either state"

@@ -1,7 +1,7 @@
 """How long the local leg actually takes, and whether it can answer inside one attempt (#773 B12).
 
 Section 10.3 step 2 filters candidates that capability, the full window, clearance, health or the
-deadline rule out *before* the dial decides which of them starts the reply. Health and capability
+deadline rule out *before* the switch decides which of them starts the reply. Health and capability
 were already read there; the deadline was not, and the slice a first attempt gets is a constant
 (``FIRST_SLICE_SECONDS``). A local engine whose answers take longer than that constant can never
 answer inside one attempt: it would burn the whole first slice and only then hand the question to
@@ -24,12 +24,12 @@ Three limits keep the answer honest:
   what makes a *recovering* leg visible again once something asks it, not a clock that expires.
 * One engine. A span is a measurement of one model on one build, so the window carries the
   :class:`EngineIdentity` and runtime build its samples were taken on and starts empty when either
-  changes (§20 E04: a profile lapses and never inherits another model's score, and the case lists
-  runtime beside model and quantization). Without this the p95 of a slow model went on filtering the
-  fast one that replaced it, which is the same mistake §18.3 refuses for pairs, made in the one
-  place that had no identity to check.
+  changes (§20 E04: what was measured about one model is never inherited by another, and the case
+  lists runtime beside model and quantization). Without this the p95 of a slow model went on
+  filtering the fast one that replaced it — the same mistake §18.3 refused for pairs, made in the
+  one place that had no identity to check.
 * A minimum sample count. One slow answer, or one timeout during a model swap, is not evidence about
-  the engine, so below ``MIN_SPANS`` the filter makes no claim at all and the dial's order stands.
+  the engine, so below ``MIN_SPANS`` the filter makes no claim at all and the switch's order stands.
 
 The comparison is strict: a p95 exactly at the slice fits, because an answer that arrives on the
 boundary still arrives. What this forecast does not use is memory pressure, and since round 100
@@ -49,7 +49,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable, Sequence
 
-from ppma.hyper_agent.ports.shadow_pair import EngineIdentity
+from ppma.hyper_agent.ports.types import EngineIdentity
 
 SPAN_WINDOW = 32
 """How many recent local sends one process remembers; older ones fall out of the window."""

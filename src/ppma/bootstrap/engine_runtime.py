@@ -89,8 +89,6 @@ from ppma.hyper_agent.adapters.agents.ollama_client import OllamaClient, local_c
 from ppma.hyper_agent.adapters.agents.ollama_runtime import OllamaRuntime
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent, failure_reason
-from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowCounts, ShadowPairs
-from ppma.hyper_agent.adapters.agents.shadow_profile import EngineEvidence, profiles
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
@@ -177,8 +175,6 @@ from ppma.hyper_agent.ports.settings import (
     RoutingUpdate,
     RoutingView,
     SettingsConflict,
-    ShadowCoverage,
-    ShadowEvidence,
     Slot,
     TokenPrices,
     TrustUpdate,
@@ -616,62 +612,6 @@ def _local_client_url(value: str) -> str:
     """
     url = value.strip().rstrip("/")
     return f"{url}/v1" if urlsplit(url).path in {"", "/"} else url
-
-
-def _shadow_coverage(counts: ShadowCounts, evidence: dict[str, EngineEvidence]) -> ShadowCoverage:
-    """Name the store's counters the way the diagnostics route reads them (#773 §18)."""
-    return ShadowCoverage(
-        stored=counts.stored,
-        held=counts.held,
-        settled=counts.settled,
-        answered=counts.answered,
-        failed=counts.failed,
-        pending=counts.pending,
-        duplicates=counts.duplicates,
-        busy_skips=counts.busy_skips,
-        dropped=counts.dropped,
-        closed_skips=counts.closed_skips,
-        skips=dict(counts.skips),
-        local_input_tokens=counts.local_input_tokens,
-        local_output_tokens=counts.local_output_tokens,
-        promoted=counts.promoted,
-        promoted_input_tokens=counts.promoted_input_tokens,
-        promoted_output_tokens=counts.promoted_output_tokens,
-        costed=counts.costed,
-        uncosted=counts.uncosted,
-        equivalent=counts.equivalent,
-        differs=counts.differs,
-        uncomparable=counts.uncomparable,
-        verdict_reasons=dict(counts.verdict_reasons),
-        by_local_model=dict(counts.by_local_model),
-        by_space=dict(counts.by_space),
-        profiles={key: _shadow_evidence(item) for key, item in evidence.items()},
-    )
-
-
-def _shadow_evidence(evidence: EngineEvidence) -> ShadowEvidence:
-    """One engine's §18.3 profile, with the share and the bound recomputed rather than stored."""
-    return ShadowEvidence(
-        key=evidence.key,
-        space=evidence.space,
-        contract=evidence.contract,
-        runtime=evidence.runtime,
-        references=evidence.references,
-        judged=evidence.judged,
-        equivalent=evidence.equivalent,
-        differs=evidence.differs,
-        failed=evidence.failed,
-        unjudged=evidence.unjudged,
-        anchors=evidence.anchors,
-        critical_failures=evidence.critical_failures,
-        agreement=evidence.agreement,
-        judged_coverage=evidence.judged_coverage,
-        lower_bound=evidence.lower_bound,
-        blockers=evidence.blockers(),
-        sufficient=evidence.sufficient(),
-        draw_rates=evidence.draw_rates,
-        unrated=evidence.unrated,
-    )
 
 
 def _new_local_binding(
@@ -1221,8 +1161,8 @@ class EngineManager:
             slot: "not_configured" for slot in SLOTS
         }
         self._detail: dict[str, str | None] = {slot: None for slot in SLOTS}
-        # The preference dial, the 30-second bound and the shadow switch (#773). Off by default:
-        # an install that never touches it keeps exactly the legacy routing.
+        # The one local-first switch and the interactive bound (#773, handoff §8.3.1). Off by
+        # default: an install that never touches it keeps exactly the legacy routing.
         self._routing = RoutingSettings()
         # The one local binding this version allows (#773 §8.1): none, managed or external.
         self._local_mode: DeploymentMode = "none"
@@ -1233,9 +1173,6 @@ class EngineManager:
         # The local sends in flight, which an uninstall waits for before deleting the model
         # (§8.2, D15): the router counts them, because it is the one place a local send starts.
         self.local_sends = LocalSends()
-        # Where a drawn shadow pair goes (§18, D3). In memory only, bounded, and cancelled with the
-        # switch: a pair holds the owner's own words, so it never touches the disk (H08).
-        self.shadow_pairs = ShadowPairs(clock=clock)
         self._local_status: Literal["not_installed", "untested", "works", "failing", "stopped"] = (
             "not_installed"
         )
@@ -1489,9 +1426,9 @@ class EngineManager:
                         # can ever bind a plain pre-#936 entry: drop it rather than leave
                         # it in the vault for whatever URL a later save names (#936).
                         self._drop_unbindable_key(slot)
-            # The preference dial, the local engine and the shadow switch (#773). A malformed
-            # section is dropped, never fatal: the slots above still work, and switching stays
-            # off rather than acting on a config nobody can read.
+            # The local-first switch, the bound and the local engine (#773). A malformed section
+            # is dropped, never fatal: the slots above still work, and switching stays off rather
+            # than acting on a config nobody can read.
             try:
                 (
                     self._routing,
@@ -2212,16 +2149,14 @@ class EngineManager:
         return same_url and same_model
 
     def routing_counts(self) -> RoutingCounts:
-        """What routing and shadow learning have done since this process started (#773 §16).
+        """What routing has done since this process started (#773 §16).
 
         Read-only and live: these counters describe, they never decide, and a restart starts
         from zero. They carry no label, prompt, answer or request id, so they are safe to show.
-        The shadow block is joined here rather than in the router's counters because it is the
-        store, not the router, that knows what happened to a pair after it was offered.
+        There is no comparison block to join any more (§8.3.4): the store that used to hold one
+        is gone, so nothing here counts a pair that no code draws.
         """
-        counts = self.switch_stats.snapshot()
-        shadow = _shadow_coverage(self.shadow_pairs.counts(), profiles(self.shadow_pairs.records()))
-        return counts.model_copy(update={"shadow": shadow})
+        return self.switch_stats.snapshot()
 
     def _routing_view(self) -> RoutingView:
         """The answer every routing change returns: preference, local engine, targets (§9).
@@ -2346,8 +2281,6 @@ class EngineManager:
         detaching a service is not deleting a download.
         """
         view, endpoint = self._release()
-        # Nothing local is a target any more, so the shadow that would ask it stops with it.
-        await self.shadow_pairs.stop()
         stopped = await asyncio.to_thread(self._stop_managed, endpoint)
         if stopped is not None:
             logger.info("local: stopped the runtime PPMA started on %s", stopped.endpoint)
@@ -2379,10 +2312,6 @@ class EngineManager:
                 "PPMA's to delete; remove it with the local runtime the owner uses"
             )
         _, endpoint = self._release()
-        # The shadow first: it is PPMA's own in-flight work, and a model cannot be deleted while a
-        # run is still reading it (§8.1). Cancelling beats waiting here — the answer would be
-        # thrown away with the pair anyway, since nothing is going to compare it.
-        await self.shadow_pairs.stop()
         # The binding is gone, so no new send can start; the ones already writing hold the binding
         # they froze, and cutting them off would fail a reply the owner is waiting for. They get the
         # same bound a reply has, and a send that outlives its own deadline is reported rather than

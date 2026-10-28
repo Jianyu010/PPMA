@@ -85,10 +85,9 @@ from ppma.hyper_agent.ports.settings import (
     RoutingSettings,
     RoutingView,
 )
-from ppma.hyper_agent.ports.shadow_pair import EngineIdentity
 from ppma.hyper_agent.ports.tasks import Task
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
-from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma.hyper_agent.ports.types import EngineIdentity, ModelProvenance, Usage
 
 NOW = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
 

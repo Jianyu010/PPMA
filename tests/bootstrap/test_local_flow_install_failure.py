@@ -117,9 +117,9 @@ def test_a_download_that_dies_leaves_the_api_answering(
     # bytes rather than from a counter: this file is rewritten on every state change, so an equal
     # file is the statement that nothing touched the job while a question was answered.
     assert (tmp_path / "local-installs.json").read_bytes() == record
-    # And no comparison was drawn beside the reply: the runtime's own store is still empty, which is
-    # the fact rather than an unexplained zero (§8.3.4).
-    assert manager.shadow_pairs.records() == ()
+    # And no comparison was drawn beside the reply: there is no store to draw one into any more, so
+    # the absence is structural rather than an empty count (§8.3.4).
+    assert not hasattr(manager, "shadow_pairs"), "no comparison store is wired in either state"
 
     # The failure belongs to the job record, not to the routing counters: this ask was a plain
     # API-only reply (no routed choice to report), and nothing about it counts as failed.

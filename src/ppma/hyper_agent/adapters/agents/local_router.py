@@ -4,9 +4,9 @@ HyperAgent preserves the original request and clearance checks. Conversation, ga
 can use a technically eligible local engine; other tasks retain their existing
 chain. Background budgets stay independent of the interactive 120-second bound.
 
-Zero prefers local and permits one API backup; 100 is API-only, including outages and shadows.
-Intermediate positions stay API-first until matching quality and priced whole-path evidence exist.
-The frozen request/budget governs both legs, while a later owner mode can revoke a local send.
+The one switch is all there is: on prefers local and permits one API backup, off is API-only
+including outages (§8.3.1). The frozen request/budget governs both legs, while a later owner mode
+can revoke a local send.
 Shape repair stays bounded; reported usage and physical sends include failed/repaired legs.
 """
 
@@ -42,9 +42,8 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.settings import RouteTarget, RoutingView, SwitchReason
-from ppma.hyper_agent.ports.shadow_pair import EngineIdentity
 from ppma.hyper_agent.ports.tasks import Task
-from ppma.hyper_agent.ports.types import Usage
+from ppma.hyper_agent.ports.types import EngineIdentity, Usage
 
 logger = logging.getLogger(__name__)
 
@@ -394,8 +393,8 @@ class LocalRouterAgent:
     (#773 R11). It returns ``None`` when no main engine is configured, because then there is no
     API peer to fall back to and the local model is the only target. ``local`` reads the current
     local binding, because the owner attaches or detaches it while the process runs. ``state``
-    reads the saved preference on every ask, so flipping the switch or the dial in the app takes
-    effect on the next question with no restart.
+    reads the saved preference on every ask, so flipping the switch in the app takes effect on the
+    next question with no restart.
     """
 
     def __init__(
@@ -448,28 +447,18 @@ class LocalRouterAgent:
     def _order(
         self, view: RoutingView, local: Agent | None, api: Agent | None
     ) -> tuple[tuple[Target, Agent], ...]:
-        """The targets that exist, in the order the dial asks for; ``0`` starts local, everything
-        above it starts with the API until a profile could justify anything else.
+        """The targets that exist, in the order the one switch asks for (§8.3.1).
 
-        Zero prefers local with one API backup. API-only is handled before this method.
-        The middle is *not* a half-way house: step 4 lets
-        ``1``-``99`` prefer the local model only when a matching profile has enough evidence **and**
-        the whole foreground path can be priced, and only when ``J_local < J_api`` on the figures
-        that profile supplies. ``dial.first_target`` is that rule, transcribed, and this method asks
-        it rather than restating it; §13's behaviour table says the same about the conservative
-        half: with no sufficient profile the normal middle position picks the API before the call.
-
-        Every middle position takes the conservative path today, and the reason is now stated by the
-        code that would otherwise decide: no profile is handed in, because a sufficient one needs
-        frozen anchors and a rubric this build does not have (§20 E04), and no price version exists
-        (§20 B14), so the formula answers "API first" on both counts. Guessing a midpoint instead
-        would be inventing a rule the handoff does not state, and it would quietly prefer the local
-        model on dial settings nobody has evidence for.
+        On is local first with one API backup; off is the API alone, and it is handled before this
+        method rather than here, because "no local inference at all" is a decision the caller makes
+        once instead of a shape this order has to express. There is no middle position: v4 deleted
+        the participation dial, so no percentage can put the API first and keep the local leg behind
+        it waiting for a profile nobody has evidence for.
 
         A peer that is not configured is not a target (§20 R11): with no main engine there is
-        nothing to fall back to, so an API-first order would spend the first slice on an engine
-        that cannot answer and, because an absent engine is not a switchable failure, end the ask
-        without ever reaching the local model that could have answered it.
+        nothing to fall back to, so an API-first order would spend the first slice on an engine that
+        cannot answer and, because an absent engine is not a switchable failure, end the ask without
+        ever reaching the local model that could have answered it.
         """
         if local is None:
             return (("api", api),) if api is not None else ()
@@ -626,7 +615,7 @@ class LocalRouterAgent:
         view = self._state()
         if not view.settings.enabled:
             # Off is "pure API" (§8.3.1): every ask goes to the allowed API engine, and no local
-            # answer, fallback, shadow draw, scoring sample or generative warm-up happens. Every
+            # answer, fallback, comparison or generative warm-up happens. Every
             # branch owes this, retries and background work included (§8.3.3), and an API failure
             # is never answered from the local engine (A26, SW05).
             #
@@ -779,8 +768,8 @@ class LocalRouterAgent:
             # local leg whose own answers take longer than one attempt's slice cannot answer inside
             # any slice, so starting with it would spend the whole first slice to learn nothing and
             # then switch - the "consider a backup only after the bound" behaviour §20 B12 forbids.
-            # The rule is about the candidate, not the dial: it holds at 0 too, because step 2
-            # filters before step 3 applies a preference. Nothing is known about a fresh install,
+            # The rule is about the candidate, not the switch: it filters before any preference is
+            # applied, so it holds in both states. Nothing is known about a fresh install,
             # and nothing is known about a model the owner has just swapped in, so this cannot fire
             # until this engine has actually been sent something (latency.py).
             logger.info(
@@ -866,8 +855,8 @@ class LocalRouterAgent:
                 and view.api_ready
                 and self._stats is not None
             ):
-                # Only the direct local path replaces an API ask. Backups already tried the API;
-                # shadows never reach this branch, and the counter rejects replayed answers.
+                # Only the direct local path replaces an API ask: a backup already tried the API,
+                # and the counter rejects replayed answers.
                 self._stats.record_local_answer(answer)
             return replace(
                 answer,
