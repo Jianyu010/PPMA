@@ -32,7 +32,7 @@ step did not produce valid XML, no counts are emitted or uploaded. The pinned
 This is evidence for **pytest cases only**, not a count of the other
 `make check` targets (reviewer tool, dashboard, conformance, contract checks and so on).
 
-The dashboard reads the structured count artifact through its existing ZIP/summary parser and displays the
+A reported zero failures cannot attest a failed `make test` step: mismatches show as\n**inconsistent** instead of a green pass. PR-branch counts are visibly labelled **self-reported**,\nsince PR code can influence its own evidence; trusted default-branch/Nightly evidence retains\nthe verified label.\n\nThe dashboard reads the structured count artifact through its existing ZIP/summary parser and displays the
 latest `CI` push to the default branch, latest `CI` pull request and the canonical latest
 default-branch Nightly's nested CI **separately** (when that Nightly emits the report). It shows
 passed, failed, skipped, flaky/retry-passed, total, and *executed pass rate* defined as

@@ -153,7 +153,7 @@ jobs:
     # Advisory evidence upload, outside the required `check` job.
     needs: [check]
     if: ${{ always() && needs.check.outputs.pytest_counts != '' }}
-    runs-on: [self-hosted, ppma-ci-cn-check]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
     steps:

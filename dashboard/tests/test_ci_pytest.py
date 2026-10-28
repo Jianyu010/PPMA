@@ -47,17 +47,23 @@ class PytestCountTests(unittest.TestCase):
 
     def test_exact_main_and_pr_scopes(self):
         main = run(20)
+        main["conclusion"] = "failure"
+        main["jobs"][0]["steps"][0]["conclusion"] = "failure"
         main["tests"].append(artifact(main))
         pr = run(21, event="pull_request", branch="fix/example")
         pr["tests"].append(artifact(pr, passed=4, failed=0, skipped=1))
         summary = summarize([pr, main], "main")
         self.assertEqual(summary["main"]["counts"], dict(tests=11, passed=8, failed=1, skipped=2, flaky=0))
+        self.assertEqual(summary["main"]["status"], "available")
         self.assertEqual(summary["pr"]["counts"]["passed"], 4)
+        self.assertEqual(summary["pr"]["status"], "self_reported")
         self.assertEqual(summary["main"]["run"]["sha"], SHA)
         self.assertIn("/artifacts/100", summary["main"]["report_url"])
 
     def test_nightly_is_explicit_and_never_borrows_main_counts(self):
         main = run(20)
+        main["conclusion"] = "failure"
+        main["jobs"][0]["steps"][0]["conclusion"] = "failure"
         main["tests"].append(artifact(main))
         night = run(22, event="workflow_dispatch")
         night["name"] = "Nightly"
@@ -94,6 +100,26 @@ class PytestCountTests(unittest.TestCase):
         result = summarize([item], "main")["main"]
         self.assertEqual(result["status"], "no_cases")
         self.assertEqual(result["counts"]["passed"], 0)
+
+    def test_test_step_and_junit_must_agree_before_displaying_counts(self):
+        for step, passed, failed in (("failure", 9, 0), ("success", 8, 1)):
+            for event in ("push", "pull_request"):
+                with self.subTest(step=step, event=event):
+                    item = run(event=event, conclusion="failure" if step == "failure" else "success")
+                    item["jobs"][0]["steps"][0]["conclusion"] = step
+                    item["tests"] = [artifact(item, passed=passed, failed=failed)]
+                    view = summarize([item], "main")["main" if event == "push" else "pr"]
+                    self.assertEqual(view["status"], "inconsistent")
+                    self.assertIsNone(view["counts"])
+
+    def test_artifact_without_test_step_cannot_attest(self):
+        item = run()
+        item["tests"] = [artifact(item, passed=9, failed=0, skipped=0)]
+        item["jobs"] = []
+        item["jobs_status"] = "unavailable"
+        result = summarize([item], "main")["main"]
+        self.assertEqual(result["status"], "unknown")
+        self.assertIsNone(result["counts"])
 
     def test_invalid_expired_and_wrong_attempt_cannot_attest(self):
         for mutation in (lambda r, a: a["counts"].update(tests=99),

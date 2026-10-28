@@ -31,8 +31,9 @@ SYNC_GUARD = "success() && steps.sync.outcome == 'success'"
 
 def _step(source: str, name: str) -> str:
     header = f"      - name: {name}\n"
-    assert source.count(header) == 1, name
-    return source.split(header, 1)[1].split("\n      - ", 1)[0]
+    check = source.split("\n  check:\n", 1)[1].split("\n  pytest-report:\n", 1)[0]
+    assert check.count(header) == 1, name
+    return check.split(header, 1)[1].split("\n      - ", 1)[0]
 
 
 @pytest.mark.parametrize("name", STATIC + EXPENSIVE)
