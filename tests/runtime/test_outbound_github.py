@@ -231,8 +231,9 @@ def test_the_github_request_declares_a_json_body(monkeypatch: pytest.MonkeyPatch
 
     assert status == 200
     assert captured[0].get_header("Content-type") == "application/json"
-    assert captured[0].data is not None
-    assert json.loads(captured[0].data) == {"draft": True}
+    sent_body = captured[0].data
+    assert isinstance(sent_body, bytes)
+    assert json.loads(sent_body) == {"draft": True}
     assert captured[0].get_header("Authorization") == f"Bearer {_TOKEN}"
 
 
