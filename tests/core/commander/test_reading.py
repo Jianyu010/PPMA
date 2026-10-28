@@ -859,3 +859,59 @@ def test_the_required_lines_alone_can_outgrow_the_menu_and_it_says_so() -> None:
     assert carried == [item.entry_id for item in required], "every required entry, in full"
     assert estimate_tokens(_block(part, SURFACE_DETAILS_EXTERNAL)) > DETAILS_TOKENS
     assert all(part.coverage.read_in_full(item.entry_id) for item in required)
+
+
+async def _request_naming(
+    entries: Sequence[Entry], refs: Sequence[str], *, layouts: SurfaceLayouts | None = None
+) -> AskRequest:
+    """The menu request ``_request`` builds, for a wake that names ``refs`` rather than one id."""
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health."})
+    await seed(state, SPACE, [entry_delta(item) for item in entries])
+    agent = FakeAgent({"command.decide": decide(review="Nothing to do.")}, clock=clock)
+    commander = Commander(
+        state,
+        agent,
+        PluginRegistry(state),
+        clock=clock,
+        ids=ids("plan"),
+        expiry=ExpiryPolicy(),
+        layouts=layouts,
+        menu_reading=True,
+    )
+    await commander.wake(SPACE, woke(refs=tuple(refs)))
+    assert len(agent.requests) == 1, "a menu reading adds no second business ask"
+    return agent.requests[0]
+
+
+async def test_a_new_session_of_five_hundred_entries_sends_exactly_the_two_it_selected() -> None:
+    # ID07: the row's own scale and its own list of carriers - a new session, 500 memories, two
+    # selected ids. Exactly those two are in the details, and no other entry's body reaches a
+    # block, an attachment, the replayed history, the question, or any other field of the request.
+    # Every body's distinguishing word sits past the 100-character preview on purpose: a menu line
+    # may show a preview, so a marker inside one would test the preview's cut, not a leak.
+    entries = [
+        _plain(entry(f"e{index:03d}", "x" * 120 + f" marker{index:03d}")) for index in range(500)
+    ]
+    view = _view(entries)
+
+    request = await _request_naming(entries, ("e000", "e001"))
+    part = _read(view, _wake("e000", "e001"))
+
+    details = json.loads(_request_block(request, SURFACE_DETAILS_EXTERNAL))
+    assert [item["id"] for item in details] == ["e000", "e001"], "exactly the ids the wake selected"
+    assert sorted(part.coverage.full_versions) == ["e000", "e001"], (
+        "a new session reads nothing in full that it did not select"
+    )
+    assert request.attachments == (), "no file travels with a menu reading"
+    assert request.history == (), "a new session replays no earlier conversation"
+
+    carriers = {"block " + block.label: block.content for block in request.context}
+    carriers["instructions"] = request.instructions
+    carriers["question"] = request.question
+    carriers["the whole request"] = repr(request)
+    assert "marker000" in carriers["the whole request"], "the sweep can see a body it should see"
+    for index in range(2, 500):
+        marker = f"marker{index:03d}"
+        for label, text in carriers.items():
+            assert marker not in text, f"{marker} reached {label}"
