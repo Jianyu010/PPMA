@@ -77,7 +77,9 @@ The runner calls `invariants.check` on every attempt whose entrypoint wrote the 
 recorded in that attempt's `d9_invariants` entry as `Result.render()`. That entry is `VERIFIED`,
 `FAILED` (a failure past its report-only window) or `NOT_VERIFIED`; a `FAILED` attempt fails the
 case with `hard invariant failed: <name>` even when every declared step and predicate passed, and
-the run stops further paid attempts. An attempt without that evidence stays `NOT_VERIFIED` —
+the row is marked `hard_invariant_failed` so a counted case carrying one is never counted as a
+pass (§13). On the nightly bar that stops further paid attempts; on the Weekly rate bar it costs
+its own repeat and shows up in the reported rate. An attempt without that evidence stays `NOT_VERIFIED` —
 never scored as an empty pass — and the run-level `d9_invariants` is `VERIFIED` only when every
 planned attempt ran and every one was `VERIFIED`, so a hard failure can never leave the run
 looking D9-clean. Two entrypoints write that evidence. `live_entrypoint.py` (below) does so for
@@ -124,10 +126,15 @@ calls `function(case_dict, context_dict)` and expects exactly
 one declared manifest step/predicate. The child cannot print raw prompts or
 transcripts into the redacted report. A successful local assertion is only
 `OBSERVED_PASS`: it is **not** trusted physical-request accounting, a
-verified Actions artifact, or a Weekly PASS. The command exits **0** only
-when every selected scenario returned a validated `OBSERVED_PASS`, so the
-separate `make soak` and `make live` steps can run; any failed or missing
-case still exits nonzero.
+verified Actions artifact, or a Weekly PASS. On the weekly and biweekly tiers
+the run decides every planned repeat and reports D4's bar in `case_verdicts`
+(two of three repeats per case), `counted_cases`, `counted_passes`, `pass_rate`
+and `pass_rate_warning`; it exits **0** when every planned slot was decided and
+at least one counted case passed, or when the lane has no counted case at all
+(it runs, but can never authorize a checkpoint). A lane whose counted cases all
+failed exits nonzero with `no counted case passed`. The nightly tier keeps its
+all-green bar: every selected case must return a validated `OBSERVED_PASS`, and
+a failure stops the remaining paid attempts.
 
 The nightly lane reserves spec §7.2's single retry per case before any child
 starts, and spends it only when an attempt failed **only** on declared
