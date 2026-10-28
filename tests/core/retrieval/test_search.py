@@ -316,3 +316,37 @@ def test_the_third_tier_shares_one_rank_between_its_sources() -> None:
         MatchReason.GATE_SELECTED,
     ]
     assert all(hit.score is None for hit in hits)
+
+
+def test_one_entry_named_three_ways_is_one_hit_carrying_every_reason() -> None:
+    """ID08: an exact ref, a handle and a link can name the same entry in one query.
+
+    Deduplicating at the hit is what makes the ask read and render the body once: a second hit
+    would be a second entry to expand and a second line to charge for. The reasons survive the
+    merge in the ranking's own order, so a reader can still tell why the entry was reachable.
+    """
+    entries: Entries = {}
+    held = add(
+        entries,
+        app_actor("health"),
+        entry_id="a",
+        text="Weight 78.4 kg",
+        origin=Origin.APP,
+        source_app="health",
+    )
+    add(
+        entries,
+        core_actor(),
+        entry_id="root",
+        text="Woke by a health event",
+        links=(Link(kind=LinkKind.ABOUT, to="a"),),
+    )
+    entries["a"] = with_handle(held, Handle(app="health", item_id="g1", event_id="ev1", seen_at=T0))
+
+    query = EntryQuery(entry_refs=("a",), item_refs=(("health", "g1"),), link_roots=("root",))
+    hits = search_entries(query, _view(entries), limit=5)
+
+    assert _ids(hits) == ["a"], "three ways to name one entry are still one hit"
+    assert hits[0].reasons == (MatchReason.ENTRY_ID, MatchReason.HANDLE, MatchReason.LINK)
+    assert hits[0].strongest is MatchReason.ENTRY_ID
+    assert hits[0].version == entry_version(entries["a"]), "one hit carries the text at one version"

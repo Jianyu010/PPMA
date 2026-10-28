@@ -833,3 +833,29 @@ def test_an_event_on_record_whose_ingest_has_committed_nothing_is_not_read_as_an
     assert bundle.missing == (recorded,), "no committed entry: it is not a thing this view holds"
     assert bundle.not_allowed == (), "it is not an entry this view refuses either"
     assert dict(view.entries) == entries_before, "the reading wrote no entry into the view it read"
+
+
+def test_the_required_lines_alone_can_outgrow_the_menu_and_it_says_so() -> None:
+    # A37: the entries a wake requires can be more than the menu holds. The menu must stay inside
+    # its own budget and state the true total rather than overflow or quietly list a shorter
+    # catalogue; the details beside it carry every required entry in full, over the details budget
+    # if need be. The two bounds are independent, so a fixture built of required entries only is
+    # the one case that shows both at once.
+    required = [
+        _plain(entry(f"m{index:02d}", f"Required {index} " + "x" * 300)) for index in range(80)
+    ]
+    view = _view(required)
+
+    part = _read(view, _wake(*(item.entry_id for item in required)))
+
+    header = _menu(part)["menu"]
+    assert isinstance(header, dict)
+    assert header["visible_total"] == 80
+    assert 0 < header["menu_shown"] < header["visible_total"], "the fixture has to truncate"
+    assert header["menu_incomplete"] is True, "a bound the header does not state is a silent drop"
+    assert estimate_tokens(_block(part, SURFACE_MENU_EXTERNAL)) <= MENU_TOKENS
+
+    carried = [item["id"] for item in _details(part)]
+    assert carried == [item.entry_id for item in required], "every required entry, in full"
+    assert estimate_tokens(_block(part, SURFACE_DETAILS_EXTERNAL)) > DETAILS_TOKENS
+    assert all(part.coverage.read_in_full(item.entry_id) for item in required)
