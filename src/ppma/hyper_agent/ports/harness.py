@@ -5,12 +5,13 @@ result. A ``DispatchResult`` is a PROPOSAL — it is never authoritative state a
 the Epistemic Core reviews it (AGENTS.md invariant 4: agents propose, never commit).
 """
 
+import inspect
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
@@ -177,3 +178,50 @@ class Harness(Protocol):
     def name(self) -> str: ...
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class LiveInput:
+    """One Core-authorized input for a dispatch that is already running (ADR-0029 point 5).
+
+    ``delivery_key`` is Missions' stable at-least-once key ``(task_id, event_id, input_kind)``:
+    a harness that already took this key must ignore the redelivery. ``content`` is the resolved
+    text of the event, so a harness reads no PPMA state. ``sensitivity`` is the union of the
+    event's labels, which the harness renders like its request's labels (ADR-0033); ``None``:
+    not stamped.
+    """
+
+    delivery_key: tuple[str, str, str]
+    content: str
+    sensitivity: frozenset[str] | None = None
+
+
+class LiveInputHarness(Protocol):
+    """A harness that accepts input for a dispatch it is running, declared and never inferred.
+
+    Missions reads ``supports_live_input`` before it declares the ``inject`` execution
+    capability (ADR-0044 §6.5). ``deliver`` returns ``False`` when the dispatch is not running
+    here or the engine could not take the message; Missions then keeps the input pending for
+    the next Core-authorized turn (§6.2), and the redelivery carries the same ``delivery_key``.
+    """
+
+    @property
+    def supports_live_input(self) -> bool: ...
+
+    async def deliver(self, dispatch_id: str, message: LiveInput) -> bool: ...
+
+
+def live_input_of(harness: object) -> LiveInputHarness | None:
+    """``harness`` as a live-input channel, or ``None`` when it does not declare one.
+
+    The declaration is a value the harness carries, not the presence of a ``deliver`` method:
+    ADR-0044 §6.5 refuses to infer a capability from "it has a run()", and a harness that only
+    runs must keep failing closed. ``True`` itself opts in: a declaration written as a method is
+    a bound method, which is truthy whatever it would return, and reading that as consent would
+    hand live input to an engine that never took it.
+    """
+    if getattr(harness, "supports_live_input", False) is not True:
+        return None
+    if not inspect.iscoroutinefunction(getattr(harness, "deliver", None)):
+        return None
+    return cast(LiveInputHarness, harness)

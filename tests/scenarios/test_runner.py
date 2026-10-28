@@ -999,6 +999,136 @@ def test_a_step_failure_cannot_hide_a_hard_invariant_that_also_failed(
     assert result["hard_invariant_failed"] is True
 
 
+def _decliner(payload: Any) -> Any:
+    """A fake worker that writes only the receipt it was given, like a reviewed decline."""
+
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        Path(args[0][-1]).write_text(json.dumps(payload), encoding="utf-8")
+        return _Reaped()
+
+    return launch
+
+
+def test_a_declined_attempt_is_blocked_with_the_spend_it_can_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1284: a pre-fetch that never ran spent nothing, so it is known zero, not unknown."""
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        _decliner({"blocked": "the stable release was not pre-fetched", "calls_used": 0}),
+    )
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "entrypoint blocked: the stable release was not pre-fetched"
+    assert result["calls_used"] == 0
+    assert "hard_invariant_failed" not in result
+
+
+def test_a_declined_attempt_that_cannot_account_its_spend_stays_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An attempt that may have played the case must not claim a zero it cannot show."""
+    monkeypatch.setattr(subprocess, "Popen", _decliner({"blocked": "evidence missing: feed.json"}))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "entrypoint blocked: evidence missing: feed.json"
+    assert "calls_used" not in result
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "engine refused: sk-ant-" + "a" * 24,
+        "no app credential: ghp_" + "b" * 36,
+        "gateway answered AIza" + "c" * 35,
+        "installer said -----BEGIN OPENSSH PRIVATE KEY-----",
+    ],
+)
+def test_a_secret_shaped_decline_is_not_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """#1284 F1: the decline is the one child-chosen line published, so a token is withheld."""
+    monkeypatch.setattr(subprocess, "Popen", _decliner({"blocked": reason, "calls_used": 0}))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"entrypoint blocked: {runner.WITHHELD}"
+    assert result["calls_used"] == 0
+    assert reason not in json.dumps(result)
+
+
+def test_a_decline_carrying_the_key_the_child_was_handed_is_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1284 F1: an opaque self-hosted key has no recognisable shape, so match the handed value."""
+    key = "selfhosted-opaque-value-not-a-known-token-shape"
+    monkeypatch.setenv("PPMA_LLM_API_KEY", key)
+    monkeypatch.setattr(
+        subprocess, "Popen", _decliner({"blocked": f"engine said no to {key}", "calls_used": 0})
+    )
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"entrypoint blocked: {runner.WITHHELD}"
+    assert key not in json.dumps(result)
+
+
+def test_a_decline_quoting_the_endpoint_it_was_sent_to_is_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1284 F2: a base URL may carry its secret in the query, and the child is pointed at it."""
+    endpoint = "https://gateway.example/v1?key=opaque-query-secret"
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", endpoint)
+    monkeypatch.setattr(
+        subprocess, "Popen", _decliner({"blocked": f"cannot reach {endpoint}", "calls_used": 0})
+    )
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"entrypoint blocked: {runner.WITHHELD}"
+    assert endpoint not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"blocked": "line\nbreak", "calls_used": 0},
+        {"blocked": "x" * 201, "calls_used": 0},
+        {"blocked": ""},
+        {"blocked": 7},
+        {"blocked": "unsupported", "calls_used": True},
+        {"blocked": "unsupported", "calls_used": 3},
+        {"blocked": "unsupported", "extra": "field"},
+    ],
+)
+def test_a_malformed_decline_is_never_read_as_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: Any
+) -> None:
+    """The declined form is narrow: anything outside it is the usual malformed receipt."""
+    monkeypatch.setattr(subprocess, "Popen", _decliner(payload))
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert "calls_used" not in result
+
+
+def test_a_fake_attempt_cannot_decline_with_a_spend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fake row spends nothing by contract, so a declined fake spend is malformed."""
+    monkeypatch.setattr(subprocess, "Popen", _decliner({"blocked": "unsupported", "calls_used": 1}))
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        _executable_case(),
+        "a" * 64,
+        agent="fake",
+        model="fake",
+        backend="fake",
+        platform="linux",
+    )
+    assert result["reason"] == "incomplete or over-budget executable evidence"
+    assert "calls_used" not in result
+
+
 def test_a_single_attempt_hard_failure_cannot_leave_the_run_verified(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

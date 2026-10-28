@@ -14,6 +14,7 @@ from ppma.hyper_agent.ports.harness import (
     DispatchEnvelope,
     DispatchOutcome,
     DispatchResult,
+    LiveInput,
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions import checkout
@@ -502,3 +503,38 @@ async def test_archive_checkout_collects_nothing(repository: Path, tmp_path: Pat
     result = await wrapper.run(_envelope(workspace))
     assert result.artifacts == ()
     assert not (workspace / "mission.patch").exists()
+
+
+class _LiveHarness(_RecordingHarness):
+    """A harness that also takes live input, as a live-input engine would (#279)."""
+
+    supports_live_input = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.delivered: list[tuple[str, LiveInput]] = []
+
+    async def deliver(self, dispatch_id: str, message: LiveInput) -> bool:
+        self.delivered.append((dispatch_id, message))
+        return True
+
+
+@pytest.mark.anyio
+async def test_checkout_harness_forwards_live_input_to_the_wrapped_harness(
+    tmp_path: Path,
+) -> None:
+    inner = _LiveHarness()
+    wrapper = CheckoutHarness(inner, {})
+    assert wrapper.supports_live_input
+    message = LiveInput(("task-1", "event-1", "event"), "new evidence")
+    assert await wrapper.deliver("dispatch-1", message)
+    assert inner.delivered == [("dispatch-1", message)]
+
+
+@pytest.mark.anyio
+async def test_checkout_harness_refuses_live_input_without_a_live_harness() -> None:
+    wrapper = CheckoutHarness(_RecordingHarness(), {})
+    assert not wrapper.supports_live_input
+    assert not await wrapper.deliver(
+        "dispatch-1", LiveInput(("task-1", "event-1", "event"), "new evidence")
+    )

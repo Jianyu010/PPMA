@@ -106,5 +106,12 @@ what it may never do, and what a harness must guarantee.
   sandbox that hides PPMA's config and data dirs and allows writes only to the workspace and the
   engine's own state; the worker's deadline kills its whole process group. Containers remain
   future work.
+- Status update (2026-10-28, part of #279): decision 5's mailbox now exists at the port —
+  `LiveInput` with `deliver(dispatch_id, message)`, which a harness opts into by declaring
+  `supports_live_input`; a plain `Harness` never gains it by having a `run`. The Host resolves a
+  committed input's content and hands it to the running attempt, and the Core declares `inject`
+  only when the wired harness declares the mailbox, so every other engine keeps the event pending
+  for the next authorized turn (ADR-0044 §6.2). Engine adoption is slice by slice: the Claude Code
+  adapter's streaming input is next.
 - The conformance kit (#161) gains `Harness` checks for decision 6 (workspace, cancellation,
   outcomes) when a second harness exists; `AskHarness` is the only one today.

@@ -8,20 +8,33 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from ppma.common import mission_protocol as wire
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core import records
 from ppma.core.core import Core, Handled
 from ppma.core.mission_control import keys
 from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
-from ppma.core.mission_control.models import MissionAttempt, MissionControl, MissionOutbox
+from ppma.core.mission_control.models import (
+    MissionAttempt,
+    MissionControl,
+    MissionInput,
+    MissionOutbox,
+)
 from ppma.core.mission_control.operations import RESULT_ADAPTER, STAGED_PREFIX
 from ppma.core.mission_control.review_retry import review_due
 from ppma.core.triggers import TimerTrigger
 from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
 from ppma.hyper_agent.ports.ask import HistoryMessage
-from ppma.hyper_agent.ports.harness import ContextItem, DispatchEnvelope, DispatchResult, Harness
+from ppma.hyper_agent.ports.harness import (
+    ContextItem,
+    DispatchEnvelope,
+    DispatchResult,
+    Harness,
+    LiveInput,
+)
 from ppma.missions.checkout import CheckoutHarness
 from ppma.missions.execution import StopRequest
 from ppma.missions.executor import MissionExecutor
@@ -33,6 +46,7 @@ from ppma.missions.task_manager import (
     AttemptReference,
     ExecutionBinding,
     TaskControlResult,
+    TaskInput,
     TaskManager,
     TaskSnapshot,
 )
@@ -53,6 +67,21 @@ def watches_need_poll(rows: Sequence[StateRecord]) -> bool:
         row.value.get("watch") and row.value.get("lifecycle") not in TERMINAL_WATCH_LIFECYCLES
         for row in rows
     )
+
+
+def _refusal(exc: Exception) -> str:
+    """What was wrong with a record, never what it contained (#1889 F5).
+
+    ``ValidationError`` prints the value it refused as ``input_value``, and the refused value can
+    be a mission input's content or its labels: cleared for the engine that runs the mission, not
+    for this log. Only the failing field and the error type are reported.
+    """
+    if isinstance(exc, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}={error['type']}"
+            for error in exc.errors()
+        )
+    return type(exc).__name__
 
 
 @dataclass
@@ -88,15 +117,19 @@ class MissionHost:
         self.on_change: Callable[[], None] = lambda: None
         # The checkout is prepared inside the dispatch, so an export that cannot be made reaches
         # ``run_dispatch`` and becomes a FAILED proposal the Core reviews (#1661 F1).
+        self._harness = CheckoutHarness(
+            harness,
+            mission_repos or {},
+            clock=clock,
+            code=mission_code,
+            profiling=self._profiling,
+        )
         self.executor = MissionExecutor(
-            CheckoutHarness(
-                harness,
-                mission_repos or {},
-                clock=clock,
-                code=mission_code,
-                profiling=self._profiling,
-            ),
+            self._harness,
             self._result,
+            # A harness that declares live input gets the mailbox (ADR-0029 point 5); every
+            # other engine keeps the input pending for its next turn (ADR-0044 §6.2).
+            input_sink=(self._inject if self._harness.supports_live_input else None),
             clock=clock,
             on_finished=lambda: self.on_change(),
             profiling=self._profiling,
@@ -159,7 +192,12 @@ class MissionHost:
             async def report(result: TaskControlResult) -> None:
                 await self._control_result(space, result)
 
-            manager = TaskManager(self.executor, report=report, profiling=self._profiling)
+            manager = TaskManager(
+                self.executor,
+                report=report,
+                input_injector=self.executor if self._harness.supports_live_input else None,
+                profiling=self._profiling,
+            )
             proxy = MissionProxy(manager, profiling=self._profiling)
             self.peers[space] = MissionPeer(
                 manager,
@@ -330,6 +368,68 @@ class MissionHost:
         if record is None or record.value.get("task_id") != message.task_id:
             raise ValueError("input assignment is unavailable")
         return payload.delivery_key
+
+    async def _inject(self, binding: ExecutionBinding, message: TaskInput) -> bool:
+        """Resolve one committed input and hand it to a running attempt's harness (#279).
+
+        The harness never reads PPMA state: the Host resolves the ``content_ref`` assignment to
+        the input's committed content, exactly as it resolves the context envelope. A content
+        that is no longer committed is refused rather than invented, so the Core keeps the input
+        pending for the next authorized turn (ADR-0044 §6.2).
+
+        The input must be the one *this attempt* is running for. The task comes from the start the
+        Host registered for the attempt, not from the message: an input whose own assignment and
+        record agree with a different task would otherwise be resolved and handed over, and the
+        labels travel with the content. The resolved record must also be the input Missions
+        deduplicated on — its ``(task, event, kind)`` is the delivery key, so a record for another
+        input is refused rather than labelled with a key that never covered it.
+        """
+        space = binding.envelope.space
+        started = self.bindings.get((binding.dispatch_id, binding.attempt_id))
+        if started is None or started[1].task_id != message.task_id:
+            return False
+        try:
+            live = await self._resolved_input(space, message)
+        except (ValidationError, ValueError) as exc:
+            logger.warning(
+                "mission input %s could not be resolved: %s", message.delivery_key, _refusal(exc)
+            )
+            return False
+        if live is None:
+            return False
+        try:
+            return await self._harness.deliver(binding.dispatch_id, live)
+        except Exception as exc:  # an adapter that throws must still leave the input pending
+            logger.warning(
+                "mission input %s was not taken: %s", message.delivery_key, type(exc).__name__
+            )
+            return False
+
+    async def _resolved_input(self, space: str, message: TaskInput) -> LiveInput | None:
+        """The input this message names, or ``None`` when the committed records do not agree."""
+        assignment = await self.state.get(space, message.content_ref)
+        if assignment is None or assignment.value.get("task_id") != message.task_id:
+            return None
+        input_key = assignment.value.get("input_key")
+        if not input_key:
+            return None
+        item = await self.state.get(
+            space, keys.input_record_key_of(message.task_id, str(input_key))
+        )
+        if item is None or not item.value.get("content"):
+            return None
+        record = MissionInput.model_validate(item.value)
+        if (record.task_id, record.event_id, record.input_kind) != message.delivery_key:
+            return None
+        content = wire.ContentRef.model_validate(item.value["content"])
+        text = content.text or content.ref
+        if not text:
+            return None
+        return LiveInput(
+            message.delivery_key,
+            text,
+            frozenset(label.value for label in content.labels),
+        )
 
     async def _route_result(self, message: wire.CoreToMission) -> None:
         await self._snapshot(message)

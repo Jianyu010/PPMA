@@ -67,7 +67,7 @@ from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
-from ppma.hyper_agent.ports.harness import Harness
+from ppma.hyper_agent.ports.harness import Harness, live_input_of
 from ppma.hyper_agent.ports.money import MoneyPolicy
 from ppma.hyper_agent.ports.shadow import OutcomeJoin
 from ppma.hyper_agent.ports.trust import EngineTrust
@@ -776,11 +776,16 @@ def wire_core(
     same stable base (#677); ``cache_price_ratio`` decides when it rebases. ``menu_reading``
     makes each decide ask read a bounded menu plus the entries the Core expanded for it
     (:func:`surface_menu_enabled`, #1767, off). ``rotation_grace``
-    is how long a rotated app token stays valid (:func:`rotation_grace`, #1503).
+    is how long a rotated app token stays valid (:func:`rotation_grace`, #1503). Whether a
+    mission task may declare live input follows from the wired harness's own declaration
+    (ADR-0029 point 5, ADR-0044 §6.2), never from a flag set beside it.
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
     layouts = SurfaceLayouts(price_ratio=cache_price_ratio, observer=_log_layout_render)
+    # The deployment's engine answers whether Missions may hand a running attempt a live input;
+    # the Core only declares what that engine takes (ADR-0044 §6.2).
+    mission_harness = harness if harness is not None else AskHarness(agent, clock=clock)
     ingestor = Ingestor(
         state,
         agent,
@@ -822,6 +827,7 @@ def wire_core(
         default_zone=default_zone,
         files=files,
         missions_enabled=missions_enabled,
+        mission_live_input=live_input_of(mission_harness) is not None,
         rotation_grace=rotation_grace,
         profiling=profiling,
         join_outcome=join_outcome,
@@ -829,7 +835,7 @@ def wire_core(
     return WiredCore(
         core=core,
         views=Views(state, registry, ledger, files),
-        harness=harness if harness is not None else AskHarness(agent, clock=clock),
+        harness=mission_harness,
         router=Router(core),
         trim_threshold=trim_threshold,
     )

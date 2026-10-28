@@ -104,8 +104,9 @@ attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.
 `apps.json` and, when its server answered the read, the flow policy it published as
 `flow.json` (spec §7.3; `flow_policy` is decided only with it). An unsupported step, predicate or
 setup key, a row it cannot build, or an attempt
-whose four required files are missing returns `{"blocked": reason}`, which the runner records as
-`BLOCKED`; a refused or over-budget call fails the hard invariants. Offline tests:
+whose four required files are missing returns `{"blocked": reason}` — plus `"calls_used": 0`
+where it declined before playing the case — which the runner records as `BLOCKED`; a refused or
+over-budget call fails the hard invariants. Offline tests:
 `test_live_entrypoint.py`; its one `@pytest.mark.live` smoke runs `core-confidence/clear-command`
 by hand.
 
@@ -124,7 +125,15 @@ A future case marked `automated` or `in-suite` must have a reviewed
 `entrypoint` of the form `path/to/file.py::function`. The bounded child
 calls `function(case_dict, context_dict)` and expects exactly
 `{"steps": [bool, …], "predicates": [bool, …],
-"hard_invariants": bool, "calls_used": int}`. Each boolean corresponds to
+"hard_invariants": bool, "calls_used": int}`, or the declined form
+`{"blocked": <one printable line, ≤ 200 chars>}` with an optional `"calls_used"` when the
+entrypoint really knows what it spent: the runner records `BLOCKED` with the validated reason and
+that spend, and an omitted count stays unaccounted (#1284). A reason that matches a secret shape
+(tests/scenarios/invariants.py's `SECRET_SHAPES`) or carries a value the runner handed this
+attempt's child — either provider key or the base URL it was pointed at, which may carry a
+query secret — is never republished: the row says `reason withheld: secret-shaped text` and
+still records the spend, so a live child cannot hand a provider key or transcript excerpt to the
+public artifact (#1284 F1, F2). Each boolean corresponds to
 one declared manifest step/predicate. The child cannot print raw prompts or
 transcripts into the redacted report. A successful local assertion is only
 `OBSERVED_PASS`: it is **not** trusted physical-request accounting, a

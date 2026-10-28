@@ -167,6 +167,7 @@ class EpistemicCore:
         default_zone: str = "UTC",
         files: FileReader | None = None,
         missions_enabled: bool = False,
+        mission_live_input: bool = False,
         rotation_grace: timedelta = ROTATION_GRACE,
         profiling: ProfilingWiring = NO_PROFILING,
         join_outcome: OutcomeJoin | None = None,
@@ -191,7 +192,14 @@ class EpistemicCore:
         self._mission_messages = MissionMessages(
             committer, state, ids=ids, clock=clock, evidence=MissionEvidence(state, ledger)
         )
-        self._mission_operations = MissionOperations(committer, state, ledger, ids=ids, clock=clock)
+        self._mission_operations = MissionOperations(
+            committer,
+            state,
+            ledger,
+            ids=ids,
+            clock=clock,
+            live_input=mission_live_input,
+        )
         self._mission_review_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._mission_review_waiters: dict[tuple[str, str], int] = {}
         reads = IntakeReads(commit, ingestor)

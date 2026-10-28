@@ -23,6 +23,8 @@ from ppma.hyper_agent.ports.harness import (
     DispatchEnvelope,
     DispatchResult,
     Harness,
+    LiveInput,
+    live_input_of,
 )
 from ppma.missions.worker import remaining_seconds
 
@@ -171,6 +173,18 @@ class CheckoutHarness:
     @property
     def name(self) -> str:
         return self._harness.name
+
+    @property
+    def supports_live_input(self) -> bool:
+        """Whether the wrapped harness takes live input (#279); this wrapper adds nothing."""
+        return live_input_of(self._harness) is not None
+
+    async def deliver(self, dispatch_id: str, message: LiveInput) -> bool:
+        """Forward one live input to the wrapped harness; a plain harness takes none (§6.2)."""
+        target = live_input_of(self._harness)
+        if target is None:
+            return False
+        return await target.deliver(dispatch_id, message)
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         source = approved_source(envelope.work, self._repositories)
