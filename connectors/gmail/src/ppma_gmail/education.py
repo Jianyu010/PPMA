@@ -435,7 +435,7 @@ def extract(mail: Mail) -> Notice | None:
     if task is None:
         return None
     title, evidence = task
-    candidates = _candidates([subject, *sentences])
+    candidates = _candidates([subject, *sentences], subject)
     due, ambiguous = _deadline(candidates)
     return Notice(
         upstream_id=mail.id,
@@ -548,8 +548,12 @@ def _trim(text: str) -> str:
         text = stripped
 
 
-def _candidates(texts: list[str]) -> list[Candidate]:
-    """One deadline candidate per statement that both dates a deadline and says one."""
+def _candidates(texts: list[str], subject: str) -> list[Candidate]:
+    """One deadline candidate per statement that both dates a deadline and says one.
+
+    ``subject`` is the mail's own, read with every statement: it names the task a sentence may only
+    call "the problem set" (#1886 F36).
+    """
     out: list[Candidate] = []
     seen: set[tuple[str | None, str, str | None]] = set()
     for text in texts:
@@ -557,7 +561,7 @@ def _candidates(texts: list[str]) -> list[Candidate]:
         if cue is None:
             continue
         dates = _dates(text)
-        target, relative = _moved_to(text, dates, cue.start())
+        target, relative = _moved_to(text, dates, cue.start(), subject)
         candidate: Candidate | None
         if relative is not None:
             candidate = Candidate(relative, text[:CHUNK], None, None, None, "relative")
@@ -576,7 +580,7 @@ def _candidates(texts: list[str]) -> list[Candidate]:
     return out
 
 
-def _own_clause(text: str, cue: int, prefix: str) -> bool:
+def _own_clause(text: str, cue: int, prefix: str, subject: str) -> bool:
     """Whether a movement word written after the dated deadline speaks for that deadline.
 
     "The November 3 deadline was moved to December 10" and "The November 3 deadline for Problem Set
@@ -584,9 +588,10 @@ def _own_clause(text: str, cue: int, prefix: str) -> bool:
     deadline's clause. "…, but the final exam was moved to December 10" and "…; office hours run
     from 2:00 to 3:00" do not, because the clause after the break has another subject (#1886 F35,
     F36). A task the mail already named before the deadline is that same subject however the clause
-    is written ("…, but the problem set was moved to December 10"), but only that task: a clause
-    naming Problem Set 4 moves Problem Set 4, not the Problem Set 3 this statement dates (#1886
-    F37).
+    is written ("…, but the problem set was moved to December 10") — in this sentence, or in the
+    mail's subject, which names it just as well ("The deadline is November 3 …"). Only that task,
+    though: a clause naming Problem Set 4 moves Problem Set 4, not the Problem Set 3 this statement
+    dates (#1886 F37).
     """
     breaks = list(_BREAK.finditer(prefix))
     if not breaks:
@@ -595,7 +600,7 @@ def _own_clause(text: str, cue: int, prefix: str) -> bool:
     if _TAIL.match(tail):
         return True
     named = _TASK.search(tail)
-    return named is not None and _names(named.group(0), text[:cue])
+    return named is not None and _names(named.group(0), f"{subject}\n{text[:cue]}")
 
 
 def _names(task: str, before: str) -> bool:
@@ -623,7 +628,9 @@ def _nearest(parsed: list[_Parsed], cue: int) -> _Parsed | None:
     return min(parsed, key=lambda value: (abs(value.start - cue), value.start))
 
 
-def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None, str | None]:
+def _moved_to(
+    text: str, dates: list[_Parsed], cue: int, subject: str
+) -> tuple[_Parsed | None, str | None]:
     """Where a "moved from X to Y" statement puts the deadline: Y, not the day it left.
 
     Instructors write the superseded day and the new one in one sentence. The date nearest the cue
@@ -653,7 +660,7 @@ def _moved_to(text: str, dates: list[_Parsed], cue: int) -> tuple[_Parsed | None
         # clause: "…, but the final exam was moved to December 10" and "…; office hours run from
         # 2:00 to 3:00" move another event, and their dates are not this deadline (#1886 F32,
         # F35, F36).
-        if after is not None and not _own_clause(text, cue, between[: after.start()]):
+        if after is not None and not _own_clause(text, cue, between[: after.start()], subject):
             after = None
         if not _MOVE.search(lead) and after is None:
             return None, None

@@ -20,8 +20,9 @@
   stays in that date's clause: after a "; " or a ", but/the " that introduces another subject,
   "…, but the final exam was moved to December 10" and "…; office hours run from 2:00 to 3:00" move
   another event and leave the deadline where it is, unless the clause names the task the mail
-  already named — the same task, number and all, so a move of Problem Set 4 is never reported as
-  this Problem Set 3 deadline. A clock after a semicolon is that clause's clock, not the
+  already named — in the sentence or in the subject ("The deadline is November 3, but the problem
+  set was moved to December 10" under "Problem Set 3") — the same task, number and all, so a move
+  of Problem Set 4 is never reported as this Problem Set 3 deadline. A clock after a semicolon is that clause's clock, not the
   deadline's. "Due to" gives a reason, not a deadline.
   A statement that can only name the day already settled is that day restated, not a move. Quoted
   reply text is dropped and an assignment is keyed by thread and task, so a restart, a re-read, a
