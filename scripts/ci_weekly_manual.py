@@ -62,7 +62,7 @@ def _tag(gh: Any, name: str) -> dict[str, Any] | None:
 
 def _receipt(
     *, candidate_sha: str, run_sha: str, actor: str, outcome: str,
-    evidence: str, reason: str, comment_digest: str, run_id: int, attempt: int,
+    evidence: str, reason: str, comment_digest: str,
 ) -> str:
     """Canonical durable annotation: never claim an automated Weekly PASS."""
     return (
@@ -74,7 +74,6 @@ def _receipt(
         f"evidence_comment: {evidence}\n"
         f"evidence_comment_sha256: {comment_digest}\n"
         f"reason: {reason}\n"
-        f"dispatch_run: {run_id}/{attempt}\n"
         "promotion: NOT_AUTHORIZED\n"
     )
 
@@ -170,7 +169,7 @@ def attest(
         message = _receipt(
             candidate_sha=candidate_sha, run_sha=run_sha, actor=actor,
             outcome=outcome, evidence=evidence_url, reason=reason,
-            comment_digest=comment_digest, run_id=run_id, attempt=attempt,
+            comment_digest=comment_digest,
         )
         # Exact annotation binding makes a retry idempotent. A conflicting
         # annotation/ref is BLOCKED even if it targets the same commit.
