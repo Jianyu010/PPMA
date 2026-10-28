@@ -1,0 +1,77 @@
+# Owner-only, human-attested rollback pointer (#1893).
+# This is separate from weekly-checkpoint.yml's authenticated *automated* PASS.
+name: Weekly manual rollback (attested)
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: "Full 40-character main-ancestor SHA that a human actually tested"
+        required: true
+        type: string
+      evidence_comment_url:
+        description: "URL to your MANUAL_WEEKLY_RUN comment on Issue #1893"
+        required: true
+        type: string
+      outcome:
+        description: "Human assessment; OVERRULE never means an automated PASS"
+        required: true
+        type: choice
+        options:
+          - PASS
+          - OVERRULE
+      reason:
+        description: "12-160 characters explaining manual rollback decision (no secrets)"
+        required: true
+        type: string
+      acknowledgement:
+        description: "Enter exactly MANUAL ROLLBACK ONLY"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-manual-rollback
+  cancel-in-progress: false
+
+jobs:
+  manual:
+    if: ${{ github.ref == 'refs/heads/main' && github.actor == 'Jianyu010' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch trusted main code, never the candidate tree
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify human attestation and create immutable manual-only rollback tag
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          EVIDENCE_URL: ${{ inputs.evidence_comment_url }}
+          MANUAL_OUTCOME: ${{ inputs.outcome }}
+          MANUAL_REASON: ${{ inputs.reason }}
+          MANUAL_ACK: ${{ inputs.acknowledgement }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$GITHUB_WORKSPACE" PYTHONSAFEPATH=1 python3 -m scripts.ci_weekly_manual \
+            --sha "$CANDIDATE_SHA" --evidence-url "$EVIDENCE_URL" \
+            --outcome "$MANUAL_OUTCOME" --reason "$MANUAL_REASON" \
+            --acknowledge "$MANUAL_ACK" \
+            --out "$RUNNER_TEMP/weekly-manual/receipt.json"
+
+      - name: Upload redacted human-only result
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-manual-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-manual/receipt.json
+          retention-days: 30
+          if-no-files-found: warn
