@@ -155,6 +155,8 @@ def attest(
         if (
             not isinstance(comment, dict)
             or comment.get("id") != expected_comment_id
+            or comment.get("html_url") != evidence_url
+            or comment.get("issue_url") != f"https://api.github.com/repos/{REPO}/issues/{ISSUE}"
             or not isinstance(comment.get("user"), dict)
             or comment["user"].get("login") != actor
             or not isinstance(comment.get("body"), str)
