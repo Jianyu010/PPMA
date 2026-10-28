@@ -122,6 +122,7 @@ from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.observe.workers import WorkersReport
+from ppma.runtime.outbound_github import GitHubPullRequestTarget
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
 from ppma.runtime.timers.backup import DEFAULT_INTERVAL, BackupTimer
@@ -420,6 +421,8 @@ def _wire(
         mission_inbox=missions_inbox if managed_missions else None,
         mission_repos=repositories,
         mission_code=code_missions,
+        outbound_targets={"github": GitHubPullRequestTarget()},
+        files=file_store,
         profiling=profiling,
     )
     if managed_missions and missions_inbox is None:

@@ -64,7 +64,30 @@ and pays one attribute read.
 | `trace_id` | ULID minted per root | One finite execution: one trigger, one dispatch, one mission stage |
 | `span_id` | ULID minted per span | One stage inside a trace |
 | `trigger_token` | the existing hashed `TRACE_TOKEN` (hex), else a 32-hex digest | Ties a trace to the *same* trigger the server already logs; never a raw user string |
+| `trigger_kind` | one name from a closed vocabulary | Which kind of trigger opened the trace; see §3.1 |
+| `cause_count` | integer | How many cause ids a coalesced wake carries; a count only, never the ids |
 | `parent_span_id` | a span in the same trace | Nesting; `null` only on a root's own first span |
+
+### 3.1 What opened a trace
+
+`trigger_kind` names the cause of an accepted trigger, so a reader never has to infer it from the
+shape of the spans: `event`, `user_message`, `timer`, `dispatch_result`, `surface_change`,
+`continuation` (the rest of one event's ingestion, owed by an early wake, #405), or
+`mission_message`. A trigger nothing maps is written as `unknown` rather than dropped: a new
+trigger type then shows up in the log as a name worth adding. The vocabulary lives in
+`ppma.common.profiling` (`TRIGGER_KINDS`) because the record layer below has to reject a name it
+does not know, while the mapping from a `Trigger` to one of these names stays in `ppma.runtime`
+(`common` imports nothing, §4).
+
+`cause_count` is how many cause ids a `surface_change` wake carries — the unreviewed changes its
+pass reviews. Zero is a real answer, so it is recorded as `0` and not omitted, and it means the
+wake names no cause at all: a wake rebuilt on recovery, which reviews every unreviewed change, but
+also a wake derived from a trigger whose change has no ledger id to give (a converse turn, a
+mission message). The count therefore says how many causes were *named*, not how many changes one
+pass merged. It is a count, never the ids themselves: those are ledger ids of the owner's events.
+
+Both fields are optional and appear only when the caller knows them. A `dispatch.run`, a delivery
+root or a mission stage names no accepted trigger, so its `trace_start` carries neither.
 
 A root is opened where the work really starts, and only there. In-process nesting reuses the live
 trace: `profiler.trace(...)` inside a live trace joins it instead of opening a second root, so one
@@ -267,7 +290,7 @@ Each record starts with `schema_version: 1`, `event`, `run_id` and `at` (UTC, `Z
 adds only its own fixed fields:
 
 - `trace_start`: `trace_id`, `span_id`, `kind`, `generation`, `recovered`, and optionally
-  `trigger_token`, `linked_trace_id`, `linked_span_id`
+  `trigger_token`, `trigger_kind`, `cause_count`, `linked_trace_id`, `linked_span_id`
 - `span_end`: `trace_id`, `span_id`, `parent_span_id`, `component`, `name`, `duration_ms`,
   `status` (`ok|cancelled|error`), the inclusive usage fields, and optionally `attempt`, `error`
   (class name only), `truncated`

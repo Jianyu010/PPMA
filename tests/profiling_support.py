@@ -43,6 +43,8 @@ class TraceRecord:
     linked: TraceLink | None = None
     adopted: bool = False
     recovered: bool = False
+    trigger_kind: str | None = None
+    cause_count: int | None = None
 
 
 @dataclass
@@ -72,6 +74,8 @@ class RecordingProfiler(Profiler):
         kind: str,
         *,
         trigger_token: str | None = None,
+        trigger_kind: str | None = None,
+        cause_count: int | None = None,
         linked: TraceLink | None = None,
         recovered: bool = False,
     ) -> TraceScope:
@@ -79,7 +83,14 @@ class RecordingProfiler(Profiler):
             self._note_off()
             return _NoopTrace()
         self.traces.append(
-            TraceRecord(kind=kind, trigger_token=trigger_token, linked=linked, recovered=recovered)
+            TraceRecord(
+                kind=kind,
+                trigger_token=trigger_token,
+                trigger_kind=trigger_kind,
+                cause_count=cause_count,
+                linked=linked,
+                recovered=recovered,
+            )
         )
         return _NoopTrace()
 

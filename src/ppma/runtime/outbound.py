@@ -1,0 +1,303 @@
+"""Deterministic outbound delivery of an accepted mission result (#1826, ADR-0049).
+
+The Runtime already moves committed mission messages out and never decides domain truth; this
+module does the same for a result the owner has confirmed: it validates that the dispatch
+completed and produced a patch, reads that patch and its base from PPMA's artifact store,
+delegates the external write to one :class:`~ppma.common.delivery.DeliveryTarget`, and commits
+what happened.
+
+Three properties are deliberate:
+
+* The mission holds no credential. Delivery runs after the mission, in this process, from
+  PPMA-held artifacts; the target's token never enters the workspace or the record.
+* The owner confirms. A delivery starts only from an owner-authenticated request naming a
+  completed dispatch; nothing here runs on a timer or from a model's proposal.
+* The record is the idempotency key. The delivery id is derived from the dispatch and target,
+  so a repeated request returns the succeeded record instead of opening a second pull request,
+  and a crash between the external write and the state commit retries into the same branch.
+"""
+
+import asyncio
+import logging
+import re
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import PurePosixPath
+from typing import Protocol
+
+from ppma.common.delivery import DeliveryRequest, DeliveryTarget
+from ppma.core import records
+from ppma.core.artifacts import MissionArtifacts
+from ppma.core.commit import MissionCommitted
+from ppma.core.delivery import (
+    DELIVERY_PREFIX,
+    MAX_BODY_CHARS,
+    MAX_ERROR_CHARS,
+    MAX_TITLE_CHARS,
+    DeliveryRecord,
+    DeliveryState,
+    delivery_key,
+    parse_delivery_record,
+)
+from ppma.core.delivery import (
+    delivery_id as make_delivery_id,
+)
+from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+from ppma.missions.checkout import MAX_PATCH_BYTES, repository_key, work_repository
+from ppma.storage.ports.read import FileReader, StateReader
+from ppma_contracts.dispatches import DispatchStatus
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["MAX_PATCH_BYTES", "OutboundDelivery", "delivery_branch"]
+
+BRANCH_PREFIX = "ppma/mission/"
+"""The remote branch namespace PPMA owns for delivered missions."""
+_BASE = re.compile(r"^[0-9a-f]{7,64}$")
+_PATCH_NAME = "mission.patch"
+_BASE_NAME = "mission-base.txt"
+
+
+class DeliveryCommitter(Protocol):
+    """The Core's one mission commit seam, as this service needs it (invariant 3)."""
+
+    async def commit_mission(
+        self,
+        space: str,
+        plan: MissionCommit,
+        *,
+        trigger: str,
+        actor: str = "epistemic.commit",
+        basis: Sequence[str] = (),
+        decision_id: str | None = None,
+        expected_version: int | None = None,
+    ) -> MissionCommitted:
+        """Publish one authorized mutation all-or-nothing."""
+        ...
+
+
+class OutboundDelivery:
+    """Owner-confirmed, recorded delivery of one completed dispatch's patch."""
+
+    def __init__(
+        self,
+        state: StateReader,
+        files: FileReader | None,
+        committer: DeliveryCommitter,
+        targets: Mapping[str, DeliveryTarget],
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._state = state
+        self._committer = committer
+        self._targets = dict(targets)
+        self._artifacts = MissionArtifacts(state, files)
+        self._clock = clock
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    async def request(
+        self,
+        space: str,
+        dispatch_id: str,
+        target: str,
+        *,
+        title: str,
+        body: str = "",
+    ) -> DeliveryRecord:
+        """Deliver ``dispatch_id``'s patch to ``target``, or return its recorded delivery.
+
+        ``ValueError`` names a refusal before any external write: an unknown target, a dispatch
+        that did not complete, a repository mismatch, or a missing patch/base artifact.
+        """
+        adapter = self._adapter(target)
+        delivery = make_delivery_id(dispatch_id, target)
+        async with self._lock(delivery):
+            stored = await self._state.get(space, delivery_key(delivery))
+            existing = (
+                parse_delivery_record(delivery_key(delivery), stored.value)
+                if stored is not None
+                else None
+            )
+            if existing is not None and existing.state is DeliveryState.SUCCEEDED:
+                return existing
+            title = title.strip()
+            body = body.strip()
+            if existing is None:
+                if not title:
+                    raise ValueError("a delivery needs a title")
+                if len(title) > MAX_TITLE_CHARS:
+                    raise ValueError(f"a delivery title is at most {MAX_TITLE_CHARS} characters")
+                if len(body) > MAX_BODY_CHARS:
+                    raise ValueError(f"a delivery body is at most {MAX_BODY_CHARS} characters")
+            else:
+                # A retry keeps what the owner first confirmed, because the commit message and
+                # tree must stay identical for the push to be a no-op (#1826 review F6).
+                title, body = existing.title, existing.body
+            repository = await self._dispatch_repository(space, dispatch_id, adapter, target)
+            patch, base = await self._patch(space, dispatch_id)
+            if existing is not None:
+                base = existing.base
+            now = self._clock()
+            created_at = existing.created_at if existing is not None else now
+            record = DeliveryRecord(
+                delivery_id=delivery,
+                space=space,
+                dispatch_id=dispatch_id,
+                target=target,
+                repository=repository,
+                branch=delivery_branch(dispatch_id),
+                base=base,
+                title=title,
+                body=body,
+                state=DeliveryState.REQUESTED,
+                attempts=(existing.attempts if existing is not None else 0) + 1,
+                created_at=created_at,
+                updated_at=now,
+            )
+            await self._commit(record, trigger="delivery.request")
+            request = DeliveryRequest(
+                delivery_id=delivery,
+                space=space,
+                dispatch_id=dispatch_id,
+                target=target,
+                repository=repository,
+                base=base,
+                branch=record.branch,
+                title=title,
+                body=body,
+                patch=patch,
+                created_at=created_at,
+            )
+            try:
+                receipt = await adapter.deliver(request)
+            except Exception as exc:  # a target must not leave a delivery unrecorded
+                logger.warning("delivery %s raised", delivery, exc_info=exc)
+                receipt_error = f"{type(exc).__name__}: {exc}"
+                return await self._failed(record, receipt_error, retryable=True)
+            if receipt.ok:
+                if not receipt.url:
+                    return await self._failed(
+                        record, "the target reported success without a URL", retryable=False
+                    )
+                updated = record.model_copy(
+                    update={
+                        "state": DeliveryState.SUCCEEDED,
+                        "url": receipt.url,
+                        "commit": receipt.commit,
+                        "error": None,
+                        "retryable": False,
+                        "updated_at": self._clock(),
+                    }
+                )
+                await self._commit(updated, trigger="delivery.result")
+                return updated
+            return await self._failed(
+                record, receipt.message or "the target refused the delivery", receipt.retryable
+            )
+
+    async def list(self, space: str) -> list[DeliveryRecord]:
+        """Every committed delivery in ``space``, newest first; unreadable rows are skipped."""
+        found: list[DeliveryRecord] = []
+        for stored in await self._state.list(space, prefix=DELIVERY_PREFIX):
+            try:
+                found.append(parse_delivery_record(stored.key, stored.value))
+            except ValueError as exc:
+                logger.warning("delivery record %s is unreadable: %s", stored.key, exc)
+        found.sort(key=lambda record: (record.updated_at, record.delivery_id), reverse=True)
+        return found
+
+    def _adapter(self, target: str) -> DeliveryTarget:
+        """The adapter for ``target``'s scheme, or a refusal naming the supported schemes."""
+        scheme, separator, location = target.partition("://")
+        adapter = self._targets.get(scheme)
+        if not separator or not location or adapter is None:
+            supported = ", ".join(sorted(self._targets)) or "none"
+            raise ValueError(f"unsupported delivery target {target!r}; supported: {supported}")
+        return adapter
+
+    async def _dispatch_repository(
+        self, space: str, dispatch_id: str, adapter: DeliveryTarget, target: str
+    ) -> str | None:
+        """The dispatch's repository, checked against the repository the target names.
+
+        A repo-bound target and the dispatch must name the same repository: a patch for one work
+        item can never be pushed to another repository, even if the owner typed the wrong target.
+        A target that is not repo-bound (a webhook, say) is not limited to repository work.
+        """
+        stored = await self._state.get(space, records.dispatch_key(dispatch_id))
+        if stored is None:
+            raise ValueError(f"no dispatch {dispatch_id!r}")
+        status = stored.value.get("status")
+        if status != DispatchStatus.COMPLETED.value:
+            raise ValueError(f"dispatch {dispatch_id!r} is not completed ({status!r})")
+        work = stored.value.get("work")
+        work_repo = work_repository(work if isinstance(work, str) else None)
+        target_repo = adapter.repository(target)
+        if target_repo is not None and repository_key(target_repo) != work_repo:
+            if work_repo is None:
+                raise ValueError(
+                    "the target names a repository, but the dispatch did not work in one"
+                )
+            raise ValueError(
+                f"target names {target_repo!r}, but the dispatch worked in {work_repo!r}"
+            )
+        return work_repo
+
+    async def _patch(self, space: str, dispatch_id: str) -> tuple[bytes, str]:
+        """The mission's collected patch and base, from PPMA's artifact store only."""
+        rows = await self._artifacts.for_dispatch(space, dispatch_id)
+        by_name = {PurePosixPath(str(row["name"])).name: row for row in rows}
+        patch_row = by_name.get(_PATCH_NAME)
+        base_row = by_name.get(_BASE_NAME)
+        if patch_row is None or not patch_row.get("available"):
+            raise ValueError("the mission recorded no mission.patch artifact")
+        if base_row is None or not base_row.get("available"):
+            raise ValueError("the mission recorded no mission-base.txt artifact")
+        _, patch = await self._artifacts.read(space, dispatch_id, str(patch_row["file_id"]))
+        if not patch.strip():
+            raise ValueError("the mission's patch is empty")
+        if len(patch) > MAX_PATCH_BYTES:
+            raise ValueError(f"the mission's patch exceeds {MAX_PATCH_BYTES} bytes")
+        _, raw_base = await self._artifacts.read(space, dispatch_id, str(base_row["file_id"]))
+        base = raw_base.decode("ascii", "replace").strip()
+        if not _BASE.fullmatch(base):
+            raise ValueError("the mission recorded no usable base revision")
+        return patch, base
+
+    async def _failed(self, record: DeliveryRecord, error: str, retryable: bool) -> DeliveryRecord:
+        """Record a refusal and return it; the owner may request the same delivery again."""
+        updated = record.model_copy(
+            update={
+                "state": DeliveryState.FAILED,
+                "retryable": retryable,
+                "error": error[:MAX_ERROR_CHARS],
+                "url": None,
+                "commit": None,
+                "updated_at": self._clock(),
+            }
+        )
+        await self._commit(updated, trigger="delivery.result")
+        return updated
+
+    async def _commit(self, record: DeliveryRecord, *, trigger: str) -> None:
+        """Write one delivery record through the Core's commit seam (invariants 3 and 9)."""
+        plan = MissionCommit(
+            extra=(MissionWrite(delivery_key(record.delivery_id), record.model_dump(mode="json")),)
+        )
+        await self._committer.commit_mission(
+            record.space,
+            plan,
+            trigger=trigger,
+            actor="delivery",
+            basis=(record.dispatch_id,),
+        )
+
+    def _lock(self, delivery: str) -> asyncio.Lock:
+        """One attempt at a time per delivery, so two owner clicks never race the branch."""
+        return self._locks.setdefault(delivery, asyncio.Lock())
+
+
+def delivery_branch(dispatch_id: str) -> str:
+    """The remote branch one dispatch owns: stable, valid, and namespaced under PPMA."""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "-", dispatch_id).strip("-")[:64]
+    return f"{BRANCH_PREFIX}{safe or 'workspace'}"

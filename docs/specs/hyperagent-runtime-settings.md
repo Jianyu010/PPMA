@@ -293,7 +293,7 @@ The existing `POST /test` still tests the active saved model.
 A local model is optional. With none attached, PPMA answers exactly as before; attaching one
 never becomes a precondition for using PPMA.
 
-Current design: [ADR-0049](../adr/0049-optional-local-model-task-routing.md). This section's
+Current design: [ADR-0050](../adr/0050-optional-local-model-task-routing.md). This section's
 original rollout constraints are superseded where the following rules say so: admitted tasks are
 `converse.reply`, `ingest.gate`, and `ingest.extract`; exit checks, intake, jurisdiction,
 Commander decisions and mission execution keep their existing chain. Exit checks remain excluded
@@ -1270,7 +1270,7 @@ also works before any tokens are reported. Memory uses binary MB/GB (1024-based)
 and drains the single sampler with its lifespan. Unit/API/GUI tests use fake OS reads and no model
 calls; real macOS verification is recorded separately from untested platforms.
 
-### Native local task routing, context and speed (ADR-0049)
+### Native local task routing, context and speed (ADR-0050)
 
 The `local-tasks-v2` policy is default-off; old policies require saving the preserved preference.
 Ollama bindings use asynchronous native `/api/chat` with `trust_env=false`, redirects disabled,
@@ -1293,7 +1293,7 @@ Per-task tally rows add separate live/replay input/output totals. Physical calls
 usage include repaired/fallback legs; a failed transport may leave usage unreported. Savings remain
 an avoided-API-token proxy and never claim exact money or correctness. Current 1–99 positions
 still lack an admitted quality profile/price forecast; automatic learned promotion is future work.
-The detailed failure matrix, Core boundaries, state/recovery and test contract live in ADR-0049.
+The detailed failure matrix, Core boundaries, state/recovery and test contract live in ADR-0050.
 
 ### Saved connection summary with Update (#780)
 
@@ -1522,7 +1522,7 @@ given a workspace.
 
 ### Conversation context cost (#1649)
 
-[ADR-0049 Amendment 1](../adr/0049-optional-local-model-task-routing.md#amendment-1--core-owned-conversation-context-and-token-cost-1649-2026-10-27)
+[ADR-0050 Amendment 1](../adr/0050-optional-local-model-task-routing.md#amendment-1--core-owned-conversation-context-and-token-cost-1649-2026-10-27)
 specifies the Core reply view: standalone greetings omit memory, recent file artifacts and Mission
 listings; clearly targeted factual turns use a bounded relevant view, retaining complete
 required/linked/oversized sources and marking partial scope. Broad/temporal/unmatched turns retain

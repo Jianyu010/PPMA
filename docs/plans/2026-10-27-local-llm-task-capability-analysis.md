@@ -1,6 +1,6 @@
 # Local LLM：阶段 Token、能力需求与扩展边界（2026-10-27）
 
-设计记录：[ADR-0049](../adr/0049-optional-local-model-task-routing.md)。这里区分本机观测、当前实现和后续目标；不把模型能够返回 JSON 当作任务质量已达标。
+设计记录：[ADR-0050](../adr/0050-optional-local-model-task-routing.md)。这里区分本机观测、当前实现和后续目标；不把模型能够返回 JSON 当作任务质量已达标。
 
 ## 1. 为什么安装了模型，节省 Token 仍是 0
 
@@ -77,4 +77,4 @@
 
 每个 task/model/runtime/context/contract 分桶，先做保留样本评测：Gate 看重要事件召回，Extract 看事实完整性与否定，Exit 看错误退休，Jurisdiction 看合法引用/verbs 和冲突，Commander 看约束和动作正确性。影子配对只衡量与参考的一致性，独立 anchor 与用户纠错负责纠正 API 偏差。至少 50 个参考配对、80% 可判覆盖、30 个独立 anchor 是现有基础计数门槛，仍须任务质量标准、关键失败审查和完整价格/延迟预测；达到数量不自动升级。
 
-对应实现、迁移、质量公式、状态边界和逐项测试要求详见 ADR-0049。真实质量验证与 offline CI 分开，失败证据不能被 fake 测试的通过覆盖。
+对应实现、迁移、质量公式、状态边界和逐项测试要求详见 ADR-0050。真实质量验证与 offline CI 分开，失败证据不能被 fake 测试的通过覆盖。

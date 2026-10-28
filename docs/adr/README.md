@@ -53,4 +53,5 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0046](0046-one-item-several-apps-entry-keeps-each-apps-handle.md) | One item, several apps: an entry keeps each app's handle | Accepted |
 | [0047](0047-missions-may-run-commands-in-an-approved-checkout.md) | A mission may run commands in an approved checkout, and PPMA collects what it changed | Proposed |
 | [0048](0048-internal-profiling-is-a-bounded-local-side-channel.md) | Internal profiling is a bounded local side channel, off by default | Proposed |
-| [0049](0049-optional-local-model-task-routing.md) | Optional local models, task admission, API-only control and measured performance | Proposed; owner-confirmed operating requirements recorded |
+| [0049](0049-delivery-is-an-owner-confirmed-target-port.md) | Delivery is an owner-confirmed, recorded step behind a target port | Proposed |
+| [0050](0050-optional-local-model-task-routing.md) | Optional local models, task admission, API-only control and measured performance | Proposed; owner-confirmed operating requirements recorded |

@@ -91,6 +91,8 @@ class TraceRecord:
     trace_id: str | None
     closed: bool = False
     recovered: bool = False
+    trigger_kind: str | None = None
+    cause_count: int | None = None
 
 
 class _Scope:
@@ -151,6 +153,8 @@ class RecordingProfiler:
         kind: str,
         *,
         trigger_token: str | None = None,
+        trigger_kind: str | None = None,
+        cause_count: int | None = None,
         linked: TraceLink | None = None,
         recovered: bool = False,
     ) -> TraceScope:
@@ -161,6 +165,8 @@ class RecordingProfiler:
             root=not nested,
             linked=linked,
             trigger_token=trigger_token,
+            trigger_kind=trigger_kind,
+            cause_count=cause_count,
             trace_id=None if nested else f"trace-{next(self._ids)}",
             recovered=recovered,
         )

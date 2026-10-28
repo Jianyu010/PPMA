@@ -420,7 +420,7 @@ errors are translated to it server-side.
   `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
   `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are
   delivered on `/stream`, never inline.
-- Core selects the read-only conversation view before asking a model (#1649, ADR-0049):
+- Core selects the read-only conversation view before asking a model (#1649, ADR-0050):
   standalone greetings omit memory, recent file artifacts and Mission listings. Clearly targeted
   factual replies may use complete relevant records with explicit partial-view framing; broad,
   temporal or unmatched turns retain the complete memory view. This changes no request/frame
@@ -759,9 +759,9 @@ on both the managed and the legacy path; an unusable setting refuses to start.
 identity and a `mission/<dispatch>` branch, and the harness tool scope gains `Bash` for a
 workspace that holds a `.git`. The clone has no remote and no credentials: the mission may run
 commands and commit locally, but cannot push or open a pull request. After the run PPMA collects
-`mission.patch` (the work tree against the clone's base, untracked files included) and
-`mission-commits.txt` as artifacts, so the result stays a proposal the Core reviews. An
-unreadable value refuses to start.
+`mission.patch` (the work tree against the clone's base, untracked files included),
+`mission-base.txt` (the base commit) and `mission-commits.txt` as artifacts, so the result stays a
+proposal the Core reviews. An unreadable value refuses to start.
 
 The default server exposes owner-only loopback endpoints (these are not app contract commands):
 `GET /_local/missions?space=me`,
@@ -795,6 +795,33 @@ these links; the GUI downloads them with the owner header and never puts credent
 Feed accepts both plain and Markdown-escaped artifact links and renders a download button.
 Use that button: opening the internal URL directly does not supply the owner header.
 
+### Local outbound delivery
+
+After a mission's result is committed, the owner may deliver it to a target. This is
+owner-triggered and never autonomous:
+
+- `POST /_local/deliveries?space=me` with
+  `{dispatch_id, target, title, body?}` confirms one delivery. `target` is a target URI
+  (`github://<owner>/<repo>[?base=<branch>]` today). PPMA reads the completed dispatch's
+  `mission.patch` and `mission-base.txt`, applies the patch to its base, pushes
+  `ppma/mission/<dispatch>` and opens a **draft** pull request. It never merges or force-pushes.
+  The response is the committed delivery record, `200` on success. `409` names a refusal (the
+  dispatch did not complete, produced no patch, or the target names another repository); `503`
+  means delivery is not wired in this build. `PPMA_GITHUB_TOKEN` must be set for the GitHub
+  target; without it the request is refused, not retried blindly. The recorded base commit must
+  already be on GitHub: an approved checkout can be ahead of the pushed repository, and that
+  refusal says to push the base first (retrying cannot create it).
+- `GET /_local/deliveries?space=me` → the committed records, newest first. A record under
+  `deliveries/` carries `state` (`requested`, `succeeded`, `failed`), the repository, base,
+  branch, attempts, and on success the pull-request `url` and `commit`; on failure the `error`
+  and whether `retryable`.
+
+The delivery id is derived from `(dispatch_id, target)`: repeating the same request returns the
+recorded success instead of opening a second pull request, and a retry after a failure reuses the
+same branch, commit date, title and body, so the target's commit stays identical. See ADR-0049.
+The routes require loopback plus owner authentication and are outside the published `/v0`
+contract.
+
 Blocked Mission route observations are retained as reference/reason only, without unauthorized
 content. They do not consume the 1,000 pending-input capacity or eligible delivery batch (#1477).
 Before disabling Missions, reconcile any live/UNKNOWN attempt: off preserves records but does
@@ -820,7 +847,7 @@ clause and rejects presentation completion percentages/first drafts as full comp
 ### Optional local inference observations (#773)
 
 Local task admission, API-only operation, 120-second interactive bounds and native performance
-observations are specified by [ADR-0049](adr/0049-optional-local-model-task-routing.md) and
+observations are specified by [ADR-0050](adr/0050-optional-local-model-task-routing.md) and
 [the runtime settings spec](specs/hyperagent-runtime-settings.md). They use the existing south
 `ask` boundary and owner-only local settings/metrics routes; no published north-contract endpoint,
 message routing or Core commit authority changes.

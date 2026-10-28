@@ -16,6 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from ppma.common.delivery import DeliveryTarget
 from ppma.common.mission_protocol import MissionInbox
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring, TraceLink
 from ppma.common.trace import TRACE_TOKEN
@@ -55,7 +56,7 @@ from ppma.runtime.lanes import (
     Lanes,
     RetryCallback,
     RetryPolicy,
-    _trigger_token,
+    _diagnostic_trace,
 )
 from ppma.runtime.mission_bridge import LaneTriggerSink, build_mission_bridge
 from ppma.runtime.mission_delivery import (
@@ -67,10 +68,11 @@ from ppma.runtime.mission_host import MissionHost
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.liveness import Liveness
 from ppma.runtime.observe.owed import OwedAnswers
+from ppma.runtime.outbound import OutboundDelivery
 from ppma.runtime.timers.activation import Sleeper, default_sleep
 from ppma.runtime.timers.backup import BackupTimer
 from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
-from ppma.storage.ports.read import EventLedgerReader, StateReader
+from ppma.storage.ports.read import EventLedgerReader, FileReader, StateReader
 from ppma_contracts.converse import (
     ConverseDelta,
     ConverseDone,
@@ -252,6 +254,8 @@ class Runtime:
         mission_inbox: MissionInbox | None = None,
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        outbound_targets: Mapping[str, DeliveryTarget] | None = None,
+        files: FileReader | None = None,
         profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._core = core
@@ -357,6 +361,22 @@ class Runtime:
         self.mission_delivery: MissionDelivery | None = (
             build_mission_delivery(state, mission_committer, mission_inbox, clock=clock)
             if state is not None and mission_committer is not None and mission_inbox is not None
+            else None
+        )
+        # Outbound delivery is wired only when a composition root supplies both read ports and
+        # at least one target; nothing delivers on its own (ADR-0049).
+        self.outbound: OutboundDelivery | None = (
+            OutboundDelivery(
+                state,
+                files,
+                mission_committer,
+                outbound_targets,
+                clock=clock,
+            )
+            if state is not None
+            and files is not None
+            and mission_committer is not None
+            and outbound_targets
             else None
         )
         self._mission_spaces: tuple[str, ...] = ()
@@ -994,15 +1014,22 @@ class Runtime:
     ) -> Handled:
         board = self.activity
         activity = _observe(lambda: board.start(trigger, profile.name)) if board else None
-        # Diagnostics only: use the same hashed token as the lane dequeue log.
+        # Diagnostics only: the same hashed token the lane dequeue log uses, plus what started
+        # this run. ``_diagnostic_trace`` swallows its own failures, so nothing here can strand
+        # the work.
         # ContextVar confines the token to this asyncio task, including its awaits.
-        token = _observe(lambda: _trigger_token(trigger))
+        token, trigger_kind, cause_count = _diagnostic_trace(trigger)
         trace_scope = TRACE_TOKEN.set(token)
         profiler = self._profiler
         # A joined root when the lane already opened one for this item, a new root otherwise.
         link: TraceLink | None = None
         try:
-            with profiler.trace("runtime.accept", trigger_token=token):
+            with profiler.trace(
+                "runtime.accept",
+                trigger_token=token,
+                trigger_kind=trigger_kind,
+                cause_count=cause_count,
+            ):
                 try:
                     with profiler.span("runtime.trigger", component=Component.RUNTIME):
                         handled = await self._core.handle(trigger, profile, on_delta=on_delta)

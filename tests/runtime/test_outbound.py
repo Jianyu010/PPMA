@@ -1,0 +1,305 @@
+"""Outbound delivery: owner-confirmed, recorded, idempotent (#1826, ADR-0049)."""
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+
+import pytest
+
+from ppma.common.delivery import DeliveryReceipt, DeliveryRequest, DeliveryTarget
+from ppma.core import records
+from ppma.core.commit import MissionCommitted
+from ppma.core.delivery import DeliveryRecord, DeliveryState, delivery_id, delivery_key
+from ppma.core.mission_control.plan import MissionCommit
+from ppma.runtime.outbound import OutboundDelivery, delivery_branch
+from ppma.storage.adapters.memory import InMemoryFileStore, InMemoryStateStore
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
+
+_NOW = datetime(2026, 10, 28, 9, 0, tzinfo=UTC)
+_SPACE = "me"
+_DISPATCH = "01K8Z3Q4R5S6T7V8W9X0Y1Z2A3"
+_WORK = "code://github/owner/repo/issues/7"
+_TARGET = "github://owner/repo"
+_BASE = "a" * 40
+_PATCH = b"diff --git a/lock.py b/lock.py\n+fixed\n"
+
+
+class _Committer:
+    """The Core's mission commit seam, writing straight to the in-memory store."""
+
+    def __init__(self, state: InMemoryStateStore) -> None:
+        self.state = state
+        self.plans: list[tuple[str, MissionCommit]] = []
+
+    async def commit_mission(
+        self,
+        space: str,
+        plan: MissionCommit,
+        *,
+        trigger: str,
+        actor: str = "epistemic.commit",
+        basis: Sequence[str] = (),
+        decision_id: str | None = None,
+        expected_version: int | None = None,
+    ) -> MissionCommitted:
+        provenance = CommitProvenance(
+            actor=actor, trigger=trigger, decision_id=decision_id, basis=tuple(basis), at=_NOW
+        )
+        await self.state.commit(
+            space,
+            [
+                StateChange(write.key, dict(write.value) if write.value is not None else None)
+                for write in plan.extra
+            ],
+            provenance,
+        )
+        self.plans.append((trigger, plan))
+        return MissionCommitted(version=1, boundary=None, records=())
+
+
+class _Target:
+    """A repository-bound fake target that records the requests it received."""
+
+    name = "github"
+
+    def __init__(self, repository: str | None = "owner/repo") -> None:
+        self._repository = repository
+        self.requests: list[DeliveryRequest] = []
+        self.receipt = DeliveryReceipt(
+            ok=True, url="https://github.com/owner/repo/pull/7", commit="b" * 40
+        )
+        self.error: Exception | None = None
+
+    def repository(self, target: str) -> str | None:
+        return self._repository
+
+    async def deliver(self, request: DeliveryRequest) -> DeliveryReceipt:
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        return self.receipt
+
+
+class _Wired:
+    """A service over fresh stores, one dispatch record, and one fake target."""
+
+    def __init__(
+        self,
+        *,
+        status: str = "completed",
+        work: str | None = _WORK,
+        patch: bytes | None = _PATCH,
+        base: str = _BASE,
+        target: _Target | None = None,
+    ) -> None:
+        self.state = InMemoryStateStore()
+        self.files = InMemoryFileStore()
+        self.committer = _Committer(self.state)
+        self.target = target if target is not None else _Target()
+        self.service = OutboundDelivery(
+            self.state, self.files, self.committer, {"github": self.target}, clock=lambda: _NOW
+        )
+        self.status = status
+        self.work = work
+        self.patch = patch
+        self.base = base
+
+    async def add_dispatch(self) -> None:
+        artifacts = []
+        if self.patch is not None:
+            ref = await self.files.put(_SPACE, self.patch, mime_type="text/x-diff")
+            artifacts.append({"name": "mission.patch", "file_id": ref.file_id})
+        if self.base:
+            ref = await self.files.put(_SPACE, f"{self.base}\n".encode(), mime_type="text/plain")
+            artifacts.append({"name": "mission-base.txt", "file_id": ref.file_id})
+        await self.state.commit(
+            _SPACE,
+            [
+                StateChange(
+                    records.dispatch_key(_DISPATCH),
+                    {"status": self.status, "work": self.work, "artifacts": artifacts},
+                )
+            ],
+            CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=_NOW),
+        )
+
+    async def request(
+        self, *, target: str = _TARGET, title: str = "Fix the lock", body: str = "why"
+    ) -> DeliveryRecord:
+        await self.add_dispatch()
+        return await self.service.request(_SPACE, _DISPATCH, target, title=title, body=body)
+
+
+async def _stored(state: InMemoryStateStore, delivery: str) -> DeliveryRecord:
+    record = await state.get(_SPACE, delivery_key(delivery))
+    assert record is not None
+    return DeliveryRecord.model_validate(record.value)
+
+
+@pytest.mark.anyio
+async def test_a_confirmed_delivery_carries_the_collected_patch_and_records_success() -> None:
+    wired = _Wired()
+    record = await wired.request()
+
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.url == "https://github.com/owner/repo/pull/7"
+    assert record.commit == "b" * 40
+    assert record.attempts == 1
+    assert record.repository == "owner/repo"
+    assert record.base == _BASE
+    assert record.branch == delivery_branch(_DISPATCH)
+    assert [prefix for prefix, _ in wired.committer.plans] == [
+        "delivery.request",
+        "delivery.result",
+    ]
+
+    sent = wired.target.requests[0]
+    assert sent.patch == _PATCH
+    assert sent.base == _BASE
+    assert sent.title == "Fix the lock"
+    assert sent.created_at == _NOW
+
+    assert (await _stored(wired.state, record.delivery_id)).state is DeliveryState.SUCCEEDED
+    assert [item.delivery_id for item in await wired.service.list(_SPACE)] == [record.delivery_id]
+
+
+@pytest.mark.anyio
+async def test_repeating_a_confirmed_delivery_returns_its_success() -> None:
+    wired = _Wired()
+    first = await wired.request()
+    second = await wired.request()
+
+    assert second == first
+    assert len(wired.target.requests) == 1, "the same dispatch and target deliver once"
+
+
+@pytest.mark.anyio
+async def test_a_retryable_refusal_is_recorded_and_a_retry_can_succeed() -> None:
+    wired = _Wired()
+    wired.target.receipt = DeliveryReceipt(ok=False, message="GitHub was busy", retryable=True)
+    failed = await wired.request()
+    assert failed.state is DeliveryState.FAILED
+    assert failed.retryable is True
+    assert failed.error == "GitHub was busy"
+
+    wired.target.receipt = DeliveryReceipt(
+        ok=True, url="https://github.com/owner/repo/pull/7", commit="b" * 40
+    )
+    retried = await wired.request(title="Fix the lock")
+    assert retried.state is DeliveryState.SUCCEEDED
+    assert retried.attempts == 2
+    assert retried.created_at == failed.created_at, "a retry keeps the first request's time"
+    assert len(wired.target.requests) == 2
+
+
+@pytest.mark.anyio
+async def test_a_retry_reuses_the_first_attempts_title_and_body() -> None:
+    """The commit message must not change between attempts, or the push stops being a no-op."""
+    wired = _Wired()
+    wired.target.receipt = DeliveryReceipt(ok=False, message="GitHub was busy", retryable=True)
+    first = await wired.request(title="Fix the lock", body="First reason")
+    wired.target.receipt = DeliveryReceipt(
+        ok=True, url="https://github.com/owner/repo/pull/7", commit="b" * 40
+    )
+    retried = await wired.request(title="A different title", body="A different reason")
+
+    assert retried.state is DeliveryState.SUCCEEDED
+    assert retried.title == first.title == "Fix the lock"
+    assert retried.body == first.body == "First reason"
+    assert wired.target.requests[1].title == "Fix the lock"
+    assert wired.target.requests[1].body == "First reason"
+
+
+@pytest.mark.anyio
+async def test_a_target_that_raises_is_recorded_as_retryable() -> None:
+    wired = _Wired()
+    wired.target.error = RuntimeError("network down")
+    record = await wired.request()
+    assert record.state is DeliveryState.FAILED
+    assert record.retryable is True
+    assert "RuntimeError: network down" in (record.error or "")
+
+
+@pytest.mark.anyio
+async def test_success_without_a_url_is_a_failure() -> None:
+    wired = _Wired()
+    wired.target.receipt = DeliveryReceipt(ok=True, commit="b" * 40)
+    record = await wired.request()
+    assert record.state is DeliveryState.FAILED
+    assert record.retryable is False
+    assert "without a URL" in (record.error or "")
+
+
+@pytest.mark.anyio
+async def test_a_repository_mismatch_is_refused_before_any_external_write() -> None:
+    wired = _Wired(target=_Target(repository="other/repo"))
+    with pytest.raises(ValueError, match="dispatch worked in"):
+        await wired.request()
+    assert wired.target.requests == []
+    assert await wired.state.get(_SPACE, delivery_key(delivery_id(_DISPATCH, _TARGET))) is None
+
+
+@pytest.mark.anyio
+async def test_a_repo_bound_target_refuses_a_dispatch_that_named_no_repository() -> None:
+    wired = _Wired(work="note://local/item")
+    with pytest.raises(ValueError, match="did not work in one"):
+        await wired.request()
+    assert wired.target.requests == []
+
+
+@pytest.mark.anyio
+async def test_a_target_that_is_not_repo_bound_accepts_any_completed_work() -> None:
+    wired = _Wired(work="note://local/item", target=_Target(repository=None))
+    record = await wired.request()
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.repository is None
+
+
+@pytest.mark.anyio
+async def test_an_incomplete_dispatch_is_refused() -> None:
+    wired = _Wired(status="running")
+    with pytest.raises(ValueError, match="is not completed"):
+        await wired.request()
+    assert wired.target.requests == []
+
+
+@pytest.mark.anyio
+async def test_a_mission_without_a_patch_is_refused() -> None:
+    wired = _Wired(patch=None)
+    with pytest.raises(ValueError, match=r"no mission\.patch artifact"):
+        await wired.request()
+    assert wired.target.requests == []
+
+
+@pytest.mark.anyio
+async def test_an_unusable_base_is_refused() -> None:
+    wired = _Wired(base="not-a-commit")
+    with pytest.raises(ValueError, match="no usable base revision"):
+        await wired.request()
+    assert wired.target.requests == []
+
+
+@pytest.mark.anyio
+async def test_an_unknown_target_scheme_is_refused() -> None:
+    wired = _Wired()
+    with pytest.raises(ValueError, match="unsupported delivery target"):
+        await wired.request(target="gitlab://owner/repo")
+
+
+@pytest.mark.anyio
+async def test_a_title_is_required() -> None:
+    wired = _Wired()
+    with pytest.raises(ValueError, match="needs a title"):
+        await wired.request(title="   ")
+
+
+def test_delivery_branch_is_stable_and_safe() -> None:
+    assert delivery_branch(_DISPATCH) == f"ppma/mission/{_DISPATCH}"
+    assert delivery_branch("a b/c?") == "ppma/mission/a-b-c"
+    assert delivery_branch("") == "ppma/mission/workspace"
+
+
+def test_the_port_is_structural() -> None:
+    """The Runtime depends on the port, not on the GitHub adapter (AGENTS.md invariant 6)."""
+    target: DeliveryTarget = _Target()
+    assert target.name == "github"

@@ -1,4 +1,4 @@
-"""Optional local/API routing for admitted asks (ADR-0049, #773).
+"""Optional local/API routing for admitted asks (ADR-0050, #773).
 
 HyperAgent preserves the original request and clearance checks. Conversation, gate, extraction
 can use a technically eligible local engine; other tasks retain their existing

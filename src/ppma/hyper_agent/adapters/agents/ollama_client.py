@@ -1,4 +1,4 @@
-"""Cancellable native Ollama chat behind the existing completion interface (ADR-0049).
+"""Cancellable native Ollama chat behind the existing completion interface (ADR-0050).
 
 One request, no policy retry, no proxy/redirect, no tools. Native final counters supply
 generation tokens/s and explicit per-request context avoids an external daemon's 4K default.
