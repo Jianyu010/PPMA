@@ -19,50 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from tests.scenarios import gui_browser
+from tests.scenarios.gui_seed import SEED_SCRIPT
 from tests.scenarios.schema import Case
-
-_SEEDED_OPTIONS = ("File it", "Not now")
-"""The seeded question's answers: exact button names in the feed card (#1293)."""
-
-SEED_SCRIPT: dict[str, Any] = {
-    "command.decide": [
-        {
-            "review": "the seeded request needs the owner's own decision",
-            "commands": [
-                {
-                    # The owner's space rewrites every ui.ask to PPMA's own inbox (#738), which
-                    # is the one app the feed lists a question for.
-                    "target": "inbox",
-                    "type": "ui.ask",
-                    "args": {
-                        "question": "File the Atlas summary under Work?",
-                        "options": list(_SEEDED_OPTIONS),
-                        "allow_free_text": False,
-                    },
-                    "about": [],
-                    "confidence": 0.8,
-                    "reason": "the owner decides",
-                    "expires_at": None,
-                }
-            ],
-            "dispatch": None,
-            "plans": [],
-            "unmet": [],
-            "silence": None,
-        },
-        {
-            # Every later decision (the answer wakes the Commander again) issues nothing, so
-            # answering the seeded question cannot seed another one.
-            "review": "nothing to do",
-            "commands": [],
-            "dispatch": None,
-            "plans": [],
-            "unmet": [],
-            "silence": "nothing worth doing",
-        },
-    ]
-}
-"""The fake agent's script for the GUI lane: one answerable question, then silence."""
 
 
 def _digest(case: dict[str, Any]) -> str:

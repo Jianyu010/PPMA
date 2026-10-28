@@ -17,7 +17,7 @@ from ppma.api.local import LOCAL_SPACE
 from ppma.bootstrap import build
 from tests.api import helpers
 from tests.api import system_helpers as v0
-from tests.scenarios.gui_entrypoint import SEED_SCRIPT
+from tests.scenarios.gui_seed import SEED_SCRIPT
 
 _SEEDED = SEED_SCRIPT["command.decide"][0]["commands"][0]["args"]
 """The one question the script asks: its text and option labels are the fixture's buttons."""

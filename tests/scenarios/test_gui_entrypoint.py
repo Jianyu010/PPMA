@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from tests.scenarios import gui_browser, gui_entrypoint, runner
+from tests.scenarios import gui_browser, gui_entrypoint, gui_seed, runner
 from tests.scenarios.schema import BACKENDS, Case, Scenario, _read_yaml, backend_applies
 
 
@@ -42,7 +42,7 @@ def _fake(monkeypatch: pytest.MonkeyPatch, results: list[dict[str, Any]]) -> lis
     @contextmanager
     def server(*, fake_script: Any = None) -> Iterator[str]:
         # Each locale's backend boots with the seed, so a feed question is there to answer.
-        assert fake_script == gui_entrypoint.SEED_SCRIPT
+        assert fake_script == gui_seed.SEED_SCRIPT
         yield "http://127.0.0.1:12345"
 
     def browser(

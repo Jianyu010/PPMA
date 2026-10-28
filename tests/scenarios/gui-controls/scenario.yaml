@@ -26,6 +26,6 @@ floor_reason: >-
   path cannot run yet: no trusted runner has both the pinned Chromium and model credentials. A
   feed question is no longer a blocker: the isolated fake backend boots with a fixed fake-agent
   script that asks one about the request the nightly case submits, and that case answers it and
-  asserts the recorded `ui.ask` outcome (`gui_entrypoint.SEED_SCRIPT`, #1293). Electron shell and
+  asserts the recorded `ui.ask` outcome (`gui_seed.SEED_SCRIPT`, #1293). Electron shell and
   native question windows stay manual under #1288 until a desktop runner exists.
 hard_invariants: default

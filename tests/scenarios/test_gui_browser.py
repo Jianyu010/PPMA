@@ -26,7 +26,7 @@ from tests.scenarios.gui_browser import (
     _perform,
     validate_gui_step,
 )
-from tests.scenarios.gui_entrypoint import SEED_SCRIPT
+from tests.scenarios.gui_seed import SEED_SCRIPT
 
 
 def test_strict_gui_actions_and_loopback_origin() -> None:
@@ -302,6 +302,164 @@ def test_a_met_predicate_answers_none(monkeypatch: Any) -> None:
     )
     asked = {"kind": "outcome", "type": "ui.ask", "count": ">=1"}
     assert gui_browser._first_unmet("http://127.0.0.1:8765", [{"ledger": asked}], 0) is None
+
+
+def test_only_a_denied_route_control_timeout_names_an_unmet_predicate(monkeypatch: Any) -> None:
+    """F1: a crash, a settle error or a step that is not a control is never the negative proof."""
+    from tests.scenarios import gui_browser
+
+    class ControlTimeout(Exception):
+        pass
+
+    monkeypatch.setattr(
+        gui_browser,
+        "import_module",
+        lambda _name: SimpleNamespace(TimeoutError=ControlTimeout),
+    )
+    monkeypatch.setattr(
+        gui_browser, "_read_json", lambda origin, path: {"head": 0, "first": 1, "entries": []}
+    )
+    predicate = {"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}
+    control = {"gui": {"action": "expect", "role": "button", "name": "File it"}}
+    unmet = gui_browser._denied_route_unmet(
+        "http://127.0.0.1:8765",
+        deny_request_route=True,
+        denied_hits=1,
+        step=control,
+        error=ControlTimeout("waiting for get_by_role"),
+        predicates=[predicate],
+        cursor=0,
+    )
+    assert unmet is not None
+    assert unmet.predicate == predicate["ledger"]
+    for denied, step, error in (
+        (0, control, ControlTimeout("route never intercepted")),  # nothing was denied
+        (1, {"wait": "settled"}, ControlTimeout("settle timed out")),  # not a control step
+        (1, control, RuntimeError("target closed")),  # a crash is not a missing control
+    ):
+        assert (
+            gui_browser._denied_route_unmet(
+                "http://127.0.0.1:8765",
+                deny_request_route=True,
+                denied_hits=denied,
+                step=step,
+                error=error,
+                predicates=[predicate],
+                cursor=0,
+            )
+            is None
+        )
+    assert (
+        gui_browser._denied_route_unmet(
+            "http://127.0.0.1:8765",
+            deny_request_route=False,
+            denied_hits=1,
+            step=control,
+            error=ControlTimeout("control missing"),
+            predicates=[predicate],
+            cursor=0,
+        )
+        is None
+    )
+
+
+def _denied_run(monkeypatch: Any, tmp_path: Path, *, timeout: bool) -> dict[str, Any]:
+    """Run one control step against a fake browser whose request route was denied once."""
+    from tests.scenarios import gui_browser
+
+    class ControlTimeout(Exception):
+        pass
+
+    class Browser:
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *_args: Any) -> None:
+            return None
+
+        @property
+        def chromium(self) -> Any:
+            return self
+
+        def launch(self, **_kwargs: Any) -> Any:
+            return self
+
+        def new_context(self, **_kwargs: Any) -> Any:
+            return self
+
+        def add_init_script(self, *_args: Any) -> None:
+            return None
+
+        def route(self, _pattern: Any, handler: Any) -> None:
+            self.handler = handler
+
+        def route_web_socket(self, *_args: Any) -> None:
+            return None
+
+        def new_page(self) -> Any:
+            return self
+
+        def goto(self, *_args: Any, **_kwargs: Any) -> Any:
+            request = SimpleNamespace(url="http://127.0.0.1:8765/_local/requests")
+            # The page's request POST is intercepted and denied, as the negative declares.
+            self.handler(SimpleNamespace(request=request, abort=lambda _why: None))
+            return SimpleNamespace(ok=True)
+
+        def get_by_role(self, *_args: Any, **_kwargs: Any) -> Any:
+            return self
+
+        def wait_for(self, **_kwargs: Any) -> None:
+            if timeout:
+                raise ControlTimeout("control never appeared")
+            raise RuntimeError("browser gone")
+
+        def screenshot(self, *, path: str, full_page: bool) -> None:
+            Path(path).write_bytes(b"png")
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        gui_browser,
+        "import_module",
+        lambda _name: SimpleNamespace(
+            sync_playwright=lambda: Browser(), TimeoutError=ControlTimeout
+        ),
+    )
+    monkeypatch.setattr(
+        gui_browser, "_read_json", lambda origin, path: {"head": 0, "first": 1, "entries": []}
+    )
+    case = {
+        "steps": [{"gui": {"action": "expect", "role": "button", "name": "File it"}}],
+        "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
+    }
+    return gui_browser.run("http://127.0.0.1:8765", case, tmp_path, deny_request_route=True)
+
+
+def test_a_denied_route_control_timeout_is_the_negative_proof(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """The starved control's timeout names the predicate; the artifact stays a ledger failure."""
+    result = _denied_run(monkeypatch, tmp_path, timeout=True)
+    assert result["status"] == "FAIL"
+    assert result["denied_request_count"] == 1
+    assert result["failure"] == {
+        "kind": "ledger",
+        "predicate": {"kind": "event", "type": "user.request", "count": ">=1"},
+        "found": 0,
+    }
+    assert "first unmet ledger event/user.request" in result["error"]
+
+
+def test_a_crash_after_interception_is_not_a_negative_proof(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """F1: a browser crash must not be rewritten as verified ledger evidence."""
+    result = _denied_run(monkeypatch, tmp_path, timeout=False)
+    assert result["status"] == "FAIL"
+    assert result["denied_request_count"] == 1
+    assert "failure" not in result
+    assert "first unmet" not in result["error"]
 
 
 def test_missing_browser_fails_closed_with_result_artifact(tmp_path: Path) -> None:
@@ -1183,6 +1341,30 @@ def test_valid_gui_click_cli_preserves_step_shape(monkeypatch: Any, tmp_path: Pa
     )
     assert received[0]["steps"] == case["steps"]
     assert "value" not in received[0]["steps"][0]["gui"]
+
+
+def test_standalone_launcher_seeds_the_fake_agent(monkeypatch: Any, tmp_path: Path) -> None:
+    """F2: the documented --spawn-fake invocation boots the case's feed-question seed."""
+    from contextlib import contextmanager
+
+    from tests.scenarios import gui_browser, gui_seed
+
+    seen: list[Any] = []
+
+    @contextmanager
+    def server(*, fake_script: Any = None) -> Any:
+        seen.append(fake_script)
+        yield "http://127.0.0.1:8765"
+
+    monkeypatch.setattr(gui_browser, "isolated_fake_server", server)
+    monkeypatch.setattr(
+        gui_browser, "run", lambda *_args, **_kwargs: {"status": "PASS", "language": "en"}
+    )
+    case = Path(__file__).parent / "gui-controls/cases/web-request-box/case.yaml"
+    assert (
+        gui_browser.main(["--spawn-fake", "--case", str(case), "--out", str(tmp_path / "out")]) == 0
+    )
+    assert seen == [gui_seed.SEED_SCRIPT]
 
 
 def test_non_posix_teardown_terminate_race_preserves_failure() -> None:

@@ -6,7 +6,7 @@ title: Request box submits a request and answers the seeded feed question
 # still selected there while probation lasts; a run without `--gui` never selects a `ui: web`
 # case, so a job without Chromium cannot report it BLOCKED.
 # The answerable question is the run's own seed: the isolated fake backend's agent script asks
-# one fixed question about the first request (gui_entrypoint.SEED_SCRIPT, #1293). Its question
+# one fixed question about the first request (gui_seed.SEED_SCRIPT, #1293). Its question
 # and option labels are that fixture, not localized chrome, so both languages click the same
 # name — exactly as both type the same request text. The live-model configure/Test path stays a
 # separate main-path case and is not claimed here.

@@ -268,6 +268,40 @@ def _first_unmet(origin: str, predicates: Any, cursor: Any) -> GuiLedgerError | 
     return None
 
 
+def _is_control_timeout(error: BaseException) -> bool:
+    """Whether ``error`` is Playwright's own action timeout for a control that never appeared."""
+    try:
+        timeout_error = import_module("playwright.sync_api").TimeoutError
+    except Exception:  # Playwright is an optional group; its absence is not a diagnosis.
+        return False
+    return isinstance(error, timeout_error)
+
+
+def _denied_route_unmet(
+    origin: str,
+    *,
+    deny_request_route: bool,
+    denied_hits: int,
+    step: Any,
+    error: BaseException,
+    predicates: Any,
+    cursor: Any,
+) -> GuiLedgerError | None:
+    """The unmet predicate that a *denied* request route left behind, or ``None``.
+
+    Only the case's own control step timing out after the route was actually intercepted
+    counts: the denial starves the page of the request that produces the next control, and
+    the ledger predicate is then the proof. A browser crash, a settle failure, a ledger read
+    error or an unseeded step is a different failure — labeling any of those "ledger" would
+    turn a flaky run into verified negative evidence (#1293 F1).
+    """
+    if not deny_request_route or denied_hits <= 0:
+        return None
+    if not isinstance(step, dict) or "gui" not in step or not _is_control_timeout(error):
+        return None
+    return _first_unmet(origin, predicates, cursor)
+
+
 def _guard(
     route: Any,
     origin: str,
@@ -339,6 +373,9 @@ def run(
     # except branch asks which one the failure left unmet (#1293).
     predicates: Any = None
     cursor: Any = None
+    # The step being executed when a failure happens: only its own timeout may be read as the
+    # denied route's work (#1293 F1).
+    current_step: Any = None
     try:
         # The Playwright dependency belongs to the optional gui test group, not
         # the default PR check environment. Missing provisioning is a FAIL artifact.
@@ -391,6 +428,7 @@ def run(
                 for step in steps:
                     if not isinstance(step, dict) or len(step) != 1:
                         raise GuiCaseError("each scenario step must contain one operation")
+                    current_step = step
                     if "gui" in step:
                         _perform(page, step["gui"], language=language)
                     elif step == {"wait": "settled"}:
@@ -403,6 +441,8 @@ def run(
                         )
                     else:
                         raise GuiCaseError(f"unsupported GUI scenario step: {next(iter(step))}")
+                # Past the steps: a predicate failure is its own evidence, never a step's.
+                current_step = None
                 for predicate in predicates:
                     _check_ledger(origin, predicate["ledger"], after=cursor)
                 outcome["status"] = "PASS"
@@ -412,7 +452,15 @@ def run(
                 unmet = (
                     original_error
                     if isinstance(original_error, GuiLedgerError)
-                    else _first_unmet(origin, predicates, cursor)
+                    else _denied_route_unmet(
+                        origin,
+                        deny_request_route=deny_request_route,
+                        denied_hits=denied_hits[0],
+                        step=current_step,
+                        error=original_error,
+                        predicates=predicates,
+                        cursor=cursor,
+                    )
                 )
                 if unmet is not None:
                     outcome["failure"] = {
@@ -702,7 +750,9 @@ def main(argv: list[str] | None = None) -> int:
         "--base-url", help="Existing isolated fake PPMA server (never a personal instance)"
     )
     target.add_argument(
-        "--spawn-fake", action="store_true", help="Start and stop a disposable fake PPMA server"
+        "--spawn-fake",
+        action="store_true",
+        help="Start and stop a disposable fake PPMA server seeded with gui_seed.SEED_SCRIPT",
     )
     parser.add_argument("--case", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -730,7 +780,11 @@ def main(argv: list[str] | None = None) -> int:
         # Preserve user-specified GUI step shape, without synthesized None values.
         case = Case.model_validate(_read_yaml(args.case)).model_dump(mode="json", exclude_none=True)
         if args.spawn_fake:
-            with isolated_fake_server() as origin:
+            # The documented standalone invocation must run the checked-in cases too, so the
+            # disposable backend boots with the same seed the scenario worker uses (#1293 F2).
+            from tests.scenarios.gui_seed import SEED_SCRIPT
+
+            with isolated_fake_server(fake_script=SEED_SCRIPT) as origin:
                 result = run(
                     origin,
                     case,
