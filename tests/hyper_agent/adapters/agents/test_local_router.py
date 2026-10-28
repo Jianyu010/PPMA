@@ -640,7 +640,7 @@ def test_attaching_a_local_engine_takes_effect_without_a_restart() -> None:
 
 
 def test_an_ask_keeps_the_view_it_started_with() -> None:
-    """The switch budget stays frozen; later reads may only revoke local sends (ADR-0050)."""
+    """The switch budget stays frozen; later reads may only revoke local sends (ADR-0051)."""
     reads: list[int] = []
     initial, later = _view(switches=0), _view(switches=1)
 

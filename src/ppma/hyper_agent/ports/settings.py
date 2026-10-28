@@ -335,7 +335,7 @@ class LocalEngineView(BaseModel):
     record that has no measurement still holds an ask against the window.
     """
     request_context_tokens: int | None = None
-    """Native per-request num_ctx selected from reviewed geometry/RAM (ADR-0050).
+    """Native per-request num_ctx selected from reviewed geometry/RAM (ADR-0051).
 
     Separate from the installation's loaded window and measured input room. The router reserves
     output/framing inside this window; it must not present this request as a measurement.
