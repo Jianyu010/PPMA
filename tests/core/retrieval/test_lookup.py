@@ -2,7 +2,8 @@
 
 from ppma.core.ingestor.entry_ids import repair_id
 from ppma.core.retrieval.lookup import lookup_entries, render_digest
-from ppma.core.retrieval.types import EntryView, entry_version
+from ppma.core.retrieval.search import search_entries
+from ppma.core.retrieval.types import SEARCH_MAX_HITS, EntryQuery, EntryView, entry_version
 from ppma.core.surface.entry import Claim, Entries
 from tests.core.surface.helpers import add, core_actor
 
@@ -127,3 +128,52 @@ def test_a_missing_id_is_not_repaired_to_the_record_one_edit_away() -> None:
     )
     assert bundle.not_allowed == (), "a near miss is absent, not withheld"
     assert bundle.render_digests == {}, "and nothing was digested, so nothing was read"
+
+
+def test_a_full_page_of_candidates_expands_only_the_two_the_decision_asked_for() -> None:
+    """ID12, the half lookup owns: it reads what it was given, not the rest of a full page.
+
+    The row asks that a search finding twenty candidates cost only the two a decision needs, and
+    splits into two statements that do not live at the same layer. This is the first: ``lookup``
+    renders the ids it is handed and nothing else. The search cap is ``SEARCH_MAX_HITS``, so twenty
+    is one full page, and the tempting way to break this half is to top the block up from the view
+    already in hand until a top-k or a token quota is full - a padding a two-entry fixture cannot
+    tell from a correct read, because there "the rest of the page" is one entry.
+
+    The second half is not this test's to assert, and it is not asserted here: how many candidates
+    a *reading* expands is ``reading._candidates``/``_expand``'s decision, taken under
+    ``DETAILS_TOKENS``, and whether it expands few enough is measured in the Stage A row map's
+    ID12 row rather than restated as a passing test.
+    """
+    entries: Entries = {}
+    for index in range(SEARCH_MAX_HITS):
+        add(
+            entries,
+            core_actor(),
+            entry_id=f"note-{index:02d}",
+            text=f"Garden note {index} ties up the trellis",
+        )
+    view = _view(entries)
+
+    # The premise: the search really found one full page, each candidate named by id and version.
+    hits = search_entries(EntryQuery(text="trellis"), view, limit=SEARCH_MAX_HITS)
+    assert len(hits) == SEARCH_MAX_HITS, "the row's scenario is a full page, not a handful"
+    assert len({hit.entry_id for hit in hits}) == SEARCH_MAX_HITS, "and twenty distinct candidates"
+
+    chosen = (hits[0].entry_id, hits[1].entry_id)
+    bundle = lookup_entries(chosen, view)
+
+    assert bundle.entry_ids == chosen, "the two it was given, in the order it was given them"
+    assert bundle.render_digests == {
+        entry_id: render_digest(view.entries[entry_id], view) for entry_id in chosen
+    }, "the block is exactly the text of those two, digested as it renders"
+
+    unread = {
+        render_digest(entry, view)
+        for entry_id, entry in view.entries.items()
+        if entry_id not in chosen
+    }
+    assert len(unread) == SEARCH_MAX_HITS - 2
+    assert not unread & set(bundle.render_digests.values()), (
+        "no un-chosen candidate's text reached the block, so none of them was read"
+    )
