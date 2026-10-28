@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic_ns
 from typing import Any
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit
 
 from tests.scenarios import case_checks, invariants
 from tests.scenarios.child_usage import wait_with_child_usage
@@ -149,6 +150,29 @@ the token shapes any key recognisably has, and the exact values this child was g
 provider keys, which a self-hosted or OpenAI-compatible endpoint may choose without any
 recognisable shape, and the base URL it was pointed at, whose query may hold the secret.
 """
+
+
+def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
+    """Query/userinfo values from a handed endpoint, never the public URL path.
+
+    A provider may quote only a parsed query value or normalize the URL in an
+    error. Screen both decoded and percent-encoded forms; D9 scans the same
+    values in attempt evidence. The whole URL is screened separately for a
+    verbatim decline. Malformed URL syntax is refused before spawning a child.
+    """
+    if not base_url:
+        return ()
+    parsed = urlsplit(base_url)
+    values = [parsed.username, parsed.password]
+    values.extend(value for _key, value in parse_qsl(parsed.query, keep_blank_values=True))
+    candidates: list[str] = []
+    for value in values:
+        if not value:
+            continue
+        for variant in (value, unquote(value), quote(value, safe=""), quote_plus(value)):
+            if variant and variant not in candidates:
+                candidates.append(variant)
+    return tuple(candidates)
 
 
 def _declined(
@@ -366,11 +390,21 @@ def _case_result(
         handed = tuple(
             value for key in ("PPMA_LLM_API_KEY", "OPENAI_API_KEY") if (value := env.get(key))
         )
-        # The receipt screen covers the endpoint as well as the keys: a self-hosted base URL may
-        # carry its secret in the query. D9's redaction stays keys-only, since a recorded endpoint
-        # is configuration rather than a leaked credential (#1284 F2).
-        screen = handed + ((env["PPMA_LLM_BASE_URL"],) if env.get("PPMA_LLM_BASE_URL") else ())
-        d9, hard_failure = _d9_attempt(scenario, artifact_dir, secrets=handed)
+        # A self-hosted endpoint may contain opaque query credentials. The child
+        # can quote a parsed value without quoting the full URL (#1915 F1/F2).
+        # The full URL is a decline-screen input, but only its credential values
+        # enter D9, so a credential-free endpoint is not itself a leak.
+        try:
+            endpoint_secrets = _endpoint_secret_values(env.get("PPMA_LLM_BASE_URL", ""))
+        except ValueError:
+            result["reason"] = "endpoint configuration could not be screened"
+            return result
+        screen = handed + endpoint_secrets + (
+            (env["PPMA_LLM_BASE_URL"],) if env.get("PPMA_LLM_BASE_URL") else ()
+        )
+        d9, hard_failure = _d9_attempt(
+            scenario, artifact_dir, secrets=handed + endpoint_secrets
+        )
         result["d9_invariants"] = d9
         result["case_invariants"] = _case_invariants(artifact_dir)
 
