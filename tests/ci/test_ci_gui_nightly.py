@@ -124,9 +124,9 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     ]
     assert any("playwright install chromium" in line for line in commands)
     assert not any("--with-deps" in line for line in commands)
-    assert provision["timeout-minutes"] == 20  # ~172 MB at the host's ~1 MB/s
+    assert provision["timeout-minutes"] == 15  # a first fetch of ~172 MB at the host's ~1 MB/s
     sync = next(step for step in steps if "Install locked PPMA workspace" in step.get("name", ""))
-    assert sync["timeout-minutes"] == 12  # a shared cache lock cannot eat the whole lane
+    assert sync["timeout-minutes"] == 15  # a shared cache lock cannot eat the whole lane
     execute = next(step for step in steps if step.get("id") == "execute")
     assert execute.get("continue-on-error") is not True
     canonical = next(step for step in steps if step.get("id") == "canonical")
@@ -207,17 +207,43 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
     assert verifier["run"].count("uv run") == 1
 
 
-def test_gui_uv_cache_is_run_attempt_scoped_and_shared_within_report() -> None:
-    """No shared uv cache lock from soak/live, including repeated GUI attempts."""
+def test_gui_uv_cache_is_lane_private_and_survives_the_job() -> None:
+    """#1921: a run-scoped cache re-downloaded the whole lock nightly and timed out."""
     job = _workflow(GUI)["jobs"]["report"]
-    scoped = "${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}"
+    shared = "${{ runner.tool_cache }}/ppma-gui-uv"
     # `runner` is not an allowed context in job-level `env`; GitHub would reject the whole
     # workflow file and create no job at all, so the cache is set on each uv step instead.
     assert "UV_CACHE_DIR" not in job.get("env", {})
     uv_steps = [step for step in job["steps"] if "uv " in step.get("run", "")]
     assert uv_steps
     for step in uv_steps:
-        assert step["env"]["UV_CACHE_DIR"] == scoped
+        # `runner.temp` is wiped between jobs: a path there is a cold sync on every night, and
+        # the CN host's sync then exceeds the step cap and the lane produces no evidence at all.
+        assert step["env"]["UV_CACHE_DIR"] == shared
+        # A lock left by a step killed at its cap must not hold the next step's uv for 300 s.
+        assert step["env"]["UV_LOCK_TIMEOUT"] == "120"
+
+
+def test_gui_browser_is_provisioned_once_per_runner() -> None:
+    """The ~110 MB Chromium is not re-downloaded into a per-job temp directory every night."""
+    envs = [
+        step["env"]["PLAYWRIGHT_BROWSERS_PATH"]
+        for step in _workflow(GUI)["jobs"]["report"]["steps"]
+        if "PLAYWRIGHT_BROWSERS_PATH" in step.get("env", {})
+    ]
+    assert envs
+    assert set(envs) == {"${{ runner.tool_cache }}/ppma-gui-browsers"}
+
+
+def test_gui_canonical_run_waits_for_the_install_and_the_browser() -> None:
+    """#1921: with no browser every case fails at launch and the receipt blames the controls."""
+    steps = {step.get("id"): step for step in _workflow(GUI)["jobs"]["report"]["steps"]}
+    assert "Install locked PPMA workspace" in steps["install"]["name"]
+    assert "Provision the locked Playwright" in steps["browser"]["name"]
+    gate = steps["canonical"]["if"]
+    assert "steps.install.outcome == 'success'" in gate
+    assert "steps.browser.outcome == 'success'" in gate
+    assert "!cancelled()" in gate
 
 
 def test_gui_spec_matches_reusable_nightly_contract() -> None:
