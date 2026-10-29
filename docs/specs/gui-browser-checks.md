@@ -317,9 +317,13 @@ it writes to: one shared directory would let another lane's download fail this
 install after `UV_LOCK_TIMEOUT`, and let a 75-minute GUI fetch stall the night's
 check, soak and live jobs on their own lock timeout.
 
-The private directory is filled once from the pool's warm cache by hardlink
-(`cp -al` — no bytes copied, no extra disk, and uv's relative `wheels-v7` links
-resolve inside the copy), so it never starts empty. Both earlier choices did:
+The private directory is filled once from the pool's warm cache by hardlink —
+`archive-v0`, `wheels-v7`, `interpreter-v4`, `simple-v27` and `builds-v0`, but not
+the `sdists-v10` source archives the `gui` group never builds from — so it never
+starts empty. No wheel bytes are copied and both caches share one copy of them;
+uv's relative `wheels-v7` links resolve inside the copy (checked on the host), and
+the 121k entries cost ~134 MB of directory metadata once. Both earlier choices
+started empty:
 `runner.tool_cache` made the lane fetch the whole lock six times, once per
 runner, and #1978/#1984 introduced the private directory without seeding it, so
 on 2026-10-29 dispatch `40816388356` spent its entire 75-minute install cap over

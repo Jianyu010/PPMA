@@ -8,7 +8,9 @@
   (`40820322542`) needed only that one wheel before a second Nightly dispatch cancelled it
   mid-download. The directory stays lane-private, because uv locks a cache it writes to and a shared
   one would let a lane's download fail this install or a long GUI fetch stall the night's check,
-  soak and live jobs; instead the cache step hardlinks the pool's cache into it once
-  (`cp -al "$shared/." "$cache/"`, dropping the copied `*.lock` files so the flocks stay private).
-  No bytes are copied, no extra disk is used, and the 75-minute sync and 15-minute browser caps stay
+  soak and live jobs; instead the cache step hardlinks the pool's cache into it once — `archive-v0`,
+  `wheels-v7`, `interpreter-v4`, `simple-v27` and `builds-v0`, not the `sdists-v10` source archives
+  the `gui` group never builds from — dropping the copied `*.lock` files so the flocks stay private.
+  No wheel bytes are copied and both caches share one copy of them; the 121k entries cost ~134 MB of
+  directory metadata once, measured on the host. The 75-minute sync and 15-minute browser caps stay
   as fail-closed bounds.

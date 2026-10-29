@@ -140,8 +140,11 @@ jobs:
       # it writes to: pointing at `$HOME/.cache/uv` would let a lane holding that lock fail this
       # install after `UV_LOCK_TIMEOUT`, and let a 75-minute GUI fetch stall the night's check,
       # soak and live jobs on their own default lock timeout (review F1/F2). Seeding by hardlink
-      # costs no bytes and no extra disk, and uv's relative `wheels-v7` links resolve inside the
-      # copy. Only an empty lane cache is seeded, so later runs add just what a new pin needs.
+      # copies no wheel bytes and keeps one copy of them on disk, and uv's relative `wheels-v7`
+      # links resolve inside the copy (verified on the host: the playwright link still reaches its
+      # archive and `driver/node`). The entries themselves are not free — the five parts below cost
+      # ~134 MB of directory metadata once, measured on the host for 121k entries. Only an empty
+      # lane cache is seeded, so later runs add just what a new pin needs.
       #
       # `$HOME` is not an allowed expression context (and job-level `env` may not use `runner`), so
       # the path is written to `$GITHUB_ENV` here and every `uv` step below inherits it.
@@ -155,17 +158,21 @@ jobs:
           mkdir -p "$cache"
           [[ -w "$cache" ]] || { echo "::error::uv cache $cache is not writable"; exit 2; }
           if [ ! -d "$cache/wheels-v7" ] && [ -d "$shared/wheels-v7" ]; then
-            # Hardlinks, not copies: the same filesystem, no bytes moved, and pruning either cache
-            # only drops a link. A partial seed is harmless — the install fetches the rest.
-            cp -al "$shared/." "$cache/" ||
-              echo "::warning::could not seed $cache from $shared; the install will fetch what it needs"
+            # Hardlinks, not copies: the same filesystem, one copy of every payload, and pruning
+            # either cache only drops a link. `sdists-v10` is left out on purpose — 70k source
+            # archives the `gui` group never builds from, whose entries alone would cost ~100 MB.
+            for part in archive-v0 wheels-v7 interpreter-v4 simple-v27 builds-v0; do
+              if [ -e "$shared/$part" ]; then
+                cp -al "$shared/$part" "$cache/" ||
+                  echo "::warning::could not seed $part; the install will fetch what it needs"
+              fi
+            done
             # A copied lock file is the same inode as the shared cache's, so a flock here would
             # wait on the other lane. Drop them; uv recreates one per entry it writes.
             find "$cache" -name '*.lock' -delete 2>/dev/null || true
           fi
           echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"
           echo "Lane uv cache: $cache (seeded from $shared)"
-
 
       - name: Install locked PPMA workspace with the opt-in browser test group
         id: install

@@ -304,7 +304,13 @@ def test_gui_uv_cache_is_lane_private_and_seeded_from_the_pool() -> None:
     assert 'cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma-gui-uv"' in cache["run"]
     assert 'shared="${XDG_CACHE_HOME:-$HOME/.cache}/uv"' in cache["run"]
     assert 'if [ ! -d "$cache/wheels-v7" ]' in cache["run"]
-    assert 'cp -al "$shared/." "$cache/"' in cache["run"]
+    assert 'cp -al "$shared/$part" "$cache/"' in cache["run"]
+    # Source archives are the expensive part of the seed (70k entries) and the gui group never
+    # builds from them, so they are deliberately not linked.
+    parts = next(line for line in cache["run"].splitlines() if "for part in" in line)
+    assert "archive-v0" in parts
+    assert "wheels-v7" in parts
+    assert "sdists-v10" not in parts
     # A copied lock file is the shared cache's inode, so a flock on it would wait on another lane.
     assert "find \"$cache\" -name '*.lock' -delete" in cache["run"]
     assert 'echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"' in cache["run"]
