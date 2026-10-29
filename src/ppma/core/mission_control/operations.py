@@ -822,7 +822,13 @@ class MissionOperations:
         released: list[str] = []
         new_lock_key = keys.lock_key(keys.UNKNOWN_RESOURCE)
         for record in await self.state.list(space, prefix=keys.LOCKS_PREFIX):
-            held = MissionResourceLock.model_validate(record.value)
+            try:
+                held = MissionResourceLock.model_validate(record.value)
+            except ValidationError:
+                # A record this code cannot read may still be held, so start waits instead of
+                # aborting the whole prepare path (which would refuse a watch dispatch for good).
+                logger.warning("unreadable mission lock %s may still be held", record.key)
+                raise MissionBlocked("mission resources are still held by another task") from None
             if held.task_id == task.task_id or not keys.locks_conflict(
                 held.canonical_key, keys.UNKNOWN_RESOURCE
             ):

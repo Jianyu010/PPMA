@@ -269,6 +269,34 @@ async def test_an_unreadable_owner_record_blocks_instead_of_releasing(
 
 
 @pytest.mark.anyio
+async def test_an_unreadable_lock_record_blocks_the_start_cleanly(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A corrupt lock record must block, not abort, the start path (#1996 F4)."""
+    harness = Harness()
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(MissionWrite(keys.lock_key("github:jianyu010/ppma"), {"not": "a lock"}),)
+        ),
+        trigger="test.seed",
+    )
+    dispatch_id = new_ulid()
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(extra=(_queued(dispatch_id),)), trigger="test.seed"
+    )
+
+    with caplog.at_level(logging.WARNING, logger="ppma.core.mission_control.operations"):
+        await _handle_prepare(harness, dispatch_id)
+
+    assert await harness.absent(keys.task_key(dispatch_id)), "a corrupt lock blocks the start"
+    held = await harness.stored(records.dispatch_key(dispatch_id))
+    assert held["mission_waiting"] is True
+    assert held["summary"] == "mission resources are still held by another task"
+    assert any("unreadable mission lock" in row.getMessage() for row in caplog.records)
+
+
+@pytest.mark.anyio
 async def test_a_watch_launch_keeps_the_release_in_the_merged_commit() -> None:
     """The continuing-watch prepare merge must not drop the released keys (#1996 F1)."""
     harness = Harness()
