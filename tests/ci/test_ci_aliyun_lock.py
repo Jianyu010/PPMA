@@ -35,7 +35,7 @@ def test_failed_lock_check_does_not_change_checkout(
     def fail(*args: object, **kwargs: object) -> None:
         raise subprocess.CalledProcessError(1, "uv")
 
-    monkeypatch.setattr(ci_aliyun_lock.subprocess, "run", fail)
+    monkeypatch.setattr("scripts.ci_aliyun_lock.subprocess.run", fail)
     with pytest.raises(subprocess.CalledProcessError):
         ci_aliyun_lock.main()
     assert lock.read_bytes() == original
