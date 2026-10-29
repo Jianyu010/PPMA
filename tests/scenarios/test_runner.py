@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import subprocess
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +56,8 @@ def _invoke(
     expected_exit: int = 2,
     gui: bool = False,
     tier: str = "weekly",
+    verify_runner: bool = False,
+    cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     scenario = SimpleNamespace(id="synthetic-family", status="active")
     monkeypatch.setattr(
@@ -72,6 +75,8 @@ def _invoke(
         out=out,
         sha="b" * 40,
         gui=gui,
+        verify_runner=verify_runner,
+        cancelled=cancelled,
     )
     assert result == expected_exit
     report = json.loads((out / "scenario-execution.json").read_text())
@@ -1959,3 +1964,173 @@ def test_named_padded_key_screens_unpadded_echo() -> None:
     assert not invariants.no_secrets(
         invariants.Observation(logs=["provider rejected BASE64"], secrets=secrets)
     ).ok
+
+
+def test_capabilities_are_recorded_but_only_demanded_by_a_verified_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1286 §13: the receipt carries the session it could prove, and nothing more."""
+    monkeypatch.setattr(
+        runner,
+        "_capabilities",
+        lambda: {
+            "schema": 1,
+            "platform": "linux",
+            "session": "headless",
+            "display": False,
+            "method": "no x11 or wayland session in the environment",
+            "probed_at": "2026-10-29T00:00:00+00:00",
+        },
+    )
+    report = _invoke(tmp_path, monkeypatch, [_case()])
+    assert report["capabilities"]["session"] == "headless"
+    assert report["capabilities"]["platform"] == "linux"
+    # The default lane records the probe; it does not let a mismatch refuse the run.
+    assert report["runner_verified"] is False
+
+
+def test_verify_runner_refuses_a_platform_the_host_cannot_prove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Windows-pinned lane cannot run on a host the probe calls Linux (#1286 §13)."""
+    monkeypatch.setattr(
+        runner,
+        "_capabilities",
+        lambda: {
+            "schema": 1,
+            "platform": "windows",
+            "session": "headless",
+            "display": False,
+            "method": "no monitor is attached to the window station",
+            "probed_at": "2026-10-29T00:00:00+00:00",
+        },
+    )
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *args, **kwargs: pytest.fail("no child may start")
+    )
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite")],
+        verify_runner=True,
+    )
+    assert report["reason"] == "runner platform windows does not match the pinned linux"
+    assert report["runner_verified"] is False
+    assert report["cases"] == []
+
+
+def test_verify_runner_refuses_an_unknown_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unproven platform is never a pass: the probe's silence is a refusal (#1286 §13)."""
+    monkeypatch.setattr(
+        runner,
+        "_capabilities",
+        lambda: {
+            "schema": 1,
+            "platform": None,
+            "session": "headless",
+            "display": False,
+            "method": "unknown platform 'freebsd'",
+            "probed_at": "2026-10-29T00:00:00+00:00",
+        },
+    )
+    report = _invoke(tmp_path, monkeypatch, [_case()], verify_runner=True)
+    assert report["reason"] == "runner platform is unknown; no capability check can pass"
+
+
+def test_verify_runner_accepts_the_platform_it_can_prove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        runner,
+        "_capabilities",
+        lambda: {
+            "schema": 1,
+            "platform": "linux",
+            "session": "interactive-desktop",
+            "display": True,
+            "method": "x11 session with a live display socket",
+            "probed_at": "2026-10-29T00:00:00+00:00",
+        },
+    )
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1}
+    )
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite")],
+        expected_exit=0,
+        verify_runner=True,
+    )
+    assert report["runner_verified"] is True
+    assert report["capabilities"]["session"] == "interactive-desktop"
+
+
+def test_a_cancelled_run_starts_no_further_attempt_and_never_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1286 §13: a cancelled job stops before the next attempt and says so."""
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *args, **kwargs: pytest.fail("no child may start")
+    )
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite")],
+        cancelled=lambda: True,
+    )
+    assert report["cancelled"] is True
+    assert report["cases"] == []
+    assert report["attempts_skipped"] == 3
+    assert report["reason"] == "run cancelled before every planned attempt started"
+
+
+def test_cancellation_between_attempts_keeps_the_attempts_it_observed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1}
+    )
+    calls = {"count": 0}
+
+    def cancel_after_two() -> bool:
+        calls["count"] += 1
+        return calls["count"] > 2
+
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite")],
+        cancelled=cancel_after_two,
+    )
+    assert report["cancelled"] is True
+    # The first two attempts were really observed and stay in the receipt.
+    assert [item["repeat"] for item in report["cases"]] == [1]
+    assert report["case_verdicts"] == []
+    assert report["attempts_skipped"] == 2
+    assert report["reason"] == "run cancelled before every planned attempt started"
+
+
+def test_cancellation_after_the_last_attempt_is_never_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A receipt completed under a stop request is not a completed run (#1286 §13)."""
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1}
+    )
+    calls = {"count": 0}
+
+    def cancel_after_the_last_slot() -> bool:
+        calls["count"] += 1
+        return calls["count"] >= 5
+
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite")],
+        cancelled=cancel_after_the_last_slot,
+    )
+    assert report["cancelled"] is True
+    assert report["reason"] == "run cancelled after every planned attempt; not a completed run"

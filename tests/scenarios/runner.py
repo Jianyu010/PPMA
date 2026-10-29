@@ -16,7 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic_ns
@@ -48,6 +48,29 @@ def _legacy_case_entries(out: Path) -> list[str]:
     if not cases.is_dir():
         return []
     return sorted(entry.name for entry in cases.iterdir() if entry.name != EVIDENCE_LAYOUT)
+
+
+def _capabilities() -> dict[str, Any]:
+    """The session this run can actually prove (#1286 §13), never a claim from a label.
+
+    The record is ``scripts/ci_capability_probe.py``'s own, so a scenario receipt and the
+    release matrix read the same evidence: an interactive desktop needs an attached display,
+    and every unconfirmed answer stays ``headless``. Probing here only records; whether a
+    mismatch refuses the run is ``--verify-runner``'s decision.
+    """
+    from scripts.ci_capability_probe import capability
+
+    return capability()
+
+
+def _runner_mismatch(platform: str, capabilities: Mapping[str, Any]) -> str | None:
+    """Why this host may not stand in for the pinned platform, or ``None`` when it may."""
+    probed = capabilities.get("platform")
+    if probed is None:
+        return "runner platform is unknown; no capability check can pass"
+    if probed != platform:
+        return f"runner platform {probed} does not match the pinned {platform}"
+    return None
 
 
 def _d9_attempt(
@@ -808,13 +831,20 @@ def run(
     sha: str,
     scenario_root: Path | None = None,
     gui: bool = False,
+    verify_runner: bool = False,
+    cancelled: Callable[[], bool] | None = None,
 ) -> int:
     """Emit a bounded redacted receipt even when no case can be executed."""
+    stop = cancelled if cancelled is not None else (lambda: False)
     report: dict[str, Any] = {
         "schema_version": 1,
         "mode": "report-only; no promotion",
         "candidate_sha": sha if SHA.fullmatch(sha) else None,
         "tier": tier,
+        # #1286 §13: what this host could positively prove, and whether the run demanded it.
+        "capabilities": _capabilities(),
+        "runner_verified": False,
+        "cancelled": False,
         "repeats_per_case": (
             WEEKLY_REPEATS if tier in ("weekly", "biweekly") and backend != "fake" else 1
         ),
@@ -856,6 +886,14 @@ def run(
         ):
             report["reason"] = "invalid pinned run identity or execution budget"
             return 2
+        # A pinned platform is a claim about the machine. A lane that asks for the proof
+        # refuses to run where the probe cannot confirm it, before any child or paid call.
+        if verify_runner:
+            mismatch = _runner_mismatch(platform, report["capabilities"])
+            if mismatch is not None:
+                report["reason"] = mismatch
+                return 2
+            report["runner_verified"] = True
         selected_root = (
             scenario_root if scenario_root is not None else root / "tests" / "scenarios"
         ).resolve()
@@ -950,8 +988,16 @@ def run(
         decisions: list[dict[str, Any]] = []
         verdicts: list[dict[str, Any]] = []
         for scenario, case, digest in selected:
+            if stop():
+                # A cancelled job starts no further attempt; the one already running keeps its
+                # own bounded timeout and its receipt, so nothing is invented on the way out.
+                report["cancelled"] = True
+                break
             passes = hard_failures = decided = 0
             for repeat in range(1, repeats + 1):
+                if stop():
+                    report["cancelled"] = True
+                    break
                 observation = _record_attempt(
                     root=root,
                     out=out,
@@ -995,6 +1041,10 @@ def run(
                 # run. A retry that still failed counts the same way.
                 if observation["state"] != "OBSERVED_PASS" and not rate_bar:
                     break
+            if report["cancelled"]:
+                # The case never reached its planned slots, so it gets no verdict row at all:
+                # a cancelled case is not a failed case and must not be counted as one.
+                break
             verdicts.append(
                 {
                     "scenario_id": scenario.id,
@@ -1008,6 +1058,10 @@ def run(
             report["case_verdicts"] = verdicts
             if verdicts[-1]["state"] != "PASS" and not rate_bar:
                 break
+        if stop():
+            # A signal that arrived while the last attempt ran is still a stop request; the
+            # run must not report a completed pass because its check happened one slot late.
+            report["cancelled"] = True
         observations = report["cases"]
         report["case_verdicts"] = verdicts
         counted = [item for item in verdicts if item["counts"]]
@@ -1050,6 +1104,18 @@ def run(
             )
             else "NOT_VERIFIED"
         )
+        if report["cancelled"]:
+            # Fail closed: a cancelled run never reports success, even when the signal
+            # arrived after the last planned slot was decided, because the operator asked
+            # for the run to stop and no receipt was completed under that request.
+            started_now = sum(1 for item in report["cases"] if item.get("retry") == 0)
+            report["attempts_skipped"] = max(0, report["planned_attempts"] - started_now)
+            report["reason"] = (
+                "run cancelled before every planned attempt started"
+                if len(decisions) != report["planned_attempts"]
+                else "run cancelled after every planned attempt; not a completed run"
+            )
+            return 2
         if rate_bar:
             # §15 decides the Weekly bar, not this stage: every planned slot was decided, so
             # the run reports its rows and rate, and the checkpoint observer refuses a lane

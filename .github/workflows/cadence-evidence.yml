@@ -324,7 +324,7 @@ jobs:
           esac
           env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier "$CADENCE_TIER" \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
-            --backend "$BACKEND" --platform linux \
+            --backend "$BACKEND" --platform linux --verify-runner \
             --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
 
       - name: Full live-model soak (make soak)
@@ -484,7 +484,7 @@ jobs:
             -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
             uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
               --tier "$CADENCE_TIER" --agent fake --agent-model fake \
-              --backend fake --platform linux --max-calls 0 \
+              --backend fake --platform linux --verify-runner --max-calls 0 \
               --out "$RUNNER_TEMP/weekly-fake"
 
       - name: Write redacted SHA-bound fake execution receipt
