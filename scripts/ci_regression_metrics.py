@@ -894,7 +894,10 @@ def _compare_from_snapshot(
         if base == 0:
             percent = 0.0 if delta == 0 else None
         else:
-            percent = _finite_computed(delta / base * 100)
+            # RSS growth is signed: shrinking memory yields a negative baseline.
+            # Use its magnitude so a positive delta still reports an increase.
+            denominator = abs(base) if name == "rss_growth_bytes" else base
+            percent = _finite_computed(delta / denominator * 100)
         spread = _variability(numeric)
         sample = _variability([float(x) for x in candidate["samples"][name] if x is not None])
         is_resource = name in RESOURCE_METRICS or name in {"model_calls", "cpu_idle_seconds"}
