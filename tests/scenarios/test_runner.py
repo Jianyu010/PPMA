@@ -1907,6 +1907,37 @@ def test_single_case_userinfo_keys_are_screened(token: str) -> None:
     ).ok
 
 
+def test_single_case_opaque_userinfo_key_is_screened() -> None:
+    """#1931 F7: an all-lowercase alphanumeric key is still an opaque credential."""
+    token = "abcdefghijklmnopqrstuvwxyz0123"
+    secrets = runner._endpoint_secret_values(f"https://{token}@gateway.example/v1")
+    assert token in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=[f"provider rejected {token}"], secrets=secrets)
+    ).ok
+    assert (
+        runner._endpoint_secret_values("https://deploymentbotproduction@gateway.example/v1") == ()
+    )
+
+
+def test_percent_encoded_padded_bare_token_is_screened() -> None:
+    """#1931 F10: base64 ``+``/``/`` arrive percent-encoded but stay a credential."""
+    endpoint = "https://gateway.example/v1?abcd%2Befg%2Fhij=="
+    secrets = runner._endpoint_secret_values(endpoint)
+    for spelling in ("abcd+efg/hij==", "abcd+efg/hij"):
+        assert spelling in secrets
+        assert not invariants.no_secrets(
+            invariants.Observation(logs=[f"provider rejected {spelling}"], secrets=secrets)
+        ).ok
+
+
+def test_jwt_shaped_code_query_is_screened() -> None:
+    """#1931 F11: a dotted authorization code is a credential, not configuration."""
+    token = ".".join(("headerSeg123", "payloadSeg456", "signatureSeg789"))
+    secrets = runner._endpoint_secret_values(f"https://gateway.example/v1?code={token}")
+    assert token in secrets
+
+
 def test_mixed_case_descriptive_userinfo_is_not_a_secret() -> None:
     """#1931 F5: a named human/service account must not poison normal logs."""
     assert (
