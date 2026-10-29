@@ -152,6 +152,15 @@ in front of the loopback server. [`dashboard/deploy/`](../dashboard/deploy/READM
 units, the nginx site and the install steps. Anyone with the URL and the shared password can read
 the board; no one can write to the repository through it.
 
+### Which copy to read
+
+The team copy on `ppma-ci-cn` is the one to read for "what happened today": its 30-minute timer
+re-collects, so it is never more than half an hour old. The `Dashboard` workflow's artifact is a
+snapshot built once a day (03:17 UTC, retained 30 days); it answers what the board looked like at
+that hour, not what it looks like now, so a run from the same afternoon is simply absent from it.
+Both copies read `dashboard/board-config.ppma.json`, so a workflow outside the configured lanes is
+missing from both — its absence on one copy never means the other draws it.
+
 The publisher path stays closed:
 
 - `dashboard/publish.py` is only run with `GSB_ALLOW_PRIVATE=1` and without `--publish-repo`; the
@@ -203,10 +212,13 @@ same coverage for each; a workflow joins its lane by name — `weekly` / `每周
 first. The board therefore shows a layer the day its workflow starts running, and an increasing
 `估算缺 K` is what surfaces a layer that stopped firing.
 
-PPMA has no weekly or bi-weekly workflow yet, so both rows read "窗口内没有 run" until one exists;
-the names are recognised by the collector's defaults rather than by `board-config.ppma.json`,
-because `tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a real
-workflow. Pin the name in the config once the workflow is there.
+PPMA has three weekly workflows — `Weekly proof`, `Weekly checkpoint` and `Weekly manual rollback`
+— recognised by the collector's default `weekly` word, and the weekly row now also covers
+`Cadence evidence (report-only)`, which `board-config.ppma.json` pins because its name carries no
+`weekly`. A configured lane key replaces the collector's defaults for that kind, so the pin repeats
+the default word; `tests/ci/test_dashboard_workflow.py` requires every configured pattern to match
+a real workflow name, so a lane can be pinned but never invented. `biweekly` stays unpinned: PPMA
+has no such workflow yet, and its row reads "窗口内没有 run".
 
 ### History between collections
 

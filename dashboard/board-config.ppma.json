@@ -13,6 +13,10 @@
     "daily": [
       "^Nightly$"
     ],
+    "weekly": [
+      "(?i)weekly",
+      "(?i)cadence evidence"
+    ],
     "release": [
       "^Release PPMA$",
       "^Release contracts$"
