@@ -230,6 +230,33 @@ async def test_a_steer_the_turn_refuses_runs_as_the_next_turn() -> None:
 
 
 @pytest.mark.anyio
+async def test_the_mailbox_ends_the_moment_the_turn_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delivery accepted after the turn ended would be dropped, so the mailbox ends with it.
+
+    The pump waits in ``take()`` while the turn runs, so nothing stops a delivery in the window
+    between ``turn/completed`` and the session's cleanup: it is accepted, the pump is cancelled
+    holding it, and the session returns as if it had run (F8). The mailbox is therefore closed in
+    the same step that sees the turn end — before the session decides whether it is over.
+    """
+    inbox = LiveChannel()
+    deliveries: list[bool] = []
+    settle = appserver._Pump.settle
+
+    async def settle_after_a_delivery(pump: appserver._Pump) -> None:
+        deliveries.append(inbox.deliver("handed over as the turn ended"))
+        await settle(pump)
+
+    monkeypatch.setattr(appserver._Pump, "settle", settle_after_a_delivery)
+
+    answer = await run_live_turn(_turn(_ANSWERS_AT_ONCE, inbox))
+
+    assert answer.text == "the answer"
+    assert deliveries == [False], "the mailbox ends with the turn, not with the session"
+
+
+@pytest.mark.anyio
 async def test_a_failed_turn_is_a_provider_failure_that_names_its_reason() -> None:
     with pytest.raises(ProviderUnavailableError) as failed:
         await run_live_turn(_turn(_THE_TURN_FAILS, LiveChannel()))

@@ -131,8 +131,9 @@ class _Turn:
 class _Server:
     """The child's JSON-RPC channel: numbered requests, notifications, and its stdout loop."""
 
-    def __init__(self, process: asyncio.subprocess.Process) -> None:
+    def __init__(self, process: asyncio.subprocess.Process, inbox: LiveInputSource) -> None:
         self._process = process
+        self._inbox = inbox
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._next = 0
         self._write = asyncio.Lock()
@@ -183,6 +184,9 @@ class _Server:
             self.broken = str(exc)
         finally:
             self.exited.set()
+            # Nothing can run now, so the mailbox ends with the child: a delivery accepted
+            # between here and the session's cleanup would otherwise be lost (F8).
+            self._inbox.close()
             for future in self._pending.values():
                 if not future.done():
                     future.set_exception(_Ended())
@@ -273,6 +277,11 @@ class _Server:
                 self.turn.ident = ident
             if ended.get("status") == "failed":
                 self.turn.failure = _reason_of(ended.get("error")) or "the turn failed"
+            # The mailbox ends here, in the same step that sees the turn end: the last moment
+            # the session could still have put an input into a turn. Closing it in the cleanup
+            # instead leaves a window in which a delivery is accepted by the waiting pump and
+            # then dropped when it is cancelled (F8).
+            self._inbox.close()
             self.turn.done.set()
 
     def _item(self, turn: _Turn, item: Any) -> None:
@@ -390,7 +399,7 @@ async def run_live_turn(call: LiveTurn) -> LiveAnswer:
     that never comes.
     """
     process = await spawn_cli(call.argv, call.env, call.cwd, limit=MAX_STDOUT_LINE)
-    server = _Server(process)
+    server = _Server(process, call.inbox)
     reading = asyncio.create_task(server.read(), name="codex-app-server")
     errors = asyncio.create_task(_read_stderr(process, server), name="codex-app-server-errors")
     try:
