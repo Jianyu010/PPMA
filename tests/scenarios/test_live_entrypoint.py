@@ -335,7 +335,7 @@ def test_the_runner_judges_the_entrypoint_receipt(
     assert (result["state"], result["reason"]) == (state, reason)
 
 
-def test_the_six_live_row_cases_are_automated_on_this_entrypoint() -> None:
+def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
     automated = {
         case.id
         for _, cases in load_reservoir(ROOT / "tests" / "scenarios")
@@ -346,9 +346,12 @@ def test_the_six_live_row_cases_are_automated_on_this_entrypoint() -> None:
         "clear-command",
         "ambiguous-request",
         "url-key-request",
+        "url-key-wording",
         "receiver-only",
         "sender-only",
         "synthetic-note",
+        "synthetic-note-wording",
+        "two-synthetic-notes",
     }
     for case_id in automated:
         _, case = _checked_in(case_id)
