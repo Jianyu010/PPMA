@@ -377,6 +377,15 @@ FAILURE_CODES = (
 )
 """The child's allowlisted failure kinds: never a raw error, a prompt or model text."""
 
+SOFT_FAILURE_CODES = frozenset({"model_call_refused"})
+"""The failure kinds the case's *own* declared ``budget.calls`` caused (#1284).
+
+Such an attempt costs its sample and its rate slot, but it is no §7.2 hard-invariant breach: the
+cap ending a run says the case was too small for its model's turn count, not that the build broke
+an invariant. ``call_cap_exceeded`` is deliberately absent — a child that reports more calls than
+its cap is reporting the cap was not enforced, which stays hard.
+"""
+
 
 def _receipt_problem(receipt: Any, case: Case, *, backend: str) -> str | None:
     """Why a receipt is not the reviewed shape, or ``None``.
@@ -412,7 +421,10 @@ def _receipt_problem(receipt: Any, case: Case, *, backend: str) -> str | None:
             return f"calls_used is outside the case budget {case.budget.calls}"
         return f"calls_used {spent} is outside the case budget {case.budget.calls}"
     if "failure_code" in receipt:
-        if receipt["hard_invariants"]:
+        # A soft kind may accompany passing hard invariants; the flag still wins when a hard
+        # invariant failed alongside the refusal (#1284).
+        soft = receipt["failure_code"] in SOFT_FAILURE_CODES
+        if receipt["hard_invariants"] and not soft:
             return "failure_code accompanies passing hard invariants"
         if receipt["failure_code"] not in FAILURE_CODES:
             return "failure_code is not an allowlisted kind"
@@ -426,7 +438,9 @@ def _nightly_retry_is_allowed(tier: str, observation: dict[str, Any]) -> bool:
 
     A hard invariant, declared step, timeout, cleanup or missing-evidence failure is never
     retried: a second sample cannot launder a broken privacy/auth/causality assertion, and an
-    attempt whose evidence was never verified must not be re-run into a PASS.
+    attempt whose evidence was never verified must not be re-run into a PASS. A case that spent
+    its own declared budget is not retried either (#1284): the second attempt declares the same
+    budget, so the retry would only buy the same refusal as a second failed sample.
     """
     return (
         tier == "nightly"
@@ -661,8 +675,14 @@ def _case_result(
     if not receipt["hard_invariants"]:
         result["hard_invariant_failed"] = True
     # Keep the failure kinds apart: only a predicate-only failure may earn the nightly retry
-    # (spec §7.2), and a step or declared hard assertion must never look retryable.
-    if not all(receipt["steps"]):
+    # (spec §7.2), and a step or declared hard assertion must never look retryable. A refusal
+    # is soft only when nothing else failed hard: the flag, not the kind, decides the veto.
+    if result.get("failure_code") in SOFT_FAILURE_CODES and receipt["hard_invariants"]:
+        # The case's own declared budget ended the attempt: it fails this sample and its rate
+        # slot, which is where a mis-sized budget belongs, and never vetoes the checkpoint as a
+        # product-invariant breach (#1284).
+        result["state"], result["reason"] = "FAIL", "declared call budget exhausted"
+    elif not all(receipt["steps"]):
         result["state"], result["reason"] = "FAIL", "declared step failed"
     elif not receipt["hard_invariants"]:
         reason = "declared hard invariant failed"

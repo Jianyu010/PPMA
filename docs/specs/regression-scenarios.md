@@ -378,8 +378,12 @@ scenario has more than one, all run. The nightly does not rotate cases.
   case's `budget.calls`, mark it `NOT_RUN (cap)` without starting it and make the **run FAIL (cap)**
   (as the soak's `call_cap`), even if other scenarios would otherwise be BLOCKED. Do not silently
   lower a case's budget to `min(budget.calls, remaining run cap)`.
-- `within_cap` checks **only** the case's own `budget.calls`; exceeding that budget is a hard
-  invariant failure. A cap-exhausted run cannot become BLOCKED merely because it has a NOT_RUN case.
+- `within_cap` checks **only** the case's own `budget.calls`: a run that reports **more** calls than
+  that budget is a hard invariant failure (the cap was not enforced). A call the cap itself refused
+  means the case ran out of the budget it declares — that costs the attempt its sample and its rate
+  slot (`declared call budget exhausted`, #1284), never a hard invariant, because the row's size,
+  not the product, ended the run. A cap-exhausted run cannot become BLOCKED merely because it has a
+  NOT_RUN case.
 - `budget.minutes` exceeded: the case run is `FAIL (timeout)`.
 - Failure retry (nightly only, §9): a nightly case that failed **only** on predicates or the judge
   is run once more; both attempts are recorded and the second decides. A hard-invariant failure
