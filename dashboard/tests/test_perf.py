@@ -351,10 +351,16 @@ class FrontendWiringTests(unittest.TestCase):
         self.assertIn("不视为 0% 命中", script)
         self.assertIn("['缓存写入（输入子集）', written]", script)
         # #1828: a provider that reports no write leaves that count unknown for those asks, so
-        # "0 token" must not stand in for a measurement. The recorded night 40741085397 carries
-        # cache_write_tokens=0 with cache_write_unreported=16.
-        self.assertIn("o.cache_write_unreported > 0 ? `${n(o.cache_write_tokens)} token（", script)
-        self.assertIn("次未上报）`", script)
+        # neither "0 token" nor a sum over the reporting asks alone may stand in for a measurement
+        # of every ask. The recorded night 40741085397 carries cache_write_tokens=0 with
+        # cache_write_unreported=16 over 16 asks, so the row must read 未采集.
+        self.assertIn(
+            "const writeMeasured = asks > 0 && o.cache_write_tokens != null\n"
+            "      && writeUnreported != null && writeUnreported < asks;",
+            script,
+        )
+        self.assertIn("`未采集${writeUnreported > 0 ? `（${n(writeUnreported)} 次未上报）` : ''}`", script)
+        self.assertIn("token（部分上报：${n(writeUnreported)} 次未上报）", script)
         self.assertIn("key: 'cache_hit_ratio'", script)
         from gsb.perf import METRICS
         self.assertEqual(METRICS, ("model_latency_p95_s", "tokens_per_ask", "failed_ask_rate"))

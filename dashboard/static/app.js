@@ -1638,12 +1638,18 @@
     const read = o.cache_read_tokens, miss = o.cache_miss_tokens;
     const each = (value) => value == null || !asks ? '—' : n(Math.round(value / asks));
     const count = (value) => value == null ? '未采集' : n(value);
-    // A provider that reports no cache write leaves the count unknown for those asks, so a
-    // plain "0 token" would read as a measurement it never made (#1828; the soak row carries
-    // `cache_write_unreported` for exactly them).
-    const written = o.cache_write_tokens == null ? '未采集'
-      : o.cache_write_unreported > 0 ? `${n(o.cache_write_tokens)} token（${n(o.cache_write_unreported)} 次未上报）`
-        : `${n(o.cache_write_tokens)} token`;
+    // A provider that reports no cache write leaves the count unknown for those asks, so neither a
+    // plain "0 token" nor a measured-looking total may stand in for it (#1828). Only asks that
+    // reported a write make the sum a measurement; the soak row carries `cache_write_unreported`
+    // for the rest.
+    const writeUnreported = o.cache_write_unreported;
+    const writeMeasured = asks > 0 && o.cache_write_tokens != null
+      && writeUnreported != null && writeUnreported < asks;
+    const written = writeMeasured
+      ? writeUnreported > 0
+        ? `${n(o.cache_write_tokens)} token（部分上报：${n(writeUnreported)} 次未上报）`
+        : `${n(o.cache_write_tokens)} token`
+      : `未采集${writeUnreported > 0 ? `（${n(writeUnreported)} 次未上报）` : ''}`;
     const total = (input || 0) + (output || 0);
     const segments = state === 'complete'
       ? [['缓存命中', read, 'hit'], ['未命中输入', miss, 'miss'], ['模型输出', output, 'output']]
