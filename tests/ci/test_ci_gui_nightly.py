@@ -108,7 +108,7 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     setup_uv = next(step for step in job["steps"] if step.get("uses") == "astral-sh/setup-uv@v7")
     # The CN pool ships uv; only a hosted image needs it installed.
     assert setup_uv["if"] == "${{ runner.environment == 'github-hosted' }}"
-    assert job["timeout-minutes"] == 100
+    assert job["timeout-minutes"] == 110
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]
     assert "tarball/$GITHUB_SHA" in steps[0]["run"]  # trusted exact main tree.
@@ -168,6 +168,35 @@ def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
     assert "No real-model" in summary["run"]
 
 
+def test_a_failed_install_or_browser_leaves_a_receipt_for_the_red_run() -> None:
+    """#1921: `if-no-files-found: error` must not leave a broken lane with no artifact at all."""
+    steps = _workflow(GUI)["jobs"]["report"]["steps"]
+    blocked = next(step for step in steps if step.get("id") == "blocked")
+    assert (
+        blocked["if"] == "${{ always() && (steps.install.outcome != 'success' "
+        "|| steps.browser.outcome != 'success') }}"
+    )
+    assert ".ppma/gui-results/not-run.json" in blocked["run"]
+    assert '"candidate_sha"' in blocked["run"]
+    assert '"state":"NOT_RUN"' in blocked["run"]
+    # F1: with the tree fetch failed, install and browser are `skipped`; the receipt must name the
+    # step that actually broke the lane, not repeat two skips.
+    assert "TREE_OUTCOME" in blocked["env"]
+    assert "failure | cancelled" in blocked["run"]
+    tree = next(step for step in steps if step.get("id") == "tree")
+    assert tree["name"] == "Fetch exact main tree via GitHub API"
+    # It must run before the case steps, so a later cut-short step cannot remove the receipt.
+    order = [step.get("id") for step in steps]
+    assert order.index("browser") < order.index("blocked") < order.index("execute")
+    upload = next(step for step in steps if step.get("id") == "upload")
+    assert upload["with"]["path"] == ".ppma/gui-results/"
+    assert upload["with"]["if-no-files-found"] == "error"
+    # The step summary must explain the artifact when the lane never reached a GUI case.
+    summary = steps[-1]
+    assert "BLOCKED_OUTCOME" in summary["env"]
+    assert "not-run.json" in summary["run"]
+
+
 def test_gui_artifact_stays_out_of_the_nightly_findings_download() -> None:
     """F5: attempt-unique, yet it must not match the soak/live `*-<run-id>-*` pattern."""
     gui_name = next(
@@ -205,6 +234,11 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
     assert job["timeout-minutes"] >= sum(timed_steps) + 20
     verifier = next(step for step in job["steps"] if step.get("id") == "verify")
     assert verifier["run"].count("uv run") == 1
+    # F3: on the blocked path both validators re-sync an environment the install just failed to
+    # build, so each needs its own bound or the upload of `not-run.json` is never reached.
+    for step_id in ("validate", "verify"):
+        step = next(step for step in job["steps"] if step.get("id") == step_id)
+        assert step["timeout-minutes"] == 5
 
 
 def test_gui_uv_cache_is_lane_private_and_survives_the_job() -> None:
@@ -252,7 +286,7 @@ def test_gui_spec_matches_reusable_nightly_contract() -> None:
     assert "GUI controls browser report (manual)" not in spec
     assert "**manual-only**" not in spec
     assert "60-minute outer timeout" not in spec
-    assert "100-minute" in spec
+    assert "110-minute" in spec
     # Both jobs run on the pool that can actually install the pinned browser.
     assert "ppma-ci-cn-check" in spec
     # F1/F2 (#1293): the spec must name the admission verdict as the only source of tolerance,

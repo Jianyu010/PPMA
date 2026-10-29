@@ -88,9 +88,9 @@ jobs:
     # generic `chromium-linux.zip` there, and the host provides the browser's shared libraries
     # (see docs/specs/gui-browser-checks.md, "Runner platform").
     runs-on: [self-hosted, ppma-ci-cn-check] # six-runner stage pool on the CN host (#1163)
-    # The step caps already sum to 74 minutes; the outer cap keeps its 26-minute headroom for
+    # The step caps already sum to 84 minutes; the outer cap keeps its 26-minute headroom for
     # validation, receipts and the artifact upload on top of them.
-    timeout-minutes: 100
+    timeout-minutes: 110
     # `runner` is not an allowed context in job-level `env`, and GitHub rejects the whole
     # workflow file for it (no job at all). The lane's own uv and browser caches therefore go in
     # each step's `env` below, so every step shares them without reading another workflow's cache.
@@ -103,6 +103,7 @@ jobs:
     # `UV_LOCK_TIMEOUT` keeps a lock left by a killed run from holding a step for five minutes.
     steps:
       - name: Fetch exact main tree via GitHub API
+        id: tree
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
@@ -159,6 +160,37 @@ jobs:
           # libraries are provisioned on the host once instead (docs/specs/gui-browser-checks.md).
           uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install chromium
 
+      - name: Record why no GUI case can run
+        id: blocked
+        # A failed install or browser step used to leave `.ppma/gui-results/` absent, so the
+        # `if-no-files-found: error` upload had nothing to publish and the red run carried no
+        # receipt at all — the reader could not tell a broken lane from a broken GUI (#1921).
+        # This runs before the case steps so the receipt exists even if they are then cut short.
+        if: ${{ always() && (steps.install.outcome != 'success' || steps.browser.outcome != 'success') }}
+        shell: bash
+        env:
+          TREE_OUTCOME: ${{ steps.tree.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          BROWSER_OUTCOME: ${{ steps.browser.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p .ppma/gui-results
+          # Name the step that actually broke the lane: when the tree fetch fails, the install and
+          # the browser are `skipped`, and "install=skipped browser=skipped" would name nothing.
+          reason=""
+          for pair in "tree=$TREE_OUTCOME" "install=$INSTALL_OUTCOME" "browser=$BROWSER_OUTCOME"; do
+            name=${pair%%=*}
+            outcome=${pair#*=}
+            case "$outcome" in
+              failure | cancelled) reason="${reason:+$reason,}$name=$outcome" ;;
+            esac
+          done
+          [ -n "$reason" ] ||
+            reason="tree=$TREE_OUTCOME,install=$INSTALL_OUTCOME,browser=$BROWSER_OUTCOME"
+          printf '{"candidate_sha":"%s","state":"NOT_RUN","reason":"%s"}\n' \
+            "$GITHUB_SHA" "$reason" > .ppma/gui-results/not-run.json
+          cat .ppma/gui-results/not-run.json
+
       - name: Execute isolated EN/ZH request-box and Settings control cases
         id: execute
         timeout-minutes: 24
@@ -184,6 +216,10 @@ jobs:
         id: validate
         # Still validate whichever case produced a report when the other could not be executed.
         if: always()
+        # `uv run` re-syncs an environment the install just failed to build, over the same network;
+        # unbounded, that can hold the job until its outer cap and the `not-run.json` receipt is
+        # never uploaded (#1921 F3).
+        timeout-minutes: 5
         env:
           UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
@@ -227,6 +263,8 @@ jobs:
       - name: Verify both canonical cases and SHA-bound zero-call receipts
         id: verify
         if: always()
+        # Same bound as the validator: it is a receipt check, not a place to re-sync for minutes.
+        timeout-minutes: 5
         shell: bash
         env:
           CANDIDATE_SHA: ${{ github.sha }}
@@ -262,6 +300,7 @@ jobs:
           CANONICAL_OUTCOME: ${{ steps.canonical.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
           UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          BLOCKED_OUTCOME: ${{ steps.blocked.outcome }}
         run: |
           {
             echo "## GUI controls: fake-profile browser (report-only)"
@@ -269,6 +308,9 @@ jobs:
             echo "Source SHA: \`$GITHUB_SHA\`"
             echo "Standalone: \`$EXECUTE_OUTCOME\`; validation: \`$VALIDATE_OUTCOME\`."
             echo "Canonical fake runner: \`$CANONICAL_OUTCOME\`; receipt: \`$VERIFY_OUTCOME\`; artifact: \`$UPLOAD_OUTCOME\`."
+            if [[ "$BLOCKED_OUTCOME" == success ]]; then
+              echo "The install or the browser did not succeed; the artifact's \`not-run.json\` names which, and no GUI case was judged."
+            fi
             if [[ "$EXECUTE_OUTCOME" == success && "$VALIDATE_OUTCOME" == success &&
                   "$CANONICAL_OUTCOME" == success && "$VERIFY_OUTCOME" == success &&
                   "$UPLOAD_OUTCOME" == success ]]; then
