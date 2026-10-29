@@ -1,1 +1,0 @@
-- 2026-10-29 — **Shadow equivalence compares the same event/wake trace (#1882)**: The paired API take now settles each posted event before the next, so shadow I/O cannot change burst coalescing between the two fixtures. Semantic silence decisions, effect counts and rationales remain compared; joined shadow records and budget checks remain intact.
