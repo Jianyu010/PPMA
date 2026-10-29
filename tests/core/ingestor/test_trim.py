@@ -69,23 +69,29 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     ingestor, agent, state = build({"ingest.trim": _trim})
     await seed(
         state,
-        entry("s1", until=at(5), text="An old situation"),
+        # The situation the ask retires carries most of the surface, so letting it go reaches
+        # the half-of-trigger aim.
+        entry("s1", until=at(5), text="An old situation " * 20),
         entry("s2", until=at(40), text="A long one"),
         entry("u1", tier=Tier.PROFILE, origin=Origin.USER, category="preference", text="Mine"),
     )
+    measured = (await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)).size()
+    # #1279 F5: a surface just over its trigger, so the rules cannot bring it under and the ask
+    # runs (a trim whose surface loads at or under the trigger asks nothing).
+    threshold = measured - 1
     proposal = await ingestor.trim(
-        SPACE, measured=70_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+        SPACE, measured=measured, threshold=threshold, decision_id=DECISION, caused_by=OVERSIZE
     )
     assert tasks(agent) == ["ingest.trim"]
     labels = [block.label for block in agent.requests[0].context]
     assert labels == ["VERBS", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "SIZE", "NOW"]
     # #1279: the ask is told the size it aims for (half the trigger), not just the current one.
     asked = json.loads(agent.requests[0].context[3].content)
-    assert asked["aim"] == 32_000
+    assert asked["aim"] == aim_of(threshold)
     # #1279 F1: `measured` is what the commit measured, before the rule pass; the ask is told the
     # size of what it is actually shown.
     assert asked["tokens"] == _size_shown(agent.requests[0])
-    assert asked["tokens"] < 70_000
+    assert asked["tokens"] <= measured
     assert "Compress it as much as\nyou can" in agent.requests[0].instructions
     assert "Aim for about the `aim` size" in agent.requests[0].instructions
 
@@ -99,11 +105,11 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     assert delta(proposal, "scheduler/timers/until:s1")["status"] == "discarded"
     assert delta(proposal, "scheduler/timers/until:s2")["due_at"] == at(1).isoformat()
     size = next(ref for ref in proposal.basis if ref.kind == "size")
-    assert size.ref.startswith("before=70000 after=")
-    assert size.ref.endswith("threshold=64000")
+    assert size.ref.startswith(f"before={measured} after=")
+    assert size.ref.endswith(f"threshold={threshold}")
     # #953: what the trim left moves the next trigger.
     after = int(size.ref.split("after=")[1].split()[0])
-    assert delta(proposal, SIZE_KEY) == complete_record(after, at(0), aim=32_000)
+    assert delta(proposal, SIZE_KEY) == complete_record(after, at(0), aim=aim_of(threshold))
     # #1279: the pass left the surface below its aim, so the next trim runs at the trigger.
     assert "retry_at" not in delta(proposal, SIZE_KEY)
     decision = delta(proposal, f"skeleton/nodes/{DECISION}")
@@ -113,8 +119,13 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
 
 
 async def test_a_failed_trim_is_skipped() -> None:
-    ingestor, _, _ = build({"ingest.trim": PermanentInferenceError("no")})
-    proposal = await ingestor.trim(SPACE, measured=1, threshold=0, decision_id=DECISION)
+    ingestor, _, state = build({"ingest.trim": PermanentInferenceError("no")})
+    await seed(state, entry("s1", until=at(5)))
+    # #1279 F5: a real surface over a trigger it cannot fall under, so the ask runs and fails.
+    measured = (await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)).size()
+    proposal = await ingestor.trim(
+        SPACE, measured=measured, threshold=measured - 1, decision_id=DECISION
+    )
     assert proposal.skipped == "ingest.trim: no"
     # Only the record the facade keeps beside the failure: the trigger stays (#1148).
     assert [d.key for d in proposal.deltas] == [SIZE_KEY]
@@ -241,6 +252,31 @@ async def test_rules_shrink_an_oversize_surface_before_any_model_ask() -> None:
     assert "core trim: retired 30 overdue situations" in proposal.rationale
 
 
+async def test_a_surface_already_under_the_trigger_asks_no_model() -> None:
+    """#1279 F5: the shortcut is keyed on the size, not on the rules having changed something. A
+    pass whose surface already loads under the trigger (a stale ``measured``, a surface that shrank
+    since the trigger fired) asks nothing and says so, even when the rules found nothing to let go.
+    """
+    ingestor, agent, state = build({"ingest.trim": BudgetExhaustedError("must not be asked")})
+    await seed(state, entry("s1", until=at(5)), entry("s2", text="Another one"))
+    measured = (await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)).size()
+    threshold = measured + 10  # the trigger sits above what the surface loads at
+
+    proposal = await ingestor.trim(
+        SPACE, measured=measured, threshold=threshold, decision_id=DECISION, caused_by=OVERSIZE
+    )
+
+    assert tasks(agent) == []
+    assert entries_of(proposal) == {}
+    assert f"the surface loads at {measured}, under the {threshold} trigger" in proposal.rationale
+    # The head line tells the truth too: the size measured never was over this trigger.
+    assert f"trim: {measured} tokens, not over the {threshold} threshold" in proposal.rationale
+    recorded = delta(proposal, SIZE_KEY)
+    assert recorded["after"] <= threshold
+    # Nothing was asked, so the rules must not throttle themselves (#1279 F4).
+    assert "retry_at" not in recorded
+
+
 async def test_a_rules_only_pass_records_its_aim_but_no_retry_time() -> None:
     """#1279 F4: the rules brought the surface under the trigger but not down to the aim. The
     record keeps the aim (so the next trigger cannot ratchet up) and no ``retry_at``: the rules
@@ -352,8 +388,10 @@ async def _sliced(
     await seed(state, *items)
     if size is not None:
         await write(state, SPACE, [Delta(SIZE_KEY, dict(size))])
+    measured = (await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)).size()
+    # #1279 F5: over a trigger the rules cannot fall under, so every slice is asked.
     proposal = await ingestor.trim(
-        SPACE, measured=200_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+        SPACE, measured=measured, threshold=measured - 1, decision_id=DECISION, caused_by=OVERSIZE
     )
     return proposal, agent
 
@@ -460,8 +498,11 @@ async def test_a_trim_never_retires_an_app_event_still_in_its_time() -> None:
         until=at(3),
     )
     await seed(state, tennis)
+    # #1279 F5: a surface just over its trigger, so the ask runs rather than the rules-only path.
+    measured = (await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)).size()
+    threshold = measured - 1
     proposal = await ingestor.trim(
-        SPACE, measured=70_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+        SPACE, measured=measured, threshold=threshold, decision_id=DECISION, caused_by=OVERSIZE
     )
     assert "tennis" not in entries_of(proposal)
     assert "states what 'eventkit' holds" in proposal.rationale
@@ -472,8 +513,9 @@ async def test_a_trim_lets_go_of_an_app_event_whose_time_has_passed() -> None:
     ingestor, _, state = build({"ingest.trim": _retire_tennis})
     tennis = entry("tennis", data=TENNIS, origin=Origin.APP, source_app="eventkit", until=at(-2))
     await seed(state, tennis)
+    measured = (await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)).size()
     proposal = await ingestor.trim(
-        SPACE, measured=70_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+        SPACE, measured=measured, threshold=measured - 1, decision_id=DECISION, caused_by=OVERSIZE
     )
     assert not entries_of(proposal)["tennis"].active
 
@@ -528,8 +570,9 @@ async def test_an_unsliced_trim_counts_departed_entries_its_layout_still_carries
     )
     await seed(state, gone, *goals)
 
+    measured = (await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)).size()
     await ingestor.trim(
-        SPACE, measured=200_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+        SPACE, measured=measured, threshold=measured - 1, decision_id=DECISION, caused_by=OVERSIZE
     )
 
     (request,) = agent.requests
@@ -558,8 +601,9 @@ async def test_an_idle_unsliced_trim_is_not_stamped_with_a_line_its_render_dropp
     )
     await seed(state, gone, *goals)
 
+    measured = (await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)).size()
     await ingestor.trim(
-        SPACE, measured=200_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+        SPACE, measured=measured, threshold=measured - 1, decision_id=DECISION, caused_by=OVERSIZE
     )
 
     (request,) = agent.requests

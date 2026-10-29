@@ -6,8 +6,9 @@ what the user or an app stated: plan §12 deviation 2). The proposal's basis rec
 before and after (``BasisRef("size", ...)``).
 
 The rules run first (#1279): ``shrink`` lets go of what has run its course without a model, so the
-asks see a smaller surface, and when the rules alone bring the surface under the trigger the pass
-asks nothing at all. Only then is the surface, if still over the trigger, shown whole (within
+asks see a smaller surface, and a surface that now loads at or under the trigger gets no model ask
+— whether the rules brought it there or it was already there (F5). Only then is the surface, if
+still over the trigger, shown whole (within
 ``TRIM_SLICE_TOKENS``) or cut into slices (``trim_slices``, #953: the surface has no size limit,
 one ask does), each slice getting its own ask, at most ``TRIM_CONCURRENCY`` at a time; every
 answer is applied to the one working copy. A slice whose ask fails is noted and the others still
@@ -94,7 +95,20 @@ async def trim(
     # surface it is shown, not the size measured before the rules let anything go.
     rules = shrink(surfaces, core_actor(trigger, at=now), now=now)
     current = surfaces.size()
-    if rules and current <= threshold:
+    # #1279 F5: keyed on the size, not on the rules. A surface that loads at or under the trigger
+    # (a stale `measured`, a pass replayed after the surface shrank) needs no model ask even when
+    # the rules found nothing to let go.
+    if current <= threshold:
+        brought = (
+            f"the rules brought the surface under the {threshold} trigger"
+            if rules
+            else f"the surface loads at {current}, under the {threshold} trigger"
+        )
+        head = (
+            f"trim: {measured} tokens over the {threshold} threshold"
+            if measured > threshold
+            else f"trim: {measured} tokens, not over the {threshold} threshold"
+        )
         return await runner.finish(
             surfaces,
             registered,
@@ -102,11 +116,7 @@ async def trim(
             decision_id=decision_id,
             caused_by=trigger,
             cost=Cost(),
-            notes=[
-                f"trim: {measured} tokens over the {threshold} threshold",
-                *rules,
-                f"trim: the rules brought the surface under the {threshold} trigger; no model ask",
-            ],
+            notes=[head, *rules, f"trim: {brought}; no model ask"],
             extra_basis=size_basis,
             trim_threshold=threshold,
             # #1279 F4: the rules did shrink it, for free. Keep the aim (so the trigger cannot

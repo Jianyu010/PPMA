@@ -681,9 +681,9 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   trigger it ran at (within rounding): the trigger can fall, but does not rise past the one a trim
   passed, so a surface neither the rules nor the model can shrink does not ratchet it up pass
   after pass. A pass that asked the model and missed its aim also records `retry_at` one hour
-  ahead, like a failure: it is not trimmed minute after minute. A rules-only pass records no
-  retry time: the rules did shrink the surface, for free, and throttling them would leave it over
-  the trigger with no cheap way back down. **A failure never moves it** (#1148): a pass with a failed
+  ahead, like a failure: it is not trimmed minute after minute. A pass that asked nothing records
+  no retry time: the rules did shrink the surface, for free, and throttling them would leave it
+  over the trigger with no cheap way back down. **A failure never moves it** (#1148): a pass with a failed
   ask keeps the last
   complete pass's result and records `retry_at`, an hour ahead (`TRIM_RETRY`); no trim runs before
   then, and the next one aims at the same trigger. (Before #1148 a failed pass recorded the size it
@@ -697,8 +697,11 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   (`resume_slice`), and the retry asks from it on, wrapping round, so the tail is reached.
 - **The Core's own trim** (#835, #953, #1279): before any ask, and again after the asks, the Core
   retires, with no model, every situation whose `until` has passed and that nothing holds: it has
-  run its course. When the first, rule-only step alone brings the surface under the trigger, the
-  pass asks no model at all: the rules were enough. When asks do run, they are told the size the
+  run its course. When that step leaves the surface at or under the trigger, the pass asks no
+  model at all: the rules were enough. That is keyed on the size, not on the rules having changed
+  anything (F5): a surface that already loads under the trigger — a stale measurement, one that
+  shrank since the trigger fired — is left alone the same way, and the rationale says which.
+  When asks do run, they are told the size the
   rule step left, not the size that triggered the pass. It retires nothing still in its time and
   nothing lasting to make the surface fit, never held work (ADR-0039) and never an entry with open
   work on it. The pass records each failed ask and each rule-only reduction in its rationale; it
