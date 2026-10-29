@@ -140,6 +140,8 @@ class _Server:
         self._finished: set[str] = set()
         self.stderr = bytearray()
         self.exited = asyncio.Event()
+        self.opened = asyncio.Event()
+        """Set once the running turn's id is known: a steer has to name the turn it joins."""
         self.thread_id = ""
         self.turn = _Turn()
         self.broken: str | None = None
@@ -509,15 +511,21 @@ async def _steer(pump: _Pump, server: _Server, text: str) -> bool:
     pump.inflight += 1
     pump._wake()
     try:
+        # A steer names the turn it joins, and the id only exists once ``turn/start`` answered:
+        # the pump runs from before the first turn is started, so it waits for that here (F6).
+        await server.opened.wait()
+        ident = server.turn.ident
+        if not ident:
+            return False  # a turn the server did not name cannot be steered into
         await server.request(
             "turn/steer",
             {
                 "threadId": server.thread_id,
-                "expectedTurnId": server.turn.ident,
+                "expectedTurnId": ident,
                 "input": [{"type": "text", "text": text}],
             },
         )
-    except _Refused:
+    except (_Refused, _Ended):
         return False
     except TimeoutError:
         # The server never said whether the turn took it. Running it again in a further turn is
@@ -531,6 +539,7 @@ async def _steer(pump: _Pump, server: _Server, text: str) -> bool:
 
 async def _start_turn(server: _Server, inputs: tuple[str, ...], call: LiveTurn) -> None:
     """Start one turn whose user input is ``inputs``."""
+    server.opened.clear()  # no steer may name the previous turn's id from here on
     server.turn = _Turn()
     started = await server.request(
         "turn/start",
@@ -541,6 +550,7 @@ async def _start_turn(server: _Server, inputs: tuple[str, ...], call: LiveTurn) 
         },
     )
     server.turn.ident = _ident(started.get("turn")) or server.turn.ident
+    server.opened.set()
 
 
 async def _ended(server: _Server) -> None:

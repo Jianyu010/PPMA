@@ -112,6 +112,23 @@ _REFUSES_THE_STEER = _JSONRPC % {
     '; complete("the answer")',
 }
 
+# Enforces what the protocol requires of a steer: it names the turn it joins. A steer naming
+# another turn — or none, which is what a client that reads the id too early sends — is refused.
+_CHECKS_THE_STEER = _JSONRPC % {
+    "thread": 'answer(ident, {"thread": {"id": "th-1"}})',
+    "body": "if turns > 1:\n            complete(message['params']['input'][0]['text'])",
+    "steer": (
+        'expected = message["params"]["expectedTurnId"]\n'
+        "        if expected != turn_id():\n"
+        "            send({'id': ident, 'error': {'code': -32600, "
+        "'message': 'no active turn ' + repr(expected)}})\n"
+        "            complete('the answer')\n"
+        "        else:\n"
+        '            answer(ident, {"turnId": turn_id()})\n'
+        '            complete(message["params"]["input"][0]["text"])'
+    ),
+}
+
 _THE_TURN_FAILS = _JSONRPC % {
     "thread": 'answer(ident, {"thread": {"id": "th-1"}})',
     "body": "send({'method': 'turn/completed', 'params': {'threadId': 'th-1', 'turn': "
@@ -235,6 +252,22 @@ async def test_a_replayed_input_runs_before_anything_new_arrives() -> None:
     )
 
     assert answer.text == "what the failed session took"
+
+
+@pytest.mark.anyio
+async def test_a_replayed_input_is_steered_into_the_turn_the_prompt_started() -> None:
+    """The pump starts before the first turn is named, so it has to wait for the turn's id.
+
+    A steer names the turn it joins (``expectedTurnId``); one sent before ``turn/start`` answered
+    names no turn at all, and a server refuses it — the replay would then run as a second turn
+    and the prompt's answer be thrown away.
+    """
+    answer = await run_live_turn(
+        _turn(_CHECKS_THE_STEER, LiveChannel(), replay=("what the failed session took",))
+    )
+
+    assert answer.text == "what the failed session took"
+    assert answer.turn_id == "turn-1", "the replay joined the prompt's turn, not a second one"
 
 
 @pytest.mark.anyio
