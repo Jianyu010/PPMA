@@ -372,3 +372,40 @@ def test_a_moderate_surface_is_bounded_without_losing_the_waking_entry() -> None
     assert selected.sliced
     assert estimate_tokens(_shown(selected)) <= 8_000
     assert '"id": "named"' in _shown(selected)
+
+
+def test_the_final_split_keeps_every_must_beside_a_long_profile_tier() -> None:
+    # A07: several musts, from three different rules, beside a profile tier long enough to fill
+    # the part on its own. The musts are packed outside the profile's share and the final split
+    # never trims one, so the tail takes none of the room they need — even though they alone
+    # overrun the budget (A06's rule, for several musts at once).
+    named = _long("zzm-named", "A named change", words=1000).model_copy(
+        update={"links": (Link(kind=LinkKind.ABOUT, to="zzm-linked"),)}
+    )
+    linked = _long("zzm-linked", "The item the change is about", words=1000)
+    commanded = _long("zzm-commanded", "A command is out on this", words=1000)
+    profiles = [_profile(f"zzp{index:02d}", words=1000) for index in range(20)]
+    tail = _fillers(20, words=1000)
+    view = _view(
+        [named, linked, commanded, *profiles, *tail],
+        open_work={"zzm-commanded": (_work("zzm-commanded"),)},
+    )
+    wake = _wake("zzm-named")
+    part = _part(view, wake)
+
+    assert part is not None
+    assert part.sliced is True
+    chosen = _chosen(view, wake)
+    musts = {"zzm-named", "zzm-linked", "zzm-commanded"}
+    assert musts <= chosen, "the split drops no must to stay under the budget"
+    assert not chosen & {item.entry_id for item in profiles}, (
+        "the profile tier takes none of the room the musts need"
+    )
+    assert estimate_tokens(_shown(part)) > DECIDE_SLICE_TOKENS, (
+        "they survive the split, not by fitting: the musts alone overrun the budget"
+    )
+
+    without_musts = _view([*profiles, *tail])
+    assert any(item.entry_id in _chosen(without_musts, _wake()) for item in profiles), (
+        "the same tier is carried when nothing else claims the room"
+    )
