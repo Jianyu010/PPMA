@@ -93,7 +93,7 @@ def test_nightly_planner_fetch_is_advisory() -> None:
     assert fetch["continue-on-error"] is True
 
 
-def test_stage_b_manual_target_is_owner_only_and_nightly_only() -> None:
+def test_stage_b_manual_target_is_trusted_operator_only_and_nightly_only() -> None:
     """Manual diagnostics never turn an ordinary PR or ad-hoc run into Stage-B."""
     parsed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     trigger = parsed.get("on", parsed.get(True))
@@ -107,6 +107,7 @@ def test_stage_b_manual_target_is_owner_only_and_nightly_only() -> None:
     for guard in (
         "github.ref == 'refs/heads/main'",
         "github.actor == 'Jianyu010'",
+        "github.actor == 'lh913137941'",
         "github.event_name == 'workflow_dispatch'",
         "inputs.night",
         "inputs.e2e_issue != ''",
@@ -122,6 +123,7 @@ def test_stage_b_manual_target_is_owner_only_and_nightly_only() -> None:
         "E2E_NIGHTLY_ALLOW_LIVE",
     ):
         assert "github.actor == 'Jianyu010'" in env[name]
+        assert "github.actor == 'lh913137941'" in env[name]
         assert "inputs.e2e_issue != ''" in env[name]
     assert "inputs.e2e_allow_live && 'true' || 'false'" in env["E2E_NIGHTLY_ALLOW_LIVE"]
     executor = jobs["e2e-evidence"]
