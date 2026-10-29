@@ -464,8 +464,17 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
   comparison (an unpaged one stops at 250 commits) and leave out the previous release PR. A
   candidate that adds nothing to the newest tag (every nightly since it failed) opens the
   "release owed" issue. A forced run on a day that already has a dated section owes nothing.
-  `prepare` runs after a failed `publish`. Backports (point 5) are not built yet: when they are,
-  the merger needs a path for PRs into `release/X.Y` (it merges into `main` only).
+  `prepare` runs after a failed `publish`. **Backports (point 5) are built** (#527):
+  `release-backport.yml` takes a `backport-X.Y` label on a merged PR, cherry-picks it onto
+  `release/X.Y` (created from the newest `ppma-vX.Y.Z` the first time), bumps the patch and opens
+  the PR; a conflict opens no PR and comments on the original instead. The cherry-pick is a
+  three-way per-file merge over the API's trees (`scripts/ci_backport.py`), because GitHub has no
+  cherry-pick API and git to github.com stalls on hp-laptop. The PR takes tier 1 only — the merger
+  still merges into `main` only — so a person merges it, and that push tags `ppma-vX.Y.(Z+1)` at
+  the head and publishes the Release. The live tests this point asks for on the backport head have
+  no lane: `nightly.yml`'s `live` job checks out `main`'s code only and spends model calls behind
+  the gateway secrets. The PR carries tier 1 and the upgrade test from `ppma-vX.Y.Z`, and says so
+  in its body; #527 tracks the gap.
 
 ## Amendment 5 (Proposed 2026-10-18, #523)
 

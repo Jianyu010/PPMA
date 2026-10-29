@@ -3,7 +3,8 @@
 # A runner label only routes jobs; even a PR can request [self-hosted, ppma-gate].
 # This hook is the trust boundary: admit exact workflow files from main only,
 # including gate, nightly/cadence, E2E evidence/closure, read-only issue/dashboard
-# and workflow-health reports, labelling/triage, PR status, GUI report and release workflows.
+# and workflow-health reports, labelling/triage, PR status, GUI report and release/backport
+# workflows.
 # Every admitted job starts with an empty workspace.
 set -euo pipefail
 repo=Jianyu010/PPMA
@@ -29,9 +30,10 @@ case $ref in
   "$repo/.github/workflows/auto-label.yml@refs/heads/main" | \
   "$repo/.github/workflows/issue-triage.yml@refs/heads/main" | \
   "$repo/.github/workflows/release-ppma.yml@refs/heads/main" | \
+  "$repo/.github/workflows/release-backport.yml@refs/heads/main" | \
   "$repo/.github/workflows/release-contracts.yml@refs/heads/main") ;;
   *)
-    echo "::error::ppma-gate runners run only main's gate, gate queue, nightly, cadence audit and weekly checkpoint, nightly watch, workflow health alarm, manually attested rollback, labelling, triage, E2E evidence/closure, read-only reporting, manual GUI report and release workflows and contracts release workflows; refused '${ref:-<none>}'"
+    echo "::error::ppma-gate runners run only main's gate, gate queue, nightly, cadence audit and weekly checkpoint, nightly watch, workflow health alarm, manually attested rollback, labelling, triage, E2E evidence/closure, read-only reporting, manual GUI report and release/backport workflows and contracts release workflows; refused '${ref:-<none>}'"
     exit 1 ;;
 esac
 ws=${GITHUB_WORKSPACE:-}
