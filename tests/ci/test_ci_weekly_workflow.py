@@ -38,8 +38,11 @@ def test_a_release_week_switches_the_tuesday_lane_to_the_biweekly_tier() -> None
     assert "ci_cadence_week.py" in fetch["run"]
     assert "--config -" in fetch["run"]  # token stays out of curl argv
     decide = next(step for step in tier["steps"] if step.get("id") == "week")
-    # The tier is the run's own created_at, so a delayed start is still its Tuesday.
+    # The tier is the run's own created_at, so a delayed start is still its Tuesday,
+    # and only a schedule may be a release week (#1284 F1).
     assert "actions/runs/$GITHUB_RUN_ID" in decide["run"]
+    assert '["event"]' in decide["run"]
+    assert '--event "$event"' in decide["run"]
     assert "scripts.ci_cadence_week" in decide["run"]
     assert "--github-output" in decide["run"]
     for name in ("weekly", "weekly_fake"):
@@ -48,9 +51,10 @@ def test_a_release_week_switches_the_tuesday_lane_to_the_biweekly_tier() -> None
         assert "needs.tier.result == 'success'" in job["if"]
         assert job["env"]["CADENCE_TIER"] == "${{ needs.tier.outputs.tier }}"
         assert job["permissions"] == {"actions": "read", "contents": "read"}
-    # Fail closed: an unknown tier must stop the lane instead of defaulting to one.
-    steps = {step.get("id"): step for step in jobs["weekly"]["steps"] if step.get("id")}
-    assert "unknown cadence tier" in steps["scenarios"]["run"]
+    # Fail closed: an unknown tier must stop either lane instead of defaulting to one.
+    for name in ("weekly", "weekly_fake"):
+        steps = {step.get("id"): step for step in jobs[name]["steps"] if step.get("id")}
+        assert "unknown cadence tier" in steps["scenarios"]["run"]
 
 
 def test_weekly_is_pinned_to_authenticated_nightly_not_moving_main() -> None:

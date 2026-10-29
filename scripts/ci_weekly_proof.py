@@ -20,12 +20,19 @@ from pathlib import Path
 from typing import Any
 
 from scripts.ci_cadence_audit import download_artifact
-from scripts.ci_cadence_week import TIERS
 from scripts.ci_gate import GitHub
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:([0-9a-f]{64})\Z")
 WORKFLOW = ".github/workflows/cadence-evidence.yml"
+SCENARIO_TIERS = ("weekly", "biweekly")
+"""The tiers whose scenario receipts this proof authenticates.
+
+A release-week Tuesday runs the same cases under ``biweekly`` (#1283 D11).  The
+list stays local instead of importing :mod:`scripts.ci_cadence_week`: the
+observer is fetched from the *observed* run's head SHA, which may predate that
+module, and a missing import would refuse a run with valid evidence (#1284 F2).
+"""
 JOBS = {
     "audit": (
         "Inspect authenticated Nightly evidence without promotion",
@@ -353,7 +360,7 @@ def inspect(
                     # A release-week Tuesday runs the lane as ``biweekly`` (#1284); both
                     # tiers execute the same cases and stay report-only, so either tier
                     # may be proven here (#1283 D11).
-                    or scenario.get("tier") not in TIERS
+                    or scenario.get("tier") not in SCENARIO_TIERS
                     or scenario.get("state") != "BLOCKED"
                     or scenario.get("weekly_checkpoint") != "NOT_AUTHORIZED"
                 ):

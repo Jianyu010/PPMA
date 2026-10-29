@@ -224,6 +224,27 @@ class WeeklyProofTests(unittest.TestCase):
             "sha256:" + hashlib.sha256(gh.archives[index]).hexdigest()
         )
 
+    def test_a_release_week_biweekly_receipt_is_provable(self) -> None:
+        """#1284: the biweekly tier runs the same cases, so its receipt proves the same."""
+
+        def retier(path: str, tier: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
+            def change(payload: dict[str, Any]) -> dict[str, Any]:
+                return {**payload, path: {**payload[path], "tier": tier}}
+
+            return change
+
+        gh = MockGH()
+        for job, path in (
+            ("weekly", "weekly-scenarios/scenario-execution.json"),
+            ("weekly_fake", "weekly-fake/scenario-execution.json"),
+        ):
+            self.mutate(gh, job, retier(path, "biweekly"))
+        assert self.assess(gh)["state"] == "OBSERVED_PASS"
+        # Any tier the lane never runs stays refused.
+        gh = MockGH()
+        self.mutate(gh, "weekly", retier("weekly-scenarios/scenario-execution.json", "nightly"))
+        assert self.assess(gh)["state"] == "BLOCKED"
+
     def test_complete_evidence_is_observed_but_never_authorizes_tag(self) -> None:
         gh = MockGH()
         report = self.assess(gh)

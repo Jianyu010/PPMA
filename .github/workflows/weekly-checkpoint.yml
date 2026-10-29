@@ -176,7 +176,11 @@ jobs:
               # A release week runs the biweekly lane, so no Weekly checkpoint, no ref
               # and no proven evidence exist for it; anything else is not a benign skip.
               if checkpoint["state"] == "SKIPPED" and (
-                  report["created"] or checkpoint["ref"] is not None or digest is not None
+                  report["created"]
+                  or checkpoint["ref"] is not None
+                  or digest is not None
+                  or report["proven_nightly_sha"] is not None
+                  or report["proven_nightly_attempt"] is not None
               ):
                   return False
               return True

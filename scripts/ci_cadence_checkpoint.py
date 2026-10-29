@@ -267,7 +267,9 @@ def advance(
 def summary(report: Mapping[str, Any]) -> str:
     """Deterministic Markdown from fixed fields; never tokens, transcripts or ref dumps."""
     checkpoint = report["checkpoint"]
-    ref = checkpoint["ref"] or ("none due" if checkpoint["state"] == "SKIPPED" else "BLOCKED")
+    skipped = checkpoint["state"] == "SKIPPED"
+    ref = checkpoint["ref"] or ("none due" if skipped else "BLOCKED")
+    proven = "none due" if skipped else "BLOCKED"
     return "\n".join(
         [
             "## Weekly rollback checkpoint (#1284; create-only)",
@@ -276,7 +278,7 @@ def summary(report: Mapping[str, Any]) -> str:
             "",
             f"- State: {checkpoint['state']}",
             f"- Planned ref: {ref}",
-            f"- Proven Nightly SHA: {report['proven_nightly_sha'] or 'BLOCKED'}",
+            f"- Proven Nightly SHA: {report['proven_nightly_sha'] or proven}",
             f"- Source run / attempt: {report['source_run_id']} / {report['source_attempt']}",
             f"- Tag created by this run: {'yes' if report['created'] else 'no'}",
             f"- Reason: {_flat(checkpoint['reason'])}",

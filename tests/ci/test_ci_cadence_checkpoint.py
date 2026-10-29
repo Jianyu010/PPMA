@@ -506,7 +506,8 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 assert self.gh.tags == {}
                 text = summary(result)
                 assert "SKIPPED" in text
-                assert "none due" in text
+                assert "Planned ref: none due" in text
+                assert "Proven Nightly SHA: none due" in text
                 assert "NOT_AUTHORIZED" in text
 
     def test_summary_is_bounded_redacted_and_never_authorizes_release(self) -> None:
@@ -633,6 +634,8 @@ class CheckpointFallbackTests(unittest.TestCase):
             {**skipping, "created": True},
             {**skipping, "checkpoint": {**skipping["checkpoint"], "ref": NAME}},
             {**skipping, "proof_manifest_sha256": "0" * 64},
+            # F3: a skip never carries proven evidence either; no longer due is not "proven".
+            {**skipping, "proven_nightly_sha": B, "proven_nightly_attempt": NIGHTLY_ATTEMPT},
             {**skipping, "checkpoint": {**skipping["checkpoint"], "state": "SKIPS"}},
         ):
             with self.subTest(candidate=candidate):

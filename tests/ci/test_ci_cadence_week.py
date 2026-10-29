@@ -70,6 +70,35 @@ def test_a_manual_dispatch_outside_the_window_is_weekly_without_a_week(created: 
     assert result["reason"] == "not a scheduled Tuesday run"
 
 
+def test_a_dispatch_inside_the_window_stays_weekly() -> None:
+    """#1284 F1: no release week was anchored to a dispatch, so it pays the weekly tier."""
+    dispatch = _utc("2026-11-03T16:00:00Z")
+    assert ci_cadence_week.week(dispatch)["tier"] == "biweekly"
+    result = ci_cadence_week.week(dispatch, scheduled=False)
+    assert result["tier"] == "weekly"
+    assert result["week"] is None
+    assert result["release_friday"] is None
+    assert result["reason"] == "not a scheduled run"
+
+
+def test_the_cli_treats_a_non_scheduled_event_as_weekly(tmp_path: Path) -> None:
+    output = tmp_path / "github-output"
+    assert (
+        ci_cadence_week.main(
+            [
+                "--at",
+                "2026-11-03T16:00:00Z",
+                "--event",
+                "workflow_dispatch",
+                "--github-output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    assert output.read_text(encoding="utf-8").splitlines() == ["tier=weekly", "week="]
+
+
 def test_a_naive_time_or_an_empty_period_is_refused() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         ci_cadence_week.week(datetime(2026, 11, 3, 15, 0))

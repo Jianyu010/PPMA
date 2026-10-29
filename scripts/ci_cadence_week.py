@@ -9,9 +9,10 @@ Tuesday slot instead of running two lanes.
 GitHub starts a scheduled run late -- #1284 measured 4h58m on 2026-10-27 -- so the
 week is decided from the Tuesday the run was *scheduled* for (the most recent
 Tuesday 15:00 UTC, this lane's own cron, inside :data:`WINDOW`), never from the
-wall clock at which the job happened to start. A time outside that window is a
-manual dispatch or a re-run and stays Weekly: running the expensive tier on a
-dispatch nobody tied to a release week would spend the D8 cap twice.
+wall clock at which the job happened to start. Only a ``schedule`` event may be
+that Tuesday's run, and only a time inside the window: a manual dispatch pays for
+nothing but the Weekly tier, because no release week was anchored to it and the
+expensive tier would spend the D8 cap twice (#1284 F1).
 
 Nothing here reads an artifact, writes a ref or authorizes a release or a
 candidate freeze; the lane it feeds stays report-only (#1284).
@@ -77,14 +78,24 @@ def week(
     anchor: date = ANCHOR,
     period_days: int = PERIOD_DAYS,
     window: timedelta = WINDOW,
+    scheduled: bool = True,
 ) -> dict[str, Any]:
     """Classify one cadence run: ``weekly``, or the release week's ``biweekly``.
 
     ``release_friday`` is only named for a biweekly week, so a caller cannot read
-    a Friday out of an interval week and treat it as a release.
+    a Friday out of an interval week and treat it as a release.  ``scheduled`` is
+    the run's own event: a dispatch inside the window was never anchored to that
+    Tuesday, so it pays for nothing but the weekly tier (#1284 F1).
     """
     if period_days <= 0:
         raise ValueError("the cadence period must be a positive number of days")
+    if not scheduled:
+        return {
+            "tier": "weekly",
+            "week": None,
+            "release_friday": None,
+            "reason": "not a scheduled run",
+        }
     tuesday = scheduled_tuesday(at, window=window)
     if tuesday is None:
         return {
@@ -130,13 +141,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--github-output", type=str, default=None)
     parser.add_argument(
+        "--event",
+        type=str,
+        default="schedule",
+        help="the run's own event name; only a schedule may be the release week",
+    )
+    parser.add_argument(
         "--anchor", type=date.fromisoformat, default=ANCHOR, help="first release Friday"
     )
     parser.add_argument("--period-days", type=int, default=PERIOD_DAYS)
     parser.add_argument("--json", action="store_true", help="print the whole classification")
     args = parser.parse_args(argv)
     at = args.at if args.at is not None else datetime.now(UTC)
-    result = week(at, anchor=args.anchor, period_days=args.period_days)
+    result = week(
+        at,
+        anchor=args.anchor,
+        period_days=args.period_days,
+        scheduled=args.event == "schedule",
+    )
     if args.json:
         print(json.dumps(result, sort_keys=True))
     else:
