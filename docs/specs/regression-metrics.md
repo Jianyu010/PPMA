@@ -160,11 +160,16 @@ completed repeats. Failed/stale/probation/incomplete evidence never seeds the ba
 
 The proposed 5% boundary is strict (`>5%`); `>20%` gives `CRITICAL` for calibrated metrics.
 Upward token/cost/latency moves and downward accuracy moves warn. **Downward token movement also
-warns**, because it can mean a truncated answer. Improved latency/accuracy do not warn. Latency
-with historical MAD exceeding 5% of its median is `NOISY`, pending independent calibration.
-Resource counters are `UNCALIBRATED` until measured limits exist. All statuses are informational:
-none may set the release or PR merge gate without #1283's explicit decision. LLM-generated soft
-findings from #594 are not deterministic metric breaches.
+warns**, because it can mean a truncated answer. Improved latency/accuracy do not warn.
+
+A metric is not judged by a bar it cannot clear. A latency metric whose historical MAD exceeds
+5% of its median is compared against a threshold tuned from that variance — three median absolute
+deviations, never below 5% — and the report records it as `threshold_percent`. A resource counter
+is compared against a limit calibrated from its own baseline, `median + 3 × MAD`, recorded as
+`limit`; exceeding either is `WARN`, and `>20%` past the tuned bar is `CRITICAL`. Both are
+derived from the five green runs themselves, so a new baseline recalibrates them. All statuses
+are informational: none may set the release or PR merge gate without #1283's explicit decision.
+LLM-generated soft findings from #594 are not deterministic metric breaches.
 
 Each JSON report therefore declares `basis: deterministic_measurement`, and the Markdown summary
 prints the same sentence: every number comes from the exported run's numeric allowlist, while a
@@ -197,15 +202,14 @@ not provenance for untrusted external artifacts or protection against non-cooper
 filesystem mutations. The report carries
 the candidate SHA and run once, each case's identity (`case_id`, fixture `case_hash`,
 `cost_model_revision`), its own `baseline_count`/five, and only its flagged deltas. The Markdown is
-a case table followed by a WARN/CRITICAL/NOISY delta table; metrics that are `UNCALIBRATED`
-(resources) or lack a baseline are listed once under `Not judged:` rather than shown as if judged.
+a case table followed by a WARN/CRITICAL delta table; only metrics that lack a baseline are
+listed once under `Not judged:` rather than shown as if judged.
 
 The scenario state summarises its cases with this precedence: `NO_BASELINE` when no case has five
 earlier runs, `INCOMPLETE` when at least one does and another does not, otherwise the worst metric
-state in `CRITICAL` > `WARN` > `NOISY`, and `OK` when none reached one. `UNCALIBRATED` cannot
-decide the state: resource counters are uncalibrated for every case, so letting them decide would
-leave every scenario permanently unjudged. `OK` therefore means only "no case crossed an advisory
-bar"; the report repeats `ADVISORY: #1283 has not authorized a release-blocking metric gate` and no
+state in `CRITICAL` > `WARN` > `NOISY` (`NOISY` only in reports written before #1287 item 11
+tuned latency thresholds), and `OK` when none reached one. `OK` therefore means only "no case
+crossed an advisory bar"; the report repeats `ADVISORY: #1283 has not authorized a release-blocking metric gate` and no
 scenario state changes an exit code. `--case` and `--scenario` are mutually exclusive, and a run
 that contains no case of the named scenario is an evidence error (exit 2), not an empty `OK`.
 

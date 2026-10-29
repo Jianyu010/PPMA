@@ -877,14 +877,22 @@ def _compare_from_snapshot(
             percent = _finite_computed(delta / base * 100)
         spread = _variability(numeric)
         sample = _variability([float(x) for x in candidate["samples"][name] if x is not None])
-        noisy = name in LATENCY_METRICS and (
-            base == 0 or 100 * float(spread["mad"]) / abs(base) > 5
-        )
+        is_resource = name in RESOURCE_METRICS or name in {"model_calls", "cpu_idle_seconds"}
+        # #1287 item 11: the proposed 5% bar is not applied to latency that is
+        # itself noisier than 5%. Such a metric gets a threshold tuned from the
+        # baseline's own relative MAD (three MADs, never below 5%), and a
+        # resource limit is calibrated from the same measured evidence instead of
+        # staying uncalibrated. Both remain advisory until #1283 decides policy.
+        relative_mad = None if base == 0 else 100 * float(spread["mad"]) / abs(base)
+        threshold = 5.0
+        if name in LATENCY_METRICS and relative_mad is not None and relative_mad > 5:
+            threshold = max(5.0, _finite_computed(3 * relative_mad))
+        limit = None
+        if is_resource:
+            limit = _finite_computed(base + 3 * float(spread["mad"]))
         state = "OK"
-        if name in RESOURCE_METRICS or name in {"model_calls", "cpu_idle_seconds"}:
-            state = "UNCALIBRATED"
-        elif noisy:
-            state = "NOISY"
+        if limit is not None:
+            state = "OK" if float(current) <= limit else "WARN"
         elif percent is None:
             state = "WARN" if delta != 0 else "OK"
         elif name == "accuracy_score":
@@ -892,7 +900,7 @@ def _compare_from_snapshot(
         elif name in TOKEN_METRICS:
             state = "WARN" if abs(percent) > 5 else "OK"
         elif name in LATENCY_METRICS or name == "cost_usd":
-            state = "WARN" if percent > 5 else "OK"
+            state = "WARN" if percent > threshold else "OK"
         if state == "WARN" and percent is not None and abs(percent) > 20:
             state = "CRITICAL"
         report["metrics"][name] = {
@@ -902,13 +910,15 @@ def _compare_from_snapshot(
             "delta": delta,
             "delta_percent": percent,
             "direction": "increase" if delta > 0 else "decrease" if delta < 0 else "unchanged",
+            "threshold_percent": None if limit is not None else threshold,
+            "limit": limit,
             "note": (
                 "a sharp token decrease may mean truncation"
                 if name in TOKEN_METRICS and delta < 0 and percent is not None and percent < -5
-                else "threshold not calibrated"
-                if state == "UNCALIBRATED"
-                else "latency variance requires an independent threshold"
-                if state == "NOISY"
+                else "threshold tuned from the baseline's measured variance"
+                if name in LATENCY_METRICS and threshold != 5.0
+                else "limit calibrated from the baseline's measured spread"
+                if limit is not None
                 else None
             ),
         }
@@ -965,8 +975,9 @@ def _scenario_id(case_id: str) -> str:
 SCENARIO_METRIC_STATES = ("CRITICAL", "WARN", "NOISY")
 """Metric states that make a compared scenario anything other than ``OK``, worst first.
 
-``UNCALIBRATED`` and ``NO_BASELINE`` metric states are listed but cannot decide the scenario's:
-resources are uncalibrated for every case, so letting them decide would leave no scenario ``OK``.
+``NOISY`` is retained so a report written before #1287 item 11 still reads correctly; current
+reports judge a noisy latency metric against a threshold tuned from its measured variance.
+``NO_BASELINE`` cannot decide the scenario's state.
 """
 
 
@@ -1088,7 +1099,7 @@ def scenario_markdown(report: dict[str, Any]) -> str:
             name
             for case in report["cases"]
             for name, item in case["metrics"].items()
-            if item["state"] in {"UNCALIBRATED", "NO_BASELINE"}
+            if item["state"] == "NO_BASELINE"
         }
     )
     if unjudged:
@@ -1097,7 +1108,7 @@ def scenario_markdown(report: dict[str, Any]) -> str:
                 "",
                 "Not judged: "
                 + ", ".join(f"`{name}`" for name in unjudged)
-                + " (uncalibrated or without a baseline).",
+                + " (without a baseline).",
             )
         )
     baseline_refs: list[str] = []
