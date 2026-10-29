@@ -181,6 +181,9 @@ jobs:
           echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"
           echo "Lane uv cache: $cache (topped up from $shared)"
 
+      - name: Validate and map the lock to the CN package mirror
+        run: python3 scripts/ci_aliyun_lock.py
+
       - name: Install locked PPMA workspace with the opt-in browser test group
         id: install
         # Bounded: an unbounded sync waiting on the runner's shared uv cache lock once held the

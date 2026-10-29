@@ -64,6 +64,9 @@ jobs:
           chmod +x /tmp/oasdiff/oasdiff
           echo "/tmp/oasdiff" >> "$GITHUB_PATH"
 
+      - name: Validate and map the lock to the CN package mirror
+        run: python3 scripts/ci_aliyun_lock.py
+
       - name: Install (Python from .python-version, packages from uv.lock)
         id: sync
         run: uv sync ${PPMA_UV_LOCK:---locked}
