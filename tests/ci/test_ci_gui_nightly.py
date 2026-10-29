@@ -24,6 +24,16 @@ def _workflow(path: Path) -> dict[str, Any]:
     return result
 
 
+# A step that really invokes uv, not one that merely mentions it in a comment or echo.
+_UV_RUN = re.compile(r"(?m)^\s*uv\s")
+
+
+def _uv_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    steps = [step for step in job["steps"] if _UV_RUN.search(step.get("run") or "")]
+    assert steps
+    return steps
+
+
 def test_fake_browser_runs_on_real_main_nightly_only() -> None:
     nightly = _workflow(NIGHTLY)
     job = nightly["jobs"]["gui-fake"]
@@ -108,7 +118,7 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     setup_uv = next(step for step in job["steps"] if step.get("uses") == "astral-sh/setup-uv@v7")
     # The CN pool ships uv; only a hosted image needs it installed.
     assert setup_uv["if"] == "${{ runner.environment == 'github-hosted' }}"
-    assert job["timeout-minutes"] == 130
+    assert job["timeout-minutes"] == 180
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]
     assert "tarball/$GITHUB_SHA" in steps[0]["run"]  # trusted exact main tree.
@@ -126,9 +136,9 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert not any("--with-deps" in line for line in commands)
     assert provision["timeout-minutes"] == 15  # a first fetch of ~172 MB at the host's ~1 MB/s
     sync = next(step for step in steps if "Install locked PPMA workspace" in step.get("name", ""))
-    # A stall guard that still clears a cold fetch of the whole lock on each of the six runners
-    # (dispatch 40806366483 hit the old 15-minute cap mid-download on a cold runner).
-    assert sync["timeout-minutes"] == 30
+    # A stall guard that still clears the one cold fetch the pool pays: ~90 MB at the ~29 KB/s
+    # measured on 2026-10-29 needs ~53 minutes (40810200310 hit 30 mid-download).
+    assert sync["timeout-minutes"] == 75
     execute = next(step for step in steps if step.get("id") == "execute")
     assert execute.get("continue-on-error") is not True
     canonical = next(step for step in steps if step.get("id") == "canonical")
@@ -222,7 +232,7 @@ def test_a_blocked_lane_does_not_re_sync_in_later_steps() -> None:
         "&& steps.browser.outcome == 'success' }}"
     )
     # A slow CN link needs more than uv's 30-second default per request.
-    uv_steps = [step for step in job["steps"] if "uv " in step.get("run", "")]
+    uv_steps = _uv_steps(job)
     assert [step["env"]["UV_HTTP_TIMEOUT"] for step in uv_steps] == ["120"] * len(uv_steps)
 
 
@@ -270,21 +280,26 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
         assert step["timeout-minutes"] == 5
 
 
-def test_gui_uv_cache_is_lane_private_and_survives_the_job() -> None:
-    """#1921: a run-scoped cache re-downloaded the whole lock nightly and timed out."""
+def test_gui_uv_cache_is_lane_private_and_shared_by_the_pool() -> None:
+    """#1921: a run-scoped cache re-downloaded the whole lock nightly and timed out; a per-runner
+    one made the pool pay six cold fetches of a ~29 KB/s link."""
     job = _workflow(GUI)["jobs"]["report"]
-    shared = "${{ runner.tool_cache }}/ppma-gui-uv"
+    steps = job["steps"]
     # `runner` is not an allowed context in job-level `env`; GitHub would reject the whole
-    # workflow file and create no job at all, so the cache is set on each uv step instead.
+    # workflow file and create no job at all.
     assert "UV_CACHE_DIR" not in job.get("env", {})
-    uv_steps = [step for step in job["steps"] if "uv " in step.get("run", "")]
-    assert uv_steps
+    uv_steps = _uv_steps(job)
+    # No step may pin its own cache: a per-step value would win over `$GITHUB_ENV` and put the
+    # cache back under a per-runner path (or `runner.temp`, which is wiped between jobs).
     for step in uv_steps:
-        # `runner.temp` is wiped between jobs: a path there is a cold sync on every night, and
-        # the CN host's sync then exceeds the step cap and the lane produces no evidence at all.
-        assert step["env"]["UV_CACHE_DIR"] == shared
+        assert "UV_CACHE_DIR" not in step.get("env", {})
         # A lock left by a step killed at its cap must not hold the next step's uv for 300 s.
         assert step["env"]["UV_LOCK_TIMEOUT"] == "120"
+    # The cache step runs before the first uv step and writes one pool-wide directory.
+    cache = next(step for step in steps if step.get("id") == "cache")
+    assert 'cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma-gui-uv"' in cache["run"]
+    assert 'echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"' in cache["run"]
+    assert steps.index(cache) < steps.index(uv_steps[0])
 
 
 def test_gui_browser_is_provisioned_once_per_runner() -> None:
@@ -315,7 +330,7 @@ def test_gui_spec_matches_reusable_nightly_contract() -> None:
     assert "GUI controls browser report (manual)" not in spec
     assert "**manual-only**" not in spec
     assert "60-minute outer timeout" not in spec
-    assert "130-minute" in spec
+    assert "180-minute" in spec
     assert "110-minute" not in spec
     # Both jobs run on the pool that can actually install the pinned browser.
     assert "ppma-ci-cn-check" in spec
