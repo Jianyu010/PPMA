@@ -8,3 +8,9 @@
   `number` but no `id`. Local-repository events (commits, branch switches, merges) still name no
   item and are unchanged, and an item the model files under another category keeps its own entry
   as before.
+- 2026-10-29 — **A change held before the upgrade still names its item (#1279 review F3)**: the
+  `ITEM` schema now requires the id, and the settler persists held changes across restarts. A
+  change persisted by the version before this one names no id, so `Settler.load` backfills
+  `<owner/name>#<number>` from the payload's `repo` and `number`. Without it, folding such a change
+  after an upgrade would emit a report the connector's own schema rejects, losing up to `MAX_HOLD`
+  of held activity for that item.
