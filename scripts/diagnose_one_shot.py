@@ -26,8 +26,10 @@ _KEYS = (
 )
 
 
-def _object(raw: str) -> dict[str, Any]:
+def _object(raw: object) -> dict[str, Any]:
     """A malformed record means we cannot claim a command was absent."""
+    if not isinstance(raw, str):
+        raise ValueError("a selected PPMA record has no JSON text")
     value = json.loads(raw)
     if not isinstance(value, dict):
         raise ValueError("a selected PPMA record was not a JSON object")
@@ -71,6 +73,14 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
     connection = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         connection.execute("PRAGMA query_only=ON")
+        state_rows = connection.execute(
+            "SELECT COUNT(*) FROM state WHERE space = ?", (space,)
+        ).fetchone()[0]
+        event_rows = connection.execute(
+            "SELECT COUNT(*) FROM events WHERE space = ?", (space,)
+        ).fetchone()[0]
+        if not state_rows and not event_rows:
+            raise ValueError("no records in selected space; verify database and --space")
         states: dict[str, dict[str, Any]] = {}
         provenance: dict[str, str] = {}
         for key, raw, provenance_raw in connection.execute(
@@ -122,19 +132,25 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
 
     writes: list[dict[str, Any]] = []
     notices: list[dict[str, Any]] = []
-    # A receipt record is ``Receipt.model_dump(mode="json")`` written by
-    # ``commander/receipts.deltas()`` under ``receipts/<event_id>/<digest>``; the command that
-    # caused the effect is one of its fields, so counting by it needs no join and no key parsing.
     receipt_counts = Counter(
         record.get("command_id")
         for key, record in states.items()
         if key.startswith("receipts/") and isinstance(record.get("command_id"), str)
     )
+    # Actual Receipt records contain command_id (core/commander/receipts.py). The key
+    # is event_id/digest, but the value links each receipt back to its issued command.
     for key, command in states.items():
-        if not key.startswith("commands/") or not _in_window(command.get("issued_at"), begin, end):
+        if not key.startswith("commands/"):
             continue
         command_id = key.removeprefix("commands/")
         operation = command.get("type")
+        issued_at = command.get("issued_at")
+        if not isinstance(issued_at, str):
+            raise ValueError("stored command has no valid issued_at")
+        issued_in_window = _in_window(issued_at, begin, end)
+        has_window_outcome = command_id in outcomes
+        if not issued_in_window and not has_window_outcome:
+            continue
         if operation in WRITE_TOOLS and command.get("target") == "obsidian":
             work = states.get(f"surface/work/{command_id}", {})
             args = command.get("args")
@@ -143,7 +159,8 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
                 {
                     "command_id": command_id,
                     "decision_id": command.get("decision_id"),
-                    "issued_at": command["issued_at"],
+                    "issued_at": issued_at,
+                    "issued_in_window": issued_in_window,
                     "trigger_hash": provenance.get(key),
                     "operation": operation,
                     "resource_hash": _hash(
@@ -155,14 +172,14 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
                     "outcomes": outcomes.get(command_id, []),
                 }
             )
-        elif operation == "ui.notify":
+        elif operation == "ui.notify" and issued_in_window:
             args = command.get("args")
             args = args if isinstance(args, dict) else {}
             notices.append(
                 {
                     "command_id": command_id,
                     "decision_id": command.get("decision_id"),
-                    "issued_at": command["issued_at"],
+                    "issued_at": issued_at,
                     "trigger_hash": provenance.get(key),
                     "text_hash": _hash([args.get("title"), args.get("body")]),
                     "outcome_count": len(outcomes.get(command_id, [])),
@@ -200,11 +217,13 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
                 }
             )
 
-    writes.sort(key=lambda item: (item["issued_at"], item["command_id"]))
-    notices.sort(key=lambda item: (item["issued_at"], item["command_id"]))
+    writes.sort(key=lambda item: (_date(item["issued_at"]), item["command_id"]))
+    notices.sort(key=lambda item: (_date(item["issued_at"]), item["command_id"]))
     signals = []
-    if len(writes) > 1:
+    if sum(item["issued_in_window"] for item in writes) > 1:
         signals.append("multiple_write_commands: compare resource hashes and new user requests")
+    if any(not item["issued_in_window"] for item in writes):
+        signals.append("older_write_command_has_window_outcome: check delayed completion or replay")
     if any(len(item["outcomes"]) > 1 for item in writes):
         signals.append("repeated_outcomes_for_one_command_id")
     if plans:
@@ -214,14 +233,40 @@ def diagnose(db: Path, *, start: date, days: int = 2, space: str = "me") -> dict
     return {
         "window_utc": [begin.isoformat(), end.isoformat()],
         "space": space,
+        "coverage": {
+            "state_rows_in_space": state_rows,
+            "event_rows_in_space": event_rows,
+            "recognized_state_records": len(states),
+            "events_in_window": len(events),
+            "commands_in_window": sum(
+                1
+                for key, value in states.items()
+                if key.startswith("commands/") and _in_window(value.get("issued_at"), begin, end)
+            ),
+        },
         "user_requests": requests,
         "obsidian_writes": _limited(writes),
         "notifications": _limited(notices),
         "recurring_plans": _limited(plans),
         "timers_due": _limited(timers),
         "counts_per_day": {
-            "writes": dict(Counter(item["issued_at"][:10] for item in writes)),
-            "notifications": dict(Counter(item["issued_at"][:10] for item in notices)),
+            "writes": dict(
+                Counter(
+                    _date(item["issued_at"]).date().isoformat()
+                    for item in writes
+                    if item["issued_in_window"]
+                )
+            ),
+            "notifications": dict(
+                Counter(_date(item["issued_at"]).date().isoformat() for item in notices)
+            ),
+            "write_outcomes": dict(
+                Counter(
+                    _date(outcome["at"]).date().isoformat()
+                    for item in writes
+                    for outcome in item["outcomes"]
+                )
+            ),
         },
         "signals_not_verdicts": signals,
         "caution": (
@@ -240,7 +285,9 @@ def main() -> int:
     args = parser.parse_args()
     try:
         report = diagnose(args.database, start=args.start, days=args.days, space=args.space)
-    except (ValueError, sqlite3.Error) as error:
+    except sqlite3.Error:
+        parser.error("database read failed; use an intact PPMA SQLite backup with its WAL included")
+    except ValueError as error:
         parser.error(f"cannot produce reliable evidence: {type(error).__name__}")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
