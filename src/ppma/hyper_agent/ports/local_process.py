@@ -8,10 +8,11 @@ The install flow has three ways to reach a service, and only one of them gives P
   and then, and only then, may it stop one.
 
 Ownership is not a flag this module keeps; it is a claim the host can check. A pid alone is not
-identity — the operating system reuses them — so a handle also carries the command PPMA launched,
-and :meth:`LocalProcessHost.running` answers "is the process with this pid still *that* command".
-A host that cannot confirm it must answer ``False``: refusing to stop is always safe, stopping the
-owner's own daemon is not (D11, D12).
+identity — the operating system reuses them — so a handle also carries what PPMA launched: the argv
+and the moment it started. :meth:`LocalProcessHost.running` answers "is the process with this pid
+still *that* launch", and a name is not enough, because the owner's own ``ollama serve`` has the
+same one. A host that cannot confirm it must answer ``False``: refusing to stop is always safe,
+stopping the owner's own daemon is not (D11, D12).
 """
 
 from __future__ import annotations
@@ -25,14 +26,18 @@ from pydantic import BaseModel, Field
 class ProcessHandle(BaseModel):
     """One runtime process PPMA started, with what is needed to recognise it later.
 
-    ``command`` is the launch command's basename, kept so the ownership check compares a name
-    rather than trusting a pid: ``ollama`` at a pid PPMA remembers, or nothing.
+    ``command`` is the launch command's basename and ``argv`` the whole command line as launched:
+    the argv is what the ownership check compares, because a bare name cannot tell PPMA's runtime
+    from the owner's. ``started_at`` dates the launch, the second half of that proof — a reused
+    pid running the same command from the same path is only PPMA's if it also started then.
     """
 
     pid: int = Field(gt=0)
     endpoint: str = Field(min_length=1)
     """The loopback address the process was told to serve, as the owner's PPMA will call it."""
     command: str = Field(min_length=1)
+    argv: tuple[str, ...] = ()
+    """The argv PPMA launched, verbatim; empty on a record that never wrote one down."""
     started_at: datetime
 
 

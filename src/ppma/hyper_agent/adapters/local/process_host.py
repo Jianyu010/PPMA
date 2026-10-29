@@ -6,9 +6,12 @@ Three decisions are worth stating, because each is a way a launcher can hurt som
 model name or a path can never become a command (§8.4, D16).
 
 *No guessing about identity.* A pid is reused by the operating system, so a remembered pid says
-nothing on its own. :meth:`PosixProcessHost.running` reads the process's command line with ``ps``
-and answers yes only when it still names the command PPMA launched. When ``ps`` cannot answer, the
-answer is no — refusing to stop something is safe, stopping the owner's daemon is not (D11, D12).
+nothing on its own, and neither does its command name: an owner who runs ``ollama serve`` from the
+same path has a process no name can tell from PPMA's. :meth:`PosixProcessHost.running` therefore
+re-reads what the process says about itself — the whole command line, and the wall-clock moment it
+started — and answers yes only when both still name the launch PPMA recorded. When ``ps`` cannot
+answer, or a handle never wrote its launch down, the answer is no: refusing to stop something is
+safe, stopping the owner's daemon is not (D11, D12).
 
 *No force.* A stop sends ``SIGTERM`` and waits a bounded time for the process to leave. It never
 escalates to ``SIGKILL``: a runtime that ignores a polite exit is reported as still running, which
@@ -35,6 +38,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -62,6 +66,24 @@ _COMMAND = "ollama"
 _CONTEXT_ENV = "OLLAMA_CONTEXT_LENGTH"
 """The variable a runtime reads as its default window: PPMA sets it when it knows the window."""
 
+START_SECONDS = 2.0
+"""How far a process's reported start may sit from the moment PPMA recorded, and still be the same
+launch. ``ps`` prints whole seconds and the record is taken just after the process exists, so the
+two differ by up to a second; anything further apart is a different process that took the pid."""
+
+_DAYS = frozenset({"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"})
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+"""``ps``'s stamp is read against English names: ``LC_ALL=C`` is handed to ``ps`` so a machine whose
+terminal speaks another language still answers in one spelling this module can read."""
+
+
+@dataclass(frozen=True)
+class ProcessFacts:
+    """What a live pid says about itself: the command line it runs, and when it started."""
+
+    command_line: str
+    started_at: datetime
+
 
 class PosixProcessHost:
     """``LocalProcessHost`` over ``fork``/``exec``: the only place PPMA starts a runtime.
@@ -80,7 +102,7 @@ class PosixProcessHost:
         popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
         env: Callable[[], dict[str, str]] = lambda: dict(os.environ),
         kill: Callable[[int, int], None] = os.kill,
-        command_line: Callable[[int], str | None] | None = None,
+        facts: Callable[[int], ProcessFacts | None] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -92,7 +114,7 @@ class PosixProcessHost:
         self._popen = popen
         self._env = env
         self._kill = kill
-        self._command_line = command_line if command_line is not None else _ps_command_line
+        self._facts = facts if facts is not None else read_process_facts
         self._clock = clock
         self._monotonic = monotonic
         self._sleep = sleep
@@ -142,16 +164,39 @@ class PosixProcessHost:
             pid=process.pid,
             endpoint=endpoint,
             command=Path(executable).name,
+            argv=(executable, "serve"),
             started_at=self._clock(),
         )
 
     def running(self, handle: ProcessHandle) -> bool:
-        """Whether that pid is alive and still runs the command PPMA launched there."""
-        command = self._command_line(handle.pid)
-        if command is None:
+        """Whether that pid is alive and still *this* launch, not one that merely looks like it."""
+        facts = self._facts(handle.pid)
+        if facts is None:
             # ``ps`` could not answer: an unknown process is not PPMA's to stop (D11).
             return False
-        return Path(command.split(maxsplit=1)[0]).name == handle.command
+        printed = facts.command_line.split()
+        if not handle.argv or len(printed) != len(handle.argv):
+            # A handle that never wrote its launch down cannot prove it owns this pid, and a line
+            # ``ps`` cut short — or one whose argument held spaces, which ``ps`` joins with the
+            # next — is not the launch either. PPMA launches only ``<runtime> serve``, so nothing
+            # it started is ever refused for that.
+            return False
+        program, *tail = printed
+        if Path(program).name.lower() != Path(handle.argv[0]).name.lower():
+            # Not the path: ``ps`` prints the program the kernel started, which is the resolved one
+            # (a Homebrew symlink reads as its cellar path) and, for a launcher that re-execs, not
+            # even the same file. The name still says which program it is.
+            return False
+        if tuple(tail) != handle.argv[1:]:
+            # The owner runs ``ollama serve`` from the same path, which reads exactly like PPMA's;
+            # a different argument list settles it as not PPMA's at all.
+            return False
+        recorded = handle.started_at
+        if recorded.tzinfo is None:
+            recorded = recorded.replace(tzinfo=UTC)
+        # What separates PPMA's runtime from the owner's is *when* it started: a reused pid belongs
+        # to a process that began later, so a stamp after the record is never the launch PPMA made.
+        return 0.0 <= (recorded - facts.started_at).total_seconds() <= START_SECONDS
 
     def stop(self, handle: ProcessHandle) -> bool:
         """Ask it to exit, and report whether it did; never escalate past ``SIGTERM``."""
@@ -185,19 +230,57 @@ def split_endpoint(endpoint: str) -> tuple[str, int]:
     return host, port
 
 
-def _ps_command_line(pid: int) -> str | None:
-    """The command line of ``pid`` as ``ps`` reports it, or ``None`` when it cannot be read."""
+def read_process_facts(pid: int) -> ProcessFacts | None:
+    """What ``pid`` says about itself as ``ps`` reports it, or ``None`` when it cannot be read.
+
+    The two fields are read one call at a time on purpose: ``ps`` shares one line's width between
+    the columns asked for, so ``command`` beside ``lstart`` is silently cut to a few characters and
+    would never equal the argv PPMA launched. Read alone, each column is complete.
+    """
+    command = _ps_field("command=", pid)
+    stamp = _ps_field("lstart=", pid)
+    if command is None or stamp is None:
+        return None
+    return parse_process_facts(f"{command} {stamp}")
+
+
+def _ps_field(field: str, pid: int) -> str | None:
+    """One ``ps`` column for one pid, or ``None`` when ``ps`` cannot answer for it."""
     try:
-        # argv, no shell, and only used to read one process's own command line.
+        # argv, no shell, and only used to read one process's own facts.
         result = subprocess.run(
-            ["ps", "-o", "command=", "-p", str(pid)],
+            ["ps", "-o", field, "-ww", "-p", str(pid)],
             capture_output=True,
             check=False,
             timeout=10,
+            # The stamp is parsed against English names, so the terminal's language cannot decide
+            # whether PPMA recognises its own runtime.
+            env={**os.environ, "LC_ALL": "C", "LANG": "C"},
         )
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
         return None
-    text = result.stdout.decode(errors="replace").strip()
-    return text or None
+    return result.stdout.decode(errors="replace").strip() or None
+
+
+def parse_process_facts(printed: str) -> ProcessFacts | None:
+    """One ``ps`` line — ``<command line> <Day> <Mon> <d> <HH:MM:SS> <YYYY>`` — or ``None``.
+
+    The command line is read from the right, because it is the field that may itself contain
+    spaces; a line that does not end in a stamp this module can read says nothing it may act on.
+    """
+    parts = printed.strip().rsplit(maxsplit=5)
+    if len(parts) != 6:
+        return None
+    command, weekday, month, day, clock, year = parts
+    if not command or weekday not in _DAYS or month not in _MONTHS:
+        return None
+    try:
+        hour, minute, second = (int(field) for field in clock.split(":"))
+        printed_at = datetime(int(year), _MONTHS.index(month) + 1, int(day), hour, minute, second)
+    except ValueError:
+        return None
+    # ``ps`` prints local wall-clock time with no zone, so the stamp is only an instant once it is
+    # read back in the zone it was printed in.
+    return ProcessFacts(command_line=command, started_at=printed_at.astimezone())
