@@ -30,6 +30,18 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-29 — **Since the last nightly** (98 changes, in `docs/status-log.md`): Nightly E2E now
+  uses PPMA's real evidence (#1468); Weekly runs decide by D4's two-of-three rate, treat
+  model_call_refused as a lost sample not a hard veto, and screen endpoint credentials
+  (#1284,#1287). install-clean/linux-stable, linking-native-app/native-sender, and six live-row
+  cases run through install_entrypoint.py, link_entrypoint.py, and live_entrypoint.py (#1785).
+  Effects follow the answered ui.ask through answers_to/answer refs (#111); restart ends missions
+  whose deadline_at passed (#171). POST/GET /_local/deliveries publishes owner-confirmed draft PRs
+  (#1826); Claude Code and Codex missions accept live input (#279). SQLite is SCHEMA_VERSION 2,
+  refusing newer layouts with StorageSchemaError/BackupError (#157); installs default to
+  PPMA_CHANNEL=nightly with signed connectors (#1962). Blocked GUI lanes write
+  .ppma/gui-results/not-run.json (#1921).
+
 - 2026-10-28 — **Since the last nightly** (120 changes, in `docs/status-log.md`): Record/Replay
   stores prompt-cache usage (#158). Regression tooling now rejects symlinked `records/`, `resets/`
   and history roots, supports per-scenario comparison, verifies D9 invariants per attempt, and
@@ -161,21 +173,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   `ui.notify`/`ui.deliver_brief` (`FeedItem.app`), routes space `me` `ui.ask` to `inbox`. Google 403
   `SERVICE_DISABLED` raises `ServiceDisabledError`; rate limits raise `ProviderError(429)`
   (#741/#747). Request box #662 answers from memory.
-
-- 2026-10-18 — **Since the last nightly** (38 changes, in `docs/status-log.md`): Stable releases
-  (ADR-0021 Amendment 4): `ppma-vX.Y.Z` every other Friday from 2026-10-23 through
-  `release-ppma.yml`, proved by a green nightly (soak and `make live`) and an upgrade test;
-  `install.sh` installs stable by default (`PPMA_CHANNEL=main` for rolling), and an update runs the
-  new version's installer. No gate needs `ready` (Amendment 6); `LABELING.md` is the label standard,
-  new issues are labelled automatically, and the `ppma-gate` hook is `tools/ci/gate-job-started`.
-  Connectors are added from the GUI, downloaded signed, and connect Google accounts from the GUI
-  through the system proxy; standalone connectors (`eventkit`, `code`) install as their own tools
-  and start at login (ADR-0037); `notify` is retired. The PPMA app is the `inbox` app: home feed,
-  request box (`POST /_local/requests`), desktop notifications and question windows (ADR-0038);
-  `ui.*` to `inbox` needs no flow clearance. Also: times in the user's timezone, intake reads an
-  event's own pictures first (ADR-0036), a question answered, dismissed or left silent is not asked
-  again, the user's newer word supersedes the older, a mission completes on its deliverable, CLI
-  agents get the system proxy and never inherit a host Claude Code session.
 
 ## 3. Read before working
 
