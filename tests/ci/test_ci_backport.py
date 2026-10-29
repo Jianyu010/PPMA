@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 import urllib.error
 import urllib.parse
 from email.message import Message
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 from scripts.ci_backport import (
     _CONFLICT,
@@ -22,6 +25,7 @@ from scripts.ci_backport import (
     next_patch,
     prepare,
     publish,
+    publish_all,
     release_branch,
 )
 from scripts.ci_gate import GitHub
@@ -29,6 +33,9 @@ from scripts.ci_upgrade import Result
 
 PYPROJECT = '[project]\nname = "ppma"\nversion = "1.2.0"\n'
 CHANGELOG = "## 1.2.0 — 2026-10-09\n- the first stable release\n"
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / "scripts"
+WORKFLOW = ROOT / ".github" / "workflows" / "release-backport.yml"
 
 
 # ---------------------------------------------------------------- pure decisions
@@ -142,6 +149,7 @@ class FakeGitHub(GitHub):
         pull_data: dict[str, Any] | None = None,
         pr_files: list[str] | None = None,
         open_prs: list[dict[str, Any]] | None = None,
+        closed_prs: list[dict[str, Any]] | None = None,
     ) -> None:
         super().__init__("o/r", "t")
         self.trees = trees
@@ -152,6 +160,7 @@ class FakeGitHub(GitHub):
         self.pull_data = pull_data or {}
         self.pr_files = pr_files or []
         self.open_prs = open_prs or []
+        self.closed_prs = closed_prs or []
         self.writes: list[tuple[str, str, Any]] = []
         self.commit_shas: list[str] = []
         self.made = 0
@@ -192,7 +201,7 @@ class FakeGitHub(GitHub):
 
         if path.startswith("/pulls?"):
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(f"http://x{path}").query)
-            found = self.open_prs
+            found = self.closed_prs if query.get("state") == ["closed"] else self.open_prs
             if "head" in query:
                 wanted = str(query["head"][0]).split(":", 1)[-1]
                 found = [p for p in found if p["head"]["ref"] == wanted]
@@ -284,6 +293,17 @@ def repository(**changes: Any) -> FakeGitHub:
     }
     state.update(changes)
     return FakeGitHub(**state)
+
+
+def merged(sha: str, *, branch: str = "release/1.2") -> dict[str, Any]:
+    """The backport PR a person merged into `branch`, which moved it to `sha`."""
+    return {
+        "number": 900,
+        "merged_at": "2026-10-30T09:00:00Z",
+        "merge_commit_sha": sha,
+        "head": {"ref": "backport/1.2/pr-42"},
+        "base": {"ref": branch},
+    }
 
 
 def passed(previous: str | None, sha: str, version: str) -> Result:
@@ -442,6 +462,7 @@ def test_publish_tags_the_merged_patch_at_the_branch_head() -> None:
     gh = repository(
         branches={"release/1.2": "head1"},
         trees={"head1": {**BASE_TREE, "pyproject.toml": "pyproject-next"}},
+        closed_prs=[merged("head1")],
     )
     gh.blobs["pyproject-next"] = PYPROJECT.replace("1.2.0", "1.2.1")
     gh.blobs["changelog"] = "## 1.2.1 — 2026-10-30\n- the backported fix\n\n" + CHANGELOG
@@ -455,10 +476,40 @@ def test_publish_tags_the_merged_patch_at_the_branch_head() -> None:
     assert "the backported fix" in write[2]["body"]
 
 
+def test_publish_refuses_a_head_that_no_merged_pr_produced() -> None:
+    # A person's own commit on the release branch is not a release: nothing here tags it.
+    gh = repository(
+        branches={"release/1.2": "head1"},
+        trees={"head1": {**BASE_TREE, "pyproject.toml": "pyproject-next"}},
+        closed_prs=[merged("head0")],
+    )
+    gh.blobs["pyproject-next"] = PYPROJECT.replace("1.2.0", "1.2.1")
+
+    said = publish(Backport(gh), "release/1.2", dry_run=False)
+
+    assert said == "publish: release/1.2 at head1 is not the merge of a backport PR"
+    assert gh.writes == []
+
+
+def test_publish_refuses_a_closed_pr_that_was_never_merged() -> None:
+    gh = repository(
+        branches={"release/1.2": "head1"},
+        trees={"head1": {**BASE_TREE, "pyproject.toml": "pyproject-next"}},
+        closed_prs=[{**merged("head1"), "merged_at": None}],
+    )
+    gh.blobs["pyproject-next"] = PYPROJECT.replace("1.2.0", "1.2.1")
+
+    said = publish(Backport(gh), "release/1.2", dry_run=False)
+
+    assert said == "publish: release/1.2 at head1 is not the merge of a backport PR"
+    assert gh.writes == []
+
+
 def test_publish_refuses_a_version_off_the_release_line() -> None:
     gh = repository(
         branches={"release/1.2": "head1"},
         trees={"head1": {**BASE_TREE, "pyproject.toml": "pyproject-next"}},
+        closed_prs=[merged("head1")],
     )
     gh.blobs["pyproject-next"] = PYPROJECT.replace("1.2.0", "1.3.0")
 
@@ -472,6 +523,7 @@ def test_publish_does_not_tag_twice() -> None:
         tags={"ppma-v1.2.0": "tag120", "ppma-v1.2.1": "older"},
         branches={"release/1.2": "head1"},
         trees={"head1": {**BASE_TREE, "pyproject.toml": "pyproject-next"}},
+        closed_prs=[merged("head1")],
     )
     gh.blobs["pyproject-next"] = PYPROJECT.replace("1.2.0", "1.2.1")
 
@@ -485,3 +537,78 @@ def test_publish_ignores_a_branch_that_is_not_a_release_line() -> None:
     gh = repository()
 
     assert "is not a release branch" in publish(Backport(gh), "main", dry_run=False)
+
+
+def test_publish_all_releases_every_line_and_skips_the_tagged_one() -> None:
+    gh = repository(
+        branches={"release/1.2": "head1", "release/1.3": "head3"},
+        trees={
+            "head1": {**BASE_TREE, "pyproject.toml": "pyproject-121"},
+            "head3": {**BASE_TREE, "pyproject.toml": "pyproject-130"},
+        },
+        closed_prs=[merged("head1"), merged("head3", branch="release/1.3")],
+    )
+    gh.blobs["pyproject-121"] = PYPROJECT.replace("1.2.0", "1.2.1")
+    gh.blobs["pyproject-130"] = PYPROJECT.replace("1.2.0", "1.3.0")
+    gh.tag_refs["ppma-v1.3.0"] = "tag130"  # 1.3 is the night's own tag, not a backport patch
+
+    said = publish_all(Backport(gh), dry_run=False)
+
+    assert said == "publish: released ppma-v1.2.1 at head1\npublish: ppma-v1.3.0 already exists"
+    (write,) = [w for w in gh.writes if w[1] == "/releases"]
+    assert write[2]["tag_name"] == "ppma-v1.2.1"
+
+
+def test_publish_all_reports_a_broken_line_and_carries_on() -> None:
+    gh = repository(
+        branches={"release/1.2": "head1", "release/1.3": "head3"},
+        trees={
+            "head1": {**BASE_TREE, "pyproject.toml": "pyproject-130"},
+            "head3": {**BASE_TREE, "pyproject.toml": "pyproject-131"},
+        },
+        closed_prs=[merged("head1"), merged("head3", branch="release/1.3")],
+    )
+    gh.blobs["pyproject-130"] = PYPROJECT.replace("1.2.0", "1.3.0")  # release/1.2 names 1.3.0
+    gh.blobs["pyproject-131"] = PYPROJECT.replace("1.2.0", "1.3.1")
+
+    said = publish_all(Backport(gh), dry_run=False)
+
+    assert said.splitlines()[0].startswith("publish: release/1.2: ")
+    assert "not a 1.2 patch" in said
+    assert said.splitlines()[1] == "publish: released ppma-v1.3.1 at head3"
+
+
+def test_publish_all_says_so_when_there_is_no_release_branch() -> None:
+    assert publish_all(Backport(repository()), dry_run=False) == "publish: no release/ branch yet"
+
+
+def imports(name: str, seen: set[str]) -> set[str]:
+    """``name`` and every ``scripts`` module it imports at load time, transitively."""
+    if name in seen:
+        return seen
+    seen.add(name)
+    text = (SCRIPTS / f"{name}.py").read_text(encoding="utf-8")
+    for match in re.finditer(r"^from scripts(?:\.(\w+))? import (\w+)", text, re.MULTILINE):
+        imports(match.group(1) or match.group(2), seen)
+    return seen
+
+
+def test_the_workflow_publishes_from_main_and_fetches_what_the_jobs_import() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))
+    # A push to release/* runs the pushed commit's workflow file and the runner hook admits
+    # main's ref only, so publishing cannot hang off that push (#2068 F2).
+    assert "push" not in triggers
+    assert triggers["schedule"] == [{"cron": "*/30 * * * *"}]
+    jobs = workflow["jobs"]
+    publish_job = jobs["publish"]
+    assert "github.event_name == 'schedule'" in publish_job["if"]
+    assert "inputs.branch != ''" in publish_job["if"]
+    assert "schedule" not in jobs["prepare"]["if"]
+    needed = {f"{name}.py" for name in imports("ci_backport", set())}
+    for job in (jobs["prepare"], jobs["publish"]):
+        fetch = job["steps"][0]["run"]
+        listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).split())  # type: ignore[union-attr]
+        # Both jobs fetch the same six from main; ci_release imports ci_upgrade, and ci_cadence
+        # arrives with the freeze gate, so a missing import breaks the job (#2068 F1).
+        assert needed <= listed, job

@@ -470,11 +470,14 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
   the PR; a conflict opens no PR and comments on the original instead. The cherry-pick is a
   three-way per-file merge over the API's trees (`scripts/ci_backport.py`), because GitHub has no
   cherry-pick API and git to github.com stalls on hp-laptop. The PR takes tier 1 only — the merger
-  still merges into `main` only — so a person merges it, and that push tags `ppma-vX.Y.(Z+1)` at
-  the head and publishes the Release. The live tests this point asks for on the backport head have
-  no lane: `nightly.yml`'s `live` job checks out `main`'s code only and spends model calls behind
-  the gateway secrets. The PR carries tier 1 and the upgrade test from `ppma-vX.Y.Z`, and says so
-  in its body; #527 tracks the gap.
+  still merges into `main` only — so a person merges it. The tag does not follow that push: GitHub
+  runs the pushed commit's workflow file (a branch cut from an older tag has none), and the runner
+  hook admits `refs/heads/main` only, so `publish` runs every 30 minutes from `main` instead. It
+  tags `ppma-vX.Y.(Z+1)` and publishes the Release only where a release branch's head is the merge
+  commit of a merged backport PR, so a person's own commit on that branch is never released. The
+  live tests this point asks for on the backport head have no lane: `nightly.yml`'s `live` job
+  checks out `main`'s code only and spends model calls behind the gateway secrets. The PR carries
+  tier 1 and the upgrade test from `ppma-vX.Y.Z`, and says so in its body; #527 tracks the gap.
 
 ## Amendment 5 (Proposed 2026-10-18, #523)
 

@@ -7,9 +7,12 @@ second commit bumps the patch version. A cherry-pick that conflicts opens **no**
 PR gets one comment naming the paths, and a person resolves it by hand.
 
 Nothing here merges. `scripts/ci_gate.py` refuses a non-`main` base ("targets a non-default
-branch; tier 1 only"), so the backport PR takes tier 1 from `ci.yml` and a person merges it; the
-push to `release/X.Y` then runs `python3 -m scripts.ci_backport publish`, which tags
-`ppma-vX.Y.(Z+1)` at the merge head and publishes the GitHub Release.
+branch; tier 1 only"), so the backport PR takes tier 1 from `ci.yml` and a person merges it. The
+tag follows from `main`, not from that push: a push to `release/X.Y` starts no workflow that
+`main`'s code can run (GitHub runs the workflow file of the pushed commit, and the runner hook
+admits `refs/heads/main` only), so `publish` runs on a schedule from `main`, finds each
+`release/X.Y` whose head is the merge commit of a merged backport PR, tags `ppma-vX.Y.(Z+1)` there
+and publishes the GitHub Release. A head no merged PR produced is never tagged.
 
 The ADR also asks for the live tests on the backport head. They cannot run there: `nightly.yml`'s
 `live` job checks out `main`'s code only and spends model calls behind the gateway secrets, so the
@@ -319,6 +322,28 @@ class Backport:
             if str((pull.get("head") or {}).get("ref") or "").startswith("backport/")
         ]
 
+    def release_branches(self) -> dict[str, str]:
+        """Every `release/X.Y` branch and the head a merge left on it."""
+        refs = self.gh.call("GET", "/git/matching-refs/heads/release/") or []
+        found: dict[str, str] = {}
+        for ref in refs:
+            name = str(ref.get("ref") or "").removeprefix("refs/heads/")
+            sha = str((ref.get("object") or {}).get("sha") or "")
+            if BRANCH.fullmatch(name) and sha:
+                found[name] = sha
+        return found
+
+    def merged_into(self, branch: str, tip: str) -> dict[str, Any] | None:
+        """The merged backport PR whose merge advanced `branch` to `tip`, or `None`.
+
+        A person merges the backport PR and GitHub moves `branch` to that PR's merge commit, so a
+        head that no merged PR produced is not a release: nothing tags it.
+        """
+        for pull in self.gh.pages(f"/pulls?state=closed&base={branch}"):
+            if pull.get("merged_at") and str(pull.get("merge_commit_sha") or "") == tip:
+                return pull
+        return None
+
     def note(self, number: int, text: str) -> None:
         """Tell the original PR why no backport PR was opened, once per reason."""
         try:
@@ -338,8 +363,8 @@ def body(number: int, line: str, tag: str, version: str, evidence: str) -> str:
         f"bumps the patch to `{version}`: the cherry-picked commit, then one commit that sets "
         "the version and dates its CHANGELOG section.\n\n"
         "Nothing merges this automatically — `ci_gate.py` gives a PR against a non-`main` base "
-        "tier 1 only. A person merges it, and that push tags "
-        f"`{TAG_PREFIX}{version}` and publishes the Release.\n\n"
+        "tier 1 only. A person merges it, and the half-hourly scheduled run tags "
+        f"`{TAG_PREFIX}{version}` at the merge head and publishes the Release.\n\n"
         "The live tests are **not** part of this evidence: `nightly.yml`'s `live` job checks out "
         "`main`'s code only and spends model calls behind the gateway secrets, so there is no lane "
         "that can run them on a release branch (#527).\n\n"
@@ -479,6 +504,20 @@ def _bump(rel: Backport, parent: str, version: str) -> str | None:
     return rel.commit(parent, files, message)
 
 
+def publish_all(rel: Backport, *, dry_run: bool) -> str:
+    """Publish every release line whose merged patch carries no tag yet (the scheduled run)."""
+    branches = rel.release_branches()
+    if not branches:
+        return "publish: no release/ branch yet"
+    said = []
+    for branch in sorted(branches):
+        try:
+            said.append(publish(rel, branch, dry_run=dry_run))
+        except (ValueError, urllib.error.HTTPError) as exc:
+            said.append(f"publish: {branch}: {exc}")
+    return "\n".join(said)
+
+
 def publish(rel: Backport, branch: str, *, dry_run: bool) -> str:
     """Tag `ppma-vX.Y.(Z+1)` at the head of `branch` and publish its GitHub Release."""
     match = BRANCH.match(branch)
@@ -494,11 +533,13 @@ def publish(rel: Backport, branch: str, *, dry_run: bool) -> str:
     # The branch names the version to release: the backport's own bump commit set it, so it is
     # the number the person read in the PR, not one this job derives again.
     version = project_version(pyproject)
+    if not version.startswith(f"{line}."):
+        raise ValueError(f"{branch} names {version} at {tip[:12]}, which is not a {line} patch")
     tag = TAG_PREFIX + version
     if tag in rel.rel.tags():
         return f"publish: {tag} already exists"
-    if not version.startswith(f"{line}."):
-        raise ValueError(f"{branch} names {version} at {tip[:12]}, which is not a {line} patch")
+    if rel.merged_into(branch, tip) is None:
+        return f"publish: {branch} at {tip[:7]} is not the merge of a backport PR"
     if dry_run:
         return f"publish: would tag {tag} at {tip[:7]}"
     changelog = rel.rel.file("CHANGELOG.md", tip) or ""
@@ -525,13 +566,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ci_backport", description="stable release backports")
     parser.add_argument("command", choices=("prepare", "publish"))
     parser.add_argument("--pr", type=int, help="prepare: the merged PR carrying the label")
-    parser.add_argument("--branch", help="publish: the release branch that was pushed")
+    parser.add_argument(
+        "--branch", help="publish: one release branch (default: every release line)"
+    )
     parser.add_argument("--dry-run", action="store_true", help="read only, write nothing")
     args = parser.parse_args(argv)
     if args.command == "prepare" and not args.pr:
         parser.error("prepare needs --pr")
-    if args.command == "publish" and not args.branch:
-        parser.error("publish needs --branch")
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     rel = Backport(gh)
 
@@ -540,7 +581,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "publish":
-            print(publish(rel, str(args.branch), dry_run=args.dry_run))
+            if args.branch:
+                print(publish(rel, str(args.branch), dry_run=args.dry_run))
+            else:
+                print(publish_all(rel, dry_run=args.dry_run))
         else:
             print(prepare(rel, int(args.pr), dry_run=args.dry_run, upgrade=upgrade))
     except (ValueError, urllib.error.HTTPError) as exc:

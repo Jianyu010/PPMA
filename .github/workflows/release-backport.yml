@@ -2,25 +2,28 @@
 # `backport-X.Y`; the bot cherry-picks it onto `release/X.Y` (created from the newest
 # `ppma-vX.Y.Z` the first time) and opens a backport PR that also bumps the patch. A conflict opens
 # no PR and comments on the original instead. `ci_gate.py` gives a non-`main` base tier 1 only, so
-# a person merges the backport PR; the push to `release/X.Y` then tags `ppma-vX.Y.(Z+1)` at the
-# merge head and publishes the GitHub Release. Nothing here merges or approves anything.
+# a person merges the backport PR. Nothing here merges or approves anything.
 #
 # - prepare: the `labeled` event and a dispatch. The cherry-pick, the version bump and the upgrade
 #   test from the newest `ppma-vX.Y.Z` run here; the result is the PR's evidence. The PR is opened
 #   with PPMA_MERGE_TOKEN, because one opened with the workflow's token starts no workflows.
 #   Re-labelling is how a person retries: GitHub fires `labeled` only on a label that was absent.
-# - publish: a push to `release/*`, and a dispatch with `branch`.
+# - publish: a schedule and a dispatch with `branch`. Not a push to `release/*`: GitHub runs the
+#   pushed commit's workflow file (a branch cut from an older tag has none), and the runner hook
+#   admits `main`'s ref only, so that push can never run this job. The scheduled run reads the
+#   release branches from `main`, and tags `ppma-vX.Y.(Z+1)` only where the head is the merge
+#   commit of a merged backport PR; it then publishes the GitHub Release.
 #
 # Main's code on a `ppma-gate` runner, REST API only (scripts/ci_backport.py; git to github.com
-# stalls on hp-laptop, #518). Every script is fetched from `main`, never from the pushed ref: a
+# stalls on hp-laptop, #518). Every script is fetched from `main`, never from another ref: a
 # release branch is PR code, and these jobs hold `contents: write` (#342).
 name: Release backport
 
 on:
   pull_request_target:
     types: [labeled]
-  push:
-    branches: ["release/*"]
+  schedule:
+    - cron: "*/30 * * * *" # the tag follows a hand-merged backport PR within half an hour
   workflow_dispatch:
     inputs:
       pr:
@@ -50,12 +53,12 @@ jobs:
       pull-requests: write
     steps:
       - name: Fetch main's backport scripts (contents API, not git)
-        timeout-minutes: 4 # four files of at most 55 s each
+        timeout-minutes: 6 # six files of at most 55 s each
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/backport/scripts"
-          for f in ci_gate.py ci_release.py ci_upgrade.py ci_backport.py; do
+          for f in ci_gate.py ci_release.py ci_upgrade.py ci_backport.py ci_cadence.py ci_cadence_refs.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/backport/scripts/$f" \
@@ -75,19 +78,20 @@ jobs:
           python3 -m scripts.ci_backport prepare --pr "$PR"
 
   publish:
-    if: ${{ github.event_name == 'push' || inputs.branch != '' }}
+    if: ${{ github.event_name == 'schedule' || inputs.branch != '' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 10
     permissions:
       contents: write # the tag and the GitHub Release
+      pull-requests: read # only a merged backport PR's head may be tagged
     steps:
       - name: Fetch main's backport scripts (contents API, not git)
-        timeout-minutes: 4
+        timeout-minutes: 6 # six files of at most 55 s each
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/backport/scripts"
-          for f in ci_gate.py ci_release.py ci_backport.py; do
+          for f in ci_gate.py ci_release.py ci_upgrade.py ci_backport.py ci_cadence.py ci_cadence_refs.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/backport/scripts/$f" \
@@ -98,5 +102,10 @@ jobs:
         working-directory: ${{ runner.temp }}/backport
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          BRANCH: ${{ inputs.branch || github.ref_name }}
-        run: python3 -m scripts.ci_backport publish --branch "$BRANCH"
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          if [ -n "$BRANCH" ]; then
+            python3 -m scripts.ci_backport publish --branch "$BRANCH"
+          else
+            python3 -m scripts.ci_backport publish
+          fi
