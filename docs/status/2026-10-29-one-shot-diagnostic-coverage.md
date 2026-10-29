@@ -1,0 +1,1 @@
+- 2026-10-29 — **One-shot incident diagnostics avoid false cross-day conclusions (#1851)**: the read-only Obsidian probe now buckets commands by UTC, includes outcomes from older commands, reports source coverage, rejects absent/NULL JSON evidence and recommends a consistent SQLite backup; the actual 10/27–10/28 execution cause still needs owner-side verification.
