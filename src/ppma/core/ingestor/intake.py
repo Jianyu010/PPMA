@@ -97,6 +97,10 @@ async def run_intake(
         ),
         prompts.INTAKE_QUESTION,
         IntakeAnswer,
+        # No ``records=``: the list a verb indexes is this answer's own ``records``, so its length
+        # is not known before the ask and a schema ``maximum`` cannot describe it (#858, #2017).
+        # The bound is applied where the index meets the list — ``bind_args`` refuses a record
+        # outside ``answer.records``, and ``apply_verb`` turns that into a dropped application.
         schema=answer_schema.schema(IntakeAnswer, verbs.values()),
         context=[
             now_block(now),
