@@ -422,11 +422,14 @@ def _receipt_problem(receipt: Any, case: Case, *, backend: str) -> str | None:
         return f"calls_used {spent} is outside the case budget {case.budget.calls}"
     if "failure_code" in receipt:
         # A soft kind may accompany passing hard invariants; the flag still wins when a hard
-        # invariant failed alongside the refusal (#1284).
-        soft = receipt["failure_code"] in SOFT_FAILURE_CODES
+        # invariant failed alongside the refusal (#1284). ``failure_code`` is the child's JSON,
+        # so it is probed by equality only: a list or object in it must be refused here, never
+        # raise an unhashable-membership TypeError that aborts the lane (#2016 F1).
+        code = receipt["failure_code"]
+        soft = isinstance(code, str) and code in SOFT_FAILURE_CODES
         if receipt["hard_invariants"] and not soft:
             return "failure_code accompanies passing hard invariants"
-        if receipt["failure_code"] not in FAILURE_CODES:
+        if code not in FAILURE_CODES:
             return "failure_code is not an allowlisted kind"
     if backend == "fake" and spent != 0:
         return "the fake row cannot spend a call"

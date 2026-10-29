@@ -997,6 +997,32 @@ def test_live_failure_reason_is_allowlisted_before_publishing(
     assert "secret token" not in json.dumps(result)
 
 
+def test_an_unhashable_failure_code_is_refused_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2016 F1: the child's JSON may hold a list; refusing it is a row, never a lost lane."""
+
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        Path(args[0][-1]).write_text(
+            json.dumps(
+                {
+                    "steps": [True],
+                    "predicates": [True],
+                    "hard_invariants": False,
+                    "calls_used": 1,
+                    "failure_code": ["model_call_refused"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return _Reaped()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"{runner.REFUSED}: failure_code is not an allowlisted kind"
+
+
 def test_a_budget_refusal_costs_the_sample_and_never_the_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
