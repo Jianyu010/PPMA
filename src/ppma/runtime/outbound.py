@@ -17,10 +17,13 @@ Three properties are deliberate:
   and a crash between the external write and the state commit retries into the same branch.
 """
 
+from __future__ import annotations
+
 import asyncio
 import hashlib
 import logging
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -95,6 +98,8 @@ class OutboundDelivery:
         self._artifacts = MissionArtifacts(state, files)
         self._clock = clock
         self._locks: dict[str, asyncio.Lock] = {}
+        self._receipt_epoch: dict[str, int] = {}
+        self._recent: dict[str, tuple[float, int, tuple[DeliveryRecord, ...]]] = {}
 
     async def request(
         self,
@@ -206,16 +211,23 @@ class OutboundDelivery:
     ) -> dict[str, Any]:
         """Read the concrete publication without committing or invoking the target."""
         adapter = self._adapter(target)
+        existing = await self._existing(space, dispatch_id, target)
+        if existing is not None and existing.state is DeliveryState.SUCCEEDED:
+            # A durable receipt remains authoritative even if the old patch is unavailable.
+            return {
+                "dispatch_id": dispatch_id,
+                "target": target,
+                "repository": existing.repository,
+                "title": existing.title,
+                "body": existing.body,
+                "base": existing.base,
+                "url": existing.url,
+                "patch_sha256": None,
+                "patch_bytes": 0,
+                "patch_url": None,
+            }
         repository = await self._dispatch_repository(space, dispatch_id, adapter, target)
         patch, base = await self._patch(space, dispatch_id)
-        existing = next(
-            (
-                r
-                for r in await self.list(space)
-                if r.dispatch_id == dispatch_id and r.target == target
-            ),
-            None,
-        )
         title, body = (existing.title, existing.body) if existing else (title.strip(), body.strip())
         if not title or len(title) > MAX_TITLE_CHARS or len(body) > MAX_BODY_CHARS:
             raise ValueError("a delivery needs a bounded, nonempty title and bounded body")
@@ -246,6 +258,7 @@ class OutboundDelivery:
             reverse=True,
         )
         found: list[dict[str, Any]] = []
+        prepared = 0
         for row in rows[:100]:
             work = row.value.get("work")
             repo = work_repository(work if isinstance(work, str) else None)
@@ -253,18 +266,35 @@ class OutboundDelivery:
                 continue
             dispatch = row.key.removeprefix("dispatches/")
             try:
+                target = f"github://{repo}"
+                existing = await self._existing(space, dispatch, target)
+                if existing is None or existing.state is not DeliveryState.SUCCEEDED:
+                    artifacts = await self._artifacts.for_dispatch(space, dispatch)
+                    available = {PurePosixPath(a["name"]).name for a in artifacts if a["available"]}
+                    if not {_PATCH_NAME, _BASE_NAME} <= available:
+                        continue
+                    if prepared >= 20:
+                        continue
+                    prepared += 1
                 preview = await self.preview(
                     space,
                     dispatch,
-                    f"github://{repo}",
+                    target,
                     title=str(row.value.get("title") or "Mission result"),
                 )
             except ValueError:
                 continue
+            # Discovery is metadata, not a transcript of every historic PR body.
+            preview.pop("body", None)
             found.append(preview | {"work": row.value.get("work")})
             if len(found) >= 20:
                 break
         return found
+
+    async def _existing(self, space: str, dispatch_id: str, target: str) -> DeliveryRecord | None:
+        key = delivery_key(make_delivery_id(dispatch_id, target))
+        stored = await self._state.get(space, key)
+        return parse_delivery_record(key, stored.value) if stored is not None else None
 
     async def list(self, space: str) -> list[DeliveryRecord]:
         """Every committed delivery in ``space``, newest first; unreadable rows are skipped."""
@@ -276,6 +306,19 @@ class OutboundDelivery:
                 logger.warning("delivery record %s is unreadable: %s", stored.key, exc)
         found.sort(key=lambda record: (record.updated_at, record.delivery_id), reverse=True)
         return found
+
+    async def recent(self, space: str) -> Sequence[DeliveryRecord]:
+        """A bounded Feed cache, invalidated on publication; TTL covers outside edits."""
+        epoch = self._receipt_epoch.get(space, 0)
+        cached = self._recent.get(space)
+        if cached is not None and cached[0] > time.monotonic() and cached[1] == epoch:
+            return list(cached[2])
+        records = (await self.list(space))[:20]
+        # A publish may have committed while the snapshot was being read. Never cache that
+        # older snapshot over the invalidation; the next Feed poll will read it afresh.
+        if epoch == self._receipt_epoch.get(space, 0):
+            self._recent[space] = (time.monotonic() + 30, epoch, tuple(records))
+        return records
 
     def _adapter(self, target: str) -> DeliveryTarget:
         """The adapter for ``target``'s scheme, or a refusal naming the supported schemes."""
@@ -362,6 +405,8 @@ class OutboundDelivery:
             actor="delivery",
             basis=(record.dispatch_id,),
         )
+        self._receipt_epoch[record.space] = self._receipt_epoch.get(record.space, 0) + 1
+        self._recent.pop(record.space, None)
 
     def _lock(self, delivery: str) -> asyncio.Lock:
         """One attempt at a time per delivery, so two owner clicks never race the branch."""

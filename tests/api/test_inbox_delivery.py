@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from ppma.api.inbox_delivery import DELIVER, LIST, InboxDelivery
+from ppma.common.delivery import DeliveryReceipt, DeliveryRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.flow import Sensitivity
 from ppma_contracts.standard import CommandOutcomePayload, OutcomeStatus
@@ -176,3 +177,63 @@ async def test_parallel_confirmations_call_target_once() -> None:
     card = (await manager.items())[0]
     await asyncio.gather(*(manager.confirm(command.id, "allow", card["digest"]) for _ in range(3)))
     assert len(wired.target.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_slow_publish_does_not_block_feed_or_another_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wired = _Wired()
+    await wired.add_dispatch()
+    outcomes: list[tuple[str, OutcomeStatus]] = []
+    started, finish = asyncio.Event(), asyncio.Event()
+    original = wired.target.deliver
+
+    async def slow(request: DeliveryRequest) -> DeliveryReceipt:
+        started.set()
+        await finish.wait()
+        return await original(request)
+
+    async def report(command: Message, outcome: CommandOutcomePayload) -> None:
+        outcomes.append((command.id, outcome.status))
+
+    monkeypatch.setattr(wired.target, "deliver", slow)
+    manager = InboxDelivery(wired.service, _SPACE, report)
+    first, second = _command(), _command()
+    await manager.receive(first)
+    await manager.receive(second)
+    card = manager._card(first, manager.pending[first.id][1])
+    publishing = asyncio.create_task(manager.confirm(first.id, "allow", card["digest"]))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        monkeypatch.setattr(manager, "_expired", lambda command: True)
+        await asyncio.wait_for(manager.items(), 1)
+        assert (second.id, OutcomeStatus.EXPIRED) in outcomes
+        assert not publishing.done()
+    finally:
+        finish.set()
+        await publishing
+
+
+@pytest.mark.anyio
+async def test_query_target_is_rejected_and_missing_patch_reason_is_actionable() -> None:
+    wired = _Wired(patch=None)
+    await wired.add_dispatch()
+    outcomes: list[CommandOutcomePayload] = []
+
+    async def report(command: Message, outcome: CommandOutcomePayload) -> None:
+        outcomes.append(outcome)
+
+    manager = InboxDelivery(wired.service, _SPACE, report)
+    await manager.receive(_command())
+    assert "mission.patch" in (outcomes[-1].detail or "")
+    wired.patch = b"diff --git a/a b/a\n+fixed\n"
+    await wired.add_dispatch()
+    command = _command()
+    command = command.model_copy(
+        update={"payload": command.payload | {"target": _TARGET + "?base=main"}}
+    )
+    await manager.receive(command)
+    assert not manager.pending
+    assert outcomes[-1].status is OutcomeStatus.REJECTED
+    assert not wired.target.requests

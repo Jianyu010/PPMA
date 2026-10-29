@@ -4,10 +4,10 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ppma.core.feed import confirmation_item
 from ppma.runtime.outbound import OutboundDelivery
@@ -25,9 +25,15 @@ class DeliveryArgs(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     dispatch_id: Ulid
-    target: str = Field(pattern=r"^github://[^/]+/[^/]+$", max_length=512)
+    target: str = Field(pattern=r"^github://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=512)
     title: str = Field(min_length=1, max_length=240)
     body: str = Field(default="", max_length=20000)
+
+    @field_validator("target")
+    @classmethod
+    def canonical_target(cls, value: str) -> str:
+        """Native discovery uses one repository spelling and never a query/base variant."""
+        return value.casefold()
 
 
 TOOLS = (
@@ -74,7 +80,7 @@ class InboxDelivery:
         self.report = report
         self.pending: dict[str, tuple[Message, dict[str, Any]]] = {}
         self.closed: dict[str, dict[str, Any]] = {}
-        self.lock = asyncio.Lock()
+        self.locks: dict[str, asyncio.Lock] = {}
 
     async def receive(self, command: Message) -> None:
         """Accept a Core-issued tool command, with no external write on this path."""
@@ -96,15 +102,18 @@ class InboxDelivery:
                 return
             args = DeliveryArgs.model_validate(command.payload)
             preview = await self.outbound.preview(self.space, **args.model_dump())
-        except ValueError:
+        except ValueError as exc:
             # Never echo model/user payloads through Pydantic's input_value diagnostics.
             await self.report(
                 command,
                 CommandOutcomePayload(
                     status=OutcomeStatus.REJECTED,
                     path=OutcomePath.AUTO,
-                    detail="Cannot prepare publication: invalid arguments, unavailable artifacts, "
-                    "repository mismatch, or publishing not configured.",
+                    detail=(
+                        "Cannot prepare publication: invalid tool arguments."
+                        if isinstance(exc, ValidationError)
+                        else f"Cannot prepare publication: {exc}"
+                    ),
                 ),
             )
             return
@@ -122,15 +131,13 @@ class InboxDelivery:
         """Pending confirmations and durable actual publication results for the Feed."""
         items = []
         for command, preview in list(self.pending.values()):
-            if self._expired(command):
-                async with self.lock:
-                    if command.id in self.pending:
-                        await self._finish(command, preview, OutcomeStatus.EXPIRED)
+            if self._expired(command) and not self._lock(command.id).locked():
+                await self.expire(command.id)
                 continue
             items.append(self._card(command, preview))
         # Delivery records survive restarts; pending commands are replayed by Inbox._follow.
         if self.outbound is not None:
-            for record in (await self.outbound.list(self.space))[:20]:
+            for record in await self.outbound.recent(self.space):
                 items.append(
                     {
                         "id": "delivery." + record.delivery_id,
@@ -154,7 +161,7 @@ class InboxDelivery:
 
     async def expire(self, command_id: str) -> None:
         """Settle an expired proposal even when no owner is watching the Feed."""
-        async with self.lock:
+        async with self._lock(command_id):
             pending = self.pending.get(command_id)
             if pending is not None and self._expired(pending[0]):
                 await self._finish(*pending, OutcomeStatus.EXPIRED)
@@ -165,13 +172,16 @@ class InboxDelivery:
 
     async def confirm(self, command_id: str, action: str, digest: str) -> dict[str, Any]:
         """Publish only the immutable preview that the authenticated owner approved."""
-        async with self.lock:
+        async with self._lock(command_id):
             if command_id in self.closed:
                 done = self.closed[command_id]
                 if done["digest"] != digest:
                     raise ValueError("The request changed. Look at it again.")
                 return done
-            command, preview = self.pending[command_id]
+            waiting = self.pending.get(command_id)
+            if waiting is None:
+                raise ValueError("Nothing waits for that answer any more.")
+            command, preview = waiting
             card = self._card(command, preview)
             if digest != card["digest"]:
                 raise ValueError("The request changed. Look at it again.")
@@ -219,15 +229,23 @@ class InboxDelivery:
         self.closed[command.id] = done
         self.pending.pop(command.id, None)
         while len(self.closed) > 200:
-            del self.closed[next(iter(self.closed))]
+            oldest = next(iter(self.closed))
+            del self.closed[oldest]
+            self.locks.pop(oldest, None)
         return done
 
+    def _lock(self, command_id: str) -> asyncio.Lock:
+        """Serialize one proposal without blocking other cards or Feed reads."""
+        return self.locks.setdefault(command_id, asyncio.Lock())
+
     @staticmethod
-    def _deadline(command: Message) -> datetime:
-        return command.expires_at or command.occurred_at + timedelta(hours=24)
+    def deadline(command: Message) -> datetime:
+        """Message validation requires an expiry on every command (events alone may omit it)."""
+        assert command.expires_at is not None
+        return command.expires_at
 
     def _expired(self, command: Message) -> bool:
-        return self._deadline(command) <= datetime.now(UTC)
+        return self.deadline(command) <= datetime.now(UTC)
 
     def _card(self, command: Message, preview: dict[str, Any]) -> dict[str, Any]:
         digest = hashlib.sha256(
@@ -253,7 +271,7 @@ class InboxDelivery:
             ],
             decision_id=command.decision_id,
             occurred_at=command.occurred_at,
-            expires_at=self._deadline(command),
+            expires_at=self.deadline(command),
             digest=digest,
             now=datetime.now(UTC),
         )

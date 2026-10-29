@@ -810,7 +810,7 @@ The routes require loopback plus owner authentication and are outside the publis
 contract.
 
 The native inbox manifest also exposes `inbox.list_deliverable_missions` (read-only, up to 20
-usable results among the latest 100 dispatches) and `inbox.deliver_mission` with
+results among the latest 100 dispatches, with at most 20 patch reads) and `inbox.deliver_mission` with
 `{dispatch_id, target, title, body?}` (#1952). The latter **prepares** a Feed confirmation; it
 never publishes on receipt. These two native tools stay owner-local in `me` (ADR-0049),
 so their previews need no clearance to an external app; no other inbox tool is exempt. The owner sees the repository, task id, exact title/body, base,
@@ -819,7 +819,12 @@ patch SHA-256 and downloadable persisted patch. `POST /_local/feed/{id}/confirm`
 replacement publication arguments. A stale digest returns 409; expired, cancelled or changed
 artifacts cannot publish. An allowed unchanged proposal invokes the same idempotent delivery
 service, then reports its real URL/error via the inbox's normal `command.outcome` ingestion.
-The Feed lists durable publication receipts, including a link to the actual PR. A repeated
+The native tool accepts a canonical `github://owner/repo` without query or fragment; the direct
+API retains its explicit base-branch form. The Feed lists durable publication receipts, including
+a link to the actual PR. The latest 20 receipts have a 30-second process cache, invalidated
+immediately on publication commits; cold reads still scan the delivery history. Recorded
+successes remain readable without their old patch bytes.
+Independent confirmation cards and Feed reads do not wait on another card's GitHub call. A repeated
 confirmation returns the settled result; after restart, recorded successes are discovered
 without another external write. A missing token remains an actionable delivery error; these
 tools never provision credentials or merge PRs.

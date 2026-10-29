@@ -402,9 +402,9 @@ class Inbox:
             return  # answered before (a re-read after a restart)
         if command.type in (LIST, DELIVER):
             await self.deliveries.receive(command)
-            if command.id in self.deliveries.pending and command.expires_at is not None:
+            if command.id in self.deliveries.pending and command.id not in self._expiries:
                 self._expiries[command.id] = self._spawn(
-                    self._expire_delivery_at(command.id, command.expires_at)
+                    self._expire_delivery_at(command.id, self.deliveries.deadline(command))
                 )
         elif command.type in SHOWN:
             await self._report(
