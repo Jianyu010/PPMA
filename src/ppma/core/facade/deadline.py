@@ -12,6 +12,7 @@ restart both converge on the same plan instead of a second block.
 """
 
 import json
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -36,14 +37,18 @@ READ_DEADLINE = timedelta(minutes=2)
 """How long the availability read may take before it is expired like any other command."""
 
 RETRY = timedelta(hours=1)
-"""How long a plan whose read never produced a fact waits before the same notice may retry.
+"""How long a plan whose read or write never settled waits before the same notice may retry.
 
 A read that failed or was unreadable says nothing about the calendar, so the next report of the
-same deadline is worth one more read. A read that answered and found no free window says
-something, and is not repeated on the strength of the same notice.
+same deadline is worth one more read. A write that failed or expired says nothing about the
+owner's answer either, so it is worth one more proposal. A read that answered and found no free
+window says something, and is not repeated on the strength of the same notice.
 """
 
 _EXPIRY_PREFIX = "scheduler/timers/expiry:"
+
+_SKIPPED = ("reason", "retry_after")
+"""Fields of a previous step's outcome that the next step never carries along."""
 
 
 def state_key(assignment: str) -> str:
@@ -51,12 +56,19 @@ def state_key(assignment: str) -> str:
     return f"{planner.STATE_PREFIX}{assignment}"
 
 
+Answered = Callable[[str, Message, str], Awaitable[list[Delta]]]
+"""The façade's own answered-command bookkeeping: the label, the work record, the receipt."""
+
+
 class DeadlinePlans:
     """The notices, availability reads and proposals of #1946 (holds no state of its own)."""
 
-    def __init__(self, commit: Commit, ingestor: Ingestor) -> None:
+    def __init__(
+        self, commit: Commit, ingestor: Ingestor, answered: Answered | None = None
+    ) -> None:
         self._commit = commit
         self._ingestor = ingestor
+        self._answered = answered
 
     # ------------------------------------------------------------------ the notice
     async def start(self, space: str, message: Message, *, decision_id: str) -> Handled | None:
@@ -69,6 +81,15 @@ class DeadlinePlans:
             return None
         previous = await self._commit.state.get(space, state_key(planned.key))
         current = dict(previous.value) if previous is not None and previous.value else None
+        if await self._open_proposal(space, current):
+            # #1946 F1: one proposal at a time. A second one could be confirmed too, and the
+            # plan would point at one block while the other sat in the calendar unowned.
+            return await self._noop(
+                space,
+                message,
+                decision_id,
+                f"{planned.task}: waiting on the answer to the open proposal",
+            )
         if isinstance(planned, planner.Waiting):
             if (
                 current is not None
@@ -89,8 +110,8 @@ class DeadlinePlans:
                 summary=f"{planned.task}: waiting on the date ({planned.reason})",
             )
         due = planned.due.isoformat()
-        now_plan = self._commit.clock()
-        if current is not None and current.get("due") == due:
+        now = self._commit.clock()
+        if current is not None and current.get("due") == due and current.get("state") != "waiting":
             if current.get("state") == "reading":
                 # The availability read this deadline waits on is already out: a restatement
                 # is not a second read (#1946, one read per plan step).
@@ -100,7 +121,7 @@ class DeadlinePlans:
                     decision_id,
                     f"{planned.task}: availability is already being read",
                 )
-            if not _retryable(current, now_plan):
+            if not _retryable(current, now):
                 # The same deadline reported again (a replay, or a restatement): one plan,
                 # one block.
                 return await self._noop(
@@ -113,7 +134,7 @@ class DeadlinePlans:
                 current,
                 state="no_proposal",
                 detail="no calendar is connected",
-                retry_after=(now_plan + RETRY).isoformat(),
+                retry_after=(now + RETRY).isoformat(),
                 notice_id=message.id,
             )
             return await self._record(
@@ -123,7 +144,6 @@ class DeadlinePlans:
                 value,
                 summary=f"{planned.task}: deadline noted, no calendar to propose into",
             )
-        now = now_plan
         span = planner.window(planned, now)
         if span is None:
             value = self._value(
@@ -195,12 +215,14 @@ class DeadlinePlans:
     async def answer(self, space: str, message: Message, *, decision_id: str) -> Handled | None:
         """Plan the answer to a plan's own command; ``None`` for any other outcome."""
         command = message.causation_id or ""
-        found = await self._by_read(space, command)
+        found = await self._by(space, "read_id", command)
         if found is None:
             return await self._after_proposal(space, message, decision_id, command)
         key, value = found
         payload = CommandOutcomePayload.model_validate(message.payload)
         now = self._commit.clock()
+        value = _closed(value, "read_id")
+        extra = await self._bookkeeping(space, message, command)
         if payload.status != OutcomeStatus.EXECUTED:
             reason = f"availability could not be read ({payload.status.value})"
             return await self._settle(
@@ -213,10 +235,25 @@ class DeadlinePlans:
                 state="no_proposal",
                 reason=reason,
                 retry_at=now + RETRY,
+                extra=extra,
             )
         fact = _fact(payload)
         deadline = _deadline(value)
-        if fact is None or deadline is None:
+        if deadline is None:
+            # A later report said the date is unresolved while this read was out (#1946 F3):
+            # the answer is kept on record, and there is no deadline to plan against.
+            return await self._settle(
+                space,
+                message,
+                decision_id,
+                key,
+                value,
+                command,
+                state="no_proposal",
+                reason="the deadline is no longer settled",
+                extra=extra,
+            )
+        if fact is None:
             return await self._settle(
                 space,
                 message,
@@ -227,6 +264,7 @@ class DeadlinePlans:
                 state="no_proposal",
                 reason="availability was not readable",
                 retry_at=now + RETRY,
+                extra=extra,
             )
         free = fact.get("free")
         slot = planner.choose(free, not_before=now + planner.LEAD, deadline=deadline.due)
@@ -240,12 +278,14 @@ class DeadlinePlans:
                 command,
                 state="no_proposal",
                 reason="no free window before the deadline",
+                extra=extra,
             )
         busy = fact.get("busy")
         conflicts = len(busy) if isinstance(busy, list) else 0
         detail = planner.rationale(deadline, slot, conflicts)
         block = dict(value.get("block") or {})
-        if block.get("upstream_id"):
+        moving = bool(block.get("upstream_id"))
+        if moving:
             draft = CommandDraft(
                 target=CALENDAR,
                 type=MOVE,
@@ -282,18 +322,21 @@ class DeadlinePlans:
                 command,
                 state="no_proposal",
                 reason="the proposal was already past its deadline",
+                extra=extra,
             )
         proposal = issued.commands[0]
         proposal_id = command_id(decision_id, 0)
         planned = {
-            **{k: v for k, v in value.items() if k not in ("reason", "retry_after")},
+            **{k: v for k, v in value.items() if k not in _SKIPPED},
             "state": "proposed",
             "proposal_id": proposal_id,
             "block": {
                 "start": slot.start.isoformat(),
                 "end": slot.end.isoformat(),
-                "title": planner.title(deadline),
-                **({"upstream_id": block["upstream_id"]} if block.get("upstream_id") else {}),
+                # A move keeps the event's title as the calendar has it (#1001), so the stored
+                # block names what the event names rather than a title no write will apply.
+                "title": block.get("title") if moving else planner.title(deadline),
+                **({"upstream_id": block["upstream_id"]} if moving else {}),
             },
             "detail": detail,
             "conflicts_avoided": conflicts,
@@ -301,6 +344,7 @@ class DeadlinePlans:
         }
         deltas: list[Delta] = [
             Delta(key=state_key(key), value=planned),
+            *extra,
             *await self._discard_expiry(space, command, now),
         ]
         if proposal.expires_at is not None:
@@ -319,17 +363,19 @@ class DeadlinePlans:
     async def _after_proposal(
         self, space: str, message: Message, decision_id: str, proposal_id: str
     ) -> Handled | None:
-        """The plan whose proposal ``proposal_id`` is: keep the block it created, or settle it.
+        """The plan whose proposal ``proposal_id`` is: keep the block it wrote, or settle it.
 
-        The created event's id is kept on the plan, so a later deadline change moves that block
+        The written event's id is kept on the plan, so a later deadline change moves that block
         instead of creating a second one; the id is the connector's own, never guessed here.
         """
-        found = await self._by_proposal(space, proposal_id)
+        found = await self._by(space, "proposal_id", proposal_id)
         if found is None:
             return None
         key, value = found
         payload = CommandOutcomePayload.model_validate(message.payload)
         now = self._commit.clock()
+        value = _closed(value, "proposal_id")
+        extra = await self._bookkeeping(space, message, proposal_id)
         upstream = _upstream(payload)
         if upstream is not None:
             block = {**dict(value.get("block") or {}), "upstream_id": upstream}
@@ -337,15 +383,20 @@ class DeadlinePlans:
                 changed = (payload.modified_args or {}).get(field)
                 if isinstance(changed, str):
                     block[field] = changed
-            created = {**value, "block": block, "updated_at": now.isoformat()}
+            written = {**value, "block": block, "updated_at": now.isoformat()}
             return await self._record(
                 space,
                 message,
                 decision_id,
-                created,
+                written,
                 summary=f"{value.get('task') or 'assignment'}: the block is in the calendar",
-                deltas=[*await self._discard_expiry(space, proposal_id, now)],
+                deltas=[*extra, *await self._discard_expiry(space, proposal_id, now)],
             )
+        # A decline is the owner's answer and stands; a failure or an expired confirmation says
+        # nothing about it, so the same deadline may be proposed again after the cooldown.
+        retry_at = (
+            now + RETRY if payload.status in (OutcomeStatus.FAILED, OutcomeStatus.EXPIRED) else None
+        )
         return await self._settle(
             space,
             message,
@@ -355,32 +406,44 @@ class DeadlinePlans:
             proposal_id,
             state="no_proposal",
             reason=f"the proposal was {payload.status.value}",
+            retry_at=retry_at,
+            extra=extra,
         )
 
     # ------------------------------------------------------------------ state
-    async def _by_read(self, space: str, read_id: str) -> tuple[str, dict[str, Any]] | None:
-        """The plan waiting on availability read ``read_id``: its assignment and its value."""
-        if not read_id:
+    async def _by(self, space: str, field: str, command: str) -> tuple[str, dict[str, Any]] | None:
+        """The plan an unanswered command ``command`` belongs to, by id alone (#1946 F3).
+
+        Matching on the id rather than on the plan's state is what lets a late answer land: a
+        newer notice may have moved the plan on, and its block or read still has to be recorded.
+        A handled outcome drops the id from the plan (:func:`_closed`), so its redelivery answers
+        nothing a second time.
+        """
+        if not command:
             return None
         for record in await self._commit.state.list(space, prefix=planner.STATE_PREFIX):
             if record.value is None:
                 continue
             value = dict(record.value)
-            if value.get("state") == "reading" and value.get("read_id") == read_id:
+            if value.get(field) == command:
                 return str(value.get("assignment") or ""), value
         return None
 
-    async def _by_proposal(self, space: str, proposal_id: str) -> tuple[str, dict[str, Any]] | None:
-        """The plan whose proposal is ``proposal_id``: its assignment and its value."""
-        if not proposal_id:
-            return None
-        for record in await self._commit.state.list(space, prefix=planner.STATE_PREFIX):
-            if record.value is None:
-                continue
-            value = dict(record.value)
-            if value.get("state") == "proposed" and value.get("proposal_id") == proposal_id:
-                return str(value.get("assignment") or ""), value
-        return None
+    async def _open_proposal(self, space: str, current: dict[str, Any] | None) -> bool:
+        """Whether the plan's proposal is still awaiting an answer (#1946 F1).
+
+        While it is, a second notice must not plan anything: two proposals could both be
+        confirmed, and one block would be orphaned with no plan pointing at it.
+        """
+        if current is None:
+            return False
+        proposal_id = current.get("proposal_id")
+        if not isinstance(proposal_id, str) or not proposal_id:
+            return False
+        if current.get("proposal_outcome"):
+            return False
+        timer = await self._commit.state.get(space, f"{_EXPIRY_PREFIX}{proposal_id}")
+        return timer is not None and timer.value.get("status") == "pending"
 
     def _value(
         self,
@@ -398,7 +461,7 @@ class DeadlinePlans:
         }
         value.pop("updated_at", None)
         # A state this step reaches replaces the last one's outcome, never carries it along.
-        for stale in ("reason", "retry_after"):
+        for stale in _SKIPPED:
             value.pop(stale, None)
         value.update(fields)
         value["updated_at"] = now
@@ -414,7 +477,8 @@ class DeadlinePlans:
                 }
             )
         else:
-            value.setdefault("due", None)
+            # This notice settles no date; the plan holds no other one to fall back on (#1946 F5).
+            value["due"] = None
         return value
 
     async def _settle(
@@ -429,8 +493,9 @@ class DeadlinePlans:
         state: str,
         reason: str,
         retry_at: datetime | None = None,
+        extra: list[Delta] | None = None,
     ) -> Handled:
-        """Record the plan's outcome and drop the command's expiry timer."""
+        """Record the plan's outcome, the command's bookkeeping and its expiry timer's end."""
         now = self._commit.clock()
         settled = {
             **{k: v for k, v in value.items() if k not in ("retry_after",)},
@@ -445,8 +510,14 @@ class DeadlinePlans:
             decision_id,
             settled,
             summary=f"{value.get('task') or 'assignment'}: {reason}",
-            deltas=[*await self._discard_expiry(space, command, now)],
+            deltas=[*(extra or ()), *await self._discard_expiry(space, command, now)],
         )
+
+    async def _bookkeeping(self, space: str, message: Message, command: str) -> list[Delta]:
+        """The label, work record and receipt every answered command carries (#1946 F2)."""
+        if self._answered is None:
+            return []
+        return list(await self._answered(space, message, command))
 
     # ------------------------------------------------------------------ commit
     async def _record(
@@ -533,8 +604,8 @@ class DeadlinePlans:
 
         return await self._commit.apply(space, build, trigger=message.id)
 
-    async def _discard_expiry(self, space: str, read_id: str, at: datetime) -> list[Delta]:
-        timer = await self._commit.state.get(space, f"{_EXPIRY_PREFIX}{read_id}")
+    async def _discard_expiry(self, space: str, command: str, at: datetime) -> list[Delta]:
+        timer = await self._commit.state.get(space, f"{_EXPIRY_PREFIX}{command}")
         if timer is None or timer.value.get("status") != "pending":
             return []
         return [
@@ -543,6 +614,11 @@ class DeadlinePlans:
                 value=self._commit.timer_done(dict(timer.value), status="discarded", at=at),
             )
         ]
+
+
+def _closed(value: dict[str, Any], field: str) -> dict[str, Any]:
+    """The plan with its command closed: the id no longer matches, the answer is on record."""
+    return {k: v for k, v in value.items() if k != field}
 
 
 def _retryable(value: dict[str, Any], now: datetime) -> bool:

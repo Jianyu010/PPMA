@@ -15,7 +15,10 @@
   date" state carrying the reason, and a repeat of the same unresolved report records nothing new.
   A read that failed or was unreadable settles as `no_proposal` with an hour's cooldown before the
   same deadline's next report may read again; a read that answered and found no free window is
-  not repeated on the same notice. The plan of one assignment lives at `planner/deadline/<key>`,
+  not repeated on the same notice, and a proposal that failed or expired may be proposed again
+  after the same cooldown, while a declined one stands. One proposal is outstanding at a time: a
+  deadline that moves while the create is still awaiting an answer records nothing new and is
+  planned once that answer lands. The plan of one assignment lives at `planner/deadline/<key>`,
   keyed by thread and task, so a restated notice, a replay, a read that is already out and a
   restart all converge on the one plan and one block rather than issuing a second read or a
   second command.

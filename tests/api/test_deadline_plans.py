@@ -351,7 +351,11 @@ async def test_a_changed_deadline_moves_the_block_it_created(tmp_path: Path) -> 
         assert move["args"]["upstream_id"] == "ppma-block"
         assert move["args"]["start"] == moved_free[0].isoformat()
         assert move["confidence"] == planner.PROPOSAL_CONFIDENCE
+        assert "title" not in move["args"], "a move writes no title (#1001)"
         assert await _count(app, CREATE) == 1, "no second block"
+        # The stored block keeps naming what the calendar's event names (#1946 F6).
+        plan = await _plan(app, notice)
+        assert plan["block"]["title"] == (f"Study CS 101: essay (due {earlier.date().isoformat()})")
 
 
 async def test_a_restated_notice_and_a_restart_converge_on_one_plan(tmp_path: Path) -> None:
@@ -378,3 +382,143 @@ async def test_a_restated_notice_and_a_restart_converge_on_one_plan(tmp_path: Pa
         assert await app.state.runtime.settle(10.0)
         assert await _count(app, "resources.read") == 1
         assert await _count(app, CREATE) == 1, "a restart is not a second block"
+
+
+async def test_an_unanswered_proposal_blocks_a_second_block(tmp_path: Path) -> None:
+    """A changed deadline waits for the open proposal instead of asking for a second block."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    earlier = now + timedelta(days=3)
+    later = now + timedelta(days=6)
+    free = (now + timedelta(hours=2), now + timedelta(hours=4))
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=earlier)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+        assert await app.state.runtime.settle(10.0)
+
+        # The deadline moves before the owner answers the create: one block at a time, so
+        # nothing new is read or asked while that proposal is open (#1946 F1).
+        await v0.post(app, _notice(due=later, previous_due=earlier))
+        assert await app.state.runtime.settle(10.0)
+        assert await _count(app, "resources.read") == 1, "no read while the create is open"
+        assert await _count(app, CREATE) == 1, "no second block"
+        plan = await _plan(app, notice)
+        assert plan["state"] == "proposed"
+        assert plan["proposal_id"] == _id_of(proposal_key)
+
+        # Once the calendar answers, the plan owns the event it made.
+        await v0.post(app, _created(_id_of(proposal_key), "ppma-block"))
+        assert await app.state.runtime.settle(10.0)
+        assert (await _plan(app, notice))["block"]["upstream_id"] == "ppma-block"
+
+        # The deadline is still later, and is planned again now that nothing is outstanding.
+        await v0.post(app, _notice(due=later, previous_due=earlier))
+        assert await app.state.runtime.settle(10.0)
+        assert await _count(app, "resources.read") == 2
+
+
+async def test_a_planner_answer_labels_its_command_like_any_other(tmp_path: Path) -> None:
+    """The planner's own read and proposal answer exactly like any other command (#1946 F2)."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    free = (now + timedelta(hours=2), now + timedelta(hours=4))
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        await v0.post(app, _notice(due=due))
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        read_id = _id_of(read_key)
+        await v0.post(app, _answered(read_id, _free(free)))
+        assert await app.state.runtime.settle(10.0)
+
+        labels = await v0.records(app, "calibration/labels/")
+        assert labels[f"calibration/labels/{read_id}"]["status"] == "executed"
+
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+        proposal_id = _id_of(proposal_key)
+        await v0.post(app, _created(proposal_id, "ppma-block"))
+        assert await app.state.runtime.settle(10.0)
+
+        labels = await v0.records(app, "calibration/labels/")
+        assert labels[f"calibration/labels/{proposal_id}"]["status"] == "executed"
+
+
+async def test_a_late_read_answer_is_kept_after_the_date_turns_unresolved(
+    tmp_path: Path,
+) -> None:
+    """A read still out when the date turns unresolved is recorded, not dropped (#1946 F3)."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+
+        await v0.post(app, _notice(due=None, reason="conflicting"))
+        assert await app.state.runtime.settle(10.0)
+        assert (await _plan(app, notice))["state"] == "waiting"
+
+        free = (now + timedelta(hours=2), now + timedelta(hours=4))
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "no_proposal"
+        assert plan["detail"] == "the deadline is no longer settled"
+        labels = await v0.records(app, "calibration/labels/")
+        assert labels[f"calibration/labels/{_id_of(read_key)}"]["status"] == "executed"
+        assert await _of_type(app, CREATE) is None
+
+
+async def test_a_failed_proposal_is_explained_and_waits_out_its_cooldown(tmp_path: Path) -> None:
+    """A write that failed says nothing about the owner's answer, so it may be proposed again."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    free = (now + timedelta(hours=2), now + timedelta(hours=4))
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+
+        await v0.post(app, _failed(_id_of(proposal_key)))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "no_proposal"
+        assert plan["detail"] == "the proposal was failed"
+        assert plan["retry_after"] is not None
+
+        await v0.post(app, _notice(due=due))
+        assert await app.state.runtime.settle(10.0)
+        assert await _count(app, "resources.read") == 1, "still inside the cooldown"
+        assert await _count(app, CREATE) == 1
+
+
+async def test_a_re_settled_deadline_is_planned_again_after_an_unresolved_report(
+    tmp_path: Path,
+) -> None:
+    """An unresolved report does not bury the deadline a later mail confirms again (#1946 F5)."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        assert await v0.wait_for(lambda: _of_type(app, "resources.read")) is not None
+
+        await v0.post(app, _notice(due=None, reason="conflicting"))
+        assert await app.state.runtime.settle(10.0)
+        assert (await _plan(app, notice))["state"] == "waiting"
+
+        await v0.post(app, _notice(due=due))
+        assert await app.state.runtime.settle(10.0)
+        assert await _count(app, "resources.read") == 2, "the re-confirmed deadline is planned"
