@@ -297,33 +297,36 @@ The turn is answered by then, so a CLI that lingers past it is killed with what 
 answer is in hand and the group must not outlive the attempt."""
 
 
+STREAM_LIMIT = 64 * 1024
+"""The ``StreamReader`` line limit asyncio starts with; a reader that takes whole messages
+(the app server's JSON-RPC lines) may need more, because one answer is one line."""
+
+
 async def stop_tree(process: asyncio.subprocess.Process) -> None:
     """End ``process`` and everything it started (the public name of ``_stop_tree``)."""
     await _stop_tree(process)
 
 
 async def spawn_cli(
-    argv: tuple[str, ...], env: Mapping[str, str], cwd: Path, *, limit: int | None = None
+    argv: tuple[str, ...], env: Mapping[str, str], cwd: Path, *, limit: int = STREAM_LIMIT
 ) -> asyncio.subprocess.Process:
     """Start a CLI with piped stdio in its own session/process group (#164).
 
-    ``limit`` bounds one stdout line for a reader that takes whole messages (the app server's
-    JSON-RPC lines), whose default ``StreamReader`` limit is far below an answer's.
+    ``limit`` bounds one stdout line for a reader that takes whole messages; its default is the
+    limit asyncio would have used, so passing none of this changes nothing.
     """
     return await _spawn(argv, env, cwd, limit=limit)
 
 
 async def _spawn(
-    argv: tuple[str, ...], env: Mapping[str, str], cwd: Path, *, limit: int | None = None
+    argv: tuple[str, ...], env: Mapping[str, str], cwd: Path, *, limit: int = STREAM_LIMIT
 ) -> asyncio.subprocess.Process:
     """Start a CLI with piped stdio in its own session/process group (#164)."""
-    creation: dict[str, object] = (
+    creation = (
         {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)}
         if _windows()
         else {"start_new_session": True}
     )
-    if limit is not None:
-        creation["limit"] = limit
     return await asyncio.create_subprocess_exec(
         *windows_cli_argv(argv),
         stdin=asyncio.subprocess.PIPE,
@@ -331,6 +334,7 @@ async def _spawn(
         stderr=asyncio.subprocess.PIPE,
         env=dict(env),
         cwd=str(cwd),
+        limit=limit,
         **creation,
     )
 
