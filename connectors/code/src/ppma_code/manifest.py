@@ -153,7 +153,8 @@ ITEM = _object(
         "also_omitted": ALSO_OMITTED,
         "also_omitted_types": ALSO_OMITTED_TYPES,
     },
-    ["repo", "number", "kind", "title", "url", "state"],
+    # ``id`` is required: the fold onto one entry rests on every event naming its item (F1).
+    ["id", "repo", "number", "kind", "title", "url", "state"],
 )
 
 

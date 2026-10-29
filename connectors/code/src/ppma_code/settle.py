@@ -86,6 +86,7 @@ RANK = tuple(
 
 COMMON = frozenset(
     {
+        "id",
         "repo",
         "number",
         "kind",

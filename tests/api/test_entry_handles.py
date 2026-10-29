@@ -184,10 +184,10 @@ async def test_a_pull_requests_events_keep_one_entry(tmp_path: Path) -> None:
         assert (handle["app"], handle["item_id"]) == ("code", PR_ID)
         assert opened["claim"]["text"] == "Fix the parser (open)"
 
-        merged = v0.event("code.pr_merged", app="code", payload=_pull_request(state="closed"))
+        merged = v0.event("code.pr_merged", app="code", payload=_pull_request(state="merged"))
         await v0.post(app, merged)
 
-        entry = await v0.wait_for(partial(sole_entry, "Fix the parser (closed)"))
+        entry = await v0.wait_for(partial(sole_entry, "Fix the parser (merged)"))
         assert entry["entry_id"] == opened["entry_id"], "the item's own entry, updated in place"
         [handle] = entry["handles"]
         assert (handle["app"], handle["item_id"]) == ("code", PR_ID)

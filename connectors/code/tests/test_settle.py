@@ -29,6 +29,8 @@ URL = "https://github.com/o/r/pull/7"
 
 def pr(type_: str, at: int, *, head: str = "h1", checks: str | None = None, **extra: Any) -> Change:
     payload = {
+        # The item's own id (ADR-0046 point 2, #1279): the manifest requires it on every event.
+        "id": "o/r#7",
         "repo": "o/r",
         "number": 7,
         "kind": "pr",
