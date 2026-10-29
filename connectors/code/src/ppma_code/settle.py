@@ -86,6 +86,7 @@ RANK = tuple(
 
 COMMON = frozenset(
     {
+        "id",
         "repo",
         "number",
         "kind",
@@ -334,9 +335,14 @@ def _dump_change(change: Change) -> dict[str, Any]:
 
 
 def _load_change(raw: dict[str, Any]) -> Change:
+    payload = dict(raw["payload"])
+    if payload.get("url") and "repo" in payload and "number" in payload and "id" not in payload:
+        # A change this item held before #1279 names no item id (``dump`` from the previous
+        # connector). Backfill it on load, so the fold still emits what ``ITEM`` requires (F3).
+        payload["id"] = f"{payload['repo']}#{payload['number']}"
     return Change(
         str(raw["type"]),
-        dict(raw["payload"]),
+        payload,
         datetime.fromisoformat(raw["occurred_at"]),
         raw.get("causation_id"),
     )

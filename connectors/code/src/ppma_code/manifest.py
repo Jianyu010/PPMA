@@ -109,6 +109,13 @@ LOCAL = _object(
 )
 ITEM = _object(
     {
+        "id": {
+            **_S,
+            "description": (
+                "The item's own id, '<owner/name>#<number>'. PPMA keeps one entry per item and "
+                "updates it as the item moves (ADR-0046 point 2, #1279)."
+            ),
+        },
         "repo": _REPO,
         "number": _N,
         "kind": {"enum": ["pr", "issue"]},
@@ -146,7 +153,8 @@ ITEM = _object(
         "also_omitted": ALSO_OMITTED,
         "also_omitted_types": ALSO_OMITTED_TYPES,
     },
-    ["repo", "number", "kind", "title", "url", "state"],
+    # ``id`` is required: the fold onto one entry rests on every event naming its item (F1).
+    ["id", "repo", "number", "kind", "title", "url", "state"],
 )
 
 

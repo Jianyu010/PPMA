@@ -26,6 +26,9 @@ class Change:
 def payload(item: Item, login: str, **extra: Any) -> dict[str, Any]:
     """The common payload of a GitHub event (manifest ``ITEM``)."""
     body: dict[str, Any] = {
+        # The item's own id (ADR-0046 point 2): PPMA keeps one entry per item and updates it as
+        # the item moves, instead of one entry per event (#1279).
+        "id": f"{item.repo}#{item.number}",
         "repo": item.repo,
         "number": item.number,
         "kind": item.kind,

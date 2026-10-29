@@ -66,6 +66,20 @@ def test_a_change_is_dated_by_github_unless_only_checks_moved() -> None:
     assert change.occurred_at == NOW
 
 
+def test_every_event_of_one_item_names_it_the_same_way() -> None:
+    """ADR-0046: the payload's id is the handle that keeps one repository item on one entry.
+
+    Two events about the same pull request carry the same id, so the Core updates the entry it
+    already holds instead of adding one per event (#1279).
+    """
+    opened = compare(None, pr(), ME, NOW)
+    failed = compare(pr(), pr(checks="failing", failing=("lint",)), ME, NOW)
+    other = compare(None, pr(number=8), ME, NOW)
+
+    assert {change.payload["id"] for change in (*opened, *failed)} == {"o/r#7"}
+    assert {change.payload["id"] for change in other} == {"o/r#8"}
+
+
 def test_a_failing_payload_names_the_checks() -> None:
     (change,) = compare(pr(), pr(checks="failing", failing=("lint", "test")), ME, NOW)
     assert change.payload["failing"] == ["lint", "test"]

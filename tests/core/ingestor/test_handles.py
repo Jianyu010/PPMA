@@ -161,6 +161,33 @@ def test_how_a_handle_joined_comes_from_what_applied() -> None:
     assert entries["e1"].handles[0].by == "identity"
 
 
+def test_a_repository_item_named_by_its_id_keeps_one_entry() -> None:
+    """#1279: a code report names its item, so the Core keeps one entry per repository item.
+
+    The payload's ``id`` gives the app's handle on the entry its record landed on, which lets a
+    later event about the same pull request take the update path (``_handle_update_redirect``)
+    instead of adding a second entry. ``tests/api/test_entry_handles.py`` walks that end to end.
+    """
+    message = Message(
+        id="01M5M83RV3GS1K968T2GWVKSKC",
+        kind=Kind.EVENT,
+        type="code.pr_updated",
+        space="space1",
+        source=Source(app="code", app_version="0.1.0"),
+        occurred_at=NOW,
+        payload={"id": "o/r#7", "repo": "o/r", "number": 7, "kind": "pr", "state": "open"},
+    )
+    entries: Entries = {
+        "e1": _entry("e1", app="code", category="episode", evidence_from=message.id)
+    }
+
+    notes = attach_handles(entries, [message], (), [], now=NOW)
+
+    [handle] = entries["e1"].handles
+    assert (handle.app, handle.item_id, handle.by) == ("code", "o/r#7", "own")
+    assert notes == ["handle: code o/r#7 on e1 (own)"]
+
+
 def _actor(app: str) -> Actor:
     return Actor(event_id=EVENTS[app], at=NOW, source_app=app, user=False)
 
