@@ -264,6 +264,70 @@ async def test_tasks_and_sensitivity_labels_never_share_a_session(tmp_path: Path
     assert ["resume" in call.argv for call in codex.calls] == [False, False, False, True]
 
 
+def test_a_session_key_names_the_sections_the_ask_renders() -> None:
+    """The signature is section names, not content: the shapes are what a session remembers."""
+    full = session_key("me", Path("/work"), None, _request(task="command.decide"))
+    menu = session_key("me", Path("/work"), None, _menu_request(task="command.decide"))
+    assert full.representation == ("INSTRUCTIONS", "NOW", "SURFACE_EXTERNAL")
+    assert menu.representation == (
+        "INSTRUCTIONS",
+        "NOW",
+        "SURFACE_DETAILS_EXTERNAL",
+        "SURFACE_MENU_EXTERNAL",
+    )
+    assert full != menu
+
+
+@pytest.mark.anyio
+async def test_a_menu_ask_after_a_full_surface_ask_starts_its_own_session(tmp_path: Path) -> None:
+    """§8.2: the first menu ask must not be handed the full surface's history (#1979)."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    full = await agent.ask(_request(task="command.decide"))
+    menu = await agent.ask(_menu_request(task="command.decide"))
+    assert "resume" not in codex.argv(1)
+    assert "PPMA instructions" in codex.stdin(1)
+    # The new session carries no stale full surface: not one line of the base it replaced.
+    assert BASE not in codex.stdin(1)
+    # It pays for the menu, not for what it replaced: no history is charged back.
+    assert menu.usage.cache_read_tokens == 0
+    assert menu.usage.input_tokens == len(codex.calls[1].stdin) // 4
+    assert menu.usage.input_tokens < full.usage.input_tokens // 10
+    # Representations hold their own slots, so neither ask takes the other's warm cwd (#1402).
+    assert codex.calls[0].cwd != codex.calls[1].cwd
+
+
+@pytest.mark.anyio
+async def test_a_representation_that_stays_the_same_keeps_its_session(tmp_path: Path) -> None:
+    """§8.2: a compatible menu version is reused, not cold-started on every ask."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request(task="command.decide"))
+    await agent.ask(_menu_request(task="command.decide"))
+    await agent.ask(_menu_request(task="command.decide", now="2026-10-22T12:01:00+00:00"))
+    assert ["resume" in call.argv for call in codex.calls] == [False, False, True]
+
+
+@pytest.mark.anyio
+async def test_each_representation_keeps_its_own_session_rather_than_the_latest(
+    tmp_path: Path,
+) -> None:
+    """Full, menu, full, menu: each leg resumes the session of its own representation.
+
+    ID15's "switch back to the old view and re-open the menu": the menu re-opened after the
+    rollback is the menu session that was kept, and not the full one it came after."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request(task="command.decide"))
+    await agent.ask(_menu_request(task="command.decide"))
+    await agent.ask(_request(task="command.decide", now="2026-10-22T12:02:00+00:00"))
+    await agent.ask(_menu_request(task="command.decide", now="2026-10-22T12:03:00+00:00"))
+    assert "resume" not in codex.argv(1)  # the menu opens a session of its own
+    rollback, reopened = codex.argv(2), codex.argv(3)
+    assert rollback[rollback.index("resume") + 1] == "thread-1"  # back to the full session
+    assert reopened[reopened.index("resume") + 1] == "thread-2"  # and the menu's, re-opened
+
+
 @pytest.mark.anyio
 async def test_a_surface_flush_starts_a_new_session_and_deletes_the_old_one(
     tmp_path: Path, codex_home: Path
@@ -971,21 +1035,27 @@ DETAILS = '{"entries": [{"id": "e399", "text": "entry 399"}]}'
 """The details block that follows a menu block, carrying exactly the ids it expanded."""
 
 
-def _menu_request(*, menu: str = MENU, details: str = DETAILS) -> AskRequest:
+def _menu_request(
+    *,
+    menu: str = MENU,
+    details: str = DETAILS,
+    task: str = "ingest.jurisdiction",
+    now: str = "2026-10-22T12:00:00+00:00",
+) -> AskRequest:
     """The same ask in the menu representation, whose two blocks replace the full surface's one.
 
     The labels are the Core's (``SURFACE_MENU_EXTERNAL`` and ``SURFACE_DETAILS_EXTERNAL`` beside
     ``NOW``); what a session partitions on is the block set, so the text is that shape rather than
     a render of it (#1767 A18/ID15)."""
     return AskRequest(
-        task="ingest.jurisdiction",
+        task=task,
         instructions="PPMA instructions",
         question="Which verb applies?",
         shape=TextShape(),
         context=(
             ContextBlock("SURFACE_MENU_EXTERNAL", menu),
             ContextBlock("SURFACE_DETAILS_EXTERNAL", details),
-            ContextBlock("NOW", json.dumps({"time": "2026-10-22T12:00:00+00:00"})),
+            ContextBlock("NOW", json.dumps({"time": now})),
         ),
         budget=AskBudget(max_seconds=30, effort="low"),
         sensitivity=frozenset({"general"}),
@@ -996,29 +1066,25 @@ def _menu_request(*, menu: str = MENU, details: str = DETAILS) -> AskRequest:
 async def test_a_representation_switch_retires_the_session_and_a_repeat_reuses_it(
     tmp_path: Path,
 ) -> None:
-    """#1767 A18/ID15: the two halves of "no incompatible session is reused" that do hold.
+    """#1767 A18/ID15: no incompatible session is reused, and one representation keeps its own.
 
-    Menu, menu, full, full. The repeat of one representation resumes the session it just opened
-    and re-sends only what changed, so a compatible version is not cold-started every time - what
-    handoff §8.2 asks for ("对同一兼容菜单版本连续请求保持既有会话复用") and the opposite of forcing
-    a cold start on every ask to escape an old history.
-    The switch to the other representation retires it, and the fresh prompt holds none of the old
-    representation's blocks.
+    Menu, menu, full, full. The repeat of one representation resumes the session it opened and
+    re-sends only what changed, so a compatible version is not cold-started on every ask - handoff
+    §8.2 requires that consecutive asks of one compatible menu version keep their session. The
+    switch to the other representation starts a session of its own, and that session holds none of
+    the other representation's blocks.
 
-    Only one direction of the switch is pinned here, because only one direction holds. Going from
-    the full surface *to* the menu resumes the session today, and the menu ask then carries the
-    whole old surface in its input - 3 929 tokens against the full ask's 3 694, on the base below.
-    That is the direction §8.2 warns about, and it is filed as #1979 rather than asserted here;
-    this test would pin a defect if it asserted what the code does. It is also why no assertion
-    here says the decision ignores the current message's length: the ratio it uses
-    (``new_chars >= delta_ratio * len(prompt)``) is a function of the current ask, so that clause
-    of ID15 is part of the same issue.
+    This case drove the direction that already held. The other one - the full surface giving way to
+    the menu - resumed the old session and charged the first menu ask the whole surface (#1979:
+    3 929 input tokens against the full ask's 3 694), which is why r211 recorded it as a defect
+    rather than asserting it. The fix is the representation signature in ``SessionKey``: the pair
+    are two partitions now, and the direction this case cannot drive is pinned by
+    ``test_a_menu_ask_after_a_full_surface_ask_starts_its_own_session``, the round trip back by
+    ``test_each_representation_keeps_its_own_session_rather_than_the_latest``.
 
     The growth bound is lifted because it, not the representation, is what would otherwise retire
     the menu session here: that session's base is a few hundred tokens, so a second ask doubles it
-    and ``GROWTH`` fires on its own. A mutant with ``delta_ratio`` at 10.0 - the delta rule dead -
-    still passed the un-lifted version of this test. With growth out of reach only the delta rule
-    can send the full surface to a new thread, which is what the switch assertion is about.
+    and ``GROWTH`` fires on its own.
     """
     codex = FakeCodex()
     agent = _agent(codex, tmp_path, policy=SessionPolicy(growth_ratio=100.0))
