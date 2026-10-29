@@ -35,7 +35,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
-from ppma.hyper_agent.adapters.agents._render import add_usage
+from ppma.hyper_agent.adapters.agents._render import add_known, with_unmeasured
 from ppma.hyper_agent.ports import (
     DEFAULT_ASK_SECONDS,
     AskAnswer,
@@ -167,6 +167,8 @@ class CallPolicyAgent:
         timeout_scope = asyncio.timeout_at(expires)
         failed_calls = 0
         failed_usage: Usage | None = None
+        unmeasured = False
+        """Whether a failed leg reported no usage at all, so the total is a lower bound (#2021)."""
         in_flight = False
         try:
             async with timeout_scope:
@@ -176,7 +178,7 @@ class CallPolicyAgent:
                     if remaining <= 0:
                         error = BudgetExhaustedError("ask time budget exhausted")
                         error.calls = failed_calls
-                        error.usage = failed_usage
+                        error.usage = with_unmeasured(failed_usage, unmeasured)
                         raise error
                     # The adapter receives the *remaining* wall budget, not a fresh
                     # full budget on every attempt (including its shape re-ask).
@@ -199,11 +201,11 @@ class CallPolicyAgent:
                         in_flight = False
                     except Exception as exc:
                         in_flight = False
-                        leg_usage = (
-                            exc.usage
-                            if isinstance(exc, InferenceError) and exc.usage is not None
-                            else Usage()
-                        )
+                        # A leg that reported nothing leaves its usage unknown, never a measured
+                        # zero; the total is then marked a lower bound (#2021).
+                        leg_usage = exc.usage if isinstance(exc, InferenceError) else None
+                        if leg_usage is None:
+                            unmeasured = True
                         if (
                             isinstance(exc, EngineUnavailableError)
                             or not is_transient(exc)
@@ -212,14 +214,12 @@ class CallPolicyAgent:
                             if isinstance(exc, InferenceError):
                                 exc.calls += failed_calls
                                 if failed_usage is not None:
-                                    exc.usage = add_usage(failed_usage, leg_usage)
+                                    exc.usage = with_unmeasured(
+                                        add_known(failed_usage, leg_usage), unmeasured
+                                    )
                             raise
                         failed_calls += exc.calls if isinstance(exc, InferenceError) else 1
-                        failed_usage = (
-                            add_usage(failed_usage, leg_usage)
-                            if failed_usage is not None
-                            else leg_usage
-                        )
+                        failed_usage = add_known(failed_usage, leg_usage)
                         delay = self._policy.delay(
                             attempt,
                             exc.retry_after if isinstance(exc, TransientInferenceError) else None,
@@ -228,7 +228,7 @@ class CallPolicyAgent:
                         if delay >= expires - loop.time() or not self._fits(request, delay):
                             if isinstance(exc, InferenceError):
                                 exc.calls += failed_calls - exc.calls
-                                exc.usage = failed_usage
+                                exc.usage = with_unmeasured(failed_usage, unmeasured)
                             raise
                         _LOG.warning(
                             "ask task=%s transient failure (attempt %d/%d), retrying in %.2fs: %s",
@@ -249,16 +249,14 @@ class CallPolicyAgent:
                     return replace(
                         answer,
                         calls=answer.calls + failed_calls,
-                        usage=add_usage(failed_usage, answer.usage)
-                        if failed_usage is not None
-                        else answer.usage,
+                        usage=with_unmeasured(add_known(failed_usage, answer.usage), unmeasured),
                     )
         except TimeoutError as exc:
             if not timeout_scope.expired():
                 raise  # Preserve a bare adapter TimeoutError as permanent.
             error = BudgetExhaustedError("ask time budget exhausted")
             error.calls = failed_calls + int(in_flight)
-            error.usage = failed_usage
+            error.usage = with_unmeasured(failed_usage, unmeasured)
             raise error from exc
 
     def _fits(self, request: AskRequest, delay: float) -> bool:

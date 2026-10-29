@@ -103,10 +103,12 @@ class Leg:
         *,
         error: BaseException | None = None,
         seen: list[AskRequest] | None = None,
+        usage: Usage | None = None,
     ) -> None:
         self.label = label
         self.error = error
         self.seen: list[AskRequest] = [] if seen is None else seen
+        self.usage = Usage(input_tokens=1, output_tokens=1) if usage is None else usage
 
     @property
     def name(self) -> str:
@@ -122,7 +124,7 @@ class Leg:
             options=None,
             calibrated=False,
             provenance=ModelProvenance(adapter=self.label, model=self.label, at=NOW),
-            usage=Usage(input_tokens=1, output_tokens=1),
+            usage=self.usage,
         )
 
 
@@ -395,6 +397,19 @@ def test_a_local_timeout_switches_once_to_the_api() -> None:
     assert answer.provenance.adapter == "api"
     assert len(local.seen) == 1
     assert len(api.seen) == 1
+
+
+def test_an_unmeasured_local_leg_keeps_the_apis_cache_counts() -> None:
+    """#2021: a local leg that reported nothing used to be added as a zero, wiping them."""
+    api = Leg(
+        "api",
+        usage=Usage(input_tokens=5, output_tokens=2, cost_known=True, cache_read_tokens=100),
+    )
+    local = Leg("local", error=TransientInferenceError("local engine is not running"))
+    answer = _run(_router(api, local, _view()))
+    assert (answer.usage.input_tokens, answer.usage.output_tokens) == (5, 2)
+    assert answer.usage.cache_read_tokens == 100, "the answering leg's measurement survives"
+    assert answer.usage.cost_known is False, "one leg went unmeasured, so the total is a bound"
 
 
 def test_a_clearance_refusal_still_tries_the_other_target() -> None:

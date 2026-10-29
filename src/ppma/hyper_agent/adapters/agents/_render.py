@@ -21,7 +21,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, overload
 
 from ppma.hyper_agent.adapters.agents._schema import validate
 from ppma.hyper_agent.ports import (
@@ -369,6 +369,47 @@ def _known_sum(first: int | None, second: int | None) -> int | None:
     return None if first is None or second is None else first + second
 
 
+@overload
+def add_known(first: Usage | None, second: Usage) -> Usage: ...
+
+
+@overload
+def add_known(first: Usage | None, second: Usage | None) -> Usage | None: ...
+
+
+def add_known(first: Usage | None, second: Usage | None) -> Usage | None:
+    """Two legs summed, either of which may have reported nothing (``None``) (#2021).
+
+    A leg that reported no usage is unknown, never a measured zero: an invented ``Usage()`` would
+    count its tokens as zero and — through ``add_usage``'s ``_known_sum`` — erase the cache counts
+    that a leg which *did* report them had just contributed.
+    """
+    if first is None:
+        return second
+    if second is None:
+        return first
+    return add_usage(first, second)
+
+
+@overload
+def with_unmeasured(total: Usage, unmeasured: bool) -> Usage: ...
+
+
+@overload
+def with_unmeasured(total: Usage | None, unmeasured: bool) -> Usage | None: ...
+
+
+def with_unmeasured(total: Usage | None, unmeasured: bool) -> Usage | None:
+    """``total`` marked as a lower bound because one of its legs went unmeasured (#2021).
+
+    What was reported stays reported; ``cost_known`` is cleared so that a total leaving a leg out
+    never reads as a complete measurement (``core/asking.py`` reads exactly that flag).
+    """
+    if total is None or not unmeasured:
+        return total
+    return replace(total, cost_known=False)
+
+
 def to_answer(
     parsed: Parsed,
     *,
@@ -437,7 +478,7 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
             second = await call(ReAsk(previous=first.text, text=text))
         except InferenceError as failed:
             failed.usage = (
-                add_usage(first.usage, failed.usage if failed.usage is not None else Usage())
+                with_unmeasured(add_known(first.usage, failed.usage), failed.usage is None)
                 if failed.calls
                 else first.usage
             )

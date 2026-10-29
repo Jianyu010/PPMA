@@ -22,7 +22,12 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents._media import TEXT, media_classes
-from ppma.hyper_agent.adapters.agents._render import add_usage, is_picture, is_text_attachment
+from ppma.hyper_agent.adapters.agents._render import (
+    add_known,
+    is_picture,
+    is_text_attachment,
+    with_unmeasured,
+)
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans
 from ppma.hyper_agent.adapters.agents.local_policy import (
     BACKGROUND_TASKS,
@@ -779,6 +784,8 @@ class LocalRouterAgent:
         last: BaseException | None = None
         spent_calls = 0
         spent_usage: Usage | None = None
+        unmeasured = False
+        """Whether a leg that did not answer reported no usage, so the total is a lower bound."""
         reasons: list[SwitchReason] = [] if dropped is None else [dropped]
         for index, (target, agent) in enumerate(order):
             if index > view.settings.max_target_switches:
@@ -816,10 +823,11 @@ class LocalRouterAgent:
             except _SWITCHABLE as exc:
                 spent_calls += max(0, int(getattr(exc, "calls", 1)))
                 observed_usage = getattr(exc, "usage", None)
-                leg_usage = observed_usage if observed_usage is not None else Usage()
-                spent_usage = (
-                    add_usage(spent_usage, leg_usage) if spent_usage is not None else leg_usage
-                )
+                if observed_usage is None:
+                    # A leg that reported nothing leaves its usage unknown, not a measured zero,
+                    # so the spend below is a lower bound (#2021).
+                    unmeasured = True
+                spent_usage = add_known(spent_usage, observed_usage)
                 logger.info(
                     "routing: %s did not answer %s (%s); trying the other target",
                     target,
@@ -834,10 +842,9 @@ class LocalRouterAgent:
                 own_calls = terminal.calls
                 terminal.calls += spent_calls
                 if spent_usage is not None:
-                    terminal.usage = (
-                        add_usage(spent_usage, terminal.usage or Usage())
-                        if own_calls
-                        else spent_usage
+                    terminal.usage = with_unmeasured(
+                        add_known(spent_usage, terminal.usage) if own_calls else spent_usage,
+                        unmeasured or (own_calls > 0 and terminal.usage is None),
                     )
                 self._record(first, None, reason_for(terminal), latency_ms=self._since(started))
                 raise
@@ -868,9 +875,7 @@ class LocalRouterAgent:
             return replace(
                 answer,
                 calls=answer.calls + spent_calls,
-                usage=add_usage(spent_usage, answer.usage)
-                if spent_usage is not None
-                else answer.usage,
+                usage=with_unmeasured(add_known(spent_usage, answer.usage), unmeasured),
             )
         self._record(
             first,
