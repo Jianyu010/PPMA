@@ -11,8 +11,9 @@ backends: [openai-compat]
 # (and in repeat 2 of 40697349987 before it), which vetoes every Weekly checkpoint
 # (#1284). 6 was still the edge: repeat 2 of run 40826365962 spent all six and settled
 # on the last one, so a seventh turn would have vetoed that run too. 10 keeps daylight
-# past the observed spread of 3 to 6.
-budget: {calls: 10, minutes: 3}
+# past the observed spread of 3 to 6. The window grows with the calls, so ten turns on
+# a slow day cannot trade the call cap for a time cap (#1986 F1, #1998 F1).
+budget: {calls: 10, minutes: 5}
 setup: {profile: fresh, engine: configured-openai-compat}
 steps:
   - request: "Summarize fictional project Atlas."

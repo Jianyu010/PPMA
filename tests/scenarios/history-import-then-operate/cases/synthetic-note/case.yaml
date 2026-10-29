@@ -12,7 +12,9 @@ backends: [openai-compat]
 # than clearing it: repeat 3 of run 40826365962 spent all fourteen over 158 s and was
 # refused (repeats 1 and 2 settled in 6). Two operations that occasionally take three
 # times the usual turns need 28, and the window grows with them: 28 turns at that day's
-# ~11 s a turn need more than the old 3 minutes.
+# ~11 s a turn need more than the old 3 minutes. `tier: nightly` is the lowest lane that
+# runs this row, not the only one: a Weekly run selects every case at or below its own
+# tier, so this cap is charged to the Weekly reserve as well (#1998 F2).
 budget: {calls: 28, minutes: 8}
 setup: {profile: fresh}
 fixtures: [../../fixtures/synthetic-note.txt]
