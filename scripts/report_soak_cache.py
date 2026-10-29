@@ -1,8 +1,12 @@
-"""Privacy-preserving per-task cache accounting from a recorded soak (#782).
+"""Privacy-preserving per-task cache accounting from a recorded soak (#782, #1959).
 
 Only `core ask completed` lines and optional `/_local/status` JSON are read. The log does
 not identify event types or report money: leave those measures unknown rather than guess.
 No model calls are made. Unknown provider cache fields are NOT zero hits.
+
+Each task also carries its share of the night's *uncached* input, which is what a low hit
+ratio costs; the total appears only when every ask reported a read count, so a partial read
+coverage is reported as coverage rather than as a smaller miss total (#1959).
 """
 
 import argparse
@@ -41,6 +45,7 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
             "output_tokens": 0,
             "cache_read_tokens_reported": 0,
             "cache_write_tokens_reported": 0,
+            "cache_read_reported_asks": 0,
             "cache_read_unknown_asks": 0,
             "cache_write_unknown_asks": 0,
             "cache_read_invalid_asks": 0,
@@ -69,38 +74,65 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
                 row[f"cache_{field}_unknown_asks"] += 1
             else:
                 row[f"cache_{field}_tokens_reported"] += count
+                if field == "read":
+                    row["cache_read_reported_asks"] += 1
 
     input_total = sum(row["input_tokens"] for row in rows.values())
+    asks_total = sum(row["asks"] for row in rows.values())
+    reported_asks = sum(row["cache_read_reported_asks"] for row in rows.values())
+    read_total = sum(row["cache_read_tokens_reported"] for row in rows.values())
+    # Every ask reported a read count, so the night's miss total is known rather than partial.
+    full_coverage = asks_total > 0 and reported_asks == asks_total
+    miss_total = input_total - read_total if full_coverage else None
     result: dict[str, dict[str, int | float | None]] = {}
     for task, row in sorted(rows.items()):
         reads = row["cache_read_tokens_reported"]
         read_known = row["cache_read_unknown_asks"] == 0 and reads <= row["input_tokens"]
+        misses = row["input_tokens"] - reads if read_known else None
         result[task] = {
             **row,
-            "cache_miss_tokens": row["input_tokens"] - reads if read_known else None,
+            "cache_miss_tokens": misses,
             "cache_hit_ratio": _ratio(reads, row["input_tokens"]) if read_known else None,
+            "cache_miss_share_of_total": _ratio(misses, miss_total)
+            if misses is not None and miss_total
+            else None,
+            # One first ask per task: cold by log order. A "warm" reading is a proxy, not proof:
+            # the log records no prefix, session or expiry identity (#1959).
+            "cold_start_asks": 1,
+            "warm_asks": row["asks"] - 1,
             "input_token_share": _ratio(row["input_tokens"], input_total),
         }
     inference = (status or {}).get("inference") or {}
     live = inference.get("live") or {}
     status_total = live.get("asks")
-    log_total = sum(row["asks"] for row in rows.values())
     return {
         "format": 1,
         "tasks": result,
         "totals": {
-            "asks": log_total,
+            "asks": asks_total,
             "unparsed_core_completed_lines": unparsed,
             "calls": sum(row["calls"] for row in rows.values()),
             "input_tokens": input_total,
             "output_tokens": sum(row["output_tokens"] for row in rows.values()),
+            "cache_read_tokens_reported": read_total,
+            "cache_read_reported_asks": reported_asks,
+            "cache_read_coverage": _ratio(reported_asks, asks_total),
+            "cache_read_invalid_asks": sum(row["cache_read_invalid_asks"] for row in rows.values()),
+            "cache_miss_tokens": miss_total,
+            "cache_hit_ratio": _ratio(read_total, input_total) if full_coverage else None,
+            "cold_start_asks": len(rows),
+            "warm_asks": asks_total - len(rows),
             "status_live_asks": status_total,
             "status_consistent": (
-                unparsed == 0 and log_total == status_total
+                unparsed == 0 and asks_total == status_total
                 if isinstance(status_total, int)
                 else None
             ),
         },
+        "cold_warm": (
+            "proxy: a task's first completed ask in this log is its cold start. The log carries "
+            "no prefix, session or expiry identity, so a warm hit is neither proven nor ruled out."
+        ),
         "event_type_calls": None,
         "event_type_caveat": (
             "Core ask lines carry opaque trace tokens, not event types; "
