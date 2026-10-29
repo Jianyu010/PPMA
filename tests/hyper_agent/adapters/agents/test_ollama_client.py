@@ -195,7 +195,13 @@ async def test_cancellation_closes_the_local_stream_and_clears_busy_speed() -> N
         transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=stream)),
     )
     pending = asyncio.create_task(client.complete("converse.reply", [], json_mode=False))
-    await stream.started.wait()
+    try:
+        # Bounded, so a client that never reaches the stream fails this test instead of waiting for
+        # the job's timeout (#2025). ``wait_for`` cancels the wait, not the task under test.
+        await asyncio.wait_for(stream.started.wait(), 1.0)
+    except TimeoutError:
+        pending.cancel()
+        raise AssertionError("the client never started reading the response stream") from None
     assert metrics.snapshot()["generating"] is True
     pending.cancel()
     with pytest.raises(asyncio.CancelledError):
