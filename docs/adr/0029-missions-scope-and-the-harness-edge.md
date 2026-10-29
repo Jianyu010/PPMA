@@ -113,5 +113,14 @@ what it may never do, and what a harness must guarantee.
   only when the wired harness declares the mailbox, so every other engine keeps the event pending
   for the next authorized turn (ADR-0044 §6.2). Engine adoption is slice by slice: the Claude Code
   adapter's streaming input is next.
+- Status update (2026-10-28, part of #279): the Claude Code slice landed. A mission ask that
+  carries a mailbox runs the CLI with `--input-format stream-json`, one user message per turn, and
+  each later input is written into the same session, which keeps its input open until the `result`
+  names the newest message written (measured on CLI 2.1.312: a message written one second into a
+  running turn is queued behind it, and the two answers arrive in order, each naming its own
+  `uuid`). `mission_harness` and both roster constructions declare the mailbox; the roster, which
+  builds a harness per dispatch, forwards a delivery to the one that is running. A dispatch on
+  codex or opencode declares nothing and refuses the input, so the Core keeps it pending for the
+  mission's next turn — those two engines queue rather than stream.
 - The conformance kit (#161) gains `Harness` checks for decision 6 (workspace, cancellation,
   outcomes) when a second harness exists; `AskHarness` is the only one today.

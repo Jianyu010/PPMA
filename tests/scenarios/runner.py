@@ -170,7 +170,18 @@ SECRET_QUERY_SUFFIXES = (
     "signature",
     "credential",
 )
-SECRET_QUERY_NAMES = {"key", "sig", "pwd", "auth", "authorization", "bearer"}
+SECRET_QUERY_NAMES = {
+    "key",
+    "sig",
+    "pwd",
+    "auth",
+    "authorization",
+    "bearer",
+    "code",
+    "subscriptionkey",
+    "xfunctionskey",
+    "authkey",
+}
 
 
 def _credential_query_name(name: str) -> bool:
@@ -202,6 +213,48 @@ def _configured_forms(values: Iterable[str]) -> list[str]:
     return forms
 
 
+def _opaque_token(value: str) -> bool:
+    """Recognize long token-shaped values for ambiguous cloud code parameters."""
+    decoded = unquote(value)
+    return (
+        len(decoded) >= 20
+        and re.fullmatch(r"[A-Za-z0-9_+/=-]+", decoded) is not None
+        and any(char.isalpha() for char in decoded)
+        and (any(char.isdigit() for char in decoded) or any(char in "_+/=-" for char in decoded))
+    )
+
+
+def _opaque_userinfo_token(value: str) -> bool:
+    """Require stronger evidence than length for a username-only bearer credential.
+
+    A long descriptive basic-auth username is public; JWT-shaped userinfo and
+    mixed-case alphanumeric bearer values are not (#1931 F5/F6), and a
+    single-case key is judged by length instead of case (#1931 F7).
+    """
+    decoded = unquote(value)
+    jwt = re.fullmatch(r"[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", decoded)
+    # Single-case hex/base32 API keys are opaque even without mixed case.
+    hex_key = re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", decoded)
+    base32_key = re.fullmatch(r"[A-Z2-7]{24,}", decoded)
+    if (
+        jwt is not None
+        or hex_key is not None
+        or (base32_key is not None and sum(char in "234567" for char in decoded) >= 2)
+    ):
+        return True
+    if not _opaque_token(decoded):
+        return False
+    digits = sum(char.isdigit() for char in decoded)
+    mixed_case = any(char.islower() for char in decoded) and any(char.isupper() for char in decoded)
+    # A single-case value carries no case signal, so ask for length instead and
+    # read word separators as evidence of a descriptive name: an all-lowercase
+    # key such as ``abcdefghijklmnopqrstuvwxyz0123`` must still be a needle
+    # (#1931 F7), while ``deploy_bot_production_2024`` must not (#1931 F5).
+    separated = any(char in "_-./+" for char in decoded)
+    single_case = digits >= 4 and (len(decoded) >= 40 or (len(decoded) >= 24 and not separated))
+    return (mixed_case and digits >= 6) or (not mixed_case and single_case)
+
+
 def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
     """Credential-named query values, bare query tokens and userinfo passwords.
 
@@ -219,22 +272,47 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
     parsed = urlsplit(base_url)
     # Preserve the password as one value, even when it contains colons.
     userinfo = parsed.netloc.rpartition("@")[0] if "@" in parsed.netloc else ""
-    _username, separator, password = userinfo.partition(":")
+    username, separator, password = userinfo.partition(":")
     values = _configured_forms((password,)) if separator and password else []
+    # Some gateways place an opaque bearer token in username-only userinfo.
+    # Do not treat ordinary short usernames as secrets (#1918 F8).
+    if not password and _opaque_userinfo_token(username):
+        values.extend(_configured_forms((username,)))
     parts = parsed.query.split("&") if parsed.query else []
     if len(parts) > 64:
         raise ValueError("endpoint has too many query fields")
     for part in parts:
         if not part:
             continue
-        if "=" in part:
-            raw_name, _equals, raw_value = part.partition("=")
-            if not _credential_query_name(raw_name):
-                continue
-        else:
+        if "=" not in part:
             # A nameless query segment can itself be an opaque bearer token.
-            raw_value = part
-        values.extend(_configured_forms((raw_value,)))
+            values.extend(_configured_forms((part,)))
+            continue
+        raw_name, _equals, raw_value = part.partition("=")
+        if _credential_query_name(raw_name):
+            # Azure Functions' "code" is ambiguous with ordinary configuration.
+            # Require a long token shape, unlike explicit key/token names (F4).
+            if re.sub(r"[^a-z0-9]", "", unquote(raw_name).lower()) == "code" and not (
+                _opaque_token(raw_value) or _opaque_userinfo_token(raw_value)
+            ):
+                continue
+            # Providers may echo a padded credential without its Base64 padding.
+            # Preserve both forms for D9 (F9).
+            unpadded = raw_value.rstrip("=")
+            values.extend(_configured_forms((raw_value,)))
+            if unpadded and unpadded != raw_value:
+                values.extend(_configured_forms((unpadded,)))
+        elif (
+            raw_value
+            and raw_value.strip("=") == ""
+            and part.rstrip("=") == raw_name
+            # Match the decoded name: base64 ``+`` and ``/`` arrive as %2B/%2F
+            # and must still be screened (#1931 F10).
+            and re.fullmatch(r"[A-Za-z0-9_+/-]{8,}", unquote(raw_name)) is not None
+        ):
+            # Padded nameless bearer, not an empty routing flag such as ?debug=
+            # or ?v==. Screen padded and stripped spellings (F8).
+            values.extend(_configured_forms((part, raw_name)))
     candidates: list[str] = []
     for value in values:
         if not value:

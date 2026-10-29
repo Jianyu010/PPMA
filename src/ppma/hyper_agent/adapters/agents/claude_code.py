@@ -56,6 +56,7 @@ import math
 import os
 import shutil
 import tempfile
+import uuid as uuidlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
@@ -78,9 +79,12 @@ from ppma.hyper_agent.adapters.agents._subprocess import (
     SCRUBBED_ENV,
     CompletedRun,
     Invocation,
+    LiveInvocation,
+    LiveRunner,
     Runner,
     SystemProxies,
     child_env,
+    run_live_subprocess,
     run_subprocess,
     scrub_env,
     system_proxies,
@@ -223,6 +227,7 @@ class ClaudeCodeAgent:
         timeout: float | None = None,
         cwd: Path | None = None,
         run: Runner = run_subprocess,
+        run_live: LiveRunner = run_live_subprocess,
         environ: Mapping[str, str] | None = None,
         files: FileResolver | None = None,
         sandbox: Sandboxer = sandboxed,
@@ -235,6 +240,7 @@ class ClaudeCodeAgent:
         self._timeout = timeout
         self._cwd = cwd
         self._run = run
+        self._run_live = run_live
         self._environ = environ
         self._files = files
         self._hidden = tuple(hidden)
@@ -277,6 +283,7 @@ class ClaudeCodeAgent:
                         request,
                         workdir,
                         with_files=bool(files),
+                        live=request.live is not None,
                         environment_models=tuple(
                             environ[key] for key in _PROVIDER_MODEL_ENV if key in environ
                         ),
@@ -294,6 +301,8 @@ class ClaudeCodeAgent:
                 text = prompt
                 if reask is not None:
                     text = f"{prompt}\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+                if request.live is not None:
+                    return await live_call(text, replay=reask is None)
                 transcript = _Transcript()
                 invocation = Invocation(
                     argv=argv,
@@ -305,6 +314,34 @@ class ClaudeCodeAgent:
                 )
                 run = await self._invoke(invocation, request.task)
                 raw, read = self._parse(run, transcript if transcript.lines else None)
+                opened.update(index for index, path in files.items() if path in read)
+                return raw
+
+            async def live_call(text: str, *, replay: bool) -> RawAnswer:
+                """One streaming session: the input stays open for what arrives while it runs.
+
+                ``replay`` carries what an earlier session of this ask took and never ran. It is
+                true for a retry, which starts from the same request; false for a re-ask, whose
+                session already ran that input and whose answer is being corrected, so replaying
+                it would answer the wrong turn.
+                """
+                assert request.live is not None
+                session = _LiveSession()
+                invocation = LiveInvocation(
+                    argv=argv,
+                    message=session.message(text),
+                    timeout=limit,
+                    env=env,
+                    cwd=workdir,
+                    inbox=request.live,
+                    encode=session.message,
+                    on_line=session.feed,
+                    replay=request.live.taken() if replay else (),
+                )
+                run = await self._invoke_live(invocation, request.task)
+                raw, read = self._parse(
+                    run, session.transcript if session.transcript.lines else None
+                )
                 opened.update(index for index, path in files.items() if path in read)
                 return raw
 
@@ -335,6 +372,7 @@ class ClaudeCodeAgent:
         workdir: Path,
         *,
         with_files: bool,
+        live: bool = False,
         environment_models: Sequence[str] = (),
         gateway_configured: bool = False,
     ) -> tuple[str, ...]:
@@ -353,6 +391,8 @@ class ClaudeCodeAgent:
             "",
             "--disable-slash-commands",
         ]
+        if live:  # the session's input stays open for the mission's live input (#279)
+            argv += ["--input-format", "stream-json"]
         if self._tools:
             argv += ["--allowedTools", tools, "--add-dir", str(workdir)]
         elif with_files:
@@ -378,6 +418,24 @@ class ClaudeCodeAgent:
             raise ProviderUnavailableError(
                 f"claude code task={task} could not start {self._command!r}: {type(exc).__name__}"
             ) from exc
+        return self._classified(run, task)
+
+    async def _invoke_live(self, invocation: LiveInvocation, task: str) -> CompletedRun:
+        """A streaming session: the same failures and the same warnings as a plain run."""
+        try:
+            run = await self._run_live(invocation)
+        except TimeoutError as exc:
+            raise TransientInferenceError(
+                f"claude code task={task} timed out after {invocation.timeout:g}s"
+            ) from exc
+        except OSError as exc:
+            raise ProviderUnavailableError(
+                f"claude code task={task} could not start {self._command!r}: {type(exc).__name__}"
+            ) from exc
+        return self._classified(run, task)
+
+    def _classified(self, run: CompletedRun, task: str) -> CompletedRun:
+        """``run`` unchanged, with the one warning a bounded stream owes a dropped event."""
         if run.dropped_events:
             _LOG.warning(
                 "claude code task=%s dropped %d event(s) past the %d MiB stdout cap",
@@ -476,18 +534,23 @@ class _Transcript:
         return frozenset(path for tool_id, path in self.reads.items() if tool_id not in self.failed)
 
     def feed(self, line: bytes) -> None:
+        """Consume one event (``stdout_line``'s shape: it reports nothing back)."""
+        self.consume(line)
+
+    def consume(self, line: bytes) -> Mapping[str, Any] | None:
+        """Consume one event; return it when it is the run's result."""
         self.lines += 1
         if not line.strip():
-            return
+            return None
         try:
             event = json.loads(line)
         except ValueError:
-            return
+            return None
         if not isinstance(event, Mapping):
-            return
+            return None
         if _is_result(event):
             self.result = event
-            return
+            return event
         for block in _content_blocks(event):
             if block.get("type") == "tool_use" and block.get("name") == "Read":
                 tool_input = block.get("input")
@@ -496,6 +559,47 @@ class _Transcript:
                     self.reads[block["id"]] = path
             elif block.get("type") == "tool_result" and block.get("is_error"):
                 self.failed.add(str(block.get("tool_use_id")))
+        return None
+
+
+class _LiveSession:
+    """One streaming session: the user messages written into it and the transcript read back.
+
+    The CLI names the user message each ``result`` answers (``user_message_uuid``: the id the
+    client wrote it under), and a message written while a turn runs is folded into that turn or
+    queued behind it. The session is therefore over only when the answer names the newest
+    message written; one naming an earlier message means ours has not run yet. A CLI that does
+    not name the message cannot promise that, so the ask ends on its first answer, as before.
+
+    Measured on 2026-10-28 with CLI 2.1.312: a message written one second into a running turn is
+    queued behind it, and the session then answers the two messages in order, each ``result``
+    naming its own ``uuid`` (two results, one process, one session). So an input that arrives
+    mid-turn leaves the session open, and the answer the mission keeps is the turn it ended.
+    """
+
+    def __init__(self) -> None:
+        self.transcript = _Transcript()
+        self._sent: list[str] = []
+
+    def message(self, text: str) -> bytes:
+        """The next user message, encoded as the one line ``--input-format stream-json`` reads."""
+        ident = str(uuidlib.uuid4())
+        self._sent.append(ident)
+        document = {
+            "type": "user",
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+            "parent_tool_use_id": None,
+            "uuid": ident,
+        }
+        return json.dumps(document).encode("utf-8") + b"\n"
+
+    def feed(self, line: bytes) -> bool:
+        """Read one event; ``False`` when the newest message written has been answered."""
+        result = self.transcript.consume(line)
+        if result is None:
+            return True
+        answered = result.get("user_message_uuid")
+        return isinstance(answered, str) and answered in self._sent and answered != self._sent[-1]
 
 
 def _is_result(event: Mapping[str, Any]) -> bool:

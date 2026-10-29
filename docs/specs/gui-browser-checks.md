@@ -415,8 +415,9 @@ dnf -y install alsa-lib atk at-spi2-atk at-spi2-core cairo cups-libs \
 
 Verified on 2026-10-27: the downloaded Chromium starts headlessly both as
 root and as the `ppma-ci` runner user (`title: ppma-probe`), and the download
-itself is ~172 MB at ~1 MB/s, so the provisioning step is bounded at 20
-minutes. A host without these packages fails at browser launch inside the
+itself is ~172 MB at ~1 MB/s, so the provisioning step is bounded at 15
+minutes, and the browser is kept in the runner's tool cache so later nights
+on that runner skip the download. A host without these packages fails at browser launch inside the
 case run, not at provisioning.
 
 **First CN-pool execution (2026-10-27):** dispatch
