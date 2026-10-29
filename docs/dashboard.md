@@ -207,18 +207,21 @@ It counts days, not runs, it never compares against the cron's exact date, and t
 the expectation because its slot may not have fired yet, so it is an estimate of a missing layer,
 not a slot audit; a lane with no run at all prints "窗口内没有 run（还没有匹配的定时工作流跑过）"
 instead of a shortfall. All three layers are read from the `schedule` list, so one read sets the
-same coverage for each; a workflow joins its lane by name — `weekly` / `每周` for the weekly lane,
-`bi-weekly` / `biweekly` / `双周` / `每两周` for the bi-weekly one, with the longer name matched
-first. The board therefore shows a layer the day its workflow starts running, and an increasing
-`估算缺 K` is what surfaces a layer that stopped firing.
+same coverage for each. A workflow joins its lane by name: the collector's defaults look for
+`weekly` / `每周` in the weekly lane and `bi-weekly` / `biweekly` / `双周` / `每两周` in the
+bi-weekly one, the longer name first — and a configured lane key **replaces** those defaults rather
+than extending them, so the Configuration section below, not this list, says which names PPMA
+actually uses. The board therefore shows a layer the day its workflow starts running, and an
+increasing `估算缺 K` is what surfaces a layer that stopped firing.
 
 PPMA has three weekly workflows — `Weekly proof`, `Weekly checkpoint` and `Weekly manual rollback`
-— recognised by the collector's default `weekly` word, and the weekly row now also covers
+— recognised by the collector's default `weekly` word, and the weekly lane also covers
 `Cadence evidence (report-only)`, which `board-config.ppma.json` pins because its name carries no
 `weekly`. A configured lane key replaces the collector's defaults for that kind, so the pin repeats
-the default word; `tests/ci/test_dashboard_workflow.py` requires every configured pattern to match
-a real workflow name, so a lane can be pinned but never invented. `biweekly` stays unpinned: PPMA
-has no such workflow yet, and its row reads "窗口内没有 run".
+the default word — and the defaults' `每周` / `每週` spellings are therefore not active while the
+lane is pinned; `tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a
+real workflow name, so a lane can be pinned but never invented. `biweekly` stays unpinned: PPMA has
+no such workflow yet, and its row reads "窗口内没有 run".
 
 ### History between collections
 
@@ -265,7 +268,7 @@ names to the lanes:
 | --- | --- |
 | `gate` | `CI`, `Gate`, `Gate queue` |
 | `daily` | `Nightly` |
-| `weekly` | by name from the collector's defaults: `weekly` / `每周` / `每週` |
+| `weekly` | pinned here: `(?i)weekly` (the collector's default word, repeated because the pin replaces the defaults) and `(?i)cadence evidence` — `Weekly proof`, `Weekly checkpoint`, `Weekly manual rollback`, `Cadence evidence (report-only)` |
 | `biweekly` | likewise: `bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週` |
 | `release` | `Release PPMA`, `Release contracts` |
 
