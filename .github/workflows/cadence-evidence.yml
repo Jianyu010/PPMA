@@ -238,11 +238,32 @@ jobs:
           dir="$RUNNER_TEMP/stable-release"
           rm -rf "$dir"
           mkdir -p "$dir/src" "$dir/electron"
+          # This pre-fetch fails intermittently on a runner network, and the four retries of one
+          # curl read alike in the log: a connect timeout (28) says nothing about which hop died
+          # — the tag lookup, the API tarball, Electron's checksums or the mirror. Every network
+          # call therefore names a stage and a target *class* (never a URL, query or token), and
+          # the EXIT trap reports the last stage set with the status it failed with.
+          STAGE=start TARGET=none
+          at() {
+            STAGE=$1 TARGET=$2
+            echo "stable-prefetch stage=$1 target=$2"
+          }
+          on_exit() {
+            rc=$?
+            [ "$rc" -eq 0 ] ||
+              echo "::error::stable-prefetch failed at stage=$STAGE target=$TARGET exit=$rc"
+          }
+          trap on_exit EXIT
+          at resolve-ref github-api-tags
           read -r channel ref < <(PPMA_CHANNEL=stable PPMA_REPO="$GITHUB_REPOSITORY" sh scripts/install.sh --print-ref)
           [[ "$channel" == stable && "$ref" =~ ^ppma-v[0-9]+\.[0-9]+\.0$ ]] || {
             echo "::error::no stable ppma-vX.Y.0 release resolved ($channel $ref)"; exit 2; }
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
+          # Through a file, not a command substitution: capturing stdout would swallow the marker.
+          at resolve-sha github-api-commits
+          gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha > "$RUNNER_TEMP/stable-sha"
+          sha=$(cat "$RUNNER_TEMP/stable-sha")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          at tree-tarball github-api-tarball
           printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
             curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
               -H "Accept: application/vnd.github+json" \
@@ -257,6 +278,7 @@ jobs:
           # #1922: plain --retry does not retry a dropped TLS stream. On 2026-10-29 this fetch
           # died with "OpenSSL SSL_read: unexpected eof" after all three attempts, which left
           # the install case with no release.json and the receipt unable to say why.
+          at electron-checksums github-electron-releases
           curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
             -o "$RUNNER_TEMP/SHASUMS256.txt" \
             "https://github.com/electron/electron/releases/download/v$version/SHASUMS256.txt"
@@ -265,12 +287,15 @@ jobs:
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma"
           mkdir -p "$cache"
           if [ ! -f "$cache/$zip" ] || [ "$(sha256sum "$cache/$zip" | cut -d' ' -f1)" != "$want" ]; then
+            at electron-zip electron-mirror
             curl -fsSL --connect-timeout 10 --max-time 600 --retry 2 --retry-all-errors \
               -o "$RUNNER_TEMP/$zip" "${ELECTRON_MIRROR%/}/v$version/$zip"
             [ "$(sha256sum "$RUNNER_TEMP/$zip" | cut -d' ' -f1)" = "$want" ] || {
               echo "::error::$zip does not match Electron's SHASUMS256.txt"; exit 2; }
             mv "$RUNNER_TEMP/$zip" "$cache/$zip"
           fi
+          # Past this point nothing touches the network: a failure is local assembly, not a hop.
+          at local-assembly none
           cp "$cache/$zip" "$dir/electron/$zip"
           printf '{"channel": "stable", "ref": "%s", "sha": "%s"}\n' "$ref" "$sha" > "$dir/release.json"
           echo "Pre-fetched $ref ($sha) and $zip"
