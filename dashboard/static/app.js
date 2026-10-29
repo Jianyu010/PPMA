@@ -1638,6 +1638,12 @@
     const read = o.cache_read_tokens, miss = o.cache_miss_tokens;
     const each = (value) => value == null || !asks ? '—' : n(Math.round(value / asks));
     const count = (value) => value == null ? '未采集' : n(value);
+    // A provider that reports no cache write leaves the count unknown for those asks, so a
+    // plain "0 token" would read as a measurement it never made (#1828; the soak row carries
+    // `cache_write_unreported` for exactly them).
+    const written = o.cache_write_tokens == null ? '未采集'
+      : o.cache_write_unreported > 0 ? `${n(o.cache_write_tokens)} token（${n(o.cache_write_unreported)} 次未上报）`
+        : `${n(o.cache_write_tokens)} token`;
     const total = (input || 0) + (output || 0);
     const segments = state === 'complete'
       ? [['缓存命中', read, 'hit'], ['未命中输入', miss, 'miss'], ['模型输出', output, 'output']]
@@ -1652,7 +1658,7 @@
       ${bar}
       <div class="perf-cache-legend"><span class="perf-cache-key hit">命中 ${each(read)}/次</span><span class="perf-cache-key miss">未命中 ${state === 'complete' ? each(miss) : '—'}/次</span><span class="perf-cache-key output">输出 ${each(output)}/次</span></div>
       ${kv([['输入 / 每次提问', `${each(input)} token`], ['缓存命中率', notice], ['命中 / 未命中（本夜）', `${count(read)} / ${state === 'complete' ? count(miss) : '未采集'}`],
-        ['缓存写入（输入子集）', `${count(o.cache_write_tokens)} token`], ['缓存读未上报请求', count(o.cache_read_unreported)]])}
+        ['缓存写入（输入子集）', written], ['缓存读未上报请求', count(o.cache_read_unreported)]])}
       <p class="muted small">命中 + 未命中 = 输入（仅完整上报时）；输入 + 输出 = 总 token。缓存写入不额外加总。` +
       `“hits” 回放次数不是 Prompt Cache 命中。</p></div>`;
   };

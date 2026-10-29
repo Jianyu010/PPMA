@@ -349,7 +349,12 @@ class FrontendWiringTests(unittest.TestCase):
         self.assertIn("perfCacheBreakdown(records[0])", script)
         self.assertIn("o.cache_read_unreported > 0 ? 'partial' : 'missing'", script)
         self.assertIn("不视为 0% 命中", script)
-        self.assertIn("['缓存写入（输入子集）'", script)
+        self.assertIn("['缓存写入（输入子集）', written]", script)
+        # #1828: a provider that reports no write leaves that count unknown for those asks, so
+        # "0 token" must not stand in for a measurement. The recorded night 40741085397 carries
+        # cache_write_tokens=0 with cache_write_unreported=16.
+        self.assertIn("o.cache_write_unreported > 0 ? `${n(o.cache_write_tokens)} token（", script)
+        self.assertIn("次未上报）`", script)
         self.assertIn("key: 'cache_hit_ratio'", script)
         from gsb.perf import METRICS
         self.assertEqual(METRICS, ("model_latency_p95_s", "tokens_per_ask", "failed_ask_rate"))

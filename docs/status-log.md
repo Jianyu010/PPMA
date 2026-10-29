@@ -4168,3 +4168,12 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   Core sends one plain-words "I did not go ahead" notice naming the app, the tool and the kind of
   check (privacy settings, someone else's hold, another check), never the withheld content. A
   claim that goes out and a notice beside no effect are unchanged (spec §8.2 Effect notices).
+- 2026-10-29 — **The dashboard stops printing an unmeasured cache-write count as zero (#1828)**:
+  the first Nightly after #1832 (run `40741085397`, 2026-10-28) carries the provider cache split —
+  `cache_read_tokens` 20,096, `cache_miss_tokens` 47,184, `cache_hit_ratio` 0.2987 and
+  `cache_read_unreported` 0 — so the hit/miss/output card now renders from real telemetry. It also
+  carries `cache_write_tokens: 0` with `cache_write_unreported: 16`: every ask left the write count
+  unmeasured, and the card printed `0 token`, the same "unknown shown as a measurement" the issue
+  forbids. The write row now reads `0 token（16 次未上报）`, and a provider that reports nothing
+  shows 未采集. Front-end assets are reversioned to `20261029.1` so a cached `app.js` cannot keep
+  the old wording.
