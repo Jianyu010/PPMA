@@ -40,9 +40,18 @@ arguments the ``limited`` clearance removed (ADR-0033 decision 9)."""
 
 def to_owner(target: str, type_: str, space: str) -> bool:
     """A ``ui.*`` to the PPMA app's own inbox in the space it follows: shown only to the owner,
-    inside PPMA, so rule 13 does not apply (ADR-0033 Amendment 2, #609). A command or a plan
+    inside PPMA, so rule 13 does not apply (ADR-0033 Amendment 2, #609). Native mission
+    discovery/publication previews also stay inside PPMA; only a later owner-authenticated
+    confirmation can publish (ADR-0049, #1952). No other inbox tool is exempt. A command or a plan
     step, at install and fire. In any other space nothing shows it, so it is checked as usual."""
-    return space == OWNER_SPACE and target == INBOX_APP and type_.startswith("ui.")
+    return (
+        space == OWNER_SPACE
+        and target == INBOX_APP
+        and (
+            type_.startswith("ui.")
+            or type_ in ("inbox.list_deliverable_missions", "inbox.deliver_mission")
+        )
+    )
 
 
 @dataclass(frozen=True, slots=True)

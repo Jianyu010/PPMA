@@ -4,6 +4,10 @@
 // The body between the braces is strict JSON (double quotes, no trailing comma):
 // scripts/i18n_report.py and tests/api/test_i18n.py read it as JSON.
 export default {
+  "Publish draft PR": "发布草稿 PR",
+  "Open pull request": "打开 PR",
+  "Publish mission as draft PR?": "将此任务成果发布为草稿 PR？",
+  "Mission publication": "任务成果发布",
   "A saved key only works for the URL it belongs to. Enter the key for this URL, or set it to no key.": "已保存的密钥只对当初保存的 URL 有效。请输入这个 URL 的密钥，或选择不需要密钥。",
   "(current)": "（当前）",
   "(update available)": "（有新版本）",

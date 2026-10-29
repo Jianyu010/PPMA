@@ -75,7 +75,10 @@ def test_feed_long_body_details_preserve_content_and_open_state_across_updates(
       const external = {...short, id:"external", body:"[evil](https://example.com" +
         "/_local/artifacts/task/" + "a".repeat(64) + ")"};
       const invalid = {...short, id:"invalid", body:"[bad](/_local/artifacts/task/not-a-hash)"};
-      let upstream = [short, edge, html, question, artifact, external, invalid];
+      const publish = {...question, id:"publish", kind:"confirmation", tool:"inbox.deliver_mission",
+        title:"Publish mission as draft PR?", choices:[{label:"Allow"},{label:"Don't allow"}]};
+      const receipt = {...short, id:"receipt", delivery_url:"https://github.com/owner/repo/pull/7"};
+      let upstream = [short, edge, html, question, artifact, external, invalid, publish, receipt];
       globalThis.fetch = async url => {
         if (url === "/_local/feed") return Response.json(upstream);
         if (url === "/_local/feed/events") return new Response(new ReadableStream({
@@ -92,6 +95,12 @@ def test_feed_long_body_details_preserve_content_and_open_state_across_updates(
       const button = (node,text) => node.flatten().find(n=>n.tag==="button"&&n.textContent===text);
       await flush(); await flush();
       assert.ok(button(card("artifact"),"Download brief.md"), "artifact action is accessible");
+      assert.ok(button(card("publish"),"Publish draft PR"));
+      assert.ok(button(card("publish"),"Cancel"));
+      assert.ok(card("publish").textContent.includes("Second paragraph contains the full tail."));
+      const pr = card("receipt").flatten().find(
+        n=>n.tag==="a"&&n.textContent==="Open pull request");
+      assert.equal(pr.attrs.href, receipt.delivery_url);
       assert.equal(button(card("external"),"Download evil"),undefined);
       assert.equal(button(card("invalid"),"Download bad"),undefined);
       assert.equal(button(card("short"),"Details"),undefined,"short body has no toggle");

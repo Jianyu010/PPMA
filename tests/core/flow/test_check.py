@@ -206,3 +206,11 @@ def test_an_argument_that_must_be_dropped_cannot_be_kept_by_its_hint() -> None:
     # Dropping every kept argument leaves nothing: hold, as above.
     one = {"title": "weight up 2 kg"}
     assert check.reduce(_limited(), "calendar", ADD_BLOCK, one, calendar, drop=("title",)) is None
+
+
+def test_only_native_owner_local_publication_previews_are_owner_visible() -> None:
+    for tool in ("inbox.list_deliverable_missions", "inbox.deliver_mission"):
+        assert check.to_owner("inbox", tool, "me")
+        assert not check.to_owner("inbox", tool, "other")
+        assert not check.to_owner("other", tool, "me")
+    assert not check.to_owner("inbox", "inbox.publish_unchecked", "me")

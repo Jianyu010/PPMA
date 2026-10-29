@@ -1,0 +1,239 @@
+"""Chat-issued mission publication: explicit owner confirmation and real outcomes (#1952)."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from ppma.api.inbox_delivery import DELIVER, LIST, InboxDelivery
+from ppma.common.delivery import DeliveryReceipt, DeliveryRequest
+from ppma_contracts.envelope import Message
+from ppma_contracts.flow import Sensitivity
+from ppma_contracts.standard import CommandOutcomePayload, OutcomeStatus
+from tests.api import helpers
+from tests.api import system_helpers as v0
+from tests.api.test_inbox import NOTES, _agent, _feed, _outcomes
+from tests.runtime.test_outbound import _BASE, _DISPATCH, _SPACE, _TARGET, _Wired
+
+
+def _command() -> Message:
+    return helpers.command(_SPACE, DELIVER, "inbox").model_copy(
+        update={
+            "payload": {
+                "dispatch_id": _DISPATCH,
+                "target": _TARGET,
+                "title": "Fix lock",
+                "body": "Closes #7",
+            }
+        }
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("private", [False, True])
+async def test_chat_command_is_confirmed_once_and_returns_actual_pr(
+    tmp_path: Path, private: bool
+) -> None:
+    command = {
+        "target": "inbox",
+        "type": DELIVER,
+        "args": _command().payload,
+        "about": [],
+        "confidence": 0.9,
+        "reason": "owner requested publication",
+    }
+    agent = _agent(lambda: command)
+    wired = _Wired()
+    await wired.add_dispatch()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        app.state.inbox.deliveries.outbound = wired.service
+        manifest = NOTES.model_copy(
+            update={
+                "emits": tuple(
+                    event.model_copy(update={"sensitivity": Sensitivity.PERSONAL})
+                    if private
+                    else event
+                    for event in NOTES.emits
+                )
+            }
+        )
+        if private:
+            await v0.register(app, manifest)
+            await v0.post(
+                app,
+                v0.event("notes.page_saved", payload={"title": "Publish my mission"}, space=_SPACE),
+                space=_SPACE,
+            )
+        else:
+            accepted = await helpers.request(
+                app,
+                "POST",
+                "/_local/requests",
+                headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+                body=helpers.json_body({"text": f"Publish completed mission {_DISPATCH} as a PR"}),
+            )
+            assert accepted.status == 202, accepted.body
+
+        async def confirmation() -> object:
+            return next((i for i in await _feed(app) if i["kind"] == "confirmation"), None)
+
+        card = await v0.wait_for(confirmation)
+        assert wired.target.requests == []
+        assert _BASE in card["body"]
+        assert "mission.patch" in card["body"]
+        tools = v0.block(v0.requests_for(agent, "command.decide")[0], "TOOLS")
+        assert LIST in str(tools)
+        assert DELIVER in str(tools)
+        endpoint = f"/_local/feed/{card['id']}/confirm"
+        answer = helpers.json_body({"action": "allow", "digest": card["digest"]})
+        forged = await helpers.request(
+            app, "POST", endpoint, headers=helpers.JSON_HEADERS, body=answer
+        )
+        assert forged.status in (401, 403)
+        stale = await helpers.request(
+            app,
+            "POST",
+            endpoint,
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=helpers.json_body({"action": "allow", "digest": "0" * 64}),
+        )
+        assert stale.status == 409
+        assert not wired.target.requests
+        for _ in range(2):
+            response = await helpers.request(
+                app, "POST", endpoint, headers={**helpers.AUTH, **helpers.JSON_HEADERS}, body=answer
+            )
+            assert response.status == 200, response.body
+            assert response.json()["result"]["url"] == wired.target.receipt.url
+        assert len(wired.target.requests) == 1
+        outcomes = await v0.wait_for(lambda: _outcomes(app))
+        assert outcomes[0]["status"] == "executed"
+        assert outcomes[0]["path"] == "asked"
+        assert outcomes[0]["result"]["url"] == wired.target.receipt.url
+        assert any(i.get("delivery_url") == wired.target.receipt.url for i in await _feed(app))
+        # Fresh app-owned state still lists the durable receipt, without republishing.
+        fresh = InboxDelivery(wired.service, _SPACE, app.state.inbox._report)
+        assert any(i.get("delivery_url") for i in await fresh.items())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["dont_allow", "dismiss", "expired", "changed"])
+async def test_cancel_expiry_and_changed_patch_never_publish(action: str) -> None:
+    wired = _Wired()
+    await wired.add_dispatch()
+    outcomes: list[CommandOutcomePayload] = []
+
+    async def report(command: Message, outcome: CommandOutcomePayload) -> None:
+        outcomes.append(outcome)
+
+    manager = InboxDelivery(wired.service, _SPACE, report)
+    command = _command()
+    if action == "expired":
+        command = command.model_copy(
+            update={"expires_at": datetime.now(UTC) - timedelta(seconds=1)}
+        )
+    await manager.receive(command)
+    card = manager._card(command, manager.pending[command.id][1])
+    if action == "changed":
+        wired.patch = b"diff --git a/changed b/changed\n+changed\n"
+        await wired.add_dispatch()
+    await manager.confirm(
+        command.id, action if action in ("dont_allow", "dismiss") else "allow", card["digest"]
+    )
+    assert not wired.target.requests
+    assert outcomes[-1].status is not OutcomeStatus.EXECUTED
+
+
+@pytest.mark.anyio
+async def test_list_and_bad_or_incomplete_proposal_do_not_publish() -> None:
+    wired = _Wired(status="running")
+    await wired.add_dispatch()
+    outcomes: list[CommandOutcomePayload] = []
+
+    async def report(command: Message, outcome: CommandOutcomePayload) -> None:
+        outcomes.append(outcome)
+
+    manager = InboxDelivery(wired.service, _SPACE, report)
+    await manager.receive(_command())
+    assert outcomes[-1].status is OutcomeStatus.REJECTED
+    await manager.receive(helpers.command(_SPACE, LIST, "inbox"))
+    assert outcomes[-1].result == {"missions": []}
+    assert not wired.target.requests
+    assert not manager.pending
+
+
+@pytest.mark.anyio
+async def test_parallel_confirmations_call_target_once() -> None:
+    wired = _Wired()
+    await wired.add_dispatch()
+
+    async def report(command: Message, outcome: CommandOutcomePayload) -> None:
+        pass
+
+    manager = InboxDelivery(wired.service, _SPACE, report)
+    command = _command()
+    await manager.receive(command)
+    card = (await manager.items())[0]
+    await asyncio.gather(*(manager.confirm(command.id, "allow", card["digest"]) for _ in range(3)))
+    assert len(wired.target.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_slow_publish_does_not_block_feed_or_another_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wired = _Wired()
+    await wired.add_dispatch()
+    outcomes: list[tuple[str, OutcomeStatus]] = []
+    started, finish = asyncio.Event(), asyncio.Event()
+    original = wired.target.deliver
+
+    async def slow(request: DeliveryRequest) -> DeliveryReceipt:
+        started.set()
+        await finish.wait()
+        return await original(request)
+
+    async def report(command: Message, outcome: CommandOutcomePayload) -> None:
+        outcomes.append((command.id, outcome.status))
+
+    monkeypatch.setattr(wired.target, "deliver", slow)
+    manager = InboxDelivery(wired.service, _SPACE, report)
+    first, second = _command(), _command()
+    await manager.receive(first)
+    await manager.receive(second)
+    card = manager._card(first, manager.pending[first.id][1])
+    publishing = asyncio.create_task(manager.confirm(first.id, "allow", card["digest"]))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        monkeypatch.setattr(manager, "_expired", lambda command: True)
+        await asyncio.wait_for(manager.items(), 1)
+        assert (second.id, OutcomeStatus.EXPIRED) in outcomes
+        assert not publishing.done()
+    finally:
+        finish.set()
+        await publishing
+
+
+@pytest.mark.anyio
+async def test_query_target_is_rejected_and_missing_patch_reason_is_actionable() -> None:
+    wired = _Wired(patch=None)
+    await wired.add_dispatch()
+    outcomes: list[CommandOutcomePayload] = []
+
+    async def report(command: Message, outcome: CommandOutcomePayload) -> None:
+        outcomes.append(outcome)
+
+    manager = InboxDelivery(wired.service, _SPACE, report)
+    await manager.receive(_command())
+    assert "mission.patch" in (outcomes[-1].detail or "")
+    wired.patch = b"diff --git a/a b/a\n+fixed\n"
+    await wired.add_dispatch()
+    command = _command()
+    command = command.model_copy(
+        update={"payload": command.payload | {"target": _TARGET + "?base=main"}}
+    )
+    await manager.receive(command)
+    assert not manager.pending
+    assert outcomes[-1].status is OutcomeStatus.REJECTED
+    assert not wired.target.requests
