@@ -53,10 +53,10 @@ STOP_SECONDS = 5.0
 
 _POLL_SECONDS = 0.1
 
-_LOOPBACK = frozenset({"127.0.0.1", "localhost"})
-"""The hosts a managed runtime may serve. IPv6 loopback is left out: ``OLLAMA_HOST`` wants a
-``host:port`` spelling this module would have to bracket, and a build that cannot verify a
-spelling should not use it."""
+_LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+"""The hosts a managed runtime may serve, both loopbacks included. ``::1`` is spelled bracketed in
+``OLLAMA_HOST`` (``[::1]:11434``), the form the runtime parses, so a host that serves the daemon on
+IPv6 only is manageable rather than reported as not loopback (#2024)."""
 
 _APP_PATHS = ("/Applications/Ollama.app/Contents/Resources/ollama",)
 """Where a runtime is installed without being on ``PATH``; macOS app installs land here."""
@@ -143,7 +143,7 @@ class PosixProcessHost:
         if context_tokens is not None and context_tokens <= 0:
             raise ValueError(f"a context window must be positive, not {context_tokens}")
         host, port = split_endpoint(endpoint)
-        served = f"{host}:{port}"
+        served = _host_and_port(host, port)
         environment = dict(self._env())
         environment["OLLAMA_HOST"] = served
         environment.pop(_CONTEXT_ENV, None)
@@ -228,6 +228,11 @@ def split_endpoint(endpoint: str) -> tuple[str, int]:
         raise ValueError(f"a managed runtime serves loopback, not {host!r}")
     port = parsed.port or DEFAULT_PORT
     return host, port
+
+
+def _host_and_port(host: str, port: int) -> str:
+    """``host:port`` as the runtime reads it: an IPv6 literal needs brackets, a name does not."""
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def read_process_facts(pid: int) -> ProcessFacts | None:

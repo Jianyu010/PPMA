@@ -356,13 +356,26 @@ def test_localhost_is_accepted_as_loopback() -> None:
     assert split_endpoint("http://localhost:11434") == ("localhost", 11434)
 
 
+def test_ipv6_loopback_is_accepted_as_loopback() -> None:
+    """#2024: ``::1`` is the IPv6 loopback, so the endpoint accepts it like ``127.0.0.1``."""
+    assert split_endpoint("http://[::1]:11434") == ("::1", 11434)
+
+
+def test_an_ipv6_endpoint_reaches_the_runtime_bracketed(tmp_path: Path) -> None:
+    """The runtime parses ``[::1]:11434``; an unbracketed ``::1:11434`` names no address at all."""
+    host, popen = _host(tmp_path)
+    host.start("http://[::1]:11434")
+    environment = popen.options["env"]
+    assert isinstance(environment, dict)
+    assert environment["OLLAMA_HOST"] == "[::1]:11434"
+
+
 @pytest.mark.parametrize(
     "endpoint",
     [
         "https://127.0.0.1:11434",
         "http://10.0.0.5:11434",
         "http://ollama.internal:11434",
-        "http://[::1]:11434",
         "127.0.0.1:11434",
     ],
 )
