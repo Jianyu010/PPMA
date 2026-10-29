@@ -4408,7 +4408,7 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   `tests/core/commander/test_exit_check_under_flood.py` is the issue's acceptance test: System-2
   work holding its share leaves the check answering inside its deadline, and a saturated lane
   is answered by the rule inside it too, with nothing sent and nothing charged.
-- 2026-10-28 — 2026-10-28 · Performance card: provider prompt-cache usage (#1828)
+- 2026-10-28 — Performance card: provider prompt-cache usage (#1828)
 
   ## Scope and evidence
 
