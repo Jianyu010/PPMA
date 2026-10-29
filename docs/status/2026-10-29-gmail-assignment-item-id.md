@@ -9,3 +9,10 @@
   thread remain two items, and a thread's messages that read as coursework are still reported once
   per task. The payload schema is the connector's own, so no `contracts/` change; `gmail.message_received`
   and the local Git events name no item and are unchanged.
+- 2026-10-29 — **Two numbered tasks of one kind now stay two assignments (#1279 review F1)**: the
+  connector used to treat a notice as extending a stored task when the two subjects' words
+  overlapped by half, so "CS 101 Problem Set 3" and "CS 101 Problem Set 4" in one thread folded
+  onto one assignment and the second deadline replaced the first's entry. A stored task now extends
+  the notice only when one subject's words contain the other's and what the longer one adds carries
+  no number, so a reply that adds a modifier still folds and two numbered tasks keep two ids and two
+  entries.
