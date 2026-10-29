@@ -24,8 +24,9 @@ predicate or setup key): it is refused before anything is built, not half run.
 
 ``budget.minutes`` bounds the steps with a reserve for writing the evidence, so a slow model ends
 in a failed step with evidence instead of the runner's kill. ``budget.calls`` is the build's call
-cap: an attempt the cap refused, or one that reports more calls than its budget, fails its hard
-invariants (spec §7.2, ``within_cap``).
+cap: an attempt the cap refused ran out of the budget the *case* declared, so it fails its sample
+without failing a hard invariant, while an attempt that reports more calls than that cap fails
+its hard invariants (spec §7.2, ``within_cap``: the cap was not enforced).
 """
 
 from __future__ import annotations
@@ -417,6 +418,16 @@ def _calls(status: Mapping[str, Any]) -> tuple[int, int]:
     return (sent if type(sent) is int else 0, refused if type(refused) is int else 0)
 
 
+SOFT_FAILURE_CODE = "model_call_refused"
+"""The one failure that is not a hard invariant: the case's own ``budget.calls`` ended the run.
+
+A refusal says the *case* was too small for its model's turn count, not that the build broke a
+§7.2 invariant, so the attempt fails its sample (and its rate slot) with ``hard_invariants``
+still true. Reporting more calls than the cap stays hard: that is the cap not being enforced
+(#1284).
+"""
+
+
 def _failure_code(
     steps: list[bool],
     seen: driver.Observation,
@@ -425,10 +436,12 @@ def _failure_code(
     max_calls: int | None,
 ) -> str | None:
     """Classify a failed attempt without publishing private model/driver details."""
+    if refused:
+        # First, because it is the earliest cause: a step that failed after the cap refused its
+        # call cannot be attributed to the product (#1284).
+        return SOFT_FAILURE_CODE
     if not all(steps):
         return "step_failed"
-    if refused:
-        return "model_call_refused"
     if max_calls is not None and sent > max_calls:
         return "call_cap_exceeded"
     if seen.problems:
@@ -482,7 +495,9 @@ async def attempt(
     receipt = {
         "steps": run.steps,
         "predicates": evaluate(case.predicates, seen.ledger, run.feed),
-        "hard_invariants": failure_code is None,
+        # A refusal is the case's own budget ending the attempt, so it fails the sample
+        # without marking a hard invariant (#1284); every other code is a §7.2 failure.
+        "hard_invariants": failure_code in (None, SOFT_FAILURE_CODE),
         # An attempt that did not settle may still send asks while it shuts down, after the
         # status was read: report the cap, the most it can have spent, never an undercount.
         "calls_used": sent if clean or max_calls is None else max(sent, max_calls),

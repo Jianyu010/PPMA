@@ -127,24 +127,32 @@ def test_missing_evidence_blocks_the_attempt(
     )
 
 
-def test_a_live_row_over_its_call_budget_fails_the_hard_invariant(
+def test_a_live_row_over_its_call_budget_costs_its_sample(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The engine's cap refused an ask: PPMA needed more than the case's budget (spec §7.2)."""
+    """The cap refused an ask: the case's own budget ended the attempt, not a §7.2 invariant."""
     status = {"inference": {"cap": {"max_calls": 8, "sent": 8, "refused": 1}}}
 
     def attempt(*args: Any, **kwargs: Any) -> dict[str, Any]:
         evidence = {"ledger.json": {"entries": []}, "status.json": status, "feed.json": []}
-        return {"steps": [True, True], "evidence": evidence, "live": True, "budget": 8}
+        return {
+            "steps": [True, True],
+            "evidence": evidence,
+            "live": True,
+            "budget": 8,
+            "settle": {"settled": True, "stalls": []},
+        }
 
     monkeypatch.setattr(link_entrypoint, "_attempt", attempt)
     receipt = link_entrypoint.run_case(
         _case(), {**FAKE_ROW, "backend": "openai-compat", "artifact_dir": str(tmp_path / "a")}
     )
     assert receipt["calls_used"] == 8
-    assert receipt["hard_invariants"] is False
+    assert receipt["hard_invariants"] is True
+    assert receipt["failure_code"] == "model_call_refused"
     result = _through_runner(tmp_path / "runner", receipt)
-    assert (result["state"], result["reason"]) == ("FAIL", "declared hard invariant failed")
+    assert (result["state"], result["reason"]) == ("FAIL", "declared call budget exhausted")
+    assert "hard_invariant_failed" not in result
 
 
 @pytest.mark.parametrize(

@@ -417,6 +417,44 @@ def test_a_counted_pass_that_came_with_a_hard_failure_is_not_a_counted_pass(
     assert report["pass_rate"] == 0.0
 
 
+def test_a_budget_exhausted_repeat_fails_its_slot_without_a_hard_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1284: a mis-sized budget costs its sample, and the lane's checkpoint no longer."""
+    samples = iter(
+        [
+            {"state": "OBSERVED_PASS", "calls_used": 2},
+            {
+                "state": "FAIL",
+                "reason": "declared call budget exhausted",
+                "failure_code": "model_call_refused",
+                "calls_used": 2,
+            },
+            {"state": "OBSERVED_PASS", "calls_used": 1},
+        ]
+    )
+    monkeypatch.setattr(runner, "_case_result", lambda *args, **kwargs: dict(next(samples)))
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
+    assert [item["state"] for item in report["cases"]] == [
+        "OBSERVED_PASS",
+        "FAIL",
+        "OBSERVED_PASS",
+    ]
+    assert report["case_verdicts"][0]["hard_failures"] == 0
+    assert report["case_verdicts"][0]["hard_invariant_failed"] is False
+    assert report["case_verdicts"][0]["state"] == "PASS", "two of three repeats carry the bar"
+    assert report["counted_passes"] == 1
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["declared call budget exhausted", "declared step failed", "declared hard invariant failed"],
+)
+def test_a_budget_exhausted_nightly_sample_is_not_retried(reason: str) -> None:
+    """The retry redeclares the same budget, so it would only buy the same refusal."""
+    assert runner._nightly_retry_is_allowed("nightly", {"state": "FAIL", "reason": reason}) is False
+
+
 def test_nightly_predicate_failure_is_retried_once_and_the_second_decides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -921,6 +959,7 @@ def test_non_predicate_declared_failures_keep_their_own_reason(
 @pytest.mark.parametrize(
     ("failure_code", "state", "reason"),
     [
+        # A refusal that came with a hard invariant stays hard: the flag decides the veto.
         (
             "model_call_refused",
             "FAIL",
@@ -956,6 +995,59 @@ def test_live_failure_reason_is_allowlisted_before_publishing(
     result = _attempt(tmp_path, _executable_case())
     assert (result["state"], result["reason"]) == (state, reason)
     assert "secret token" not in json.dumps(result)
+
+
+def test_an_unhashable_failure_code_is_refused_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2016 F1: the child's JSON may hold a list; refusing it is a row, never a lost lane."""
+
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        Path(args[0][-1]).write_text(
+            json.dumps(
+                {
+                    "steps": [True],
+                    "predicates": [True],
+                    "hard_invariants": False,
+                    "calls_used": 1,
+                    "failure_code": ["model_call_refused"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return _Reaped()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = _attempt(tmp_path, _executable_case())
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == f"{runner.REFUSED}: failure_code is not an allowlisted kind"
+
+
+def test_a_budget_refusal_costs_the_sample_and_never_the_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1284: the case's own declared budget ended the attempt, so no §7.2 veto is recorded."""
+
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        Path(args[0][-1]).write_text(
+            json.dumps(
+                {
+                    "steps": [True],
+                    "predicates": [True],
+                    "hard_invariants": True,
+                    "calls_used": 1,
+                    "failure_code": "model_call_refused",
+                }
+            ),
+            encoding="utf-8",
+        )
+        return _Reaped()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = _attempt(tmp_path, _executable_case())
+    assert (result["state"], result["reason"]) == ("FAIL", "declared call budget exhausted")
+    assert "hard_invariant_failed" not in result
+    assert result["failure_code"] == "model_call_refused"
 
 
 def test_failure_code_cannot_be_published_on_a_green_receipt(
