@@ -2382,6 +2382,7 @@ def _ready_job(
     managed: bool = True,
     window_measured: int | None = None,
     context_room_measured: int | None = None,
+    media: tuple[str, ...] | None = None,
 ) -> InstallJob:
     """An install record that finished ready, naming a runtime PPMA launched when asked to.
 
@@ -2390,7 +2391,8 @@ def _ready_job(
     that reads it (E04), so a record for a job that never got that far keeps ``None``.
     ``window_measured`` is what the daemon said it had loaded and ``context_room_measured`` what it
     turned out to charge for a prompt, both written while the job still walked because that is the
-    only phase the record accepts them in (R13).
+    only phase the record accepts them in (R13). ``media`` is the catalogued line the request
+    carried, which is what the view answers with when the daemon never said.
     """
     job = jobs.start(
         InstallRequest(
@@ -2402,6 +2404,7 @@ def _ready_job(
             install_volume="/Users/owner",
             idempotency_key=f"click-{model}",
             context_tokens=context_tokens,
+            media=media,
         )
     )
     if runtime_version is not None:
@@ -2731,6 +2734,52 @@ def test_a_record_for_another_model_does_not_size_the_bound_one(
     manager.attach_local(_attach(model="qwen3:4b"))
     _ready_job(manager.install_jobs, model="qwen3:8b", context_tokens=16384)
     assert manager.routing().local.context_tokens is None
+
+
+def test_reattaching_an_older_model_reads_that_models_own_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F21: the bound model's measurements come from its record, not from the newest install.
+
+    Install A, install B, then attach A again — the state an owner reaches by changing their mind
+    after a second download. The newest ready record is B's, and it says nothing about A, so
+    reading it as A's drops A's measured window, room and build: the router then holds no ask
+    against either, which is exactly the over-long prompt §12 says cuts an answer in the middle.
+    The card still offers B, because the bytes it may delete are the newest ones on disk.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(
+        manager.install_jobs,
+        model="qwen3:4b",
+        context_tokens=16384,
+        window_measured=4096,
+        context_room_measured=2050,
+        runtime_version="0.32.4",
+    )
+    _ready_job(manager.install_jobs, model="qwen3:8b", context_tokens=8192)
+    view = manager.routing().local
+    assert view.model == "qwen3:4b"
+    assert view.context_tokens == 4096, "A's own measured window"
+    assert view.context_room == 2050, "A's own measured room"
+    assert view.runtime_version == "0.32.4", "A's own install build"
+    assert view.installed_model == "qwen3:8b", "the card still offers the newest bytes"
+
+
+def test_reattaching_an_older_model_keeps_its_own_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F21: a text-only model reattached after a vision model was installed stays text-only.
+
+    Taking the media classes from the newest record would let a picture-reading claim speak for a
+    model that cannot read pictures, so an image ask would be routed here instead of to the API.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b", media=("text",))
+    _ready_job(manager.install_jobs, model="qwen3:8b", media=("text", "image"))
+    view = manager.routing().local
+    assert view.media == ("text",), "the bound model's own classes, not the newer record's"
 
 
 def test_an_install_that_named_no_window_reports_none(

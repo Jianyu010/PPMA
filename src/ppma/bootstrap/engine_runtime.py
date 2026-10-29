@@ -1990,7 +1990,11 @@ class EngineManager:
 
     def _local_view(self) -> LocalEngineView:
         binding = self._local_binding or {}
+        # Two different questions, answered by two different records (#773): the card offers the
+        # newest install's bytes for deletion, while the measurements below are facts about the
+        # model bound now — which may be the one installed before it.
         installed = self._installed()
+        bound = self._bound_install()
         return LocalEngineView(
             deployment_mode=self._local_mode,
             provider=str(binding.get("provider") or LOCAL_PROVIDER),
@@ -2002,14 +2006,33 @@ class EngineManager:
             cleared=sorted(self._local_trust.cleared),
             catalog_selection=self._local_selection,
             installed_model=installed.model if installed is not None else None,
-            context_tokens=self._bound_window(installed),
-            context_room_tokens=self._bound_context_room(installed),
+            context_tokens=self._bound_window(bound),
+            context_room_tokens=self._bound_context_room(bound),
             request_context_tokens=self._local_request_context,
-            media=self._bound_media(installed),
-            runtime_version=self._bound_runtime_version(installed),
+            media=self._bound_media(bound),
+            runtime_version=self._bound_runtime_version(bound),
             removable=installed is not None and installed.already_present is False,
             reclaimable_bytes=installed.total_bytes if installed is not None else None,
         )
+
+    def _bound_install(self) -> InstallJob | None:
+        """The finished install whose model is the one bound now, if this build has one (#773).
+
+        ``_installed()`` answers "the newest thing the card can show", which is the right record for
+        a delete offer and the wrong one for a measurement: an owner who installs a second model and
+        then attaches the first again leaves the newer record newest while the older model is bound,
+        so reading the newest would report no window, no room, no media classes and no build for an
+        engine PPMA did measure — and a router without a window sends an ask that gets cut in the
+        middle (§12). Matching on the bound model also keeps the older guarantee: a record for a
+        model that is no longer bound never speaks for the current one.
+        """
+        bound = (self._local_binding or {}).get("model")
+        if bound is None:
+            return None
+        for job in self.install_jobs.jobs():
+            if job.phase is InstallPhase.READY_UNPROFILED and job.model == bound:
+                return job
+        return None
 
     def _bound_window(self, installed: InstallJob | None) -> int | None:
         """The window the bound local engine reads, as far as this build established it (§20 R13).
