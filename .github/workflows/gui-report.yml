@@ -88,19 +88,20 @@ jobs:
     # generic `chromium-linux.zip` there, and the host provides the browser's shared libraries
     # (see docs/specs/gui-browser-checks.md, "Runner platform").
     runs-on: [self-hosted, ppma-ci-cn-check] # six-runner stage pool on the CN host (#1163)
-    # The step caps already sum to 99 minutes; the outer cap keeps its 31-minute headroom for
+    # The step caps already sum to 144 minutes; the outer cap keeps its 36-minute headroom for
     # validation, receipts and the artifact upload on top of them.
-    timeout-minutes: 130
+    timeout-minutes: 180
     # `runner` is not an allowed context in job-level `env`, and GitHub rejects the whole
-    # workflow file for it (no job at all). The lane's own uv and browser caches therefore go in
-    # each step's `env` below, so every step shares them without reading another workflow's cache.
+    # workflow file for it (no job at all), so the browser cache is set in each step's `env`
+    # below and the uv cache in the first step's `$GITHUB_ENV` write.
     #
-    # Both caches live under `runner.tool_cache`, not `runner.temp`: the temp directory is wiped
-    # between jobs, so a run-scoped path made every night a cold download of the whole locked
-    # workspace (~1 MB/s on the CN host) that timed out at the 12-minute sync cap and produced no
-    # GUI evidence at all for a week (#1921). The tool cache survives across jobs on one runner,
-    # and `concurrency` above already serialises this lane, so its warm copy has no other user;
-    # `UV_LOCK_TIMEOUT` keeps a lock left by a killed run from holding a step for five minutes.
+    # Neither cache may live under `runner.temp`: that directory is wiped between jobs, so a
+    # run-scoped path made every night a cold download of the whole locked workspace that timed
+    # out and produced no GUI evidence at all for a week (#1921). The uv cache is one directory
+    # for the whole pool rather than one per runner, because the six runners are one host and one
+    # user and the per-runner copy meant six cold fetches of a link measured at ~29 KB/s
+    # (`files.pythonhosted.org`, 2026-10-29); `concurrency` above already serialises this lane, so
+    # the warm copy has no other user and `UV_LOCK_TIMEOUT` bounds any lock a killed run leaves.
     steps:
       - name: Fetch exact main tree via GitHub API
         id: tree
@@ -126,18 +127,35 @@ jobs:
         with:
           enable-cache: false
 
+      # One cache for the whole pool, not one per runner (#1921). The six `ppma-ci-cn-check`
+      # runners are one host and one user (`ppma-ci`), so a `runner.tool_cache` path made this
+      # lane fetch the entire lock six times — once per runner, cold each time — over a link
+      # measured today at ~29 KB/s to `files.pythonhosted.org`: dispatch 40810200310 unpacked
+      # only ~50 MB in thirty minutes on the cold `actions-runner-06`. `$HOME` is not an allowed
+      # expression context (and job-level `env` may not use `runner`), so the path is written to
+      # `$GITHUB_ENV` here and every `uv` step below inherits it.
+      - name: Point the lane's uv cache at one pool-wide directory
+        id: cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma-gui-uv"
+          mkdir -p "$cache"
+          [[ -w "$cache" ]] || { echo "::error::uv cache $cache is not writable"; exit 2; }
+          echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"
+          echo "Lane uv cache: $cache"
+
       - name: Install locked PPMA workspace with the opt-in browser test group
         id: install
         # Bounded: an unbounded sync waiting on the runner's shared uv cache lock once held the
-        # whole 90-minute budget and never reached a browser step (#1293). The cap has to clear a
-        # *cold* sync as well: the lane's own cache is per runner, so the first run of the lane on
-        # each of the six runners downloads the whole lock over the CN link, and 15 minutes was
-        # not enough — dispatch 40806366483 on the cold `actions-runner-02` was still downloading
-        # (pygments, then ast-serialize) when the cap fired. 30 minutes is a stall guard with room
-        # for the cold case; a warm runner finishes in a couple of minutes.
-        timeout-minutes: 30
+        # whole 90-minute budget and never reached a browser step (#1293). The cap must also clear
+        # the *one* cold sync the whole pool now pays: `files.pythonhosted.org` moved ~29 KB/s
+        # from the CN host on 2026-10-29, and a ~90 MB lock at that rate needs ~53 minutes.
+        # Dispatch 40810200310 unpacked only ~50 MB in 30 minutes on the cold
+        # `actions-runner-06`, so 30 was short and 75 leaves margin for the builds after the
+        # downloads. A warm pool cache finishes in about a minute.
+        timeout-minutes: 75
         env:
-          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
           # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
@@ -158,7 +176,6 @@ jobs:
         timeout-minutes: 15
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
-          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
           # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
@@ -212,7 +229,6 @@ jobs:
         timeout-minutes: 24
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
-          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
           # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
@@ -242,7 +258,6 @@ jobs:
         if: ${{ always() && steps.install.outcome == 'success' && steps.browser.outcome == 'success' }}
         timeout-minutes: 5
         env:
-          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
           # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
@@ -274,7 +289,6 @@ jobs:
         env:
           CANDIDATE_SHA: ${{ github.sha }}
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
-          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
           # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
@@ -298,7 +312,6 @@ jobs:
         shell: bash
         env:
           CANDIDATE_SHA: ${{ github.sha }}
-          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
           # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
