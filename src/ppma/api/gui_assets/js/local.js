@@ -122,6 +122,7 @@ export function localCard(
   view,
   {
     busy = false,
+    running = false,
     diagnostics = null,
     candidates = null,
     installs = [],
@@ -195,7 +196,7 @@ export function localCard(
   // The optional half: this machine could take a model PPMA downloads itself, and a job that is
   // already running is shown here rather than being lost when the page is reopened (§8.4).
   body.push(installBlock({ view, candidates, installs, selectedModel, onSelectModel,
-    job, busy, onInstall, onAttach, onCancel, onResume }));
+    job, busy, running, onInstall, onAttach, onCancel, onResume }));
   // What routing actually did, not what it is set to do (#773 §16). Absent when no routed reply has
   // happened yet or the counts were not readable: an empty line is better than a row of zeroes.
   const activity = activityItems(diagnostics);
@@ -360,7 +361,7 @@ function activityRow(items) {
 
 /** The install block: the candidates this machine can take, and the one job PPMA is running. */
 function installBlock({ view, candidates, installs, selectedModel, onSelectModel,
-  job, busy, onInstall, onAttach, onCancel, onResume }) {
+  job, busy, running, onInstall, onAttach, onCancel, onResume }) {
   const offered = candidates?.candidates ?? [];
   const choices = localModelChoices(view, candidates, job ? [job, ...installs] : installs);
   const selected = selectedLocalModel(choices, selectedModel);
@@ -370,7 +371,7 @@ function installBlock({ view, candidates, installs, selectedModel, onSelectModel
   if (choices.length > 0) {
     const chooser = h("select", {
       class: "input", "aria-label": t("Local model"), "data-local-model-select": "",
-      disabled: busy, onchange: event => onSelectModel(event.target.value),
+      disabled: busy || running, onchange: event => onSelectModel(event.target.value),
     }, choices.map(choice => h("option", {
       value: choice.model, selected: choice.model === selected?.model,
     }, `${choice.model} · ${choice.current ? t("Current") : choice.job ? t("Installed") : t("Not installed")}`)));
@@ -382,13 +383,13 @@ function installBlock({ view, candidates, installs, selectedModel, onSelectModel
       }, t("Current model")));
     } else if (selected.job) {
       body.push(h("button", {
-        class: "btn", type: "button", disabled: busy,
+        class: "btn", type: "button", disabled: busy || running,
         "data-local-switch": selected.job.job_id,
         "data-install-attach": selected.job.job_id,
         onclick: () => onAttach(selected.job.job_id),
       }, t("Use this model")));
     } else if (selected.candidate) {
-      body.push(candidateRow(selected.candidate, { busy, onInstall }));
+      body.push(candidateRow(selected.candidate, { busy: busy || running, onInstall }));
     }
   } else if (candidates === null) {
     body.push(h("p", { class: "hint", "data-install-unknown": "" },
@@ -502,6 +503,9 @@ function installJobRow(job, { attached, busy, onAttach, onCancel, onResume, offe
   }
   const actions = [];
   if (running) {
+    // ``busy`` is the page's own action in flight, never the walk itself: folding
+    // `installRunning(job.phase)` into it disabled this button in the only phase that offers it, so
+    // no download could be stopped from the GUI at all (F3 of the #2009 review).
     actions.push(h("button", {
       class: "btn",
       type: "button",

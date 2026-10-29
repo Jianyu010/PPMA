@@ -874,6 +874,59 @@ def test_a_running_install_says_its_phase_and_its_bytes() -> None:
     assert paused["actions"] == ["resume"]
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_a_running_download_can_still_be_stopped_from_the_card() -> None:
+    """F3 of the #2009 review: the walk must not disable the one action that ends it.
+
+    ``busy`` is the page's own action in flight; ``running`` is the walk. Folding the second into
+    the first disabled 「Stop the download」 in the only phase that offers it, so a multi-gigabyte
+    download could not be stopped from the GUI at all. Both halves are pinned: the stop button stays
+    live while a job runs, and choosing or starting another model stays closed until it ends.
+    """
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      {VIEW}
+      const job = {json.dumps(_job())};
+      const shown = (flags) => {{
+        const nodes = walk(localCard(view, {{
+          candidates: {json.dumps(TWO_CANDIDATES)}, installs: [], job, ...flags,
+        }}));
+        // ``h`` drops a false attribute, so "closed" is the attribute being there at all.
+        const locked = (key) => {{
+          const node = nodes.find((item) => key in item.attrs);
+          return node === undefined ? null : "disabled" in node.attrs;
+        }};
+        return {{
+          cancel: locked("data-install-cancel"),
+          select: locked("data-local-model-select"),
+          start: locked("data-install-start"),
+        }};
+      }};
+      console.log(JSON.stringify({{
+        walking: shown({{ busy: false, running: true }}),
+        asking: shown({{ busy: true, running: true }}),
+      }}));
+    """
+    answer = _run_node(script)
+    walking = answer["walking"]
+    assert walking["cancel"] is False, "a running download must stay stoppable"
+    assert walking["select"] is True, "no second model is chosen mid-download"
+    assert walking["start"] is True, "and a second download is not started beside it"
+    assert answer["asking"]["cancel"] is True, "the page's own action still closes the button"
+
+
+def test_the_model_page_keeps_the_walk_out_of_the_busy_flag() -> None:
+    """F3 of the #2009 review: two facts need two flags — their sum is what disabled the stop."""
+    model = (ASSET / "model.js").read_text(encoding="utf-8")
+    assert "running: installRunning(state.install?.phase)" in model
+    assert "busy: state.busy !== null || installRunning" not in model, (
+        "a running install is not the page's own action; folding it into ``busy`` disables "
+        "「Stop the download」 in the only phase that offers it"
+    )
+
+
 # The view as it looks once this model is the local engine (§8.5's last step has happened).
 ATTACHED_VIEW = """
   const attachedView = {

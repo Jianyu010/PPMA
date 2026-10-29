@@ -393,8 +393,11 @@ export function renderModel(root) {
         },
         job: state.install,
         // A download PPMA is walking already owns the machine's disk and the runtime's queue, so the
-        // card offers no second candidate until it ends (§8.4: one job at a time).
-        busy: state.busy !== null || installRunning(state.install?.phase),
+        // card offers no second candidate until it ends (§8.4: one job at a time). The walk is
+        // passed as its own flag rather than added to ``busy``: a single "something is happening"
+        // flag also disabled 「Stop the download」 in the one phase that offers it (F3 of #2009).
+        busy: state.busy !== null,
+        running: installRunning(state.install?.phase),
         onChange: saveRouting,
         onInstall: startInstall,
         onAttach: attachInstall,
