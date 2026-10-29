@@ -1,8 +1,9 @@
 """Strict, opt-in, create-only GitHub Weekly checkpoint ref writer (#1284).
 
-Nothing imports or invokes this module from a workflow. #1283 must approve any
-future caller. GitHub is the atomic CAS authority: the only write is POST /git/refs,
-never PATCH or DELETE, and an ambiguous POST is never automatically retried.
+The writers have no production caller: #1283 must approve any future one, and GitHub is the
+atomic CAS authority (the only write is POST /git/refs, never PATCH or DELETE, and an ambiguous
+POST is never automatically retried). The reader does: ``scripts.ci_release`` reads the frozen
+``biweekly-candidate-YYYY-MM-DD`` tag to decide which commit a release names.
 """
 
 from __future__ import annotations
@@ -146,7 +147,7 @@ def _canonical_candidate(text: str) -> tuple[str, str] | None:
     return sha, hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _read_candidate(gh: Any, name: str) -> tuple[str, str] | None:
+def read_candidate(gh: Any, name: str) -> tuple[str, str] | None:
     """Read an exact annotated candidate tag as (candidate SHA, manifest digest)."""
     try:
         response = gh.call("GET", f"/git/ref/tags/{name}")
@@ -244,7 +245,7 @@ def create_biweekly_candidate(
     if planned.manifest_digest != hashlib.sha256(payload.encode("utf-8")).hexdigest():
         return Decision("BLOCKED", "candidate manifest is not the frozen one", desired_sha)
     try:
-        existing = _read_candidate(gh, name)
+        existing = read_candidate(gh, name)
         decision = frozen(existing)
         if decision.state != "PASS":
             return decision
@@ -264,7 +265,7 @@ def create_biweekly_candidate(
         # an ambiguous create: only reread the exact tag.
         with suppress(OSError, ValueError, TypeError, urllib.error.HTTPError):
             gh.call("POST", "/git/refs", {"ref": f"refs/tags/{name}", "sha": object_sha})
-        after = _read_candidate(gh, name)
+        after = read_candidate(gh, name)
         if after is None:
             return Decision("BLOCKED", "candidate creation unconfirmed", desired_sha)
         return frozen(after)
