@@ -641,6 +641,7 @@ def test_stable_prefetch_attributes_corrupt_archive_to_local_unpack(tmp_path: Pa
     fake_gh.write_text(
         "#!/bin/sh\n"
         'case "$1" in\n'
+        "  auth) exit 0 ;;\n"
         "  api)\n"
         '    case "$2" in\n'
         "      */commits/*) printf '%s\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;\n"
