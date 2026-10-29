@@ -55,3 +55,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0048](0048-internal-profiling-is-a-bounded-local-side-channel.md) | Internal profiling is a bounded local side channel, off by default | Proposed |
 | [0049](0049-delivery-is-an-owner-confirmed-target-port.md) | Delivery is an owner-confirmed, recorded step behind a target port | Proposed |
 | [0050](0050-menu-surfaces-and-entry-id-retrieval.md) | Menu surfaces, fact/act work and verified act outcomes | Proposed |
+| [0051](0051-reviewed-mission-pr-progression.md) | Reviewed repairs advance the same PR with current-head evidence | Proposed |

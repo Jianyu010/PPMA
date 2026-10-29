@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -39,6 +39,8 @@ _GITHUB_WORK = re.compile(
 
 MAX_STAGE_SECONDS = 300.0
 """Seconds one export may take at most, however much budget the dispatch has left."""
+CheckoutPreparer = Callable[[DispatchEnvelope], Awaitable[bool]]
+"""An injected preparation path; False uses the approved local source as before."""
 MAX_CHECKOUT_BYTES = 512 * 1024 * 1024
 """Bytes one exported tree may hold: a larger checkout is refused rather than written out."""
 MAX_PATCH_BYTES = 8 * 1024 * 1024
@@ -163,12 +165,14 @@ class CheckoutHarness:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         code: bool = False,
         profiling: ProfilingWiring = NO_PROFILING,
+        prepare: CheckoutPreparer | None = None,
     ) -> None:
         self._harness = harness
         self._repositories = dict(repositories)
         self._clock = clock
         self._code = code
         self._profiler = profiling.profiler
+        self._prepare = prepare
 
     @property
     def name(self) -> str:
@@ -189,7 +193,8 @@ class CheckoutHarness:
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         source = approved_source(envelope.work, self._repositories)
         branch = mission_branch(envelope.dispatch_id)
-        if source is not None:
+        prepared = await self._prepare(envelope) if source is not None and self._prepare else False
+        if source is not None and not prepared:
             seconds = min(remaining_seconds(envelope, self._clock()), MAX_STAGE_SECONDS)
             # The export is blocking, so it runs in a thread; the span stays in the event loop
             # and times the hop as well, as ``missions.artifact_check`` does (#1530 §7).

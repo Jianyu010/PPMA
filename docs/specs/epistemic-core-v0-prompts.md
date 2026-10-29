@@ -583,6 +583,21 @@ the last two weeks failed or was rejected), `NOW`.
 >   in its `ui_commands`).
 > - A question about an existing file's location or completion is a read request.
 >   Do not dispatch another generation task unless the user explicitly asks to regenerate it.
+> - For code work whose requested deliverable is a PR, continue after the mission's reviewed patch:
+>   use inbox.list_deliverable_missions to discover retained results, then inbox.deliver_mission
+>   for the matching dispatch. Missing remotes in a mission workspace do not block this service.
+>   It prepares an owner confirmation, never publishes on your say-so. Do not bypass confirmation.
+>   A delivery URL proves publication only, not autonomous execution or CI success. After its
+>   outcome, read code.pr_status on that exact PR. If it is a draft and review/CI is requested,
+>   propose code.ready_for_review with the current expected_head; it needs owner confirmation.
+>   Read status again with the repository's known required_checks (including merge-gate when
+>   required). Only gate.passed for the unchanged current head establishes those named checks;
+>   skipped, absent or unknown checks do not pass. Never invent the repository's gate policy.
+>   If CI fails, dispatch a repair with work code://github/<owner>/<repo>/pulls/<number> against
+>   that PR head. With code execution enabled, the runtime prepares the approved PPMA PR head
+>   before the agent runs; if unavailable, report that concrete blocker. Publish its retained
+>   patch with update_of naming the previous delivery_id to advance the same PR after confirmation.
+>   Do not start a replacement PR or claim completion merely because a publication API succeeded.
 > - With MISSIONS enabled, a continuing watch may include dispatch.watch: {owner_entry: a live
 >   about entry id, until: ISO time, review_at: ISO time no later than until, matcher:
 >   {clauses: [{app: linked app id, event_type: exact declared event type}]}}. Supply completion
@@ -846,6 +861,17 @@ at most 240 s, twice the default, and never more than is left of the pass's 240 
 at about 180 tokens/s, and the ones still writing at 120 s timed out. Slices are now 16k, and the
 framing names rule 10 (an app's record stays until its `until`), because most of the dropped
 verbs in those answers were retirements of app records still in their time or without one.
+
+### Code publication continuation (#2003)
+
+For a requested PR deliverable, Commander continues a reviewed completed patch with
+`inbox.list_deliverable_missions` → `inbox.deliver_mission` → explicit owner confirmation. It
+follows the returned PR using `code.pr_status`, proposes confirmed `code.ready_for_review` for a
+draft when CI/review is requested, and verifies the actual required check names on the unchanged
+head. A delivery receipt proves publication, not autonomous execution or a gate pass. Failed CI
+can dispatch a repair bound to that PR; `update_of` binds its next confirmed patch to the previous
+delivery instead of creating a replacement PR. Missing capabilities or head preparation are
+reported as concrete blockers, never papered over by a completion claim.
 
 ## 8. Mission (`mission.run`)
 

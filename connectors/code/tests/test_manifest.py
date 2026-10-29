@@ -4,6 +4,7 @@ from ppma_code.manifest import MANIFEST
 from ppma_contracts.manifest import ToolEffect
 
 EXTERNAL = {
+    "code.ready_for_review": 0.85,
     "code.draft_review_comment": 0.5,
     "code.discard_draft_review": 0.7,
     "code.claim_issue": 0.8,

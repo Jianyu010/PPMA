@@ -13,6 +13,7 @@ into state.
 import hashlib
 from collections.abc import Mapping
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -73,6 +74,13 @@ class DeliveryRecord(BaseModel):
     error: str | None = Field(default=None, max_length=MAX_ERROR_CHARS)
     created_at: AwareUtc
     updated_at: AwareUtc
+    requested_via: Literal["unknown", "owner_api", "feed_confirmation"] = "unknown"
+    command_id: str | None = None
+    decision_id: str | None = None
+    patch_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    update_of: str | None = None
+    expected_head: str | None = Field(default=None, pattern=r"^[0-9a-f]{40,64}$")
+    update_url: str | None = None
 
     @model_validator(mode="after")
     def _outcome_is_consistent(self) -> "DeliveryRecord":
