@@ -292,7 +292,9 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
             # Providers may echo a padded credential without its Base64 padding.
             # Preserve both forms for D9 (F9).
             unpadded = raw_value.rstrip("=")
-            values.extend(_configured_forms((raw_value, unpadded)) if unpadded else _configured_forms((raw_value,)))
+            values.extend(_configured_forms((raw_value,)))
+            if unpadded and unpadded != raw_value:
+                values.extend(_configured_forms((unpadded,)))
         elif (
             raw_value
             and raw_value.strip("=") == ""
