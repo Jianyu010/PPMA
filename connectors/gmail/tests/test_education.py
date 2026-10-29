@@ -959,6 +959,43 @@ async def test_numbered_tasks_of_one_kind_in_a_thread_are_two_items(tmp_path: Pa
 
 
 @pytest.mark.anyio
+async def test_a_reply_that_drops_the_course_prefix_is_the_same_assignment(tmp_path: Path) -> None:
+    """#1279 review F2: a reworded reply whose slug really changes reaches ``_same_task``, and the
+    course number it drops names the course, not another task, so the id and the entry stay one."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(
+        upstream,
+        "ps3",
+        "CS 101 Problem Set 3 due November 3, 2026 at 11:59 pm PST",
+        "Submit it on Gradescope.",
+        thread="ps3",
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        receive(
+            upstream,
+            "ps3b",
+            "Re: Problem Set 3",
+            "The deadline is now November 10, 2026 at 11:59 pm PST.",
+            thread="ps3",
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 2
+    first, second = found
+    assert first["payload"]["id"] == second["payload"]["id"]
+    assert second["payload"]["change"] == "changed"
+    assert second["payload"]["previous_due"] == "2026-11-03T23:59:00-08:00"
+    assert second["payload"]["due"]["at"] == "2026-11-10T23:59:00-08:00"
+
+
+@pytest.mark.anyio
 async def test_a_reminder_with_the_same_deadline_is_not_a_change(tmp_path: Path) -> None:
     upstream = FakeGmail()
     messages: dict[str, Any] = {}

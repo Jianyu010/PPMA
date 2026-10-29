@@ -186,7 +186,13 @@ def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
 
 def _same_words(wanted: set[str], other: set[str]) -> bool:
     """Whether two task slugs name one assignment: one contains the other's words, and what the
-    longer adds is not a number that tells two tasks apart ("Problem Set 3" vs "Problem Set 4")."""
+    longer adds is not a number that tells two tasks apart.
+
+    "Problem Set 3" and "Problem Set 3 revised" stay one assignment, and so do "CS 101 Problem
+    Set 3" and "Problem Set 3": the added "101" names the course, not another task, because the
+    shorter slug keeps a number of its own that both share. "Problem Set 3" and "Problem Set 4"
+    share no such number, so they stay two (#1279 review F1, F2).
+    """
     if not wanted or not other:
         return False
     if wanted <= other:
@@ -195,7 +201,9 @@ def _same_words(wanted: set[str], other: set[str]) -> bool:
         differing = wanted - other
     else:
         return False
-    return not any(char.isdigit() for word in differing for char in word)
+    if not any(char.isdigit() for word in differing for char in word):
+        return True
+    return any(char.isdigit() for word in wanted & other for char in word)
 
 
 class _InstallChanged(Exception):
@@ -496,9 +504,11 @@ class GmailConnector:
 
         A reply keeps the thread and usually most of the subject; the task's words decide. A
         reword adds or drops modifiers, so one slug's words contain the other's: "Problem Set 3"
-        and "Problem set 3 — revised" stay one assignment. A word only one side has that carries
-        a number names a different task, so "Homework 3" and "Homework 4", or "CS 101 Problem
-        Set 3" and "CS 101 Problem Set 4", stay two (#1279 review F1).
+        and "Problem set 3 — revised" stay one assignment, and so does a reply that drops the
+        course prefix ("CS 101 Problem Set 3" then "Problem Set 3"). A word only one side has
+        that carries a number names a different task when the two share no other number, so
+        "Homework 3" and "Homework 4", or "CS 101 Problem Set 3" and "CS 101 Problem Set 4", stay
+        two (#1279 review F1, F2).
         """
         wanted = set(notice.slug.split())
         best: tuple[int, tuple[Any, ...]] | None = None

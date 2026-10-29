@@ -16,3 +16,9 @@
   the notice only when one subject's words contain the other's and what the longer one adds carries
   no number, so a reply that adds a modifier still folds and two numbered tasks keep two ids and two
   entries.
+- 2026-10-29 — **A reply that drops the course prefix still folds (#1279 review F2)**: the stricter
+  rule above also rejected a notice whose words only *drop* a number, so "CS 101 Problem Set 3"
+  followed by "Problem Set 3" in one thread gave one assignment two ids and two entries. A number
+  one side adds now tells tasks apart only when the two subjects share no number at all: "CS 101
+  Problem Set 3" and "Problem Set 3" share `3`, so the added `101` names the course, while "CS 101
+  Problem Set 3" and "CS 101 Problem Set 4" share no number and stay two.
