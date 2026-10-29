@@ -182,6 +182,13 @@ jobs:
           echo "Lane uv cache: $cache (topped up from $shared)"
 
       - name: Validate and map the lock to the CN package mirror
+        # Same bound as the `check` lane's copy of this step: it validates against the public index
+        # before the mapping applies, so it needs the extended timeouts the install steps already
+        # carry and a cap of its own, or a slow link stalls the lane before the install starts.
+        timeout-minutes: 10
+        env:
+          UV_HTTP_TIMEOUT: "120"
+          UV_LOCK_TIMEOUT: "120"
         run: python3 scripts/ci_aliyun_lock.py
 
       # The same argument as the uv cache above, for the same reason (#1921). `runner.tool_cache`

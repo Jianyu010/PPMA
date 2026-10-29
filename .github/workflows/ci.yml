@@ -65,6 +65,14 @@ jobs:
           echo "/tmp/oasdiff" >> "$GITHUB_PATH"
 
       - name: Validate and map the lock to the CN package mirror
+        # This runs against the *public* index before the mapping applies, so it inherits exactly
+        # the failure the mapping exists to avoid: uv's default 30 s per-request timeout over a
+        # link measured at ~29 KB/s (a 1.2 MB wheel timed out four times in run 40803266790).
+        # Bounded so a stall fails here, visibly, instead of eating the job's 30 minutes.
+        timeout-minutes: 10
+        env:
+          UV_HTTP_TIMEOUT: "120"
+          UV_LOCK_TIMEOUT: "120"
         run: python3 scripts/ci_aliyun_lock.py
 
       - name: Install (Python from .python-version, packages from uv.lock)
