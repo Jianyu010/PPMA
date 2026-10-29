@@ -125,6 +125,23 @@ def test_an_empty_parse_leaves_a_previous_report_untouched(
     assert out.read_text(encoding="utf-8") == '{"kept": true}\n'
 
 
+def test_a_log_with_no_completion_line_at_all_still_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1999 review F3: an empty or truncated window leaves nothing unparsed either, and must not
+    pass for a measurement that found no asks."""
+    log = tmp_path / "core.log"
+    log.write_text("2026-10-29 INFO ppma.core.server: listening on 127.0.0.1:8765\n")
+    out = tmp_path / "report.json"
+    out.write_text('{"kept": true}\n', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["report_ask_sessions", "--log", str(log), "--out", str(out)])
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == 2
+    assert "no ask line parsed" in capsys.readouterr().err
+    assert out.read_text(encoding="utf-8") == '{"kept": true}\n'
+
+
 def test_compare_reports_the_restarted_share_before_and_after() -> None:
     before = report(NEW_SESSION + NEITHER)
     after = report(NEW_SESSION + RESUMED + NEITHER)

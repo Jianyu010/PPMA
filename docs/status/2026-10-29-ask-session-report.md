@@ -12,4 +12,6 @@ owner's install: a window that begins mid-session over-counts starts, so before 
 must be of the same kind. A line that says it completed an ask but does not parse is counted, not
 dropped: any such line makes the run warn that the report is partial, and a log with none of them
 readable exits non-zero before writing `--out`, so an empty or partial report can never pass for a
-measurement.
+measurement. Zero parsed asks fails the same way whether the completion lines were unreadable or
+absent at all: an empty window, a truncated log and a renamed message all read as "nothing to
+measure", never as a measured zero.

@@ -159,18 +159,20 @@ def main() -> None:
     if unparsed:
         # A partial parse must not read as a complete one (#1999 review F2): the ratios would come
         # from whatever subset the parser still reads, and a before/after would look like a
-        # behaviour change that is really a logging change. Refuse before writing ``--out``, so a
-        # failed run never replaces a good report.
+        # behaviour change that is really a logging change.
         print(
             f"warning: {unparsed} completion line(s) did not parse; the report is partial",
             file=sys.stderr,
         )
-        if not result["totals"]["asks"]:
-            print(
-                "warning: no ask line parsed; the Core's completion message may have changed",
-                file=sys.stderr,
-            )
-            raise SystemExit(2)
+    if not result["totals"]["asks"]:
+        # Zero asks is never a measurement, however quiet the window (#1999 review F3): an empty
+        # file, a window with no asks and a renamed message all read the same. Refuse before
+        # writing ``--out``, so a failed run never replaces a good report.
+        print(
+            "warning: no ask line parsed; the Core's completion message may have changed",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     if args.before:
         result["comparison"] = compare(json.loads(args.before.read_text(encoding="utf-8")), result)
     output = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
