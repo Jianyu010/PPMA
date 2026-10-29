@@ -37,4 +37,10 @@
   above read the stored payload's course, and a reminder reply that named the task alone ("Re:
   Problem Set 3") rewrote that payload with `course: null`, so a later task of another course in the
   same thread folded onto the first assignment again. A mail that names no course now keeps the one
-  the thread's assignment was first reported with (`_keeps_course`), so the guard stays armed.
+  the thread's assignment was first reported with (`_keeps_identity`), so the guard stays armed.
+- 2026-10-29 — **A course-less restatement reports nothing (#1279 review F6)**: keeping the course
+  alone left the task text shortened to the reply's "Problem Set 3", which differed from the stored
+  task, so a reminder that moved nothing was still reported as a change and rewrote the entry's
+  task. When a mail's task words, with the course out, are the stored ones, the assignment keeps
+  the task and its evidence text it already has, so the mail takes the restatement path and emits
+  nothing.

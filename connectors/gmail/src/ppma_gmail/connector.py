@@ -214,16 +214,29 @@ def _task_words(slug: str, course: str | None) -> set[str]:
     return words
 
 
-def _keeps_course(previous: dict[str, Any], content: dict[str, Any]) -> dict[str, Any]:
-    """``content`` with the course the thread's assignment already has, when the mail names none.
+def _keeps_identity(previous: dict[str, Any], content: dict[str, Any]) -> dict[str, Any]:
+    """``content`` with the identity the thread's assignment already has, when the mail says it.
 
     A reply that repeats the task without the course ("Re: Problem Set 3") is the same
     assignment, so it must not erase the course it was first reported with (#1279 review F5):
     the stored course is what tells a later task of another course in the same thread apart, and
-    a course-less reply that dropped it would let that task fold onto this one again.
+    a course-less reply that dropped it would let that task fold onto this one again. Nor may it
+    rewrite the task to its shorter wording, which would report a change that changed nothing and
+    lose the course from the task's text (#1279 review F6): a mail whose task words, once the
+    course is out, are the stored ones keeps the task and evidence the assignment already has.
     """
-    if content.get("course") is None and isinstance(previous.get("course"), str):
-        return {**content, "course": previous["course"]}
+    stored_course = previous.get("course")
+    course = stored_course if isinstance(stored_course, str) else None
+    if content.get("course") is None and course is not None:
+        content = {**content, "course": course}
+    mine = _task_words(education.task_slug(str(content.get("task") or "")), course)
+    theirs = _task_words(education.task_slug(str(previous.get("task") or "")), course)
+    if mine and mine == theirs and content.get("task") != previous.get("task"):
+        return {
+            **content,
+            "task": previous.get("task"),
+            "task_evidence": previous.get("task_evidence"),
+        }
     return content
 
 
@@ -468,7 +481,7 @@ class GmailConnector:
         previous = _stored(row[1]) if row is not None else None
         content = notice.fact()
         if previous is not None:
-            content = _keeps_course(previous, content)
+            content = _keeps_identity(previous, content)
         if previous is not None:
             sent = _when(previous)
             arrived = notice.received_at

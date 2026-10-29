@@ -1081,6 +1081,43 @@ async def test_a_course_less_reply_keeps_the_course_the_fold_reads(tmp_path: Pat
 
 
 @pytest.mark.anyio
+async def test_a_course_less_restatement_reports_nothing(tmp_path: Path) -> None:
+    """#1279 review F6: a reply that repeats the task without the course is the same assignment
+    and the same deadline, so it reports nothing and leaves the task as it was first written."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(upstream, "hw1", "CS 101 Problem Set 3 due November 3, 2026", "", thread="cs-ps3")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        # The reply leaves the course out and restates the deadline: no change to report.
+        receive(
+            upstream,
+            "hw2",
+            "Re: Problem Set 3",
+            "Reminder: due November 3, 2026.",
+            thread="cs-ps3",
+        )
+        assert await connector.sync()
+        # Stating the same deadline with the course again is a restatement still: had the reply
+        # rewritten the task to its shorter wording, this mail would read as a change of it.
+        receive(
+            upstream,
+            "hw3",
+            "CS 101 Problem Set 3",
+            "Still due November 3, 2026.",
+            thread="cs-ps3",
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 1, "the reminders restate the assignment and report nothing"
+
+
+@pytest.mark.anyio
 async def test_a_reminder_with_the_same_deadline_is_not_a_change(tmp_path: Path) -> None:
     upstream = FakeGmail()
     messages: dict[str, Any] = {}
