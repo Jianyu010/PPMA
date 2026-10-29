@@ -630,6 +630,16 @@ def test_prepare_refuses_a_freeze_from_an_earlier_cycle() -> None:
     assert not any(path == "/pulls" for _, path, _ in gh.writes)
 
 
+def test_prepare_refuses_a_future_cycle_freeze_for_an_overdue_release() -> None:
+    """#1284 F3: a skipped Friday cannot borrow the next cycle's Tuesday freeze."""
+    gh = _second()
+    gh.frozen = _frozen(day="2026-11-17")
+    result = _prepare(gh, date(2026, 11, 19))
+    assert "no frozen candidate for this cycle" in result
+    assert [(method, path) for method, path, _ in gh.writes] == [("POST", "/issues")]
+    assert "after the owed release day" in gh.writes[0][2]["body"]
+
+
 def test_prepare_refuses_a_candidate_tag_whose_manifest_is_not_canonical() -> None:
     """Only the exact canonical bytes are a freeze; a hand-written tag is unknown provenance."""
     gh = FakeGitHub(
@@ -694,6 +704,23 @@ def test_publish_refuses_a_release_pr_that_is_not_a_frozen_candidate_plus_one_co
     with pytest.raises(ValueError, match="not a frozen candidate plus one commit"):
         publish(Release(unfrozen_tags), dry_run=False)
     assert unfrozen_tags.writes == []
+
+
+def test_publish_refuses_a_merge_commit_with_a_frozen_first_parent() -> None:
+    """#1284 F2: extra merge parents cannot be tagged as a frozen release."""
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.0"),
+        ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\\n"),
+    }
+    gh = FakeGitHub(
+        files=files,
+        closed=[{"merged_at": "t", "head": {"sha": "h" * 40}}],
+        parents={"h" * 40: ["c" * 40, "z" * 40]},
+        frozen=_frozen(),
+    )
+    with pytest.raises(ValueError, match="not a frozen candidate plus one commit"):
+        publish(Release(gh), dry_run=False, evidence=FULL)
+    assert gh.writes == []
 
 
 def test_publish_refuses_a_frozen_candidate_without_its_release_evidence() -> None:
