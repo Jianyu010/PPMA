@@ -213,6 +213,30 @@ def test_cassette_replay_hits_are_not_provider_cache_reads() -> None:
     assert replayed["totals"]["cache_miss_tokens"] == 750
 
 
+def test_an_unparsed_completion_line_breaks_full_coverage() -> None:
+    """A completion this fold cannot read is still an ask, so publish no miss total (#1959)."""
+    truncated = "core ask completed task=ingest.gate calls=1\n"
+    result = report(_night(("ingest.gate", 1000, 250)) + truncated)
+    assert result["totals"]["unparsed_core_completed_lines"] == 1
+    assert result["totals"]["asks"] == 1
+    # Coverage over the asks that parsed is complete, which is exactly why it cannot decide alone.
+    assert result["totals"]["cache_read_coverage"] == 1.0
+    assert result["totals"]["cache_miss_tokens"] is None
+    assert result["totals"]["cache_hit_ratio"] is None
+
+
+def test_a_status_tally_that_disagrees_with_the_log_breaks_full_coverage() -> None:
+    result = report(_night(("ingest.gate", 1000, 250)), status={"inference": {"live": {"asks": 2}}})
+    assert result["totals"]["status_consistent"] is False
+    assert result["totals"]["cache_miss_tokens"] is None
+    assert result["totals"]["cache_hit_ratio"] is None
+
+
+def test_the_cold_warm_note_warns_about_a_warm_miss() -> None:
+    note = report(_night(("ingest.gate", 10, 0)))["cold_warm"]
+    assert "warm miss is neither proven nor ruled out" in note
+
+
 def test_compare_requires_both_nights_to_report_cache_reads() -> None:
     before = report(OLD)
     after = report(NEW)

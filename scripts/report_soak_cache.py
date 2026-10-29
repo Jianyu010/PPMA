@@ -77,12 +77,22 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
                 if field == "read":
                     row["cache_read_reported_asks"] += 1
 
+    inference = (status or {}).get("inference") or {}
+    live = inference.get("live") or {}
+    status_total = live.get("asks")
     input_total = sum(row["input_tokens"] for row in rows.values())
     asks_total = sum(row["asks"] for row in rows.values())
     reported_asks = sum(row["cache_read_reported_asks"] for row in rows.values())
     read_total = sum(row["cache_read_tokens_reported"] for row in rows.values())
-    # Every ask reported a read count, so the night's miss total is known rather than partial.
-    full_coverage = asks_total > 0 and reported_asks == asks_total
+    # Every ask reported a read count, so the night's miss total is known rather than partial. A
+    # completion line that failed to parse is an ask the log has and this fold does not, so it
+    # breaks coverage too; so does a status tally the log does not match (F1, #1959).
+    full_coverage = (
+        asks_total > 0
+        and reported_asks == asks_total
+        and unparsed == 0
+        and (not isinstance(status_total, int) or status_total == asks_total)
+    )
     miss_total = input_total - read_total if full_coverage else None
     result: dict[str, dict[str, int | float | None]] = {}
     for task, row in sorted(rows.items()):
@@ -102,9 +112,6 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
             "warm_asks": row["asks"] - 1,
             "input_token_share": _ratio(row["input_tokens"], input_total),
         }
-    inference = (status or {}).get("inference") or {}
-    live = inference.get("live") or {}
-    status_total = live.get("asks")
     return {
         "format": 1,
         "tasks": result,
@@ -131,7 +138,7 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
         },
         "cold_warm": (
             "proxy: a task's first completed ask in this log is its cold start. The log carries "
-            "no prefix, session or expiry identity, so a warm hit is neither proven nor ruled out."
+            "no prefix, session or expiry identity, so a warm miss is neither proven nor ruled out."
         ),
         "event_type_calls": None,
         "event_type_caveat": (
