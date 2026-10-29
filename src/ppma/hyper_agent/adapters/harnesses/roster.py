@@ -398,9 +398,9 @@ class RosterHarness:
         holds no credentials and cannot push. ``money`` is the owner's admission policy, handed
         to the harness this one makes for a dispatch so its ask carries the ledger's terms
         (#157). ``live`` declares the deployment's live input (#279): a dispatch on a streaming
-        engine (Claude Code) takes a message while it runs, and one on an engine that streams
-        nothing refuses it, so the Core keeps the input for the mission's next turn (ADR-0044
-        §6.2)."""
+        engine (Claude Code, or codex through its app server) takes a message while it runs, and
+        one on an engine that streams nothing refuses it, so the Core keeps the input for the
+        mission's next turn (ADR-0044 §6.2)."""
         self._source = source
         self._fallback = fallback
         if isinstance(fallback_engine, FallbackEngine):
@@ -430,9 +430,10 @@ class RosterHarness:
 
         Declared for the deployment rather than read from the engine, because the roster picks
         the engine per dispatch and the owner's check-ins change at runtime: an input is offered
-        to whatever engine is running. A dispatch on an engine that streams (Claude Code) takes
-        it; one on a codex or opencode CLI, a text-only slot or the fallback refuses it, and the
-        Core keeps the input pending for the mission's next turn (ADR-0044 §6.2).
+        to whatever engine is running. A dispatch on an engine that streams (Claude Code, or
+        codex through its app server's ``turn/steer``) takes it; one on an opencode CLI, a
+        text-only slot or the fallback refuses it, and the Core keeps the input pending for the
+        mission's next turn (ADR-0044 §6.2).
         """
         return self._live
 
@@ -619,13 +620,14 @@ class RosterHarness:
         agent = self._agent_for(choice, candidate, envelope)
         if candidate.kind == "openai":
             return AskHarness(agent, clock=self._clock, money=self._money)
-        # Only Claude Code streams input into a running turn (#279); a codex or opencode CLI
-        # declares nothing, so its input waits for the mission's next turn (ADR-0044 §6.2).
+        # Claude Code streams input into the running turn, and codex takes it through the app
+        # server's ``turn/steer`` (#279); an opencode CLI declares nothing, so its input waits
+        # for the mission's next turn (ADR-0044 §6.2).
         return WorkspaceHarness(
             lambda workspace: agent,
             clock=self._clock,
             money=self._money,
-            live=self._live and candidate.kind == "claude-code",
+            live=self._live and candidate.kind in ("claude-code", "codex"),
         )
 
     def _agent_for(self, choice: Choice, candidate: Candidate, envelope: DispatchEnvelope) -> Agent:

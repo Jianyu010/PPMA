@@ -1,0 +1,296 @@
+"""Codex's app server as the transport of a live mission turn (#279).
+
+Two halves. ``run_live_turn`` is exercised against a stand-in app server: a Python child that
+speaks the protocol over stdio, answering ``initialize``, ``thread/start`` and ``turn/start`` and
+completing a turn — the shapes come from ``codex app-server generate-json-schema``, and no test
+starts the real CLI (invariant 12). ``CliAgent`` is exercised with an injected live runner: what
+it sends (the prompt, effort, sandbox, the mailbox) and what it does with the answer.
+"""
+
+import asyncio
+import json
+import os
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.hyper_agent.adapters.agents._codex_appserver import LiveAnswer, LiveTurn, run_live_turn
+from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun
+from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
+from ppma.hyper_agent.adapters.harnesses._live import LiveChannel
+from ppma.hyper_agent.ports import (
+    AnswerShapeError,
+    AskBudget,
+    AskRequest,
+    JsonShape,
+    TextShape,
+    Usage,
+)
+from ppma.hyper_agent.ports.errors import ProviderUnavailableError
+
+NOW = datetime(2026, 10, 29, 10, 0, tzinfo=UTC)
+
+_TURN = {"id": "turn-1", "status": "inProgress", "items": []}
+
+_JSONRPC = """
+import json, sys
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\\n")
+    sys.stdout.flush()
+
+def answer(ident, result):
+    send({"id": ident, "result": result})
+
+def complete(text):
+    send({"method": "item/completed", "params": {"threadId": "th-1", "turnId": "turn-1",
+          "completedAtMs": 0, "item": {"type": "agentMessage", "id": "item-1", "text": text}}})
+    send({"method": "thread/tokenUsage/updated", "params": {"threadId": "th-1",
+          "turnId": "turn-1", "tokenUsage": {"last": LAST, "total": LAST}}})
+    send({"method": "turn/completed", "params": {"threadId": "th-1",
+          "turn": {"id": "turn-1", "status": "completed", "items": []}}})
+
+LAST = {"inputTokens": 7, "cachedInputTokens": 2, "outputTokens": 3,
+        "reasoningOutputTokens": 0, "totalTokens": 10}
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message.get("method")
+    ident = message.get("id")
+    if method == "initialize":
+        answer(ident, {})
+    elif method == "thread/start":
+        answer(ident, {"thread": {"id": "th-1"}})
+    elif method == "turn/start":
+        answer(ident, {"turn": %(turn)s})
+        send({"method": "turn/started", "params": {"threadId": "th-1", "turn": %(turn)s}})
+        %(body)s
+    elif method == "turn/steer":
+        %(steer)s
+"""
+
+_ANSWERS_AT_ONCE = _JSONRPC % {
+    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
+    "body": 'complete("the answer")',
+    "steer": "pass",
+}
+
+# Answers only what the second input said: nothing is written before the steer arrives, so the
+# test sees the mailbox's message travel the whole way into the turn.
+_TAKES_A_STEER = _JSONRPC % {
+    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
+    "body": "pass",
+    "steer": 'answer(ident, {"turnId": "turn-1"}); complete(message["params"]["input"][0]["text"])',
+}
+
+# Refuses the steer the way a turn that already ended does, then completes the turn it ran.
+_REFUSES_THE_STEER = _JSONRPC % {
+    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
+    "body": "pass",
+    "steer": 'send({"id": ident, "error": {"code": -32600, "message": "no active turn"}})'
+    '; complete("the answer")',
+}
+
+_THE_TURN_FAILS = _JSONRPC % {
+    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
+    "body": 'send({"method": "turn/completed", "params": {"threadId": "th-1", "turn": '
+    '{"id": "turn-1", "status": "failed", "items": [], "error": {"message": "usage limit"}}}})',
+    "steer": "pass",
+}
+
+
+def _turn(script: str, inbox: LiveChannel, **overrides: Any) -> LiveTurn:
+    argv = (sys.executable, "-c", script)
+    values: dict[str, Any] = {
+        "argv": argv,
+        "prompt": "the prompt",
+        "timeout": 60,
+        "env": dict(os.environ),
+        "cwd": Path.cwd(),
+        "inbox": inbox,
+    }
+    values.update(overrides)
+    return LiveTurn(**values)
+
+
+@pytest.mark.anyio
+async def test_a_turn_answers_and_reports_its_usage() -> None:
+    inbox = LiveChannel()
+    answer = await run_live_turn(_turn(_ANSWERS_AT_ONCE, inbox))
+
+    assert answer.text == "the answer"
+    assert answer.thread_id == "th-1"
+    assert answer.turn_id == "turn-1"
+    assert answer.usage.input_tokens == 7
+    assert answer.usage.output_tokens == 3
+    assert answer.usage.cache_read_tokens == 2
+    assert inbox.closed, "the mailbox ends with the turn, before anything else could read it"
+
+
+@pytest.mark.anyio
+async def test_an_input_delivered_mid_turn_is_steered_into_it() -> None:
+    inbox = LiveChannel()
+    running = asyncio.create_task(run_live_turn(_turn(_TAKES_A_STEER, inbox)))
+    await asyncio.sleep(0)  # let the session start and take its first read
+    for _ in range(1000):
+        if inbox.deliver("the build is green again"):
+            break
+        await asyncio.sleep(0.01)
+    else:  # pragma: no cover - the stand-in never read its mailbox
+        raise AssertionError("the session never waited for input")
+
+    answer = await running
+
+    assert answer.text == "the build is green again"
+    assert answer.turn_id == "turn-1"
+
+
+@pytest.mark.anyio
+async def test_a_steer_the_turn_refuses_ends_the_session_with_its_answer() -> None:
+    """A turn that already ended refuses the steer; the answer it gave is still the answer."""
+    inbox = LiveChannel()
+    running = asyncio.create_task(run_live_turn(_turn(_REFUSES_THE_STEER, inbox)))
+    for _ in range(1000):
+        if inbox.deliver("too late"):
+            break
+        await asyncio.sleep(0.01)
+
+    answer = await running
+
+    assert answer.text == "the answer"
+
+
+@pytest.mark.anyio
+async def test_a_failed_turn_is_a_provider_failure_that_names_its_reason() -> None:
+    with pytest.raises(ProviderUnavailableError) as failed:
+        await run_live_turn(_turn(_THE_TURN_FAILS, LiveChannel()))
+
+    assert "usage limit" in str(failed.value)
+    assert failed.value.reason == "usage limit"
+
+
+@pytest.mark.anyio
+async def test_a_child_that_stops_before_the_turn_completes_is_a_provider_failure() -> None:
+    with pytest.raises(ProviderUnavailableError):
+        await run_live_turn(_turn("import sys; sys.exit(3)", LiveChannel()))
+
+
+@pytest.mark.anyio
+async def test_a_replayed_input_runs_before_anything_new_arrives() -> None:
+    inbox = LiveChannel()
+    answer = await run_live_turn(
+        _turn(_TAKES_A_STEER, inbox, replay=("what the failed session took",))
+    )
+
+    assert answer.text == "what the failed session took"
+
+
+class _RecordingLive:
+    """A live runner that records what the agent sent and answers with fixed text."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.turns: list[LiveTurn] = []
+
+    async def __call__(self, turn: LiveTurn) -> LiveAnswer:
+        self.turns.append(turn)
+        return LiveAnswer(text=self.text, usage=Usage(), thread_id="th-1", turn_id="turn-1")
+
+
+def _agent(runner: _RecordingLive, workspace: Path) -> CliAgent:
+    return CliAgent(
+        "codex",
+        clock=lambda: NOW,
+        hidden=(),
+        model="gpt-5",
+        cwd=workspace,
+        workspace=True,
+        sandbox=lambda argv, hidden, environ: argv,
+        live_run=runner,
+    )
+
+
+def _request(inbox: LiveChannel, *, effort: str | None = None) -> AskRequest:
+    return AskRequest(
+        task="mission.run",
+        instructions="work in the workspace",
+        question="do the task",
+        shape=TextShape(),
+        budget=AskBudget(effort=effort),  # type: ignore[arg-type]
+        live=inbox,
+    )
+
+
+@pytest.mark.anyio
+async def test_the_agent_runs_a_live_ask_on_the_app_server(tmp_path: Path) -> None:
+    runner = _RecordingLive("the answer")
+    agent = _agent(runner, tmp_path)
+    inbox = LiveChannel()
+
+    answer = await agent.ask(_request(inbox, effort="high"))
+
+    assert answer.text == "the answer"
+    turn = runner.turns[0]
+    assert turn.argv[1:] == ("app-server", "--listen", "stdio://")
+    assert turn.prompt.startswith("work in the workspace")
+    assert turn.model == "gpt-5"
+    assert turn.effort == "high"
+    assert turn.sandbox == "workspace-write"
+    assert turn.cwd == tmp_path
+    assert turn.inbox is inbox
+
+
+@pytest.mark.anyio
+async def test_a_shape_failure_re_asks_without_replaying_what_already_ran(
+    tmp_path: Path,
+) -> None:
+    runner = _RecordingLive("not json")
+    agent = _agent(runner, tmp_path)
+    inbox = LiveChannel()
+
+    with pytest.raises(AnswerShapeError):
+        await agent.ask(
+            AskRequest(
+                task="mission.run",
+                instructions="work",
+                question="do",
+                shape=JsonShape(schema={"type": "object"}),
+                live=inbox,
+            )
+        )
+
+    assert len(runner.turns) == 2, "a broken answer is re-asked once"
+    assert runner.turns[1].replay == ()
+    assert "PREVIOUS ANSWER" in runner.turns[1].prompt
+
+
+@pytest.mark.anyio
+async def test_an_opencode_ask_with_a_mailbox_still_runs_the_one_shot_cli(
+    tmp_path: Path,
+) -> None:
+    """Only codex takes the app-server path: an opencode ask ignores the mailbox, as before."""
+    calls: list[Any] = []
+
+    async def run(invocation: Any) -> Any:
+        calls.append(invocation)
+        event = {"type": "text", "part": {"text": "the answer"}, "sessionID": "ses-1"}
+        assert invocation.stdout_line is not None
+        invocation.stdout_line(json.dumps(event).encode())
+        return CompletedRun(0, b"", b"")
+
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: NOW,
+        hidden=(),
+        cwd=tmp_path,
+        workspace=True,
+        run=run,
+        sandbox=lambda argv, hidden, environ: argv,
+    )
+
+    answer = await agent.ask(_request(LiveChannel()))
+
+    assert answer.text == "the answer"
+    assert calls[0].argv[:2] == ("opencode", "run"), "the one-shot CLI, not a session"

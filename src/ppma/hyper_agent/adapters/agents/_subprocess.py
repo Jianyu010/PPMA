@@ -297,15 +297,33 @@ The turn is answered by then, so a CLI that lingers past it is killed with what 
 answer is in hand and the group must not outlive the attempt."""
 
 
+async def stop_tree(process: asyncio.subprocess.Process) -> None:
+    """End ``process`` and everything it started (the public name of ``_stop_tree``)."""
+    await _stop_tree(process)
+
+
+async def spawn_cli(
+    argv: tuple[str, ...], env: Mapping[str, str], cwd: Path, *, limit: int | None = None
+) -> asyncio.subprocess.Process:
+    """Start a CLI with piped stdio in its own session/process group (#164).
+
+    ``limit`` bounds one stdout line for a reader that takes whole messages (the app server's
+    JSON-RPC lines), whose default ``StreamReader`` limit is far below an answer's.
+    """
+    return await _spawn(argv, env, cwd, limit=limit)
+
+
 async def _spawn(
-    argv: tuple[str, ...], env: Mapping[str, str], cwd: Path
+    argv: tuple[str, ...], env: Mapping[str, str], cwd: Path, *, limit: int | None = None
 ) -> asyncio.subprocess.Process:
     """Start a CLI with piped stdio in its own session/process group (#164)."""
-    creation = (
+    creation: dict[str, object] = (
         {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)}
         if _windows()
         else {"start_new_session": True}
     )
+    if limit is not None:
+        creation["limit"] = limit
     return await asyncio.create_subprocess_exec(
         *windows_cli_argv(argv),
         stdin=asyncio.subprocess.PIPE,
