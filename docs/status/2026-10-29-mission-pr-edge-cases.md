@@ -1,0 +1,1 @@
+- 2026-10-29 — **Conservative publication edge cases (#2003, #2006)**: Same-named check runs retain failures from distinct workflows, base-qualified publication aliases share a lock, and repair updates avoid an unused default-branch lookup.

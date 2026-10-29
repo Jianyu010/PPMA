@@ -1,5 +1,6 @@
 """Publication progression must retain evidence and refuse stale repair targets (#2003)."""
 
+import asyncio
 from collections.abc import Sequence
 
 import pytest
@@ -41,6 +42,15 @@ async def test_discovery_and_retry_adopt_a_legacy_mixed_case_repository_uri() ->
 
 
 @pytest.mark.anyio
+async def test_explicit_base_cannot_republish_an_unqualified_receipt() -> None:
+    wired = _Wired()
+    await wired.request()
+    with pytest.raises(ValueError, match="another base target"):
+        await wired.request(target=_TARGET + "?base=Release")
+    assert len(wired.target.requests) == 1
+
+
+@pytest.mark.anyio
 async def test_inbox_discovery_adopts_base_qualified_publication_without_losing_base() -> None:
     wired = _Wired()
     first = await wired.request(target="github://owner/repo?base=Release")
@@ -70,3 +80,32 @@ async def test_discovery_reads_the_delivery_history_once(monkeypatch: pytest.Mon
     monkeypatch.setattr(wired.state, "list", counted)
     assert await wired.service.candidates(_SPACE)
     assert scans == 1
+
+
+@pytest.mark.anyio
+async def test_concurrent_base_aliases_share_one_publication_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ppma.common.delivery import DeliveryReceipt, DeliveryRequest
+
+    wired = _Wired()
+    await wired.add_dispatch()
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = wired.target.deliver
+
+    async def held(request: DeliveryRequest) -> DeliveryReceipt:
+        entered.set()
+        await release.wait()
+        return await original(request)
+
+    monkeypatch.setattr(wired.target, "deliver", held)
+    first = asyncio.create_task(
+        wired.service.request(_SPACE, _DISPATCH, _TARGET + "?base=Release", title="Publish")
+    )
+    await entered.wait()
+    second = asyncio.create_task(wired.service.request(_SPACE, _DISPATCH, _TARGET, title="Publish"))
+    await asyncio.sleep(0)
+    release.set()
+    left, right = await asyncio.gather(first, second)
+    assert left.delivery_id == right.delivery_id
+    assert len(wired.target.requests) == 1

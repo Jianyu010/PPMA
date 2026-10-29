@@ -115,7 +115,11 @@ class GitHubPullRequestTarget:
             raise _Refusal("repair base is not the expected PR head", retryable=False)
         owner = repository.split("/", 1)[0]
         self._require_base(repository, request.base, token)
-        base_branch = chosen_base or self._default_branch(repository, token)
+        base_branch = (
+            chosen_base or self._default_branch(repository, token)
+            if not request.update_url
+            else None
+        )
         with tempfile.TemporaryDirectory(prefix="ppma-delivery-") as temporary:
             root = Path(temporary)
             workspace = root / "repo"
@@ -146,7 +150,7 @@ class GitHubPullRequestTarget:
             url = request.update_url or self._open_pull_request(
                 repository,
                 owner,
-                base_branch,
+                base_branch or "",
                 request.branch,
                 request,
                 token,

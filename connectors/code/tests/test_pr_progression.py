@@ -79,7 +79,7 @@ async def test_gate_includes_commit_status_context_and_current_sha(
 
 
 @pytest.mark.anyio
-async def test_a_newer_rerun_supersedes_its_previous_failure(github: Any) -> None:
+async def test_same_named_checks_from_one_app_do_not_hide_failure(github: Any) -> None:
     github.checks["sha"] = [
         {
             "id": 1,
@@ -96,7 +96,29 @@ async def test_a_newer_rerun_supersedes_its_previous_failure(github: Any) -> Non
             "conclusion": "success",
         },
     ]
-    assert await github.client().checks("o/r", "sha") == ("passing", ())
+    assert await github.client().checks("o/r", "sha") == ("failing", ("check",))
+    from ppma_code.checks import gate_evidence
+
+    runs = [dict(run, head_sha="sha") for run in github.checks["sha"]]
+    evidence = gate_evidence(runs, ["check"], "sha", complete=True, draft=False, unchanged=True)
+    assert evidence["passed"] is False
+    assert len(evidence["runs"]) == 2
+
+
+def test_newest_commit_status_supersedes_previous_context_value() -> None:
+    from ppma_code.checks import summarize
+
+    runs = [
+        {
+            "id": index,
+            "name": "merge-gate",
+            "app": {"id": "commit-status"},
+            "status": "completed",
+            "conclusion": conclusion,
+        }
+        for index, conclusion in enumerate(["failure", "success"], start=1)
+    ]
+    assert summarize(runs) == ("passing", ())
 
 
 def test_ready_tool_always_requires_confirmation() -> None:

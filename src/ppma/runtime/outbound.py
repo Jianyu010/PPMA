@@ -121,7 +121,12 @@ class OutboundDelivery:
         """
         adapter = self._adapter(target)
         delivery = make_delivery_id(dispatch_id, target)
-        async with self._lock(make_delivery_id(dispatch_id, _canonical_target(target))):
+        # An unqualified GitHub target can adopt a base-qualified receipt, so both spellings
+        # must serialize before reading/committing that receipt and invoking the adapter.
+        lock_target = _canonical_target(target)
+        if target.startswith("github://"):
+            lock_target = lock_target.partition("?")[0]
+        async with self._lock(make_delivery_id(dispatch_id, lock_target)):
             existing = await self._existing(space, dispatch_id, target)
             if existing is not None:
                 delivery = existing.delivery_id
@@ -391,6 +396,17 @@ class OutboundDelivery:
         ]
         if len(matches) > 1:
             raise ValueError("multiple previous publications match; inspect their exact targets")
+        if (
+            not matches
+            and target.startswith("github://")
+            and any(
+                r.dispatch_id == dispatch_id
+                and _canonical_target(r.target).partition("?")[0]
+                == _canonical_target(target).partition("?")[0]
+                for r in receipts
+            )
+        ):
+            raise ValueError("this dispatch already has a publication with another base target")
         return matches[0] if matches else None
 
     async def list(self, space: str) -> list[DeliveryRecord]:

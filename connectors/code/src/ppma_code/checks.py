@@ -4,7 +4,7 @@ from typing import Any
 
 
 def current_runs(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep the newest run of each named check/app; a rerun supersedes its older attempt."""
+    """Keep all observed checks; only commit-status context values supersede older values."""
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     for index, run in enumerate(runs):
         raw_app = run.get("app")
@@ -14,7 +14,7 @@ def current_runs(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if (
             not isinstance(run.get("id"), int)
             or isinstance(run.get("id"), bool)
-            or not app.get("id")
+            or app.get("id") != "commit-status"
         ):
             key = (key[0], f"unknown-{index}")
         old = latest.get(key)

@@ -42,6 +42,7 @@ async def test_repair_updates_same_url_without_opening_another_pr() -> None:
     assert receipt.url == _PR_URL
     assert receipt.commit == _COMMIT
     assert not any(method == "POST" for method, _, _ in api.calls)
+    assert not any(url.endswith("/repos/owner/repo") for _, url, _ in api.calls)
     assert not any("--force" in arg or arg.startswith("+") for args in git.calls for arg in args)
 
 
