@@ -488,3 +488,54 @@ def test_stable_release_is_prefetched_for_the_install_case_without_a_token_in_th
     assert scenarios["env"]["PPMA_SCENARIO_STABLE_RELEASE"] == "${{ runner.temp }}/stable-release"
     assert "GH_TOKEN" not in scenarios.get("env", {})
     assert "GITHUB_TOKEN" not in scenarios.get("env", {})
+
+
+def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path) -> None:
+    """Run the workflow selector offline with a newer nightly than stable tag."""
+    if shutil.which("bash") is None:
+        pytest.skip("Production Weekly runner uses bash on Linux")
+    stable = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")
+    line = next(
+        line.strip()
+        for line in stable["run"].splitlines()
+        if "scripts/install.sh --print-ref" in line
+    )
+    assert "PPMA_CHANNEL=stable" in line
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  auth) exit 0 ;;\n"
+        "  api) printf 'refs/tags/ppma-v0.1.0\\nrefs/tags/ppma-v0.1.13\\n' ;;\n"
+        "  *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+    env = os.environ.copy()
+    env.update(
+        PATH=f"{tmp_path}:{env.get('PATH', '')}",
+        PPMA_CHANNEL="nightly",
+        GITHUB_REPOSITORY="Jianyu010/PPMA",
+    )
+    for name in (
+        "PPMA_REF",
+        "PPMA_SOURCE",
+        "PPMA_HANDED_OVER",
+        "PPMA_HANDOVER_SRC",
+        "PPMA_HANDOVER_CHANNEL",
+        "PPMA_HANDOVER_REF",
+    ):
+        env.pop(name, None)
+    command = line + '\nprintf "%s %s\\n" "$channel" "$ref"\n'
+    result = subprocess.run(
+        ["bash", "-e", "-u", "-o", "pipefail", "-c", command],
+        cwd=WORKFLOW.parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "stable ppma-v0.1.0"
