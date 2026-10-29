@@ -89,9 +89,7 @@ def test_missing_or_invalid_provider_counters_are_not_zero(tmp_path: Path) -> No
 def test_symlinked_status_is_never_read(tmp_path: Path) -> None:
     secret = tmp_path / "private.json"
     secret.write_text(
-        json.dumps(
-            {"inference": {"live": {"calls": 1, "input_tokens": 1, "output_tokens": 1}}}
-        ),
+        json.dumps({"inference": {"live": {"calls": 1, "input_tokens": 1, "output_tokens": 1}}}),
         encoding="utf-8",
     )
     try:
