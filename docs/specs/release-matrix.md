@@ -1,5 +1,11 @@
 # PPMA #1288 — report-only release matrix v1
 
+The accepted cadence target is now regression-scenarios §17 / ADR-0021 Amendment 20 (#2038),
+delivered by M4 mechanisms (#2039/#2040/#2052–#2054) and M6 scenario content
+(#2041–#2051/#2055/#2061). #2055 integrates the required installer/control and provider/backend
+proofs with #1288. The v1 implementation described here remains report-only and is not complete
+cadence assurance.
+
 `docs/specs/release-matrix-v1.json`, `scripts/ci_release_matrix.py` and
 `tests/ci/test_ci_release_matrix.py` are an **offline, report-only** foundation for the biweekly
 release matrix, not an installed release workflow. The module makes no network or model call,
