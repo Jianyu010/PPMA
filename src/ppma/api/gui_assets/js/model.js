@@ -800,10 +800,21 @@ export function renderModel(root) {
     state.busy = "local";
     state.message = null;
     draw();
+    // Which record is being deleted: the newest finished install, the one the confirm step named.
+    // Read before the answer replaces the view, because the answer describes the machine after it.
+    const deleted = state.routing?.local?.installed_model ?? null;
     try {
       const local = await localInstall.deleteModel();
       state.routing = { ...state.routing, local };
       state.install = null;
+      // The chooser draws its rows from this list, so the record PPMA just deleted has to leave it
+      // too: otherwise the model stays on offer as installed, with a button that would post to an
+      // install that can no longer be attached (§8.2).
+      state.installs = state.installs.filter(
+        (item) => !(item.phase === "ready_unprofiled" && item.model === deleted));
+      // A draft naming the deleted model would hold the chooser on a row that is gone; the card
+      // falls back to what is bound or installable instead.
+      if (state.localSelection === deleted) state.localSelection = null;
       state.message = { slot: "routing", tone: "ok", text: t("The model is gone. PPMA answers from the API engine.") };
     } catch (error) {
       state.message = { slot: "routing", tone: "error", text: describe(error) };

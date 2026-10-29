@@ -202,3 +202,98 @@ def test_health_poll_refreshes_local_counts_without_replacing_drafts() -> None:
     assert result["probes"] == 1
     assert result["sameChooser"]
     assert result["draft"] == "qwen3:4b"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_deleting_the_model_takes_its_row_out_of_the_chooser() -> None:
+    """F22: the record PPMA just deleted cannot stay on offer as an installed model.
+
+    The chooser draws its rows from the install list the page read when it opened, so a delete that
+    only replaced the routing view left the deleted model listed as «Installed» with a «Use this
+    model» button — a click that posts an attach the service refuses, because the bytes are gone.
+    The card is redrawn from the same list, so the deleted record has to leave it (and a draft
+    naming it has to stop selecting it) for the card to describe the machine it is now on.
+    """
+    model = (ASSET / "model.js").as_uri()
+    client = (ASSET / "client.js").as_uri()
+    local = {
+        "deployment_mode": "managed",
+        "status": "works",
+        "model": "llama3.2:3b",
+        "installed_model": "qwen3:8b",
+        "removable": True,
+        "reclaimable_bytes": 5_225_388_164,
+    }
+    installs = [
+        _job(job_id="job-1", model="qwen3:8b", catalog_id="qwen3-8b", phase="ready_unprofiled"),
+        _job(
+            job_id="job-2",
+            model="llama3.2:3b",
+            catalog_id="llama32-3b",
+            phase="ready_unprofiled",
+        ),
+    ]
+    script = f"""
+      {STUB}
+      Object.assign(window, {{
+        location: {{search: ""}},
+        setInterval: () => 1, clearInterval: () => {{}},
+        setTimeout: () => 1, clearTimeout: () => {{}},
+        addEventListener: () => {{}}, removeEventListener: () => {{}},
+      }});
+      const local = {json.dumps(local)};
+      const deleted = [];
+      globalThis.fetch = async (path, options = {{}}) => {{
+        const method = options.method ?? "GET";
+        if (method === "DELETE") {{
+          deleted.push(path);
+          // What PPMA answers once the newest model's bytes are gone: the older record is what it
+          // can offer now, and the bound engine is untouched because it was not the one deleted.
+          return Response.json(
+            {{...local, installed_model: "llama3.2:3b", reclaimable_bytes: 4_096}});
+        }}
+        const replies = {{
+          "/_local/engines": [{{slot: "main", kind: "openai", model: "api", status: "works"}}],
+          "/_local/engines/dispatch": [],
+          "/_local/routing": {{settings: {{enabled: true}}, local, api_ready: true}},
+          "/_local/routing/diagnostics": {{}},
+          "/_local/routing/local/candidates": {{"candidates": []}},
+          "/_local/routing/local/install": {json.dumps(installs)},
+        }};
+        if (!(path in replies)) throw new Error("Unexpected request " + path);
+        return Response.json(replies[path]);
+      }};
+      const {{setSetupToken}} = await import({json.dumps(client)});
+      setSetupToken("owner");
+      const {{renderModel}} = await import({json.dumps(model)});
+      const root = new StubNode("root"); root.isConnected = true;
+      renderModel(root); await new Promise(resolve => setImmediate(resolve));
+      const chooser = () => walk(root).find(node => "data-local-model-select" in node.attrs);
+      const labels = () => (chooser()?.children ?? []).map(option => text(option));
+      const before = labels();
+      // The owner picks the newest model in the chooser, then deletes it: the draft names a record
+      // that is about to stop existing.
+      await chooser().events.change[0]({{target: {{value: "qwen3:8b"}}}});
+      const chosen = chooser().value;
+      await walk(root).find(node => "data-local-delete" in node.attrs).events.click[0]();
+      await walk(root).find(node => "data-local-delete-confirm" in node.attrs).events.click[0]();
+      await new Promise(resolve => setImmediate(resolve));
+      console.log(JSON.stringify({{
+        deleted,
+        before,
+        chosen,
+        after: labels(),
+        kept: chooser()?.value ?? null,
+        attachAfter: walk(root).some(node => "data-install-attach" in node.attrs),
+        mentions: text(root).includes("qwen3:8b"),
+      }}));
+    """
+    result = _run_node(script)
+    assert result["deleted"] == ["/_local/routing/local/model"]
+    assert result["before"] == ["qwen3:8b · Installed", "llama3.2:3b · Current"]
+    assert result["chosen"] == "qwen3:8b"
+    # The deleted model keeps no row, no attach button and no mention anywhere on the card.
+    assert result["after"] == ["llama3.2:3b · Current"]
+    assert result["kept"] == "llama3.2:3b"
+    assert result["attachAfter"] is False
+    assert result["mentions"] is False
