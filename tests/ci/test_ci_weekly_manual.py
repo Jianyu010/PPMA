@@ -102,6 +102,11 @@ def test_manual_attestation_creates_annotated_tag_not_automated_pass() -> None:
     assert report["created"] is True
     assert report["tag"] == "weekly-manual-2026-10-28-aaaaaaaaaaaa"
     assert report["biweekly_candidate"] == report["stable_release"] == "NOT_AUTHORIZED"
+    # The artifact identifies the human channel: operator, outcome and evidence.
+    assert report["mode"] == "MANUAL_ATTESTATION_ONLY"
+    assert report["operator"] == manual.OWNER
+    assert report["manual_outcome"] == "PASS"
+    assert report["evidence_comment"] == URL
     annotation = gh.tags["c" * 40]["message"]
     assert "NOT AUTOMATED PASS" in annotation
     assert f"candidate_sha: {SHA}" in annotation
@@ -265,6 +270,28 @@ def test_manual_shell_refuses_non_main_commit_before_running_checks(tmp_path: Pa
     assert "merge-base --is-ancestor" in calls
     assert "uv sync" not in calls
     assert "make check" not in calls
+
+
+def test_manual_shell_receipt_names_operator_and_local_evidence(tmp_path: Path) -> None:
+    """A tester's receipt is SHA-bound, names the operator and stays local (#1893)."""
+    code, output, _calls = _run_manual_shell(tmp_path, ancestor=True, login="tester", publish=False)
+    assert code == 0
+    receipt = next(
+        Path(line.removeprefix("Manual receipt (no model transcripts): ").strip())
+        for line in output.splitlines()
+        if line.startswith("Manual receipt (no model transcripts): ")
+    )
+    lines = receipt.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "MANUAL_WEEKLY_RUN"
+    assert f"Candidate SHA: {'a' * 40}" in lines
+    assert "Outcome: PASS" in lines
+    assert "Run checks: make check" in lines
+    assert "Exit code: 0" in lines
+    assert any(line.startswith("UTC: ") for line in lines)
+    # An attestation without an operator cannot be corroborated (#1893).
+    assert "Operator: tester" in lines
+    assert any(line.startswith("Evidence: local workspace ") for line in lines)
+    assert "Provenance: HUMAN-ATTESTED ONLY; NOT AUTOMATED WEEKLY PASS" in lines
 
 
 def test_manual_shell_does_not_publish_as_non_owner(tmp_path: Path) -> None:
