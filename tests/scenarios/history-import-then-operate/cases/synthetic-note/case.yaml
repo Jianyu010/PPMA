@@ -6,7 +6,11 @@ implementation: automated
 differs_by: state
 platforms: [linux, macos, windows]
 backends: [openai-compat]
-budget: {calls: 10, minutes: 3}
+# 10 calls was the edge: one of three repeats spent the whole budget and the engine
+# refused the next call (#1284, run 40800424663 attempt-0017, `within_cap` false and
+# `model_call_refused`), which vetoes every Weekly checkpoint. `wait: settled` after an
+# import and a request is a two-operation run, so 14 leaves room for one more turn.
+budget: {calls: 14, minutes: 3}
 setup: {profile: fresh}
 fixtures: [../../fixtures/synthetic-note.txt]
 steps:
