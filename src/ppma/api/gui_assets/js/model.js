@@ -4,11 +4,13 @@
 // dispatch roster (#855) lists the agents PPMA can hand larger tasks to; the owner only checks
 // them in, and PPMA picks the model and reasoning effort per task.
 
-import { engines, PpmaError, sources } from "./client.js";
+import { engines, localInstall, PpmaError, preference, sources } from "./client.js";
 import { fill, h } from "./dom.js";
 import { refreshProfiles, refreshRow, repaintDeferred, savedConnectionsRow } from "./engine-profiles.js";
 import { t } from "./i18n.js";
+import { localCard, updateLocalObservations } from "./local.js";
 import { busyLabel, busyName, spinner, track } from "./pending.js";
+import { installRunning, watchedInstall } from "./preference.js";
 import {
   usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS,
   beginUsageSession, backendSettingsChanged,
@@ -70,14 +72,23 @@ const DISPATCH_KIND_LABELS = {
   "jiuwenswarm-a2a": "JiuwenSwarm (A2A)",
 };
 
+// How often an install's record is read while PPMA walks it (#773 §8.4). Once a second is slower
+// than the runtime reports bytes and faster than a page needs: the download is minutes long, and a
+// record read is a few hundred bytes of JSON.
+const INSTALL_POLL_MS = 1000;
+
 // How a sentence names each slot ("Test connection for the main agent").
 const SLOT_NAME = { main: t("main agent"), system1: t("System-1 model") };
 
 export function renderModel(root) {
   const state = {
     loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
-    message: null, dispatch: [], purposes: [], advancedOpen: false, purposeAvailable: false,
-    purposeMessage: null,
+    message: null, dispatch: [], routing: null, diagnostics: null,
+    purposes: [], advancedOpen: false, purposeAvailable: false, purposeMessage: null,
+    candidates: null, install: null, installs: [], localSelection: null,
+    // Deleting a model is permanent, so the first click only arms the second (§8.2). Kept outside
+    // the view because it is the page's own transient state, not something PPMA answered.
+    confirmDelete: false,
   };
   let loading = false;
   const purposeDrafts = {};
@@ -121,6 +132,34 @@ export function renderModel(root) {
     }
   };
 
+  // The engine preference (#773) is a plain read of what the next reply will try first: no probe,
+  // no model call. A PPMA that is not connected answers null, and the card then offers no control.
+  const loadRouting = async () => {
+    try {
+      state.routing = await preference.read();
+      // What routing actually did since this PPMA started (#773 §16): counts only, read beside the
+      // view so the card can say a switch happened instead of only predicting that it might. A
+      // PPMA that answers no counts leaves the card without a line rather than with zeroes it
+      // cannot vouch for.
+      state.diagnostics = await preference.diagnostics();
+    } catch (error) {
+      // Never replace another card's message: this read runs beside them.
+      if (state.message === null) {
+        state.message = { slot: "routing", tone: "error", text: describe(error) };
+      }
+    }
+    // What this machine could install (#773 §8.2) and whether a download is already running: both
+    // are reads, and neither is a reason to fail the card. A job PPMA is still walking is picked up
+    // again here, so closing the page does not lose sight of a download that continues without it.
+    state.candidates = await localInstall.candidates();
+    const installs = await localInstall.recent();
+    state.installs = Array.isArray(installs) ? installs : [];
+    state.install = watchedInstall(state.installs) ?? state.install;
+  };
+
+  // Advanced model routing (#857): one model per purpose, on top of the main agent. A read like
+  // the others: it never fails the card, and a PPMA that does not serve it leaves the main agent
+  // usable and the advanced section closed.
   const loadPurposes = async () => {
     if (sources.engines.mode !== "live") {
       state.purposeAvailable = false;
@@ -159,6 +198,7 @@ export function renderModel(root) {
     }
     // The dispatch roster (#855) is a plain read: no probe, no model call.
     await loadDispatch();
+    await loadRouting();
     await loadPurposes();
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
@@ -170,9 +210,12 @@ export function renderModel(root) {
     if (pollTimer !== null) window.clearInterval(pollTimer);
     pollTimer = null;
     draw();
+    // A download PPMA was walking when the page closed continues in the backend; follow it again.
+    watchInstall();
     // Refresh only the status light: never redraw or reset unsaved URL/key input.
     // Stop the timer as soon as the settings sheet is hidden or replaced.
     if (root.isConnected && !root.closest("[hidden]")) {
+      let nextLocalProbe = Date.now() + 5000;
       const tick = async () => {
         if (!root.isConnected || root.closest("[hidden]")) {
           window.clearInterval(pollTimer);
@@ -237,6 +280,25 @@ export function renderModel(root) {
               );
             }
           }
+          try {
+            if (state.routing?.local?.model && Date.now() >= nextLocalProbe) {
+              nextLocalProbe = Date.now() + 5000;
+              // Lists local models only; no prompt, generation, download or service start.
+              await localInstall.probeLocal();
+            }
+            const [routing, diagnostics] = await Promise.all([
+              preference.read(), preference.diagnostics(),
+            ]);
+            state.routing = routing;
+            state.diagnostics = diagnostics;
+            updateLocalObservations(root, routing, diagnostics);
+          } catch {
+            // A local observation failure must not mark a healthy API engine disconnected.
+            if (state.routing?.local) {
+              state.routing = {...state.routing, local: {...state.routing.local, status: "failing"}};
+              updateLocalObservations(root, state.routing, state.diagnostics);
+            }
+          }
           if (redrawWanted && !typing()) {
             redrawWanted = false;
             draw();
@@ -275,6 +337,9 @@ export function renderModel(root) {
   let pollTimer = null;
   let disposed = false; // the panel closed: a test or save still running reports on the home screen
   let polling = false;
+  // One install at a time (#773 §8.4), so one timer: the job record is the progress, and the poll
+  // reads it while PPMA is walking the job.
+  let installTimer = null;
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
@@ -316,6 +381,35 @@ export function renderModel(root) {
         "data-engine-refresh": "", onclick: () => load(),
       }, t("Refresh saved settings")),
       slotCard("main", t("Main agent"), t("Answers every question PPMA asks today."), main),
+      localCard(state.routing, {
+        diagnostics: state.diagnostics,
+        candidates: state.candidates,
+        installs: state.installs,
+        selectedModel: state.localSelection,
+        onSelectModel: model => {
+          state.localSelection = model;
+          draw();
+          root.querySelector?.("[data-local-model-select]")?.focus?.();
+        },
+        job: state.install,
+        // A download PPMA is walking already owns the machine's disk and the runtime's queue, so the
+        // card offers no second candidate until it ends (§8.4: one job at a time).
+        busy: state.busy !== null || installRunning(state.install?.phase),
+        onChange: saveRouting,
+        onInstall: startInstall,
+        onAttach: attachInstall,
+        onCancel: cancelInstall,
+        onResume: resumeInstall,
+        onStart: startLocal,
+        onProbe: probeLocal,
+        confirmDelete: state.confirmDelete,
+        onDeleteAsk: askDelete,
+        onDelete: deleteModel,
+        onDeleteKeep: keepModel,
+        message: state.message?.slot === "routing"
+          ? { tone: state.message.tone, text: state.message.text }
+          : null,
+      }),
       dispatchCard(),
       s1Card(),
       advancedCard(),
@@ -579,6 +673,199 @@ export function renderModel(root) {
     }
     state.busy = null;
     draw();
+  };
+
+  // Save the engine preference (#773). The PUT answers the view PPMA kept, so the thumb and the
+  // switch always show what routing will actually do; a refused change leaves them where they were.
+  const saveRouting = async (change) => {
+    if (state.busy !== null) return;
+    state.busy = "routing";
+    state.message = null;
+    draw();
+    try {
+      state.routing = await preference.save(change);
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  // Open one install (#773 §8.4) and then watch it. The POST is accepted, not awaited to the end:
+  // the download outlives the request, so the answer is a job and the record is the progress. The
+  // snapshot it was chosen against travels with it, so a machine that changed in between is refused
+  // rather than quietly installed against a reading nobody saw (§8.5).
+  const startInstall = async (catalogId) => {
+    const snapshot = state.candidates?.snapshot?.snapshot_id;
+    if (state.busy !== null || !snapshot || installRunning(state.install?.phase)) return;
+    state.busy = "install";
+    state.message = null;
+    draw();
+    try {
+      state.install = await localInstall.start({
+        catalog_id: catalogId,
+        snapshot_id: snapshot,
+        // One key per confirmation: a click that lands twice answers the same job instead of
+        // starting a second multi-gigabyte download.
+        idempotency_key: `${catalogId}:${snapshot}:${Date.now()}`,
+      });
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+    watchInstall();
+  };
+
+  const cancelInstall = async () => {
+    if (state.busy !== null || !state.install) return;
+    state.busy = "install";
+    draw();
+    try {
+      state.install = await localInstall.cancel(state.install.job_id);
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  // The flow's last step (#773 §8.5): bind the verified model and switch routing on in one save.
+  // The answer is the routing view, so the card re-renders from what PPMA stored rather than from an
+  // assumption that the step worked.
+  const attachInstall = async (jobId) => {
+    if (state.busy !== null) return;
+    state.busy = "install";
+    state.message = null;
+    draw();
+    try {
+      state.routing = await localInstall.attach(jobId);
+      state.localSelection = state.routing.local?.model ?? null;
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  const probeLocal = async () => {
+    if (state.busy !== null) return;
+    state.busy = "local";
+    state.message = null;
+    draw();
+    try {
+      const local = await localInstall.probeLocal();
+      state.routing = { ...state.routing, local };
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  // §8.1: a runtime PPMA started can be started again from here, after the last try failed. The
+  // start is followed by the probe because a process that answered is not a model that can: the
+  // card then shows what this engine can do now instead of only that it is up.
+  const startLocal = async () => {
+    if (state.busy !== null) return;
+    state.busy = "local";
+    state.message = null;
+    draw();
+    try {
+      const local = await localInstall.startLocal();
+      state.routing = { ...state.routing, local };
+      if (local.status !== "stopped") {
+        try {
+          state.routing = { ...state.routing, local: await localInstall.probeLocal() };
+        } catch {
+          // The start already answered: a probe that could not run leaves its state to the next
+          // read rather than turning a started runtime into a failed one.
+        }
+      }
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  // Deleting a model the owner installed: two clicks, and the first one only asks (§8.2, D15).
+  // The answer is the local engine alone, so the card updates without re-reading the preference;
+  // PPMA has already switched routing to the API by the time it answers.
+  const deleteModel = async () => {
+    if (state.busy !== null) return;
+    state.busy = "local";
+    state.message = null;
+    draw();
+    try {
+      const local = await localInstall.deleteModel();
+      state.routing = { ...state.routing, local };
+      state.install = null;
+      state.message = { slot: "routing", tone: "ok", text: t("The model is gone. PPMA answers from the API engine.") };
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.confirmDelete = false;
+    state.busy = null;
+    draw();
+  };
+
+  const askDelete = () => {
+    state.confirmDelete = true;
+    state.message = null;
+    draw();
+  };
+
+  const keepModel = () => {
+    state.confirmDelete = false;
+    draw();
+  };
+
+  const resumeInstall = async () => {
+    if (state.busy !== null || !state.install) return;
+    state.busy = "install";
+    draw();
+    try {
+      state.install = await localInstall.resume(state.install.job_id);
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+    watchInstall();
+  };
+
+  // Follow the job while PPMA is walking it. The timer stops with the phase that ends the walk, with
+  // the page that is no longer shown, and with a record that stopped answering: a page that kept a
+  // stale percentage would be a claim about a download nobody is watching.
+  const watchInstall = () => {
+    if (installTimer !== null) window.clearInterval(installTimer);
+    installTimer = null;
+    if (!state.install || !installRunning(state.install.phase)) return;
+    if (!root.isConnected || root.closest("[hidden]")) return;
+    const tick = async () => {
+      if (!state.install || !root.isConnected || root.closest("[hidden]")) {
+        window.clearInterval(installTimer);
+        installTimer = null;
+        return;
+      }
+      if (state.busy !== null) return;
+      try {
+        state.install = await localInstall.job(state.install.job_id);
+      } catch (error) {
+        window.clearInterval(installTimer);
+        installTimer = null;
+        state.message = { slot: "routing", tone: "error", text: describe(error) };
+      }
+      // Never redraw under the caret: the health poll draws once the field is left (#838 F9).
+      if (typing()) redrawWanted = true;
+      else draw();
+      if (!installRunning(state.install?.phase)) {
+        window.clearInterval(installTimer);
+        installTimer = null;
+      }
+    };
+    installTimer = window.setInterval(tick, INSTALL_POLL_MS);
   };
 
   const usageSettings = () => {

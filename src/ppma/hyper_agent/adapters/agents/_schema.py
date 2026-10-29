@@ -3,7 +3,8 @@
 ``validate(schema, value)`` returns a list of human-readable problems (empty when the value
 conforms); each names the JSON path it is about (``$.records[0].category``). Covered keywords:
 ``type`` (a name or a list), ``properties``, ``required``, ``additionalProperties``, ``items``,
-``prefixItems``, ``minItems``/``maxItems``, ``enum``, ``const``, ``anyOf``/``oneOf``/``allOf``,
+``prefixItems``, ``minItems``/``maxItems``, ``enum``, ``const``,
+``anyOf``/``oneOf``/``allOf``/``not``,
 ``$ref`` into ``$defs`` (or ``definitions``), ``minimum``/``maximum`` and their exclusive forms,
 ``minLength``/``maxLength``. A nullable field is the ``anyOf [..., {"type": "null"}]`` Pydantic
 emits. A ``$ref`` with siblings composes them as ``allOf`` (JSON Schema 2019-09+ scoping), so an
@@ -161,6 +162,20 @@ def _check(
     if "allOf" in schema:
         for branch in schema["allOf"]:
             _check(branch, value, path, root, out, visiting)
+    if "not" in schema:
+        rejected: list[str] = []
+        _check(schema["not"], value, path, root, rejected, visiting)
+        invalid = [
+            error
+            for error in rejected
+            if error.endswith(("cyclic JSON Schema $ref", "unresolved JSON Schema $ref"))
+        ]
+        if invalid:
+            out.extend(invalid)
+            return
+        if not rejected:
+            out.append(f"{path}: rejected by negated JSON Schema")
+            return
     if "anyOf" in schema and not _any_match(
         schema["anyOf"], value, path, root, out, exactly=False, visiting=visiting
     ):

@@ -28,15 +28,13 @@ from ppma.core.surface.entry import Entry, Tier
 from ppma.core.surface.verb_types import ExtractRecord
 from ppma_contracts.envelope import Message
 
-JURISDICTION_SLICE_TOKENS = 32_000
+JURISDICTION_SLICE_TOKENS = 6_000
 """How many estimated tokens of entries these asks may carry, both blocks together (#1114).
 
-Eight times the gate's slice and twice a trim slice: the gate judges one event's noise, while
-these asks must find the entry a record belongs to, and an entry they cannot see is one the model
-may duplicate. The answer is bounded by ``RECORDS``, not by the slice, so the slice can be larger
-than a trim's without lengthening the answer. Live on 2026-10-22 these asks averaged 163-227k
-input tokens each (PPMA#1114, PPMA#1244); a 32k slice is one they can carry without the surface
-deciding their cost.
+A 6K soft view keeps ordinary intake/attribution from carrying a 32K surface into every ask
+(#1672). Selection and required-entry rules are independent of the answering engine. Required
+open work, holders and named handles stay complete above this budget; technical admission may
+therefore still choose the API.
 """
 
 

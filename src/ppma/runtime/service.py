@@ -106,6 +106,15 @@ other work (#1131): past this it counts as parked anyway, so a wave stuck in its
 back too. A wave none of whose re-reads a worker has taken yet is starved, not stuck, and has no
 such cap."""
 
+# There is deliberately no interactive reply constant here any more. #773 §15 put one (120 s, from
+# the server accepting the turn) and every ask and check of the reply inherited it; the local-first
+# router then split that one bound between the local leg and the API fallback, which is where the
+# fixed 25 s on the fallback came from. §8.3.3 of the handoff cancels that arithmetic: the owner's
+# 120 s is the *local* wait (``RoutingSettings.interactive_deadline_seconds``, read by the router),
+# 300 s is what an unbounded background local wait is worth, and the API runs on its own allowance
+# rather than on what the local phase left. A caller with a real deadline still passes one - a
+# dispatch does - and the router honours it for both legs.
+
 _UNKNOWN_APP_VERSION = "0.0.0"
 
 SETTLE_QUIET_CHECKS = 3
@@ -1141,6 +1150,12 @@ class Runtime:
     async def _stream_converse(
         self, space: str, request: ConverseRequest
     ) -> AsyncIterator[ConverseFrame]:
+        # No interactive deadline is stamped on the turn (§8.3.3). It used to be arrival + 120 s,
+        # spent by the queue, the local leg and the API fallback together, and the router split it
+        # as 90 s local plus whatever was left - the fixed fallback budget the handoff forbids, and
+        # the artificial total bound it says not to keep codifying. The owner's 120 s now reaches
+        # the router as the local wait it chooses there, and a turn whose local leg failed starts
+        # the API on its own allowance instead of on the local phase's leftovers.
         correlation_id = request.correlation_id or new_ulid()
         turn = Message(
             id=new_ulid(),

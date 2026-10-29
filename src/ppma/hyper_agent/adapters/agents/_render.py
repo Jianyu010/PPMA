@@ -436,6 +436,11 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
         try:
             second = await call(ReAsk(previous=first.text, text=text))
         except InferenceError as failed:
+            failed.usage = (
+                add_usage(first.usage, failed.usage if failed.usage is not None else Usage())
+                if failed.calls
+                else first.usage
+            )
             failed.calls += first.calls  # Include all physical sends for the first reply.
             raise
         try:
@@ -445,6 +450,7 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
                 f"task={request.task}: answer broke its shape twice: {retry_exc}"
             )
             failure.calls = first.calls + second.calls  # Both replies and any HTTP 400 fallbacks.
+            failure.usage = add_usage(first.usage, second.usage)
             raise failure from retry_exc
         return to_answer(
             parsed,

@@ -66,6 +66,10 @@ _TASK_COUNTS = (
     "live",
     "hits",
     "calls",
+    "live_input_tokens",
+    "live_output_tokens",
+    "replay_input_tokens",
+    "replay_output_tokens",
     "transient",
     "permanent",
     "not_cleared",
@@ -292,8 +296,10 @@ class TallyAgent:
         cassette: CassetteStore | None = None,
         cap: CallCap | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        local_savings: Callable[[], dict[str, int]] | None = None,
     ) -> None:
         self._inner = inner
+        self._local_savings = local_savings
         self._clock = clock
         self._refused: deque[dict[str, Any]] = deque(maxlen=RECENT_REFUSALS)
         self._cap = cap
@@ -363,6 +369,9 @@ class TallyAgent:
         (self._hits if hit else self._live).add(answer)
         task["hits" if hit else "live"] += 1
         task["calls"] += answer.calls
+        side = "replay" if hit else "live"
+        task[f"{side}_input_tokens"] += answer.usage.input_tokens
+        task[f"{side}_output_tokens"] += answer.usage.output_tokens
         for side in ("read", "write"):
             tokens = getattr(answer.usage, f"cache_{side}_tokens")
             if tokens is None:
@@ -390,7 +399,7 @@ class TallyAgent:
             if self._cassette is not None
             else None
         )
-        return {
+        result = {
             "mode": self._mode,
             "cassette": cassette,
             "live": self._live.render(),
@@ -405,6 +414,9 @@ class TallyAgent:
             "cap": self._cap.render() if self._cap is not None else None,
             "refused": list(self._refused),
         }
+        if self._local_savings is not None:
+            result["local_savings"] = self._local_savings()
+        return result
 
 
 class _Counted:

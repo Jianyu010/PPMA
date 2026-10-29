@@ -142,7 +142,7 @@ class OpenAIAgent:
     @property
     def name(self) -> str:
         """The adapter id."""
-        return "openai"
+        return getattr(self._client, "adapter_name", "openai")
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """One chat completion; re-ask once on a shape failure."""
@@ -226,7 +226,7 @@ class OpenAIAgent:
                 truncated=completion.truncated,
                 usage=completion.usage,
                 provenance=ModelProvenance(
-                    adapter="openai",
+                    adapter=self.name,
                     model=completion.model,
                     at=self._clock(),
                     request_id=completion.request_id,

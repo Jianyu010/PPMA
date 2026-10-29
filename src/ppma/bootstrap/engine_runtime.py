@@ -49,6 +49,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import replace
@@ -81,9 +82,14 @@ from ppma.hyper_agent.adapters.agents._subprocess import child_env, windows_cli_
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.jiuwenswarm import MAX_ASK_BYTES, JiuwenSwarmAgent
-from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, post_json_direct
+from ppma.hyper_agent.adapters.agents.local_policy import local_allowed
+from ppma.hyper_agent.adapters.agents.local_router import LocalSends
+from ppma.hyper_agent.adapters.agents.ollama_client import OllamaClient, local_context_window
+from ppma.hyper_agent.adapters.agents.ollama_runtime import OllamaRuntime
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent, failure_reason
+from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
@@ -95,6 +101,23 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     fetch_agent_card,
 )
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
+from ppma.hyper_agent.adapters.local.catalog import (
+    MEMORY_HEADROOM,
+    SHORT_DISK,
+    TIGHT_MEMORY,
+    UNREAD_DISK,
+    UNREAD_MEMORY,
+    recommend,
+    withheld,
+)
+from ppma.hyper_agent.adapters.local.catalog import (
+    entry as catalog_entry,
+)
+from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
+from ppma.hyper_agent.adapters.local.peak import memory_requirement
+from ppma.hyper_agent.adapters.local.performance import LocalPerformance
+from ppma.hyper_agent.adapters.local.process_host import PosixProcessHost
+from ppma.hyper_agent.adapters.local.slot import LocalInferenceSlot
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, Effort, TextShape
 from ppma.hyper_agent.ports.engine_profiles import (
     MAX_PROFILES,
@@ -115,17 +138,42 @@ from ppma.hyper_agent.ports.engine_profiles import (
     ProvidedCredential,
     SlotCredential,
 )
+from ppma.hyper_agent.ports.local_install import (
+    Candidate as InstallCandidate,
+)
+from ppma.hyper_agent.ports.local_install import (
+    CandidateList,
+    HardwareSnapshot,
+    InstallError,
+    InstallJob,
+    InstallPhase,
+    InstallRequest,
+    InstallStart,
+)
+from ppma.hyper_agent.ports.local_peak import TRIAL_CONTEXT_TOKENS
+from ppma.hyper_agent.ports.local_process import LocalProcessHost, ProcessHandle
+from ppma.hyper_agent.ports.local_runtime import LocalRuntime, LocalRuntimeError
 from ppma.hyper_agent.ports.settings import (
+    POLICY_VERSION,
     PURPOSES,
+    CatalogSelection,
+    DeploymentMode,
     DispatchAgentView,
     DispatchCheckIn,
     EngineUpdate,
     EngineView,
     Kind,
+    LocalAttach,
+    LocalEngineView,
+    LocalSelectionUpdate,
     Purpose,
     PurposeRouteUpdate,
     PurposeRouteView,
     RememberedEngine,
+    RoutingCounts,
+    RoutingSettings,
+    RoutingUpdate,
+    RoutingView,
     SettingsConflict,
     Slot,
     TokenPrices,
@@ -133,6 +181,8 @@ from ppma.hyper_agent.ports.settings import (
 )
 from ppma.hyper_agent.ports.tasks import check_route_key
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
+from ppma.runtime.local_install import InstallJobs
+from ppma.runtime.local_install_runner import InstallRunner, digest_key, tag_key
 from ppma_contracts.ids import new_ulid
 
 logger = logging.getLogger(__name__)
@@ -168,6 +218,31 @@ DISPATCH_PROBE_TTL = 300.0
 _MISSING = object()
 """A settings section the file did not have at all, distinct from one that failed to load (#156)."""
 # Health probes never invoke a billable inference prompt.
+
+
+LOCAL_PROVIDER = "ollama"
+"""The one reviewed local runtime of this version (#773 §8.3): an OpenAI-shaped API."""
+LOCAL_DEFAULT_URL = "http://127.0.0.1:11434/v1"
+"""Ollama's loopback OpenAI-compatible endpoint; a managed install binds there by default."""
+LOCAL_LOOPBACK = frozenset({"127.0.0.1", "::1"})
+"""Only an IP literal is accepted for a local endpoint: no name can resolve away from loopback."""
+REPLY_DRAIN_SECONDS = 30.0
+"""How long a delete waits for the replies already writing a local answer (§8.2, D15).
+
+The same 30 seconds an interactive reply is allowed in total, so a send that outlives it has
+already broken its own bound and is reported rather than deleted out from under."""
+CONSERVATIVE_CONTEXT_TOKENS = TRIAL_CONTEXT_TOKENS
+"""The window a local engine starts with before the owner has measured one (§20 R13).
+
+Advertised is not usable: a model that claims 131072 tokens runs slower and reads less once the
+key/value cache and the available memory are real. Starting small and raising it on evidence keeps
+a first answer honest, and the number is handed to the runtime explicitly so the daemon never
+falls back to a default of its own that PPMA cannot see.
+
+It is the same number the chooser prices a trial at (``TRIAL_CONTEXT_TOKENS``), named once so the
+window a candidate is offered at and the window an install asks for cannot drift apart. Widening it
+is allowed and is priced: a window whose cache does not fit the machine is refused when it is saved
+and again before a download starts (D05)."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -498,6 +573,255 @@ def _loopback_host(host: str) -> bool:
         return False
 
 
+def _local_url(value: str) -> str:
+    """A local inference endpoint: loopback IP literal only, no credentials, query or fragment.
+
+    A local model is a *local* fallback, so an endpoint that could name another machine is
+    refused here rather than trusted because it says ``127.0.0.1`` (#773 §14.4). ``localhost``
+    is not accepted: only a literal address proves at save time that the connection cannot
+    resolve elsewhere. HTTPS is allowed for a runtime behind a loopback TLS proxy.
+    """
+    url = value.strip().rstrip("/")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.hostname not in LOCAL_LOOPBACK
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            "The local model URL must be loopback (127.0.0.1 or [::1]) with no credentials, "
+            "query or fragment"
+        )
+    return url
+
+
+def _local_client_url(value: str) -> str:
+    """The OpenAI-compatible base a local binding is actually spoken to at (§8.4).
+
+    A binding records the endpoint as the owner gave it, and the natural spelling of an Ollama
+    daemon is its root: ``http://127.0.0.1:11434`` is what Ollama's documentation, this build's
+    attach flow and its own ``/api/*`` API all use. That root serves neither ``/models`` nor
+    ``/chat/completions`` — measured against a real daemon, both answer 404 — because Ollama
+    mounts its OpenAI-shaped API one segment down, at ``/v1``. A bare root is therefore read as
+    "this runtime's root" and the protocol segment is added; a URL that names a path (``/v1``, a
+    proxy prefix, a gateway's own base) is taken as given, so a working spelling is never
+    rewritten.
+    """
+    url = value.strip().rstrip("/")
+    return f"{url}/v1" if urlsplit(url).path in {"", "/"} else url
+
+
+def _new_local_binding(
+    mode: DeploymentMode, base_url: str, model: str, provider: str
+) -> dict[str, Any]:
+    """A validated local binding: a loopback endpoint, a model name and a provider label (§8.1).
+
+    The provider is recorded for the owner and the card, and no code branches on it: every local
+    binding is spoken to as an OpenAI-shaped endpoint whatever it says, so a value this build has
+    never heard of would be a label that changes nothing rather than a second transport. Requiring
+    it non-blank keeps the record readable; claiming it is validated against a list would be a
+    promise the build does not keep.
+    """
+    if mode not in {"managed", "external"}:
+        raise ValueError("A local binding needs a deployment mode of managed or external")
+    if not model or not model.strip():
+        raise ValueError("A local engine requires a model")
+    if not provider or not provider.strip():
+        raise ValueError("A local engine requires a provider")
+    return {
+        "provider": provider.strip(),
+        "base_url": _local_url(base_url),
+        "model": model.strip(),
+    }
+
+
+def _local_payload(
+    mode: DeploymentMode,
+    binding: dict[str, Any] | None,
+    trust: EngineTrust,
+    selection: CatalogSelection | None,
+) -> dict[str, Any]:
+    """The ``"local"`` section of engines.json: the binding and its owner-visible pin only.
+
+    No credential is stored here: the local engine needs none, and a remote one's key never
+    travels to a local endpoint (§14.4). ``deployment_mode`` ``none`` writes no binding, so a
+    cleared local engine leaves nothing that a later save could revive.
+    """
+    return {
+        "deployment_mode": mode,
+        "binding": None if mode == "none" or binding is None else dict(binding),
+        "trust": {"level": trust.level.value, "cleared": sorted(trust.cleared)},
+        "catalog_selection": None if selection is None else selection.model_dump(mode="json"),
+    }
+
+
+def _routing_settings(raw: object) -> tuple[RoutingSettings, bool, str | None]:
+    """The saved routing settings, and whether an older feature config needs a save (A09, §8.3.2).
+
+    v4 replaced the participation dial with one switch, so a saved file may still carry the old
+    shape: ``strictness`` (the dial), a ``shadow`` block, or a ``policy_version`` this build no
+    longer implements. Reading it never refuses the file and never loses the owner's choice —
+    the old values are *translated*, and the result is flagged so the settings page can say that
+    saving is what rewrites the file in today's shape.
+
+    The translation is the handoff's table (§8.3.2), and it applies to any file whose
+    ``policy_version`` is not this build's: routing off or the API-only end become off; local-first
+    and every old middle position become on. A file this build wrote keeps its switch value even
+    if an older field is still lying beside it, which is the table's own first rule ("a saved new
+    value is never overwritten by an old number").
+
+    The shadow block is forced off on *every* load, current version included (§8.3.4): v4 cancels
+    local/API parallel comparison, so an old enable value must not survive as a live feature even
+    when nothing else about the file is old.
+    """
+    if raw is None:
+        return RoutingSettings(), False, None
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid routing settings")
+    saved = dict(raw)
+    version = saved.get("policy_version")
+    # The dial is gone from the model. Popping it before validation keeps a saved file readable
+    # instead of letting `extra="forbid"` throw the owner's whole config away.
+    dial = saved.pop("strictness", None)
+    shadow = saved.get("shadow")
+    if isinstance(shadow, dict):
+        saved["shadow"] = {**shadow, "enabled": False}
+    elif shadow is not None:
+        saved.pop("shadow", None)
+    if version != POLICY_VERSION:
+        # A pre-v4 file names the old pair, not the switch. `enabled` was the feature gate and the
+        # dial only described how an enabled feature routed, so both decide together; a file with
+        # neither is a fresh install and keeps the default, off (§8.3.2's last rule).
+        saved["enabled"] = saved.get("enabled") is True and _dial_allowed_local(dial)
+    settings = RoutingSettings.model_validate(saved)
+    if version == POLICY_VERSION:
+        return settings, False, None
+    legacy = version if isinstance(version, str) else None
+    return settings, True, legacy
+
+
+def _dial_allowed_local(dial: object) -> bool:
+    """Whether a pre-v4 ``strictness`` let a request reach the local engine (§8.3.2).
+
+    Every old middle position (1-99) asked the API first but still allowed the local engine as the
+    fallback, which v4's single switch can only express as on. The API-only end (100) is off, and
+    so is an absent dial — the predecessor's field defaulted to 100 — or any value it would have
+    refused (`strict=True` took integers only), none of which routed a request locally.
+    """
+    if isinstance(dial, bool) or not isinstance(dial, int):
+        return False
+    return dial < 100
+
+
+def _local_trust(raw: object) -> EngineTrust:
+    """A local engine's trust pin, defaulting to ``local``: nothing leaves the machine."""
+    if raw is None:
+        return EngineTrust.of(TrustLevel.LOCAL)
+    if not isinstance(raw, dict) or raw.get("level") not in {"local", "approved-cloud", "cloud"}:
+        raise ValueError("Invalid local engine trust")
+    return EngineTrust.of(TrustLevel(raw["level"]), tuple(raw.get("cleared") or ()))
+
+
+def _local_settings(
+    raw: object,
+) -> tuple[DeploymentMode, dict[str, Any] | None, EngineTrust, CatalogSelection | None]:
+    """The saved local engine: its mode, binding, trust pin and reviewed catalog choice (§8)."""
+    if raw is None:
+        return "none", None, _local_trust(None), None
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid local engine settings")
+    mode = raw.get("deployment_mode", "none")
+    if mode not in {"none", "managed", "external"}:
+        raise ValueError("Invalid local deployment mode")
+    trust = _local_trust(raw.get("trust"))
+    saved = raw.get("catalog_selection")
+    if saved is not None and not isinstance(saved, dict):
+        raise ValueError("Invalid local catalog selection")
+    selection = None if saved is None else CatalogSelection.model_validate(saved)
+    if mode == "none":
+        return "none", None, trust, selection
+    entry = raw.get("binding")
+    if not isinstance(entry, dict):
+        raise ValueError("A local deployment needs a binding")
+    binding = _new_local_binding(
+        cast(DeploymentMode, mode),
+        str(entry.get("base_url") or ""),
+        str(entry.get("model") or ""),
+        str(entry.get("provider") or LOCAL_PROVIDER),
+    )
+    return cast(DeploymentMode, mode), binding, trust, selection
+
+
+def _gib(size: int) -> str:
+    """Bytes as gigabytes with one decimal, for a sentence an owner reads."""
+    return f"{size / 1024**3:.1f}"
+
+
+def _refuse_window_that_does_not_fit(
+    chosen: InstallCandidate,
+    snapshot: HardwareSnapshot,
+    context_tokens: int,
+) -> None:
+    """Raise when this model at this window needs more memory than the machine may give it (D05).
+
+    The window is the one thing an owner *can* widen, so a window that does not fit is refused with
+    both numbers instead of being downloaded and then failing at the first long prompt: the cache a
+    window needs is invisible in the model's file size, which is the whole reason this check exists.
+    A candidate whose attention geometry is unknown keeps the publisher's guidance as its figure, so
+    an entry this build cannot price is never refused on arithmetic it does not have.
+    """
+    needed = memory_requirement(chosen, context_tokens=context_tokens)
+    allowed = int(snapshot.memory_bytes * MEMORY_HEADROOM)
+    if snapshot.memory_bytes <= 0 or needed <= allowed:
+        return
+    raise ValueError(
+        f"{chosen.model} needs about {_gib(needed)} GB of memory at {context_tokens} tokens, and "
+        f"this machine may give a model {_gib(allowed)} GB, so keep the window narrower or choose "
+        "a smaller reviewed model"
+    )
+
+
+def _local_probe(base_url: str, model: str) -> tuple[bool, str | None]:
+    """Whether a bound local engine lists its model, over a proxy-free GET (#773 §12).
+
+    The answer distinguishes four states an owner acts on differently, and names the endpoint it
+    asked: nothing answered at that address; something answered and refused the request (another
+    service on the port, §8.5); something answered with a body that is not a model list; or the
+    runtime answered and does not hold the configured model. Naming the URL is the whole point
+    when a second service owns the port — the owner has to know which address PPMA checked before
+    deciding what, if anything, to stop.
+    """
+    url = _local_client_url(base_url)
+    request = urllib.request.Request(
+        url + "/models",
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+    opener = urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=HEALTH_HTTP_TIMEOUT) as response:
+            body = response.read(1_048_576)
+    except urllib.error.HTTPError as refusal:
+        # It answered and refused. Saying "nothing answered" would send the owner looking in the
+        # wrong place, and an occupied port is exactly the case that needs a true report (§8.5).
+        return False, f"{url} answered HTTP {refusal.code}, not a model list"
+    except (OSError, ValueError, TypeError):
+        return False, f"Nothing answered at {url}"
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return False, f"Something answered at {url}, but not a local model runtime"
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        return False, f"Something answered at {url}, but not a local model runtime"
+    ids = [entry.get("id") for entry in data["data"] if isinstance(entry, dict)]
+    if model in ids:
+        return True, None
+    return False, f"The local engine at {url} does not list {model}"
+
+
 def _a2a_url(value: str, *, allow_insecure_http: bool) -> str:
     """Admit the endpoint the A2A transport itself would admit, without resolving the host.
 
@@ -734,6 +1058,18 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
     )
 
 
+RestoreOutcome = Literal["started", "running", "failed", "none"]
+"""What bringing back a managed runtime did: started, already up, failed, or nothing to restore."""
+
+
+class _PlatformLauncher:
+    """Marker type for "build this platform's launcher", distinct from ``None`` = cannot launch."""
+
+
+PLATFORM_LAUNCHER: _PlatformLauncher = _PlatformLauncher()
+"""The default ``install_process``: launch what this machine has, logging beside its records."""
+
+
 class EngineManager:
     """Mutable local engine registry behind a fixed Agent port."""
 
@@ -745,6 +1081,8 @@ class EngineManager:
         secrets: SecretStore | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         default_trust: EngineTrust | None = None,
+        install_runtime: LocalRuntime | None = None,
+        install_process: LocalProcessHost | _PlatformLauncher | None = PLATFORM_LAUNCHER,
     ) -> None:
         self.path = path or DEFAULT_PATH
         self._default_trust = default_trust or EngineTrust.of(TrustLevel.CLOUD)
@@ -784,6 +1122,34 @@ class EngineManager:
         self._mission_sandbox_problem: str | None = None
         self.agent = RuntimeAgent()
         self.agent.bind_status(self._record)
+        # How routing actually answered, for the owner's diagnostics (#773 §16): counts only.
+        self.switch_stats = SwitchStats(clock=clock)
+        self.local_performance = LocalPerformance(clock=clock)
+        self._local_slot = LocalInferenceSlot()
+        self._local_request_context: int | None = None
+        # The managed install (#773 §8.4): persisted records plus the walk that steps them. The
+        # runtime is a port the composition root may supply; the default talks to the Ollama daemon
+        # the install flow prepares, on loopback and never through a proxy.
+        self.install_jobs = InstallJobs(self.path.with_name("local-installs.json"), clock=clock)
+        self._install_runtime: LocalRuntime = (
+            install_runtime if install_runtime is not None else OllamaRuntime()
+        )
+        # Who can start a runtime on this machine (#773 §8.4). The default launches a runtime the
+        # machine already has, logging beside the install records; a test passes a fake, and
+        # ``None`` says this host cannot launch at all, leaving ``starting`` to ask a service the
+        # owner already runs and to record the absence rather than wait for one that never comes.
+        self._install_process: LocalProcessHost | None
+        if isinstance(install_process, _PlatformLauncher):
+            self._install_process = PosixProcessHost(
+                log_path=self.path.with_name("local-runtime.log")
+            )
+        else:
+            self._install_process = install_process
+        self._install_runner = InstallRunner(
+            self.install_jobs, self._install_runtime, launcher=self._install_process
+        )
+        # One walk per job: a second click on resume cannot double-step a running record.
+        self._install_tasks: dict[str, asyncio.Task[InstallJob]] = {}
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
         # Per slot, per backend kind: its last saved settings, the current one included (#904).
         self._remembered: dict[str, dict[str, dict[str, Any]]] = {slot: {} for slot in SLOTS}
@@ -795,6 +1161,26 @@ class EngineManager:
             slot: "not_configured" for slot in SLOTS
         }
         self._detail: dict[str, str | None] = {slot: None for slot in SLOTS}
+        # The one local-first switch and the interactive bound (#773, handoff §8.3.1). Off by
+        # default: an install that never touches it keeps exactly the legacy routing.
+        self._routing = RoutingSettings()
+        # The one local binding this version allows (#773 §8.1): none, managed or external.
+        self._local_mode: DeploymentMode = "none"
+        self._local_binding: dict[str, Any] | None = None
+        self._local_trust = EngineTrust.of(TrustLevel.LOCAL)
+        self._local_selection: CatalogSelection | None = None
+        self._local_agent: Agent | None = None
+        # The local sends in flight, which an uninstall waits for before deleting the model
+        # (§8.2, D15): the router counts them, because it is the one place a local send starts.
+        self.local_sends = LocalSends()
+        self._local_status: Literal["not_installed", "untested", "works", "failing", "stopped"] = (
+            "not_installed"
+        )
+        self._local_detail: str | None = None
+        # A saved older feature configuration is shown, not reinterpreted: it stays off until
+        # the owner saves it under the current policy (A09, #773 §9).
+        self._migration_required = False
+        self._legacy_policy_version: str | None = None
         # Named saved connections (#1464). Only metadata is in memory from the file; a
         # credential is read from its own account in the vault, never copied into a view.
         self._book = ProfileBook()
@@ -853,6 +1239,44 @@ class EngineManager:
             )
         client = LLMClient(base_url=value["base_url"], model=value["model"], api_key=secret)
         return OpenAIAgent(client, clock=self._clock, files=self._files)
+
+    def _build_local(self) -> Agent | None:
+        """The one local engine behind its trust check, rebuilt from the binding (#773 §8.1).
+
+        The transport is proxy-free (§12): a loopback engine is not reachable through a proxy,
+        and honoring one would hand the owner's prompts to it. No API key is read or sent: a
+        local endpoint needs none, and the main slot's key must never travel to it. The endpoint is
+        read through ``_local_client_url`` so a binding records the daemon root while the client
+        still speaks the OpenAI-shaped path that root mounts (§8.4).
+        """
+        binding = self._local_binding
+        if binding is None or self._local_mode == "none":
+            self.local_performance.bind(None)
+            self._local_request_context = None
+            return None
+        observer = self.local_performance.bind(
+            (binding["provider"], binding["base_url"], binding["model"])
+        )
+        client: LLMClient
+        if binding["provider"] == "ollama":
+            self._local_request_context = local_context_window(binding["model"])
+            client = OllamaClient(
+                base_url=binding["base_url"],
+                model=binding["model"],
+                context_tokens=self._local_request_context,
+                observer=observer,
+                allowed=lambda: local_allowed(self.routing()),
+                slot=self._local_slot,
+            )
+        else:
+            self._local_request_context = None
+            client = LLMClient(
+                base_url=_local_client_url(binding["base_url"]),
+                model=binding["model"],
+                post=post_json_direct,
+            )
+        engine = OpenAIAgent(client, clock=self._clock, files=self._files)
+        return ClearedAgent(engine, self._local_trust)
 
     def _a2a_transport(
         self,
@@ -1002,6 +1426,29 @@ class EngineManager:
                         # can ever bind a plain pre-#936 entry: drop it rather than leave
                         # it in the vault for whatever URL a later save names (#936).
                         self._drop_unbindable_key(slot)
+            # The local-first switch, the bound and the local engine (#773). A malformed section
+            # is dropped, never fatal: the slots above still work, and switching stays off rather
+            # than acting on a config nobody can read.
+            try:
+                (
+                    self._routing,
+                    self._migration_required,
+                    self._legacy_policy_version,
+                ) = _routing_settings(data.get("routing"))
+            except ValueError:
+                logger.warning("Ignoring malformed routing settings; switching stays off")
+                self._routing = RoutingSettings()
+            try:
+                (
+                    self._local_mode,
+                    self._local_binding,
+                    self._local_trust,
+                    self._local_selection,
+                ) = _local_settings(data.get("local"))
+            except ValueError:
+                logger.warning("Ignoring malformed local engine settings")
+                self._local_mode, self._local_binding, self._local_selection = "none", None, None
+            self._bind_local()
             # The dispatch roster's check-ins (#855): a file without the key (before #855)
             # loads with nothing checked in; a value that is not a boolean is dropped.
             roster = data.get("dispatch", {})
@@ -1275,6 +1722,8 @@ class EngineManager:
         dispatch: dict[str, bool],
         remembered: dict[str, dict[str, dict[str, Any]]] | None = None,
         pins: dict[str, dict[str, dict[str, Any]]] | None = None,
+        routing: RoutingSettings | None = None,
+        local: dict[str, Any] | None = None,
         dispatch_pins: dict[str, dict[str, Any]] | None = None,
         dispatch_models: dict[str, str] | None = None,
         book: ProfileBook | None = None,
@@ -1310,6 +1759,8 @@ class EngineManager:
             "dispatch": dispatch,
             "remembered": self._remembered if remembered is None else remembered,
             "pins": self._pins if pins is None else pins,
+            "routing": (self._routing if routing is None else routing).model_dump(mode="json"),
+            "local": self._local_section() if local is None else local,
             "dispatch_pins": self._dispatch_pins if dispatch_pins is None else dispatch_pins,
             "dispatch_models": self._dispatch_models
             if dispatch_models is None
@@ -1512,6 +1963,762 @@ class EngineManager:
     def views(self) -> list[EngineView]:
         with self._guard:
             return [self._view(slot) for slot in SLOTS]
+
+    def _local_section(self) -> dict[str, Any]:
+        """The persisted local engine, read from the current state (#773)."""
+        return _local_payload(
+            self._local_mode, self._local_binding, self._local_trust, self._local_selection
+        )
+
+    def _bind_local(self) -> None:
+        """Rebuild the local engine from its binding; a binding that cannot build is ``failing``."""
+        try:
+            self._local_agent = self._build_local()
+        except ValueError as exc:
+            self._local_agent = None
+            self._local_status = "failing"
+            self._local_detail = str(exc)
+            return
+        self._local_status = "untested" if self._local_agent is not None else "not_installed"
+        self._local_detail = None
+
+    @property
+    def local_agent(self) -> Agent | None:
+        """The bound local engine, behind its trust check; ``None`` when nothing is bound."""
+        with self._guard:
+            return self._local_agent
+
+    def _local_view(self) -> LocalEngineView:
+        binding = self._local_binding or {}
+        installed = self._installed()
+        return LocalEngineView(
+            deployment_mode=self._local_mode,
+            provider=str(binding.get("provider") or LOCAL_PROVIDER),
+            base_url=binding.get("base_url"),
+            model=binding.get("model"),
+            status=self._local_status,
+            detail=self._local_detail,
+            trust=self._local_trust.level.value,
+            cleared=sorted(self._local_trust.cleared),
+            catalog_selection=self._local_selection,
+            installed_model=installed.model if installed is not None else None,
+            context_tokens=self._bound_window(installed),
+            context_room_tokens=self._bound_context_room(installed),
+            request_context_tokens=self._local_request_context,
+            media=self._bound_media(installed),
+            runtime_version=self._bound_runtime_version(installed),
+            removable=installed is not None and installed.already_present is False,
+            reclaimable_bytes=installed.total_bytes if installed is not None else None,
+        )
+
+    def _bound_window(self, installed: InstallJob | None) -> int | None:
+        """The window the bound local engine reads, as far as this build established it (§20 R13).
+
+        Two facts can stand for the window, and they are of different kinds. ``context_tokens`` is
+        what PPMA *asked* for: the record keeps the number a launcher was handed, and a restart
+        hands over the same one. ``window_measured`` is what the daemon said it had loaded, read
+        while the install ran. A measurement wins where both exist, and never widens: the memory fit
+        the install was accepted on was computed at the requested window, so a daemon reading more
+        than PPMA asked for is reported at the asked number, not above it.
+
+        A measurement is also the only answer for a service the owner already ran, which is reused
+        without a launch and so has no window PPMA chose. That is worth having rather than ignoring:
+        an owner's daemon started without ``OLLAMA_CONTEXT_LENGTH`` reads 4K while the catalog
+        advertises 40K, and a 6K ask sent there comes back cut in half (§12) — the very thing the
+        router is supposed to prevent.
+
+        With neither fact, this answers ``None``: a record written before the window was kept, a
+        daemon that would not say, or a record for a different model. ``None`` is "not known", which
+        the router reads as "hold no ask against a window" and never as "small".
+        """
+        if installed is None:
+            return None
+        if installed.model != (self._local_binding or {}).get("model"):
+            return None
+        measured = installed.window_measured
+        if measured is None:
+            # No measurement: the requested number is still a fact, but only about a launch PPMA
+            # performed. An owner's daemon was never handed it, so it says nothing about the engine.
+            return installed.context_tokens if installed.managed is not None else None
+        chosen = installed.context_tokens
+        if chosen is None:
+            return measured
+        return min(chosen, measured)
+
+    def _bound_context_room(self, installed: InstallJob | None) -> int | None:
+        """How much prompt the bound local engine really takes, when the install measured it (R13).
+
+        The window above is what the engine claims; this is what it was charged and cut to, and only
+        a measurement can say it — the reserve between the two is a property of the load that no
+        daemon publishes and that the delivered ask path cannot ask about, carrying no ``options``.
+        Measured on this build's runtime at 2050 prompt tokens behind a 4096 window and 4098 behind
+        an 8192 one, with the excess cut in the middle: an ask held against the window alone is an
+        ask already over the room (§12).
+
+        Like the media classes and unlike the window it does not depend on who started the daemon.
+        A window from ``context_tokens`` is a fact about a launch PPMA performed, so it is withheld
+        for a service the owner started; a room is a fact about the engine that answered a synthetic
+        prompt, and the install measured it whether or not PPMA launched anything. What it does
+        require is that the record names the model bound now, so a leftover record for a swapped
+        model cannot speak for the new one.
+
+        ``None`` is "not established" — no probe was read, the model was loaded with a larger
+        window than the install was verified against, or the record predates the field — and the
+        router then holds its ask against the window, which is what it did before there was a room.
+        """
+        if installed is None:
+            return None
+        if installed.model != (self._local_binding or {}).get("model"):
+            return None
+        return installed.context_room_measured
+
+    def _bound_runtime_version(self, installed: InstallJob | None) -> str | None:
+        """The runtime build the bound model's install was proved against (§20 E04).
+
+        Like the media classes and unlike the window, this does not depend on who started the daemon
+        — the record observed it whether PPMA launched the runtime or reused the owner's. What it
+        requires is that the record names the model bound now, so a leftover record for a swapped
+        model cannot claim a build for the new one. ``None`` is "not known", which a profile keeps
+        as its own row rather than pooling with a build somebody stated.
+        """
+        if installed is None:
+            return None
+        if installed.model != (self._local_binding or {}).get("model"):
+            return None
+        return installed.runtime_version
+
+    def _bound_media(self, installed: InstallJob | None) -> tuple[str, ...] | None:
+        """The media classes the bound local model reads, measured when the runtime said so.
+
+        Unlike the window, this does not depend on who started the daemon: a window belongs to a
+        launch, while "this model reads pictures" is a property of the model itself. What it does
+        require is that the record names the model that is bound now, so a leftover record for a
+        model the owner has since swapped cannot speak for the new one — and ``None`` stays "not
+        known", never "reads nothing" (§20 R13).
+
+        A measurement wins over the catalogued line: the catalog is a claim PPMA wrote by hand
+        about a model the owner may have re-tagged, while ``media_measured`` is the daemon
+        describing the bytes it holds. When the daemon did not say, the claim stands — the older
+        answer, kept because "the runtime was too old to be asked" is not evidence that a
+        picture-reading model cannot read pictures.
+        """
+        if installed is None:
+            return None
+        if installed.model != (self._local_binding or {}).get("model"):
+            return None
+        if installed.media_measured is not None:
+            return installed.media_measured
+        return installed.media
+
+    def _installed(self) -> InstallJob | None:
+        """The newest install that finished ready, so the card can offer to delete its model.
+
+        Only ``ready_unprofiled`` counts: a job that failed or was cancelled may have left bytes
+        behind, but nothing verified that they are this model's, and a delete is not a place to
+        find out. The newest wins because the owner's last install is the one they can see; an
+        older one becomes visible again once it is deleted.
+        """
+        for job in self.install_jobs.jobs():
+            if job.phase is InstallPhase.READY_UNPROFILED:
+                return job
+        return None
+
+    def _shares_engine_with_main(self) -> bool:
+        """Whether the local binding is the main API slot's own endpoint and model (#773 E05).
+
+        §7 forbids passing one engine off as two independent backups. The comparison is the one the
+        owner would make: the same endpoint spelling (their whitespace and trailing slash are not a
+        difference) and the same model name. Only an ``openai`` main can match — a CLI or the A2A
+        gateway is never this local engine — and an unbound or model-less local side matches
+        nothing, so an install that has not attached a model is never accused of sharing one.
+
+        Read from the saved slots rather than from ``views()``: this answers "what is configured",
+        and the readiness check calls it on a config this build may have just loaded, where building
+        every view would add parsing (and a way to fail) that a routing answer never had.
+        """
+        binding = self._local_binding or {}
+        local_url = str(binding.get("base_url") or "").strip().rstrip("/")
+        local_model = str(binding.get("model") or "").strip()
+        if not local_url or not local_model:
+            return False
+        main = self._config["main"]
+        if main.get("kind") != "openai":
+            return False
+        same_url = str(main.get("base_url") or "").strip().rstrip("/") == local_url
+        same_model = str(main.get("model") or "").strip() == local_model
+        return same_url and same_model
+
+    def routing_counts(self) -> RoutingCounts:
+        """What routing has done since this process started (#773 §16).
+
+        Read-only and live: these counters describe, they never decide, and a restart starts
+        from zero. They carry no label, prompt, answer or request id, so they are safe to show.
+        There is no comparison block to join any more (§8.3.4): the store that used to hold one
+        is gone, so nothing here counts a pair that no code draws.
+        """
+        return self.switch_stats.snapshot()
+
+    def _routing_view(self) -> RoutingView:
+        """The answer every routing change returns: preference, local engine, targets (§9).
+
+        Built in one place so a change cannot answer with a view that has forgotten a field —
+        ``shared_engine`` in particular, which no caller computes for itself (#773 E05).
+        Callers hold the guard, and reading the slots again here is safe because it re-enters.
+        """
+        return RoutingView(
+            settings=self._routing.model_copy(),
+            local=self._local_view(),
+            api_ready=self.agent.selected("main") is not None,
+            migration_required=self._migration_required,
+            legacy_policy_version=self._legacy_policy_version,
+            shared_engine=self._shares_engine_with_main(),
+        )
+
+    def routing(self) -> RoutingView:
+        """The saved preference, the local engine and whether a main target is configured (§9).
+
+        ``api_ready`` reads "some ``main`` slot answers", not "an HTTP API answers": a CLI or the
+        JiuwenSwarm gateway fills it too, and neither is dressed as an LLM API (#773 E03).
+        """
+        with self._guard:
+            return self._routing_view()
+
+    def set_routing(self, change: RoutingUpdate) -> RoutingView:
+        """Save the owner's local-first switch and deadline bounds (§9).
+
+        There is no shadow switch to save any more (§8.3.4): the comparison is cancelled in both
+        states, so this model has no field for it and a caller that sends one is refused.
+        """
+        with self._guard, self._update_lock:
+            saved = self._routing.model_dump(mode="json")
+            update = change.model_dump(exclude_none=True)
+            if "local_background_deadline_seconds" in change.model_fields_set:
+                update["local_background_deadline_seconds"] = (
+                    change.local_background_deadline_seconds
+                )
+            # Saving under this build is exactly what resolves an older config (A09): the switch
+            # the owner sees is written in today's semantics, and it stays as they left it.
+            next_settings = RoutingSettings.model_validate(
+                {**saved, **update, "policy_version": POLICY_VERSION, "shadow": saved["shadow"]}
+            )
+            if next_settings != self._routing:
+                self._persist(self._config, self._dispatch, routing=next_settings)
+            self._routing = next_settings
+            self._migration_required = False
+            self._legacy_policy_version = None
+            return self._routing_view()
+
+    def attach_local(self, change: LocalAttach) -> RoutingView:
+        """Bind the one local engine, and optionally switch routing on, in one atomic save (§8.1).
+
+        The binding is validated before anything is written: a non-loopback endpoint, a missing
+        model or an unknown mode is refused, so the saved file never names a half-set engine.
+        """
+        binding = _new_local_binding(change.mode, change.base_url, change.model, change.provider)
+        with self._guard, self._update_lock:
+            settings = self._routing
+            if change.enable:
+                settings = RoutingSettings.model_validate(
+                    {
+                        **settings.model_dump(mode="json"),
+                        "enabled": True,
+                        "policy_version": POLICY_VERSION,
+                    }
+                )
+            self._persist(
+                self._config,
+                self._dispatch,
+                routing=settings,
+                local=_local_payload(change.mode, binding, self._local_trust, None),
+            )
+            self._local_mode, self._local_binding = change.mode, binding
+            self._local_selection = None
+            self._routing = settings
+            if change.enable:
+                self._migration_required = False
+                self._legacy_policy_version = None
+            self._bind_local()
+            return self._routing_view()
+
+    def _release(self) -> tuple[RoutingView, str | None]:
+        """Forget the local binding and switch routing off, without touching any process.
+
+        Every routing change takes the same lock, so once this returns no send can reach the local
+        endpoint. Stopping a process is deliberately not part of it: deleting a model needs the
+        service that holds the model to keep answering, and only a caller that knows the order it
+        wants may decide when the runtime goes away (§8.1, D15).
+        """
+        with self._guard, self._update_lock:
+            binding = self._local_binding
+            settings = RoutingSettings.model_validate(
+                {
+                    **self._routing.model_dump(mode="json"),
+                    "enabled": False,
+                    "policy_version": POLICY_VERSION,
+                }
+            )
+            self._persist(
+                self._config,
+                self._dispatch,
+                routing=settings,
+                local=_local_payload("none", None, self._local_trust, None),
+            )
+            self._local_mode, self._local_binding, self._local_selection = "none", None, None
+            self._routing = settings
+            self._migration_required = False
+            self._legacy_policy_version = None
+            self._bind_local()
+            view = self._routing_view()
+            return view, (binding or {}).get("base_url")
+
+    async def detach_local(self) -> RoutingView:
+        """Forget the local engine, switch routing off and stop a runtime PPMA started (§8.1).
+
+        The binding is forgotten first, under the same lock as every other routing change, so no
+        send can reach the endpoint once this returns. Only then is a process asked to exit, and
+        only the one PPMA launched: an instance the owner runs, and one attached from elsewhere,
+        has no handle on the install record and is left alone. A model's files stay either way —
+        detaching a service is not deleting a download.
+        """
+        view, endpoint = self._release()
+        stopped = await asyncio.to_thread(self._stop_managed, endpoint)
+        if stopped is not None:
+            logger.info("local: stopped the runtime PPMA started on %s", stopped.endpoint)
+        return view
+
+    async def delete_local_model(self) -> LocalEngineView:
+        """Delete the model PPMA installed and leave the owner on the API alone (§8.2, §24).
+
+        The order is the design. A running install is refused rather than cancelled — a download is
+        the owner's work, and spending it to free space for a different model is not a trade PPMA
+        gets to make unasked (D15). The binding is then released, so no send reaches the model while
+        its files are going away, but the service itself is deliberately *not* stopped yet: the same
+        daemon that holds the model is the only thing that can delete it. Only a successful delete
+        ends the runtime PPMA started, and the owner's API configuration is never part of this.
+
+        Two refusals carry the whole safety story, and both are answers rather than best efforts: a
+        model the owner already held before PPMA pulled it, and one whose origin was never recorded,
+        are not PPMA's to delete. Deleting either would remove someone else's copy (D12), which is
+        why "we are not sure" is treated exactly like "it was already here".
+        """
+        if self.install_jobs.active() is not None:
+            raise ValueError("an install is still running; cancel it first, then delete this model")
+        job = self._installed()
+        if job is None:
+            raise ValueError("this PPMA has no installed model to delete")
+        if job.already_present is not False:
+            raise ValueError(
+                "this model was already on the machine before PPMA asked for it, so it is not "
+                "PPMA's to delete; remove it with the local runtime the owner uses"
+            )
+        _, endpoint = self._release()
+        # The binding is gone, so no new send can start; the ones already writing hold the binding
+        # they froze, and cutting them off would fail a reply the owner is waiting for. They get the
+        # same bound a reply has, and a send that outlives its own deadline is reported rather than
+        # deleted out from under (§8.2, D15).
+        if not await self.local_sends.wait_idle(REPLY_DRAIN_SECONDS):
+            raise ValueError(
+                "a local reply is still being written, so the model was not deleted; try again "
+                "when it finishes"
+            )
+        try:
+            await asyncio.to_thread(self._install_runtime.remove, job.model)
+        except LocalRuntimeError as exc:
+            raise ValueError(
+                f"the local runtime could not delete {job.model} ({exc}); nothing was removed"
+            ) from exc
+        self.install_jobs.mark_removed(job.job_id)
+        stopped = await asyncio.to_thread(self._stop_managed, endpoint)
+        if stopped is not None:
+            logger.info("local: stopped the runtime PPMA started on %s", stopped.endpoint)
+        # Read again rather than reusing the released view: it was taken while the record still
+        # said the model was there, and the answer has to be the state the owner now has.
+        with self._guard:
+            return self._local_view()
+
+    def _stop_managed(self, endpoint: str | None) -> ProcessHandle | None:
+        """Stop the runtime PPMA started for ``endpoint``, if any, and only if it is still ours.
+
+        Ownership is answered by the record and re-proved by the process's own command line: a
+        pid alone proves nothing, because the system reuses it. ``stop`` refuses when the command
+        line is not the one PPMA launched, so a runtime the owner restarted by hand survives.
+        Nothing here escalates past a polite termination, and nothing is deleted.
+        """
+        host = self._install_process
+        if host is None or not endpoint:
+            return None
+        key = _local_client_url(endpoint)
+        for job in self.install_jobs.managed_jobs():
+            handle = job.managed
+            if handle is None or _local_client_url(handle.endpoint) != key:
+                continue
+            try:
+                if host.stop(handle):
+                    # The handle is dropped once the process is gone: a pid outlives its process,
+                    # and a later one could carry the same command name (D11).
+                    self.install_jobs.forget_managed(job.job_id)
+                    return handle
+                logger.info("local: pid %s is no longer the runtime PPMA started", handle.pid)
+            except OSError:
+                logger.warning("local: could not stop pid %s", handle.pid, exc_info=True)
+        return None
+
+    async def restore_local(self) -> LocalEngineView:
+        """Start again the runtime PPMA owns for a saved binding, and never one the owner runs.
+
+        §8.1: a restart restores the saved choice, and — after the ownership check — its own
+        service. It is not a login item and it does not adopt an external instance: only a process
+        PPMA launched has a handle on the install record, so only that one can come back. Nothing is
+        waited for or measured here; a start that is slow must not hold the server's own startup,
+        and the probe reports whatever state it finds.
+        """
+        with self._guard:
+            binding = self._local_binding
+        endpoint = (binding or {}).get("base_url")
+        if not endpoint:
+            return self.routing().local
+        outcome = await asyncio.to_thread(self._restart_managed, endpoint)
+        with self._guard:
+            if self._local_binding is not binding:
+                # The owner changed the engine while this ran: this answer is about another one.
+                return self._local_view()
+            if outcome == "failed":
+                self._local_status = "stopped"
+                self._local_detail = (
+                    "PPMA started this runtime before, but could not start it again. "
+                    "Start it yourself, or attach one that is already running."
+                )
+            elif outcome == "started":
+                self._local_status = "untested"
+                self._local_detail = "PPMA started the local runtime again; it is not checked yet."
+            return self._local_view()
+
+    def _restart_managed(self, endpoint: str) -> RestoreOutcome:
+        """Bring back the process PPMA started for ``endpoint`` if gone, and say what happened."""
+        host = self._install_process
+        if host is None:
+            return "none"
+        key = _local_client_url(endpoint)
+        for job in self.install_jobs.managed_jobs():
+            handle = job.managed
+            if handle is None or _local_client_url(handle.endpoint) != key:
+                continue
+            if host.running(handle):
+                return "running"
+            try:
+                started = host.start(handle.endpoint, context_tokens=job.context_tokens)
+            except (OSError, ValueError):
+                logger.warning("local: could not start the runtime PPMA owns again", exc_info=True)
+                return "failed"
+            try:
+                self.install_jobs.record_managed(job.job_id, started)
+            except OSError:
+                logger.warning("local: started pid %s but could not record it", started.pid)
+                return "started"
+            logger.info("local: started the runtime PPMA owns again on %s", started.endpoint)
+            return "started"
+        return "none"
+
+    async def probe_local(self) -> LocalEngineView:
+        """A non-generating health check of the bound local engine (§8.4).
+
+        It lists the endpoint's models over a proxy-free transport, so it proves reachability and
+        the configured model's presence without a prompt: a probe never spends tokens and leaves
+        nothing in the model's log to mistake for the owner's work.
+        """
+        with self._guard:
+            binding = self._local_binding
+            if binding is None or self._local_agent is None:
+                return self._local_view()
+        ready, detail = await asyncio.to_thread(_local_probe, binding["base_url"], binding["model"])
+        with self._guard:
+            if self._local_binding is not binding:
+                # The binding changed while the socket was open: this answer is about another
+                # engine, so it says nothing about the current one.
+                return self._local_view()
+            self._local_status = "works" if ready else "failing"
+            self._local_detail = detail
+            return self._local_view()
+
+    def _reread_machine(self, snapshot_id: str) -> CandidateList:
+        """Read the machine again, refusing a choice made against a machine that has changed.
+
+        The id names the machine, so this refuses a different platform, memory or CPU count. It
+        deliberately does not refuse on free disk: that moves by itself while the chooser is open,
+        and the disk is checked against this candidate's download in ``_offered_candidate``.
+        """
+        offered = recommend(probe_hardware())
+        if snapshot_id != offered.snapshot.snapshot_id:
+            raise ValueError(
+                "the machine changed since it was inspected; read the candidates again and choose"
+            )
+        return offered
+
+    def _offered_candidate(self, offered: CandidateList, catalog_id: str) -> InstallCandidate:
+        """The candidate this machine still offers, or a reason the choice cannot be honoured.
+
+        Each way the list can withhold a candidate gets the sentence the owner can act on, rather
+        than the same "not a candidate" for every one of them: the reason is read from
+        :func:`withheld`, the function that built the list, so the refusal names the reading that
+        withheld it and cannot disagree with the note under an empty list. A download that no
+        longer fits keeps its two numbers; a volume nobody could read keeps its own sentence,
+        because "0 GB is free, free some space" would send the owner looking for room that may be
+        there in plenty; and memory that is tight right now says so, instead of denying a model
+        this machine can hold until the pressure clears.
+        """
+        chosen = next(
+            (candidate for candidate in offered.candidates if candidate.catalog_id == catalog_id),
+            None,
+        )
+        if chosen is not None:
+            return chosen
+        known = catalog_entry(catalog_id)
+        if known is None:
+            raise ValueError(f"{catalog_id} is not a candidate this machine can install")
+        reason = withheld(known, offered.snapshot)
+        if reason == UNREAD_MEMORY:
+            raise ValueError(
+                f"{known.model} cannot be sized: this build could not read how much memory this "
+                "machine has, so it cannot say whether the model fits. Read the candidates again "
+                "once the machine reports its memory"
+            )
+        if reason == UNREAD_DISK:
+            raise ValueError(
+                f"{known.model} was not offered: this build could not read the free space on the "
+                f"volume the {_gib(known.download_bytes)} GB download would land on, so it cannot "
+                "say whether it fits. Read the candidates again once that volume answers"
+            )
+        if reason == TIGHT_MEMORY:
+            raise ValueError(
+                f"{known.model} is not offered while memory is tight: only the lightweight model "
+                "is offered until the pressure clears, so choose the lighter model or read the "
+                "candidates again later"
+            )
+        if reason == SHORT_DISK:
+            raise ValueError(
+                f"{known.model} no longer fits: the download needs "
+                f"{_gib(known.download_bytes)} GB and {_gib(offered.snapshot.free_disk_bytes)} GB "
+                "is free, so free some space and read the candidates again"
+            )
+        raise ValueError(f"{catalog_id} is not a candidate this machine can install")
+
+    def local_candidates(self) -> CandidateList:
+        """What this machine could install, read-only (#773 §8.5).
+
+        Reads the machine and filters the reviewed catalog; it installs nothing, starts nothing
+        and sends no private context anywhere. An owner who never installs anything gets an
+        ``api_only`` answer, which is a normal outcome rather than a failure.
+        """
+        return recommend(probe_hardware())
+
+    def select_local_candidate(self, change: LocalSelectionUpdate) -> RoutingView:
+        """Record the candidate the owner chose, without installing or enabling anything (§8.3).
+
+        The machine is re-read first: a choice made against a different reading is refused so the
+        chooser is shown again instead of an install quietly using a size that no longer fits. An
+        id this machine is not offered is refused too, so a saved choice always names a candidate
+        that was reviewed and that fits.
+
+        A window the owner names is priced before it is saved (D05): the cache a wide window needs
+        is not in the model's file size, so a window that does not fit is refused here, while the
+        number can still be changed, rather than after a download.
+        """
+        offered = self._reread_machine(change.snapshot_id)
+        chosen = self._offered_candidate(offered, change.catalog_id)
+        window = change.context_tokens or min(CONSERVATIVE_CONTEXT_TOKENS, chosen.context_tokens)
+        if change.context_tokens:
+            _refuse_window_that_does_not_fit(chosen, offered.snapshot, window)
+        selection = CatalogSelection(
+            catalog_id=chosen.catalog_id,
+            variant=chosen.model,
+            digest=chosen.digest,
+            # The advertised window is not the usable one: start from a conservative window and
+            # let the owner widen it once a trial has been measured.
+            context_tokens=window,
+        )
+        with self._guard, self._update_lock:
+            self._local_selection = selection
+            self._persist(self._config, self._dispatch)
+            return self._routing_view()
+
+    # ------------------------------------------------------------------ installing
+
+    def _window_for(self, chosen: InstallCandidate) -> int:
+        """The window this install asks the runtime to run with (§20 R13).
+
+        The owner's saved window wins only when the saved choice names this same candidate: a value
+        left over from another model would otherwise set a window nobody reviewed for this one, and
+        the install would be verified at a size it will not run at. Without a matching choice the
+        conservative default is used, so a PPMA-started runtime is never left on whatever window its
+        own daemon happens to default to — a prompt past the real window is cut silently, and the
+        answer that comes back is indistinguishable from a good one.
+        """
+        saved = self._local_selection
+        if saved is not None and saved.catalog_id == chosen.catalog_id:
+            return saved.context_tokens
+        return min(CONSERVATIVE_CONTEXT_TOKENS, chosen.context_tokens)
+
+    async def start_install(self, change: InstallStart) -> InstallJob:
+        """Open an install job for a reviewed, pinned candidate and start walking it (§8.4).
+
+        The machine is re-read and the catalog re-filtered exactly as when the owner chose, so a
+        stale window or a candidate that no longer fits is refused instead of downloaded. The
+        request names only the choice: the tag, the digest, the size and the volume come from this
+        build's catalog and this PPMA's own data directory, never from the browser.
+
+        The window is checked once more here, at the last moment before bytes are pulled (D05): a
+        saved window is priced against the machine as it is now, and the same wrapper that checks
+        the disk checks the memory the cache needs.
+        """
+        offered = self._reread_machine(change.snapshot_id)
+        chosen = self._offered_candidate(offered, change.catalog_id)
+        if not chosen.digest:
+            raise ValueError("this candidate has no pinned digest, so it cannot be installed yet")
+        window = self._window_for(chosen)
+        _refuse_window_that_does_not_fit(chosen, offered.snapshot, window)
+        job = self.install_jobs.start(
+            InstallRequest(
+                catalog_id=chosen.catalog_id,
+                model=chosen.model,
+                digest=chosen.digest,
+                snapshot_id=offered.snapshot.snapshot_id,
+                catalog_revision=offered.catalog_revision,
+                # Where the download would land. This build pulls into the runtime's own store
+                # (Ollama's, which PPMA neither chooses nor moves), so the record names the volume
+                # the probe measured — the owner's home — rather than this app's config directory.
+                install_volume=str(Path.home()),
+                idempotency_key=change.idempotency_key,
+                total_bytes=chosen.download_bytes,
+                # The publisher's window, kept so the long-input check can be reported against it:
+                # the profile says how many tokens were actually read, and advertised is not usable.
+                advertised_context_tokens=chosen.context_tokens,
+                # The window the daemon is actually started with, so the benchmark and every later
+                # restart use the one this install was verified against (§8.4, §20 R13).
+                context_tokens=window,
+                # What the reviewed entry says the model reads, kept on the record so routing can
+                # hand an image to the API rather than to a model that would refuse it (§20 R13).
+                media=chosen.media,
+            )
+        )
+        self._walk_install(job.job_id)
+        return job
+
+    def install(self, job_id: str) -> InstallJob:
+        """One install job, or ``KeyError`` when this PPMA never had it."""
+        job = self.install_jobs.get(job_id)
+        if job is None:
+            raise KeyError(f"no install job {job_id}")
+        return job
+
+    def installs(self) -> tuple[InstallJob, ...]:
+        """Every install attempt this PPMA remembers, newest first."""
+        return self.install_jobs.jobs()
+
+    def cancel_install(self, job_id: str) -> InstallJob:
+        """Stop an install the owner no longer wants; what landed stays for the next attempt."""
+        return self.install_jobs.cancel(job_id)
+
+    def resume_install(self, job_id: str) -> InstallJob:
+        """Continue a paused install from the phase it stopped in, re-checking what is on disk."""
+        job = self.install_jobs.resume(job_id)
+        self._walk_install(job.job_id)
+        return job
+
+    def attach_install(self, job_id: str) -> RoutingView:
+        """Make a finished install the local engine and switch routing on, in one save (§8.5).
+
+        This is the doc's final wizard action. It re-checks three things rather than trusting the
+        record, because a record is a past observation: the job finished, the store still holds the
+        model at the digest the choice pinned, and no *other* local endpoint is already attached.
+        The third is why this is not a plain re-save of the binding: silently repointing an engine
+        the owner connected is a change they did not ask for, so it is refused with the endpoint
+        named and they can disconnect it first.
+
+        The deployment mode is ``external`` on purpose. This build pulls a model into a runtime the
+        owner already runs and never launches one, so claiming ``managed`` would claim a process
+        PPMA does not own (§8.5). The model is PPMA's; the service is theirs.
+        """
+        job = self.install(job_id)
+        if job.phase != InstallPhase.READY_UNPROFILED:
+            raise ValueError(f"install {job_id} is {job.phase}, so there is nothing to attach yet")
+        held = {
+            tag_key(model.model): digest_key(model.digest)
+            for model in self._install_runtime.models()
+        }
+        landed = held.get(tag_key(job.model))
+        if landed is None:
+            raise ValueError(
+                f"the local runtime no longer holds {job.model}, so this install cannot be attached"
+            )
+        if landed != digest_key(job.digest):
+            raise ValueError(
+                f"the local runtime now holds a different {job.model} than this install verified"
+            )
+        runtime_url = self._install_runtime.base_url
+        with self._guard:
+            current = dict(self._local_binding or {})
+        attached_url = str(current.get("base_url") or "")
+        # Compared where the client speaks, not where the owner typed: the daemon root and its
+        # ``/v1`` mount are one service, and refusing "already attached at …" because the two
+        # spellings differ would send the owner to disconnect the engine they were keeping (§8.4).
+        if attached_url and _local_client_url(attached_url) != _local_client_url(runtime_url):
+            raise ValueError(
+                f"a local service is already attached at {attached_url}; disconnect it first"
+            )
+        view = self.attach_local(
+            LocalAttach(
+                mode="external",
+                base_url=runtime_url,
+                model=job.model,
+                provider=self._install_runtime.provider,
+                enable=True,
+            )
+        )
+        if job.probe_seconds is None:
+            return view
+        with self._guard:
+            # This process has just timed the model answering the install's own question, so the
+            # state row can say so instead of "not checked yet" under that same sentence.
+            if self._local_status == "untested":
+                self._local_status = "works"
+                self._local_detail = (
+                    f"answered the install's test question in {job.probe_seconds:.1f} s"
+                )
+        return RoutingView(
+            settings=view.settings,
+            local=self._local_view(),
+            api_ready=view.api_ready,
+            shared_engine=view.shared_engine,
+        )
+
+    def _walk_install(self, job_id: str) -> None:
+        """Step one job in the background, once: a second request cannot double-step a record."""
+        if job_id in self._install_tasks:
+            return
+        task = asyncio.create_task(self._install_runner.run(job_id), name=f"install:{job_id}")
+        self._install_tasks[job_id] = task
+        task.add_done_callback(functools.partial(self._install_done, job_id))
+
+    def _install_done(self, job_id: str, task: asyncio.Task[InstallJob]) -> None:
+        """A walk that died of something other than an install failure must not look running.
+
+        ``InstallRunner`` records every runtime failure itself, so anything left here is a defect.
+        The record is ended rather than left mid-walk, because a phase nobody is working on is a
+        claim that work is happening (§8.4).
+        """
+        self._install_tasks.pop(job_id, None)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is None:
+            return
+        logger.warning("install %s stopped unexpectedly: %r", job_id, error)
+        with contextlib.suppress(ValueError):
+            self.install_jobs.fail(
+                job_id,
+                InstallError.INTERRUPTED,
+                "This install stopped unexpectedly. Nothing is running now; start it again.",
+            )
 
     def _dispatch_base(self) -> list[Candidate]:
         """The roster under the guard: CLIs detected by their executable, plus every slot

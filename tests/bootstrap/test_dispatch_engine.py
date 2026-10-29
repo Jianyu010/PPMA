@@ -40,6 +40,33 @@ def test_the_fallback_engine_is_the_main_slot_or_none_at_all() -> None:
     assert (named.kind, named.slot, named.model) == ("openai", "main", "llama")
 
 
+def test_a_cli_or_gateway_main_is_not_recorded_as_an_api_slot() -> None:
+    """#773 E03: only an OpenAI-compatible main is an API slot.
+
+    A ``main`` slot can be a CLI or the JiuwenSwarm gateway, and both answer converse asks — so
+    the identity recorded for them must keep its own shape rather than claiming the API slot the
+    missions layer keys on (§7: a CLI, System-1 and the A2A gateway are not dressed as an LLM API).
+    """
+    cli = _fallback_engine_from(
+        _Views(  # type: ignore[arg-type]
+            EngineView(slot="main", kind="claude-code", model="sonnet", status="works")
+        )
+    )
+    assert (cli.kind, cli.slot, cli.model) == ("claude-code", None, "sonnet")
+    gateway = _fallback_engine_from(
+        _Views(  # type: ignore[arg-type]
+            EngineView(
+                slot="main",
+                kind="jiuwenswarm-a2a",
+                base_url="https://gateway.example.test",
+                a2a_attested=True,
+                status="works",
+            )
+        )
+    )
+    assert (gateway.kind, gateway.slot, gateway.model) == ("jiuwenswarm-a2a", "main", None)
+
+
 def test_the_api_engine_is_a_checkable_dispatch_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

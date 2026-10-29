@@ -38,15 +38,13 @@ from ppma.core.surface.entry import Entry, EventSource, Tier
 from ppma.core.surface.render import OpenWorkItem
 from ppma.hyper_agent.ports.ask import ContextBlock
 
-DECIDE_SLICE_TOKENS = 32_000
+DECIDE_SLICE_TOKENS = 6_000
 """How many estimated tokens of entries a decide ask may carry (#1244).
 
-The widest slice PPMA gives a task that reads the surface (jurisdiction's, #1114), because this
-is where PPMA acts: the entries the wake touches, what its links reach and the work a decision
-settles must fit with room for the entries near them. The ask's other blocks — ``TOOLS``,
-``GUIDE``, ``WOKE_BY``, ``OPEN_WORK``, ``ASKED``, ``RECENT_FAILURES`` and the waking events —
-add a few thousand, so a typical decide stays near the ~50k PPMA#1244 names and far below the
-272k long-context window, whatever the surface grows to.
+A 6K soft view leaves room for tools, wake evidence, output and the native model's
+conservative admission estimate (#1672). This budget is Core-owned and identical for API/local
+peers. Named and linked entries, holders and open work are complete even when they exceed it;
+HyperAgent must use a fitting engine rather than silently losing that evidence.
 """
 
 NEAR_UNTIL = timedelta(hours=24)

@@ -420,6 +420,11 @@ errors are translated to it server-side.
   `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
   `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are
   delivered on `/stream`, never inline.
+- Core selects the read-only conversation view before asking a model (#1649, ADR-0051):
+  standalone greetings omit memory, recent file artifacts and Mission listings. Clearly targeted
+  factual replies may use complete relevant records with explicit partial-view framing; broad,
+  temporal or unmatched turns retain the complete memory view. This changes no request/frame
+  shape, stored memory, labels, deadline or action authority.
 
 **Delivery semantics**
 - App → PPMA: at-least-once; PPMA dedupes on `id`.
@@ -489,6 +494,24 @@ One line per module of `ppma_contracts`:
 | `catalog` | `SCHEMA_MODELS` — every model exported to JSON Schema. |
 
 ## 11. Local operational surface (NOT part of the contract)
+
+The `inference` block of `GET /_local/status` may include `local_savings` (#773):
+`estimated_api_tokens_saved`, `local_only_answers`, and `unestimated_answers`. These are
+process-local diagnostic counts, reset when PPMA restarts. Only direct live local answers with
+an available HTTP API peer and no API attempt qualify; fallback, shadow and replay do not. The
+token estimate uses single-call reported local input/output, and is separate from actual usage
+and billing. Unknown usage or multiple-call totals count as unestimated answers. This remains
+outside the versioned north contract; the GUI tolerates its absence on older installations.
+
+`GET /_local/metrics/local-runtime` (#773) returns `{local_runtime: object | null}` for the
+configured local service's cached CPU/RSS observation, behind the same loopback/owner guards.
+The object carries `model`, `status`, nullable `cpu_percent`/`memory_bytes`/`sampled_at`, and
+`scope: runtime_process_tree`, `cpu_basis: one_core`, `memory_basis: rss`. CPU 100% is one core;
+RSS includes the daemon and descendants, including other clients of a shared runtime, and is
+not disk size or complete GPU memory. No binding returns null; unsupported, first/stale/failed
+readings have unknown gauges rather than invented zeros. This unversioned, read-only route
+does no model calls or OS work itself; the separate sampler is described in
+`docs/specs/hyperagent-runtime-settings.md`. The north contract is unchanged.
 
 Every profile mounts the local operational routes under `/_local` (ADR-0031, ADR-0035),
 next to the GUI's local routes (docs/specs/ppma-app.md). They are **outside the north
@@ -849,6 +872,24 @@ Host. The owner-only mission listing omits unreadable task records instead of fa
 list; those records remain retained and blocked by recovery, not repaired or deleted.
 The manual Missions acceptance observer requires Zhou's pending data check in the same subject
 clause and rejects presentation completion percentages/first drafts as full completion (F25/F26).
+
+
+### Optional local inference observations (#773)
+
+Local task admission, API-only operation, 120-second interactive bounds and native performance
+observations are specified by [ADR-0051](adr/0051-optional-local-model-task-routing.md) and
+[the runtime settings spec](specs/hyperagent-runtime-settings.md). They use the existing south
+`ask` boundary and owner-only local settings/metrics routes; no published north-contract endpoint,
+message routing or Core commit authority changes.
+
+### Local-first observations (#1672)
+
+The optional local engine can answer qualified intake and Commander asks through the same south
+`ask` boundary; permissions, north messages and Core commit authority do not change. Core retains
+complete required evidence above its soft context budget. Local owner diagnostics now include
+unqualified Core work (`not-qualified`) as API work, and the settings sheet refreshes local
+connectivity/counts in place. Connectivity means that the service and selected model are reachable,
+not that every inference succeeded. API-only still makes no local inference call.
 
 ### Internal continuing Missions (#170)
 

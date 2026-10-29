@@ -1,0 +1,1 @@
+- 2026-10-27 — **Chooser fixtures isolate live host pressure (#1683)**: Synthetic machine tests now give their simulated healthy machine normal memory pressure instead of inheriting real macOS pressure. Production memory/disk checks and the dedicated tight/unknown pressure cases are unchanged; a resident local model cannot make the fixture contradict its mocked hardware.

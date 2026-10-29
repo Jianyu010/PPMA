@@ -52,7 +52,10 @@ carry the same surface.
 **Block order** (`core/asking.py:cache_order`, #783, #804): every Core ask's context goes through
 `cache_order`, a stable sort by `_PREFIX_RANK`: `CATEGORIES`, `VERBS`, `TOOLS`, `GUIDE`,
 `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, then every other block in its original order (event,
-records, woke-by, open work, asked, failures, filters, …), then `NOW` last. The question follows.
+records, woke-by, open work, asked, failures, filters, …), then `NOW` last. A menu-first decide
+ask (#1767) carries `SURFACE_MENU_EXTERNAL` in `SURFACE_EXTERNAL`'s slot and
+`SURFACE_DETAILS_EXTERNAL` in `SURFACE_INTERNAL`'s, so the two blocks stay adjacent and nothing else
+moves; no ask carries both pairs, so the tie never decides anything. The question follows.
 Entries render in `(first_seen, entry_id)` order (`core/surface/render.py`), so adding a later
 entry leaves the earlier lines alone.
 
@@ -99,24 +102,29 @@ render marked "stable layout" in §1 goes through `SurfaceLayouts`, which holds 
 follows its **session**. A new `codex exec --ephemeral` run is a new key, which caches only Codex's
 own preamble, so a Core ask resumes a session instead (`codex exec resume`).
 
-- **Partition** (`SessionKey`): `(space, cwd, task, model, effort, sensitivity labels)`. An ask
-  never resumes another space's session, or one that holds material labelled differently. An ask
-  with no known space (`ASK_SPACE`), or with attachments or history (`resumable`), never uses a
-  session.
+- **Partition** (`SessionKey`): `(space, cwd, task, model, effort, sensitivity labels,
+  representation)`. An ask never resumes another space's session, or one that holds material
+  labelled differently. The representation is the sorted *names* of the sections the ask renders
+  (instructions, each block's label, tools) and never their content, so the full surface and the
+  menu/details pair are different sessions: a menu ask cannot inherit the full surface's history
+  (#1979). An ask with no known space (`ASK_SPACE`), or with attachments or history (`resumable`),
+  never uses a session.
 - **Stable cwd slot** (#951, #1401, #1641): Codex's preamble names the cwd. An ask that can open
   a session (sessions on, space known, `resumable`) takes the lowest free slot of **its
   partition's own** directory: the Core base name plus `CliAgent._partition`, a task slug and a
-  hash of space, task, effort and labels (the `SessionKey` minus its workdir; the model is already
-  in the base name), with `-slot-N` for N > 0 (`_core_path`, `_acquire_core_slot`). Only two
-  concurrent asks of the same partition use slot 1+, so an ask of another space, effort, label set
-  or task never pushes a partition off its warm slot 0; an ask that finds slot 0 taken and no
-  session for its own slot logs `busy`. An ask with no space uses the shared Core base.
+  hash of space, task, effort, labels and representation (the `SessionKey` minus its workdir; the
+  model is already in the base name), with `-slot-N` for N > 0 (`_core_path`, `_acquire_core_slot`).
+  Only two concurrent asks of the same partition use slot 1+, so an ask of another space, effort,
+  label set, representation or task never pushes a partition off its warm slot 0; an ask that finds
+  slot 0 taken and no session for its own slot logs `busy`. An ask with no space uses the shared
+  Core base.
 - **A resumed turn** (`resumed_turn`) sends only what changed per section: an unchanged block is
   named as unchanged; a block that grew at its end (the changes log) sends "the previous version
   minus its last ≤ `MAX_DROPPED_LINES` = 3 lines, then these lines"; anything else is sent whole.
 - **Starts fresh** instead, logged as `codex session … start=fresh reason=… slot=…`
   (`SessionPolicy` defaults):
-  - `none`: no session kept for the partition;
+  - `none`: no session kept for the partition, including a representation this partition has not
+    run yet (that format is a partition of its own, #1979);
   - `busy`: another ask of the partition holds its session, or the partition's slot 0;
   - `idle`: unused past 600 s (`idle_seconds`), or swept as idle by another partition's ask;
   - `max_turns`: 64 asks;
@@ -127,6 +135,15 @@ own preamble, so a Core ask resumes a session instead (`codex exec resume`).
 - **Slices and sessions.** A sliced surface block differs between asks, so a resumed turn sends it
   whole; when it is most of the prompt the turn is a `delta` and the ask starts fresh. The code
   does not special-case this; it follows from the rules above.
+- **Representations and sessions** (#1979). A menu reading renders
+  `SURFACE_MENU_EXTERNAL`/`SURFACE_DETAILS_EXTERNAL` where the full surface rendered
+  `SURFACE_EXTERNAL` (`docs/specs/epistemic-core-v0-prompts.md`), so it is a different
+  representation: the first menu ask after a full-surface ask starts its own session instead of
+  inheriting that history, and `menu → menu` of one compatible version keeps resuming. Neither
+  decision is the `delta` rule's: both sides of `new_chars >= delta_ratio * len(prompt)` are
+  functions of the *current* ask, so the shrinking direction can never reach the ratio - the menu
+  prompt is a fraction of the full one and the material that changed is a fraction of the menu
+  prompt.
 - **Over-long prompts** (#1261): Codex takes at most `MAX_INPUT_CHARS` = 1,048,576 characters per
   turn. A fresh prompt over that is split at line ends into parts of at most `PART_CHARS` =
   1,000,000 (`split_prompt`); every part but the last asks for a bare acknowledgement

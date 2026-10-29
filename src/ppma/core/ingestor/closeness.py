@@ -182,10 +182,14 @@ def named_ids(messages: Sequence[Message], about: Sequence[str] = ()) -> frozens
     )
 
 
-def _entry_tokens(entry: Entry) -> frozenset[str]:
+def entry_tokens(entry: Entry) -> frozenset[str]:
     """What an entry talks about: its category, claim text and claim data, and the containers
     its handles name (ADR-0046): an item another app filed under "Errands" is about that name
-    too, and an event or record that says it shares the word (#1114, review F10)."""
+    too, and an event or record that says it shares the word (#1114, review F10).
+
+    The menu search reads an entry's words through this too (#1767): one tokenisation, so the
+    candidate a search ranks and the slice the gate picks never disagree about what an entry is
+    about. It covers the whole claim and data, never the menu's short preview."""
     return content_words(
         (
             entry.category,
@@ -196,7 +200,7 @@ def _entry_tokens(entry: Entry) -> frozenset[str]:
     )
 
 
-def _score(
+def score_entry(
     entry: Entry,
     words: frozenset[str],
     tokens: frozenset[str],
@@ -206,9 +210,13 @@ def _score(
 ) -> int:
     """A deterministic closeness score: shared words and ids, app, links, held and open work.
 
-    ``words`` is ``_entry_tokens(entry)`` and ``work`` the entry's open work as ``(id, title
+    ``words`` is ``entry_tokens(entry)`` and ``work`` the entry's open work as ``(id, title
     words)``, both given: a burst scores one entry against every event, and reading the entry's
     words or its open work's again per event would cost more than the ranking (#1114, review F9).
+
+    The menu search calls this for its lexical step (#1767 §5.1 step 4) rather than keeping a
+    second notion of closeness: a candidate ranking that drifted from this one would let the menu
+    offer an entry the gate would never have picked.
     """
     points = 2 * len(words & tokens)
     if entry.source_app is not None and entry.source_app == app:
@@ -248,7 +256,7 @@ def _ranked(surfaces: Surfaces, wanted: Sequence[Query]) -> list[Entry]:
         for entry in surfaces.entries.values()
         if on_surface(entry, surfaces.open_work.get(entry.entry_id, ()))
     ]
-    words = {entry.entry_id: _entry_tokens(entry) for entry in shown}
+    words = {entry.entry_id: entry_tokens(entry) for entry in shown}
     work = {
         entry_id: tuple((item.id, content_words((item.title,))) for item in items)
         for entry_id, items in surfaces.open_work.items()
@@ -258,7 +266,9 @@ def _ranked(surfaces: Surfaces, wanted: Sequence[Query]) -> list[Entry]:
         entry_work = work.get(entry.entry_id, ())
         return max(
             (
-                _score(entry, words[entry.entry_id], query.tokens, query.ids, query.app, entry_work)
+                score_entry(
+                    entry, words[entry.entry_id], query.tokens, query.ids, query.app, entry_work
+                )
                 for query in wanted
             ),
             default=0,
@@ -276,7 +286,10 @@ def _ranked(surfaces: Surfaces, wanted: Sequence[Query]) -> list[Entry]:
 
 
 def _split(
-    surfaces: Surfaces, selected: Sequence[Entry], budget: int
+    surfaces: Surfaces,
+    selected: Sequence[Entry],
+    budget: int,
+    required: frozenset[str] = frozenset(),
 ) -> tuple[list[Entry], list[Entry]]:
     """The selected entries by surface, trimmed until the exact measure fits the budget.
 
@@ -290,7 +303,17 @@ def _split(
         )
         if measured <= budget or len(selected) <= 1:
             return external, internal
-        selected = selected[:-1]  # the last selected is the lowest-ranked: drop it first
+        removable = next(
+            (
+                index
+                for index in range(len(selected) - 1, -1, -1)
+                if selected[index].entry_id not in required
+            ),
+            None,
+        )
+        if removable is None:
+            return external, internal
+        selected = [*selected[:removable], *selected[removable + 1 :]]
 
 
 def select(
@@ -330,10 +353,9 @@ def select(
     held = 0
     for entry in first:  # the entries without which the ask is wrong: they come before the share
         cost = _line_tokens(entry, surfaces.open_work)
-        if used + cost <= available:
-            selected.append(entry)
-            taken.add(entry.entry_id)
-            used += cost
+        selected.append(entry)
+        taken.add(entry.entry_id)
+        used += cost
     for entry in shared:  # the entries it should see, within its share of the budget
         cost = _line_tokens(entry, surfaces.open_work)
         if held + cost <= available // _KEPT_SHARE and used + cost <= available:
@@ -357,7 +379,7 @@ def select(
             used += cost
     if not selected and closest:  # every entry is over the budget: keep the closest (review F3)
         selected = [closest[0]]
-    return _split(surfaces, selected, budget)
+    return _split(surfaces, selected, budget, frozenset(firsts))
 
 
 def part(

@@ -64,8 +64,12 @@ def test_one_shape_reask_is_exactly_two_physical_calls(adapter: str, twice_inval
         agent = ClaudeCodeAgent(clock=cli_clock, run=probe, environ=ENV, hidden=())
 
     if twice_invalid:
-        with pytest.raises(AnswerShapeError):
+        with pytest.raises(AnswerShapeError) as caught:
             asyncio.run(agent.ask(_request(JsonShape(SCHEMA))))
+        assert caught.value.calls == 2
+        assert caught.value.usage is not None
+        assert caught.value.usage.input_tokens >= 0
+        assert caught.value.usage.output_tokens >= 0
     else:
         answer = asyncio.run(agent.ask(_request(JsonShape(SCHEMA))))
         assert answer.json == VALID_JSON
