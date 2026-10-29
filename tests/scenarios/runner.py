@@ -232,11 +232,19 @@ def _opaque_userinfo_token(value: str) -> bool:
     """
     decoded = unquote(value)
     jwt = re.fullmatch(r"[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", decoded)
-    return jwt is not None or (
-        _opaque_token(decoded)
-        and any(char.islower() for char in decoded)
-        and any(char.isupper() for char in decoded)
-        and any(char.isdigit() for char in decoded)
+    # Single-case hex/base32 API keys are opaque even without mixed case.
+    hex_key = re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", decoded)
+    base32_key = re.fullmatch(r"[A-Z2-7]{24,}", decoded)
+    return (
+        jwt is not None
+        or hex_key is not None
+        or (base32_key is not None and sum(char in "234567" for char in decoded) >= 2)
+        or (
+            _opaque_token(decoded)
+            and any(char.islower() for char in decoded)
+            and any(char.isupper() for char in decoded)
+            and sum(char.isdigit() for char in decoded) >= 6
+        )
     )
 
 
@@ -281,11 +289,18 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
                 raw_value
             ):
                 continue
-            values.extend(_configured_forms((raw_value,)))
-        elif part.rstrip("=") == raw_name and raw_value.strip("=") == "":
-            # Only a truly nameless token with base64 padding is a credential.
-            # Keep both padded and stripped spellings: providers may echo either.
-            # A named "t=BASE64==" value is ordinary configuration (F1-F3).
+            # Providers may echo a padded credential without its Base64 padding.
+            # Preserve both forms for D9 (F9).
+            unpadded = raw_value.rstrip("=")
+            values.extend(_configured_forms((raw_value, unpadded)) if unpadded else _configured_forms((raw_value,)))
+        elif (
+            raw_value
+            and raw_value.strip("=") == ""
+            and part.rstrip("=") == raw_name
+            and re.fullmatch(r"[A-Za-z0-9_+/-]{12,}", raw_name) is not None
+        ):
+            # Padded nameless bearer, not an empty routing flag such as ?debug=
+            # or ?v==. Screen padded and stripped spellings (F8).
             values.extend(_configured_forms((part, raw_name)))
     candidates: list[str] = []
     for value in values:
