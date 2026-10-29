@@ -3,7 +3,9 @@
   workflow. A new `tier` job runs first in `cadence-evidence.yml` and
   `scripts/ci_cadence_week.py` classifies the run from its own `created_at` (the most recent
   Tuesday 15:00 UTC within 36 hours, so the 4h58m delay #1284 measured on 2026-10-27 still runs
-  the tier it was scheduled for; a manual dispatch stays weekly). Interval weeks run
+  the tier it was scheduled for; a manual dispatch stays weekly, because only the scheduled run
+  was anchored to that Tuesday). The checkpoint observer reads the same `event`, so the lane and
+  the observer never disagree about which tier a run executed. Interval weeks run
   `--tier weekly` as before; the Tuesday before a release Friday (`2026-10-23` + 14 days) runs
   `--tier biweekly` through the same scenario runner, soak and live lanes. Nothing else moves:
   both tiers stay `state: BLOCKED` report-only, no candidate is frozen, no tag is written, no

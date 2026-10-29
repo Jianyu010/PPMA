@@ -510,6 +510,18 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 assert "Proven Nightly SHA: none due" in text
                 assert "NOT_AUTHORIZED" in text
 
+    def test_a_dispatch_inside_the_release_window_still_proves_its_weekly_run(self) -> None:
+        """#1284 F6: the lane ran weekly for this dispatch, so the observer proves it too."""
+        self.gh.run["created_at"] = "2026-11-03T16:00:00Z"
+        self.gh.run["event"] = "workflow_dispatch"
+        result = self.assess()
+        assert result["checkpoint"]["state"] != "SKIPPED"
+        assert result["proven_nightly_sha"] == B
+        # The same instant from the scheduled run is the release week's lane: no tag due.
+        self.setUp()
+        self.gh.run["created_at"] = "2026-11-03T16:00:00Z"
+        assert self.assess()["checkpoint"]["state"] == "SKIPPED"
+
     def test_summary_is_bounded_redacted_and_never_authorizes_release(self) -> None:
         result = self.assess()
         text = summary(result)
