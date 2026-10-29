@@ -267,17 +267,21 @@ async def test_the_runtime_probes_never_run_on_the_event_loop() -> None:
     ``version()`` and ``models()`` are the two calls the walk makes directly rather than inside a
     pull or a measure. A blocking one freezes every other reply, health poll and request for the
     runtime's whole timeout while an install verifies or starts (F2 of the #2009 review), so each
-    records the thread it was called on and none may be the event loop's.
+    records the thread it was called on and none may be the event loop's. The loop's thread is
+    taken here rather than assumed to be the main one: what the walk must not block is the thread
+    the loop runs on, and a runner that moved the loop off the main thread would make a
+    main-thread oracle pass for the wrong reason.
     """
+    loop_thread = threading.current_thread()
     on_loop: list[bool] = []
 
     class Recording(FakeRuntime):
         def version(self) -> str:
-            on_loop.append(threading.current_thread() is threading.main_thread())
+            on_loop.append(threading.current_thread() is loop_thread)
             return super().version()
 
         def models(self) -> tuple[PulledModel, ...]:
-            on_loop.append(threading.current_thread() is threading.main_thread())
+            on_loop.append(threading.current_thread() is loop_thread)
             return super().models()
 
     jobs = _jobs()

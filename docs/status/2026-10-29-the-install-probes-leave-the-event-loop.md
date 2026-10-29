@@ -6,4 +6,4 @@
   share. The three are async now and hand each probe to a worker thread through
   `asyncio.to_thread`, so the loop keeps running while a host answers. The new case in
   `tests/runtime/test_local_install_runner.py` records the thread each probe runs on and fails if
-  any of them is the main thread; a mutant that calls `version()` inline kills it.
+  any of them is the loop's own thread; a mutant that calls `version()` inline kills it.
