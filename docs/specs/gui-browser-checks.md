@@ -327,7 +327,7 @@ cause is a missing browser (#1921). A failed install or browser step also writes
 with all three outcomes when none failed outright) — because the
 upload keeps `if-no-files-found: error`: without it a lane that never reached a GUI case
 publishes no artifact at all, and the red run cannot be told apart from a broken GUI (#1921).
-The job has a **100-minute** outer cap, including headroom for evidence upload
+The job has a **110-minute** outer cap, including headroom for evidence upload
 and the summary. It executes `web-request-box` and `settings-controls`
 separately, each with isolated English/简体中文 normal and deliberately broken
 route runs (eight disposable fake servers in total). It also invokes the

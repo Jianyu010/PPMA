@@ -108,7 +108,7 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     setup_uv = next(step for step in job["steps"] if step.get("uses") == "astral-sh/setup-uv@v7")
     # The CN pool ships uv; only a hosted image needs it installed.
     assert setup_uv["if"] == "${{ runner.environment == 'github-hosted' }}"
-    assert job["timeout-minutes"] == 100
+    assert job["timeout-minutes"] == 110
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]
     assert "tarball/$GITHUB_SHA" in steps[0]["run"]  # trusted exact main tree.
@@ -234,6 +234,11 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
     assert job["timeout-minutes"] >= sum(timed_steps) + 20
     verifier = next(step for step in job["steps"] if step.get("id") == "verify")
     assert verifier["run"].count("uv run") == 1
+    # F3: on the blocked path both validators re-sync an environment the install just failed to
+    # build, so each needs its own bound or the upload of `not-run.json` is never reached.
+    for step_id in ("validate", "verify"):
+        step = next(step for step in job["steps"] if step.get("id") == step_id)
+        assert step["timeout-minutes"] == 5
 
 
 def test_gui_uv_cache_is_lane_private_and_survives_the_job() -> None:
@@ -281,7 +286,7 @@ def test_gui_spec_matches_reusable_nightly_contract() -> None:
     assert "GUI controls browser report (manual)" not in spec
     assert "**manual-only**" not in spec
     assert "60-minute outer timeout" not in spec
-    assert "100-minute" in spec
+    assert "110-minute" in spec
     # Both jobs run on the pool that can actually install the pinned browser.
     assert "ppma-ci-cn-check" in spec
     # F1/F2 (#1293): the spec must name the admission verdict as the only source of tolerance,
