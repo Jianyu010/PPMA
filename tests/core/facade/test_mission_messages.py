@@ -3101,9 +3101,12 @@ def test_two_concurrent_copies_of_one_message_commit_once() -> None:
         assert second.done() is False
 
         harness.seam.release.set()
-        await asyncio.gather(first, second)
+        _, duplicate = await asyncio.gather(first, second)
 
         assert harness.seam.commits == 1, "one message, one commit, however often it arrives"
+        assert "already answered from its committed receipt" in duplicate.decision.rationale, (
+            "the duplicate is answered from the durable receipt, not suppressed in process memory"
+        )
         receipt = await harness.messages.receipt(
             SPACE, message.message_id, sender_key=sender_key(TASK_ID)
         )
