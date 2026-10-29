@@ -1,6 +1,7 @@
 """The owner adds a shipped connector at runtime, and an upgrade brings it along (#543)."""
 
 import importlib
+import json
 import shutil
 import sys
 import zipfile
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from ppma_bridge import connector_download
 from ppma_bridge.connector_install import GROUP, Installer
 from ppma_bridge.host import create_host
 from ppma_bridge.local import BridgeError
@@ -61,6 +63,19 @@ def isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def names() -> set[str]:
     return {entry.name for entry in entry_points(group=GROUP)}
+
+
+def test_an_installer_knows_a_nightlys_version_from_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a ``Downloads`` the installer read the wheel's metadata, which names the last
+    stable release for a nightly; the record is what says which nightly it is (ADR-0021
+    Amendment 19), so a connector downloaded for it is not taken for another version's."""
+    record = tmp_path / "install.json"
+    record.write_text(json.dumps({"channel": "nightly", "ref": "ppma-v1.2.3", "version": "1.2.3"}))
+    monkeypatch.setattr(connector_download, "RECORD", record)
+    monkeypatch.setattr(connector_download, "ppma_version", lambda: "1.2.0")
+    assert Installer(tmp_path / "bridge", tmp_path / "offer").version == "1.2.3"
 
 
 @pytest.mark.usefixtures("isolated")

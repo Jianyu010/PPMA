@@ -32,6 +32,7 @@ from filelock import FileLock
 from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import BaseModel, TypeAdapter
 
+from ppma_bridge.connector_download import installed_version
 from ppma_bridge.local import BridgeError
 from ppma_bridge.models import ConnectorOffer
 from ppma_bridge.sdk.files import write_private
@@ -84,7 +85,7 @@ class Installer:
         self.directory = directory
         self.offer = offer
         self.downloads = downloads
-        self.version = downloads.installed if downloads is not None else _ppma_version()
+        self.version = downloads.installed if downloads is not None else installed_version()
         """The installed PPMA version; a downloaded copy runs only on the one it was built for."""
         self.site = directory / "site"
         self.state_path = directory / "installed.json"
@@ -395,10 +396,3 @@ def _deactivate(path: Path) -> None:
     text = str(path)
     while text in sys.path:
         sys.path.remove(text)
-
-
-def _ppma_version() -> str | None:
-    try:
-        return version("ppma")
-    except PackageNotFoundError:
-        return None

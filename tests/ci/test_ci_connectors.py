@@ -1,4 +1,4 @@
-"""Signed connector assets on a stable release (scripts/ci_connectors.py, #543)."""
+"""Signed connector assets on the newest releases (scripts/ci_connectors.py, #543)."""
 
 from __future__ import annotations
 
@@ -213,13 +213,34 @@ def test_without_the_key_nothing_is_attached(
     assert "not set" in capsys.readouterr().out
 
 
-def test_only_stable_tags_get_connectors() -> None:
-    """A nightly tag ``X.Y.Z`` (Z > 0) has no GitHub Release (ADR-0021 Amendment 14)."""
+def test_every_recent_release_gets_connectors_stable_or_nightly() -> None:
+    """A nightly tag ``ppma-vX.Y.Z`` (Z > 0) is a release of its own (ADR-0021 Amendments 14 and
+    19): each index names its tag's version, so a nightly install downloads from it."""
 
-    class Tags(GitHub):
-        def call(self, method: str, path: str, body: Any = None) -> Any:
-            assert (method, path) == ("GET", "/git/matching-refs/tags/ppma-v")
-            names = ["ppma-v0.1.0", "ppma-v0.1.1", "ppma-v0.1.9", "ppma-v0.2.0", "ppma-v0.2.3"]
-            return [{"ref": f"refs/tags/{n}", "object": {"sha": n}} for n in names]
+    def assets(names: list[str]) -> Assets:
+        class Tags(GitHub):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                assert (method, path) == ("GET", "/git/matching-refs/tags/ppma-v")
+                return [{"ref": f"refs/tags/{n}", "object": {"sha": n}} for n in names]
 
-    assert Assets(Tags("o/r", "t")).newest_tags() == ["ppma-v0.2.0", "ppma-v0.1.0"]
+        return Assets(Tags("o/r", "t"))
+
+    assert assets(
+        ["ppma-v0.1.0", "ppma-v0.1.1", "ppma-v0.1.9", "ppma-v0.2.0", "ppma-v0.2.3"]
+    ).newest_tags() == [
+        "ppma-v0.2.3",
+        "ppma-v0.2.0",
+        "ppma-v0.1.9",
+        "ppma-v0.1.1",
+        "ppma-v0.1.0",
+    ]
+    # The oldest releases are not redone: a release whose connectors are attached stays as it is.
+    assert assets(
+        ["ppma-v0.1.0", "ppma-v0.1.1", "ppma-v0.1.9", "ppma-v0.2.0", "ppma-v0.2.3", "ppma-v0.3.0"]
+    ).newest_tags() == [
+        "ppma-v0.3.0",
+        "ppma-v0.2.3",
+        "ppma-v0.2.0",
+        "ppma-v0.1.9",
+        "ppma-v0.1.1",
+    ]

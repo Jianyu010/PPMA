@@ -171,7 +171,7 @@ function Stop-InstalledPpma {
 function Resolve-InstallRef {
     if ($env:PPMA_SOURCE) { return @{ Channel = 'source'; Ref = '' } }
     if ($env:PPMA_REF) { return @{ Channel = 'ref'; Ref = $env:PPMA_REF } }
-    $channel = if ($env:PPMA_CHANNEL) { $env:PPMA_CHANNEL } else { 'stable' }
+    $channel = if ($env:PPMA_CHANNEL) { $env:PPMA_CHANNEL } else { 'nightly' }
     if ($channel -eq 'main') { return @{ Channel = 'main'; Ref = 'main' } }
     if ($channel -ne 'stable' -and $channel -ne 'nightly') { throw "Unknown PPMA_CHANNEL '$channel' (stable, nightly or main)." }
     $tags = @()
