@@ -168,6 +168,29 @@ def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
     assert "No real-model" in summary["run"]
 
 
+def test_a_failed_install_or_browser_leaves_a_receipt_for_the_red_run() -> None:
+    """#1921: `if-no-files-found: error` must not leave a broken lane with no artifact at all."""
+    steps = _workflow(GUI)["jobs"]["report"]["steps"]
+    blocked = next(step for step in steps if step.get("id") == "blocked")
+    assert (
+        blocked["if"] == "${{ !cancelled() && (steps.install.outcome != 'success' "
+        "|| steps.browser.outcome != 'success') }}"
+    )
+    assert ".ppma/gui-results/not-run.json" in blocked["run"]
+    assert '"candidate_sha"' in blocked["run"]
+    assert '"state":"NOT_RUN"' in blocked["run"]
+    # It must run before the case steps, so a later cut-short step cannot remove the receipt.
+    order = [step.get("id") for step in steps]
+    assert order.index("browser") < order.index("blocked") < order.index("execute")
+    upload = next(step for step in steps if step.get("id") == "upload")
+    assert upload["with"]["path"] == ".ppma/gui-results/"
+    assert upload["with"]["if-no-files-found"] == "error"
+    # The step summary must explain the artifact when the lane never reached a GUI case.
+    summary = steps[-1]
+    assert "BLOCKED_OUTCOME" in summary["env"]
+    assert "not-run.json" in summary["run"]
+
+
 def test_gui_artifact_stays_out_of_the_nightly_findings_download() -> None:
     """F5: attempt-unique, yet it must not match the soak/live `*-<run-id>-*` pattern."""
     gui_name = next(

@@ -159,6 +159,25 @@ jobs:
           # libraries are provisioned on the host once instead (docs/specs/gui-browser-checks.md).
           uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install chromium
 
+      - name: Record why no GUI case can run
+        id: blocked
+        # A failed install or browser step used to leave `.ppma/gui-results/` absent, so the
+        # `if-no-files-found: error` upload had nothing to publish and the red run carried no
+        # receipt at all — the reader could not tell a broken lane from a broken GUI (#1921).
+        # This runs before the case steps so the receipt exists even if they are then cut short.
+        if: ${{ !cancelled() && (steps.install.outcome != 'success' || steps.browser.outcome != 'success') }}
+        shell: bash
+        env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          BROWSER_OUTCOME: ${{ steps.browser.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p .ppma/gui-results
+          printf '{"candidate_sha":"%s","state":"NOT_RUN","reason":"install=%s browser=%s"}\n' \
+            "$GITHUB_SHA" "$INSTALL_OUTCOME" "$BROWSER_OUTCOME" \
+            > .ppma/gui-results/not-run.json
+          cat .ppma/gui-results/not-run.json
+
       - name: Execute isolated EN/ZH request-box and Settings control cases
         id: execute
         timeout-minutes: 24
@@ -262,6 +281,7 @@ jobs:
           CANONICAL_OUTCOME: ${{ steps.canonical.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
           UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          BLOCKED_OUTCOME: ${{ steps.blocked.outcome }}
         run: |
           {
             echo "## GUI controls: fake-profile browser (report-only)"
@@ -269,6 +289,9 @@ jobs:
             echo "Source SHA: \`$GITHUB_SHA\`"
             echo "Standalone: \`$EXECUTE_OUTCOME\`; validation: \`$VALIDATE_OUTCOME\`."
             echo "Canonical fake runner: \`$CANONICAL_OUTCOME\`; receipt: \`$VERIFY_OUTCOME\`; artifact: \`$UPLOAD_OUTCOME\`."
+            if [[ "$BLOCKED_OUTCOME" == success ]]; then
+              echo "The install or the browser did not succeed; the artifact's \`not-run.json\` names which, and no GUI case was judged."
+            fi
             if [[ "$EXECUTE_OUTCOME" == success && "$VALIDATE_OUTCOME" == success &&
                   "$CANONICAL_OUTCOME" == success && "$VERIFY_OUTCOME" == success &&
                   "$UPLOAD_OUTCOME" == success ]]; then
