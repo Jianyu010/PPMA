@@ -166,7 +166,7 @@ entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.
 | `differs_by` | yes | forces the author to say why this is a separate case, not a repeat |
 | `platforms` | yes | values: `linux`, `macos`, `windows` |
 | `backends` | yes | the backend labels the run is configured with: `openai-compat`, `claude-code`, `jiuwenswarm` and `fake` (the no-model backend of the separate fake jobs, §13 D7); `any` matches every live one, never `fake` (§7.1) |
-| `repeats` | no, default 3 | an ordinary nightly case uses 1 repeat whatever this says; only a case bound to the reviewed `short-task-performance-pack` capability in `coverage.yaml` runs its declared 3 (§17.3) |
+| `repeats` | no, default 3 | an ordinary nightly case uses 1 repeat whatever this says; only a case validly bound to the reviewed `short-task-performance-pack` capability in `coverage.yaml` runs its declared 3 (§17.3). A binding with no valid bound case yields no pack, so every nightly case runs 1 |
 | `budget.calls`, `budget.minutes` | yes | summed over `nightly` cases for the nightly budget (§11.1) |
 | `setup` | yes | §5.2 |
 | `steps` | yes, ≥ 1 unless `entrypoint` is set | §5.3; `steps: []` is valid only with `entrypoint` |
@@ -387,8 +387,11 @@ scenario has more than one, all run. The nightly does not rotate cases.
   NOT_RUN case.
 - `budget.minutes` exceeded: the case run is `FAIL (timeout)`.
 - Failure retry (nightly only, §9): a nightly case that failed **only** on predicates or the judge
-  is run once more; both attempts are recorded and the second decides. A hard-invariant failure
-  (§8.1) is never retried: it fails the case, and so the scenario, whatever another attempt does.
+  gets **one** soft retry **per case, not per repeat**, recorded on the failing repeat; both
+  attempts are recorded and the second decides. Its calls/minutes stay in budget and cost
+  accounting, and a case or repeat that needed a retry cannot seed or confirm a performance cohort
+  (§17.3). A hard-invariant failure (§8.1) is never retried: it fails the case, and so the
+  scenario, whatever another attempt does.
 - **Runner capability and cancellation (#1286 §13):** every run records the session probe
   (`scripts/ci_capability_probe.py`) in its receipt under `capabilities` — platform, session,
   display proof, method and `probed_at` — so a receipt says which machine it came from rather than
@@ -629,17 +632,18 @@ and three-cadence artifacts are still pending #1283/#1284/#988.
 
 | Run | Cases counted | Scenario passes when | Retry |
 |---|---|---|---|
-| nightly | applicable `nightly`-tier cases, `active` plus quarantined ones past `until` | every counted case passes | a predicate or judge failure runs once more and the second attempt decides; hard-invariant failures are not retried (§7.2) |
+| nightly | applicable `nightly`-tier cases, `active` plus quarantined ones past `until` | every counted case passes | one predicate-or-judge retry per case, recorded on the failing repeat, and the second attempt decides; hard-invariant failures are not retried (§7.2) |
 | weekly | required nightly/weekly obligations plus ordinary selected cases (§17) | every required behaviour and deterministic case passes; rollback and calibrated metrics pass; an ordinary non-required stochastic case is diagnostic, not a weekly bar (its §9.1 verdict is reported and triaged; a hard-invariant failure still fails) | none |
-| biweekly | weekly obligations plus every required biweekly/matrix/manual obligation (§17) | all required behaviours pass on every required row; 2/3 only within equivalent stochastic repeats/variants; all required sign-offs and calibrated metrics pass | none |
+| biweekly | weekly obligations plus every required biweekly/matrix/manual obligation (§17) | all required behaviours pass on every required row; 2/3 only within equivalent stochastic repeats/variants of a required behaviour; all required sign-offs and calibrated metrics pass; an ordinary non-required stochastic case is diagnostic, not a biweekly bar (its §9.1 verdict is reported and triaged; a hard-invariant failure still fails) | none |
 
 **A bar case is a counted case that decides the cadence's bar:** every counted case on the nightly
-and biweekly rows; on the weekly row, every required behaviour, deterministic edge, equivalent
-stochastic variant and required-row evidence, but not an ordinary non-required stochastic case.
-An ordinary non-required weekly case still receives its §9.1 case verdict and a triage record;
-its failure or incomplete result is reported but neither sets nor blocks the weekly checkpoint.
-There is no aggregate vote over ordinary cases, so one ordinary failure never compensates for
-another or for a required result.
+row; on the weekly and biweekly rows, every required behaviour, deterministic edge, equivalent
+stochastic variant of a required behaviour, required-row evidence and required manual sign-off,
+but not an ordinary non-required stochastic case. An ordinary non-required weekly or biweekly
+case still receives its §9.1 case verdict and a triage record; its failure or incomplete result is
+reported but neither sets nor blocks that cadence's checkpoint, release or other gate. There is no
+aggregate vote over ordinary cases, so one ordinary failure never compensates for another or for a
+required result.
 
 **Apply §17's required obligations before the legacy counting layer below.** Lifecycle
 exclusion cannot erase required coverage. The existing offline voting API remains a rollout
@@ -665,9 +669,9 @@ row**, or when the defined vote cannot be met even if all incomplete bar cases p
 of one required behaviour; there is no aggregate vote over ordinary cases); otherwise **BLOCKED**
 for an incomplete bar case (including `NOT_RUN (cap)`), a **counted manual case** without a current
 `PASS` sign-off **on each required row it lists**, or applicable cases with none counted;
-otherwise **PASS** if the vote is met. An incomplete ordinary non-required weekly stochastic case
-is reported and triaged but neither fails nor blocks the weekly bar. A scenario with no applicable
-case is omitted and listed in `run.json.not_applicable`, not BLOCKED. Old-SHA/hash/platform/
+otherwise **PASS** if the vote is met. An incomplete ordinary non-required weekly or biweekly
+stochastic case is reported and triaged but neither fails nor blocks that cadence's bar. A
+scenario with no applicable case is omitted and listed in `run.json.not_applicable`, not BLOCKED. Old-SHA/hash/platform/
 backend/agent/model FAIL sign-offs are STALE, never current failures. **Required and optional rows
 (§6, §13 D10):**
 every manual row is required except macOS, which PPMA marks optional. A missing, stale or `FAIL`
@@ -784,21 +788,23 @@ No model calls, no network (invariant 12):
    `since` is not in the future. A past `until` is valid (§10: the case counts again); the check only prints a notice
    that the status can go back to `active`.
 7. **Nightly budget:** for each non-retired `nightly` case **whose scenario is also not retired**
-   let `r = max(1, repeats)` be its planned repeat count and let `budget.calls`/`budget.minutes`
-   be its per-attempt budget. Sum `2 * r * budget.calls` and `2 * r * budget.minutes` over those
-   cases: every planned repeat gets one controlled attempt plus one soft-retry reserve (§7.2).
-   Both sums must be at most `NIGHTLY_CALL_BUDGET` and `NIGHTLY_MINUTE_BUDGET` (constants in
-   `schema.py`; start at 300 calls and 45 minutes, §13 D5), and they include the performance pack
-   and every remaining nightly anchor. The nightly passes `--max-calls NIGHTLY_CALL_BUDGET`, so
-   the run's hard combined cap and the checked budget are the same 300-call/45-minute cap; the
-   reserve is inside it, not additional. A pack whose repeats and retry reserve leave another
-   nightly case unreserved is not admitted; reduce or move the pack, never raise the cap or drop
-   an anchor. A repeat that needed a retry, and any retried attempt, cannot seed or confirm a
-   qualified cohort. Repeat-aware admission is part of the approved target: the current validator
-   still assumes the ordinary one-attempt/one-retry shape, and #2039/#2054 must implement this
-   formula before any pack is selected. **Fake-profile cases** (every listed backend is `fake`,
-   §13 D7) are left out
-   of both live sums: they run in a separate nightly job, and `2 * max(1, repeats) *
+   let `r` be its **effective** repeat count: `3` only for a case validly bound to the reviewed
+   `short-task-performance-pack`, otherwise `1` (§17.3), and let `budget.calls`/`budget.minutes`
+   be its per-attempt budget. Sum `(r + 1) * budget.calls` and `(r + 1) * budget.minutes` over
+   those cases: `r` controlled attempts plus **one** soft-retry reserve per **case**, not per
+   repeat (§7.2). An ordinary `r = 1` case reserves 2x its per-attempt budget; a valid
+   three-repeat pack case reserves 4x. Both sums must be at most `NIGHTLY_CALL_BUDGET` and
+   `NIGHTLY_MINUTE_BUDGET` (constants in `schema.py`; start at 300 calls and 45 minutes, §13 D5),
+   and they include the performance pack and every remaining nightly anchor. The nightly passes
+   `--max-calls NIGHTLY_CALL_BUDGET`, so the run's hard combined cap and the checked budget are the
+   same 300-call/45-minute cap; the reserve is inside it, not additional. A pack whose repeats and
+   retry reserve leave another nightly case unreserved is not admitted; reduce or move the pack,
+   never raise the cap or drop an anchor. A repeat that needed a retry, and any retried attempt,
+   cannot seed or confirm a qualified cohort. Repeat-aware admission is part of the approved
+   target: the current validator still assumes the ordinary one-attempt/one-retry shape, and
+   #2039/#2054 must implement this formula before any pack is selected. **Fake-profile cases**
+   (every listed backend is `fake`, §13 D7) are left out
+   of both live sums: they run in a separate nightly job, and `(effective r + 1) *
    budget.minutes` summed over the non-retired **nightly-tier** fake-only cases (in non-retired
    scenarios) is at most `NIGHTLY_FAKE_MINUTE_BUDGET` (45, in `schema.py`). Weekly- and
    biweekly-tier fake cases are not summed; their jobs are bounded by their own timeouts (#1487).
@@ -913,7 +919,7 @@ Decided by the owner on 2026-10-26 (#1476):
 | D1 | Manual cases: separate required sign-off, or votes? | separate required sign-off (§9) |
 | D2 | Feature gate escape hatch: allowed with maintainer approval, or none? | allowed with a maintainer's approving review; the rule may leave report-only mode (#1292) |
 | D3 | Probation length | one green weekly |
-| D4 | Weekly/biweekly bar (superseded 2026-10-29, #2038) | §17: every required capability and deterministic edge passes; majority only within equivalent stochastic repeats/variants; weekly also proves recovery and calibrated metrics |
+| D4 | Weekly/biweekly bar (superseded 2026-10-29, #2038) | §17: every required capability and deterministic edge passes; majority only within equivalent stochastic repeats/variants; ordinary non-required stochastic cases are diagnostic on both weekly and biweekly; weekly also proves recovery and calibrated metrics |
 | D5 | Nightly budget | 300 calls, 45 minutes for live cases; revised from the first measured weeks |
 | D6 | Quarantine | owner + ≤ 14 days; once expired the case counts again like an active one (its failure fails the scenario); failed votes get a triage record |
 | D7 | Fake-profile cases | their own parallel nightly job and minute cap, outside the live budget (§11.1) |
@@ -1008,9 +1014,10 @@ described here cannot establish full cadence assurance. No workflow is changed b
   not-yet-uploaded artifacts, and the lane executes the candidate tree, so neither may hold the
   write. The tag date is the run's own UTC creation day, never a caller's choice; an existing tag
   naming another SHA is reported and left alone, and a rerun at the proof boundary is `BLOCKED`
-  (§15.1). Its step map is the proof's own evidence, and D4's bar is enforced there: every
-  scenario row must carry its counted flag, and at least one counted (active, non-probation) case
-  must have observed a pass; a probation-only lane runs but can never create a checkpoint. The
+  (§15.1). Its step map is the proof's own evidence, and the legacy D4 aggregate is enforced
+  there: every scenario row must carry its counted flag, and at least one counted (active,
+  non-probation) case must have observed a pass; a probation-only lane runs but can never create
+  a checkpoint. The accepted §17 required bar supersedes that aggregate. The
   Nightly is re-authenticated by run **and** attempt, and both are bound into the proof-manifest
   digest. It freezes no candidate, publishes no release and writes no gate status.
 - `biweekly.yml` (new, #1284, #1288): on the cutoff Tuesday night, on that day's green nightly SHA
@@ -1120,8 +1127,8 @@ Missing/stale/incomplete evidence blocks it. A hard failure always outranks a so
 2/3 voting may decide equivalent stochastic repeats/variants of one behaviour; it cannot allow
 one functional capability or independent required edge to compensate for another. An ordinary
 non-required stochastic case is outside this required bar: its §9.1 case verdict is reported and
-triaged, but it neither sets nor blocks a required cadence result (a hard-invariant failure still
-fails the run).
+triaged, but it neither sets nor blocks the weekly or biweekly required result (a hard-invariant
+failure still fails the run).
 
 Required evidence must carry all inputs needed by its invariants. An entrypoint's boolean,
 missing state/policy, empty ledger, absent provider usage or simulated native display cannot
@@ -1168,23 +1175,29 @@ overhead and physical-ask metrics are separate from successful task cost.
 
 **The nightly performance pack is identified, not inferred.** It is exactly the case IDs or exact
 in-suite selectors bound to the required capability `short-task-performance-pack` in the reviewed
-`tests/scenarios/coverage.yaml` (#2039), authored by #2061. A bound case must be `tier: nightly`,
-apply to the pinned main row, declare `repeats: 3`, and declare the performance metrics it feeds.
-If that binding is absent, empty, or names a non-nightly or retired case, no pack exists and every
-nightly case runs one repeat. An unlisted nightly case never gains the three-repeat exception from
-measuring a metric. Ordinary functional anchors keep one attempt plus their allowed soft retry.
+`tests/scenarios/coverage.yaml` (#2039), authored by #2061. A case is a valid pack case only when
+it is `tier: nightly`, applies to the pinned main row, explicitly declares `repeats: 3`, declares
+at least one performance metric it feeds, and is not retired. Every valid pack case runs three
+repeats; every other nightly case runs one. If the binding is absent, empty, or any bound case
+fails any of those criteria (non-nightly, not applicable to the pinned main row, `repeats` not 3,
+no declared performance metric, or retired), there is no valid pack: ordinary nightly cases still
+run once, but required performance evidence stays NO_BASELINE/BLOCKED and cannot claim a full
+performance PASS. An unlisted nightly case never gains the three-repeat exception from measuring a
+metric. Ordinary functional anchors keep one attempt plus their allowed soft retry.
 
-**Reservation is repeat- and retry-aware.** For each nightly case let `r = max(1, repeats)` and
-let `budget.calls`/`budget.minutes` be its per-attempt budget; reserve
-`2 * r * budget.calls` and `2 * r * budget.minutes`. The `2` covers one controlled attempt plus
-one soft-retry reserve per planned repeat. The sum across the pack and every remaining nightly
-case must fit the same hard 300-call/45-minute combined cap. The soft retry applies to a pack
-repeat's functional verdict only under §7.2's predicate/judge rule; a repeat that needed a retry,
-and any retried attempt, stays in cost/reliability but cannot seed or confirm a qualified cohort.
-If the reserve cannot fit, reduce the pack's repeats/workload or move it to the weekly; never raise
-the cap or skip a required anchor. This is the policy the M4 admission work (#2039/#2054) must
-implement: the current runner does not yet identify or reserve a pack, so no case may claim pack
-status before that lands. Weekly retains its 1,500-call cap and three repeats. Tail P95 needs a
+**Reservation is repeat- and retry-aware.** For each nightly case let `r` be its effective repeat
+count (`3` only for a valid pack case, otherwise `1`) and let `budget.calls`/`budget.minutes` be
+its per-attempt budget; reserve `(r + 1) * budget.calls` and `(r + 1) * budget.minutes`. The `r + 1`
+covers `r` controlled attempts plus **one** soft-retry reserve per **case**, not per repeat:
+2x an ordinary `r = 1` case and 4x a valid three-repeat pack case. The sum across the pack and
+every remaining nightly case must fit the same hard 300-call/45-minute combined cap. The single
+soft retry applies to the case's functional verdict only under §7.2's predicate/judge rule and is
+recorded on the failing repeat; its cost stays in budget/cost accounting, and a case or repeat that
+needed a retry cannot seed or confirm a qualified cohort. If the reserve cannot fit, reduce the
+pack's repeats/workload or move it to the weekly; never raise the cap or skip a required anchor.
+This is the policy the M4 admission work (#2039/#2054) must implement: the current runner does not
+yet identify or reserve a pack or enforce repeat-aware admission, so no case may claim pack status
+before that lands. Weekly retains its 1,500-call cap and three repeats. Tail P95 needs a
 declared load sample count, not an estimate from three timings. Existing #1557 soak regression
 guards remain required while their recent-night comparisons are supplemented by the global
 reference.

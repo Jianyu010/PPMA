@@ -31,7 +31,8 @@ stable identity and fixture paths for run evidence.
 `openai-compat`, `claude-code`, `jiuwenswarm` and `fake`. `any` means any *live* backend and never
 matches `fake`. A case whose only backend is `fake` runs in the separate deterministic nightly
 job: it leaves the live call/minute sums. Nightly-tier fake-only cases are checked instead
-against `NIGHTLY_FAKE_MINUTE_BUDGET` (twice their summed minutes); weekly and biweekly fake cases
+against `NIGHTLY_FAKE_MINUTE_BUDGET` (`(effective r + 1) * budget.minutes` per nightly-tier case,
+where `r` is 3 only for a validly bound performance pack and 1 otherwise); weekly and biweekly fake cases
 are not summed, since their jobs have their own timeouts. A nightly or weekly floor is met only by
 a case that lists `linux` and either a live-row backend (`any`, `openai-compat`) or only `fake`.
 
@@ -171,21 +172,29 @@ one declared manifest step/predicate. The child cannot print raw prompts or
 transcripts into the redacted report. A successful local assertion is only
 `OBSERVED_PASS`: it is **not** trusted physical-request accounting, a
 verified Actions artifact, or a Weekly PASS. On the weekly and biweekly tiers
-the run decides every planned repeat and reports D4's bar in `case_verdicts`
-(two of three repeats per case), `counted_cases`, `counted_passes`, `pass_rate`
-and `pass_rate_warning`; it exits **0** when every planned slot was decided and
-at least one counted case passed, or when the lane has no counted case at all
-(it runs, but can never authorize a checkpoint). A lane whose counted cases all
-failed exits nonzero with `no counted case passed`. The nightly tier keeps its
-all-green bar: every selected case must return a validated `OBSERVED_PASS`, and
-a failure stops the remaining paid attempts.
+the current run decides every planned repeat and reports its legacy D4 aggregate
+in `case_verdicts` (two of three repeats per case), `counted_cases`,
+`counted_passes`, `pass_rate` and `pass_rate_warning`; it exits **0** when every
+planned slot was decided and at least one counted case passed, or when the lane
+has no counted case at all (it runs, but can never authorize a checkpoint). A
+lane whose counted cases all failed exits nonzero with `no counted case passed`.
+The accepted §17 policy supersedes that aggregate: required behaviours,
+deterministic edges, equivalent variants of a required behaviour, required
+rows/sign-offs and calibrated metrics gate, while ordinary non-required
+stochastic cases are diagnostic on both the weekly and biweekly. The nightly
+tier keeps its all-green bar: every selected case must return a validated
+`OBSERVED_PASS`, and a failure stops the remaining paid attempts.
 
-The nightly lane reserves spec §7.2's single retry per case before any child
-starts, and spends it only when an attempt failed **only** on declared
-predicates: the retry is recorded as `retry: 1` on the same `repeat`, the second
+The policy reserve is `(effective r + 1) * budget.calls`/`minutes` per nightly case: `r` is 1
+for an ordinary case and 3 only for a validly bound performance pack, and the single soft retry
+is per case, recorded on the failing repeat, not per repeat (spec §11.1, §17.3). Repeat-aware
+admission is not implemented yet; #2039/#2054 own it. The nightly lane today reserves spec §7.2's
+single retry per case before any child starts, and spends it only when an attempt failed **only**
+on declared predicates: the retry is recorded as `retry: 1` on the same `repeat`, the second
 attempt decides, and both attempts stay in `cases` (with `retried_attempts`
-counting them) so a retry cannot conceal the failure it answered. A declared
-step, declared hard assertion, D9 hard invariant, timeout, cleanup or
+counting them) so a retry cannot conceal the failure it answered. Its calls/minutes stay in
+budget and cost accounting, and a retried case or repeat cannot seed a performance cohort. A
+declared step, declared hard assertion, D9 hard invariant, timeout, cleanup or
 missing-evidence failure is never retried; weekly and biweekly repeats are
 independent samples, not retries. The JSON report remains `BLOCKED` and both
 promotion fields remain `NOT_AUTHORIZED` regardless of exit status.

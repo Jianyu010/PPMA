@@ -1266,12 +1266,19 @@ implementation PRs; this amendment itself enables none.
    known edge/recovery confidence; biweekly adds duration, required platform/backend rows and
    current manual sign-offs on the frozen SHA. The nightly performance pack is exactly the
    reviewed coverage manifest's `short-task-performance-pack` case binding, not any case that
-   happens to report a metric; an unbound nightly case runs one repeat, a bound case its declared
-   three. Reservation is `2 × max(1, repeats) × budget` per nightly case, so every repeat and its
-   allowed soft-retry reserve plus all remaining nightly cases fit the same hard 300-call/45-minute
-   combined cap. The soft retry may decide a pack repeat's functional verdict, but a retried
-   attempt cannot seed a qualified cohort. An unaffordable pack is reduced or moved to the weekly;
-   never raise a cap or drop a required anchor. Weekly keeps three repeats and its 1,500-call cap.
+   happens to report a metric. A bound case is valid only when it is nightly, applies to the
+   pinned main row, declares `repeats: 3`, declares at least one performance metric it feeds, and
+   is not retired. An absent or empty binding, or any invalid bound case, yields no pack: every
+   nightly case runs one repeat and required performance evidence stays NO_BASELINE/BLOCKED.
+   Ordinary nightly cases run one repeat; valid pack cases run three. Reservation is
+   `(effective r + 1) × budget` per nightly case, where `r` is 3 only for a valid pack case and 1
+   otherwise: 2x an ordinary case and 4x a valid three-repeat pack, because the single soft retry
+   is per case, recorded on the failing repeat, not per repeat. Every repeat and that retry reserve
+   plus all remaining nightly cases fit the same hard 300-call/45-minute combined cap. The soft
+   retry may decide a pack repeat's functional verdict, but a retried case or repeat cannot seed a
+   qualified cohort. An unaffordable pack is reduced or moved to the weekly; never raise a cap or
+   drop a required anchor. Repeat-aware admission is future M4 work (#2039/#2054); the current
+   validator does not enforce it. Weekly keeps three repeats and its 1,500-call cap.
    Reuse fake/in-suite proof instead of silently dropping coverage or raising caps.
 5. **Honest rollout.** Report functionality, coverage, recovery and performance separately.
    Bootstrap exceptions cannot be called full cadence PASS. D9's report-only window remains as

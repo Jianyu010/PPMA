@@ -611,8 +611,9 @@ under `gui`.
 
 **Nightly budget check**
 - There are 18 live nightly cases. At about 5 calls each, plus about 40 for the soak case, that is
-  about 125 calls. Doubled for the retry reserve it is about 250, under the 300 cap. Measure this
-  before trusting it.
+  about 125 calls. Doubled for the ordinary one-retry-per-case reserve it is about 250, under the
+  300 cap before a valid three-repeat performance pack, which reserves 4x its per-attempt budget.
+  Measure this before trusting it.
 - The 13 A·fake nightly cases cost 0 calls but about 1 min each. They run in their own parallel
   job with their own minute cap (decision 2).
 
@@ -859,12 +860,18 @@ reset and reference revisions remain auditable.
 Budget is a hard admission limit, not a reason to omit required anchors. Existing 300 live calls /
 45 minutes and weekly 1,500 calls include reserves, retained soak/live and the nightly
 three-repeat performance pack. The pack is exactly the reviewed coverage manifest's
-`short-task-performance-pack` case binding authored by #2061; an unbound nightly case runs one
-repeat. Admission reserves `2 × max(1, repeats) × budget` per nightly case (one attempt plus one
-soft-retry reserve for every declared repeat), including all remaining nightly anchors, inside
-the same combined cap; an unaffordable pack is reduced or moved to the weekly, never fitted by
-raising a cap or dropping an anchor. Retried attempts stay in cost accounting but cannot seed a
-qualified cohort. The 2026-10-26 173-case/1,350-call estimate in §4 is historical; it excludes
+`short-task-performance-pack` case binding authored by #2061. A bound case is valid only when it
+is nightly, applies to the pinned main row, declares `repeats: 3`, declares at least one
+performance metric it feeds, and is not retired. If the binding is absent or empty, or any bound
+case fails any criterion, no valid pack exists: every nightly case runs one repeat and required
+performance evidence stays NO_BASELINE/BLOCKED. Admission reserves `(effective r + 1) × budget`
+per nightly case, where `r` is 3 only for a valid pack case and 1 otherwise: `r` attempts plus one
+soft-retry reserve per case (not per repeat), so 2x an ordinary case and 4x a valid three-repeat
+pack case, including all remaining nightly anchors, inside the same combined cap; an unaffordable
+pack is reduced or moved to the weekly, never fitted by raising a cap or dropping an anchor.
+Retried case/repeats stay in cost accounting but cannot seed a qualified cohort. Repeat-aware
+admission is future M4 work (#2039/#2054); the current validator does not enforce it. The
+2026-10-26 173-case/1,350-call estimate in §4 is historical; it excludes
 additions and full retained-lane reserves. #2039/#2054 consume #2061's workload inventory to
 generate a combined admission report from actual manifests before enabling assurance. Use exact
 in-suite/fake proofs and reduce redundant live variants before proposing any explicit owner budget

@@ -169,11 +169,14 @@ earlier green eligible run medians**. Fewer than five is `NO_BASELINE`, not `PAS
 median of three repeats is compared to the median of those five, with signed deltas, percent,
 range, median absolute deviation (MAD), sample count, and a compact Markdown report. An ordinary
 nightly case's single repeat is retained as evidence but **cannot enter the five-run performance
-baseline or be used as a comparison candidate**; only a case bound to the reviewed nightly
-performance pack that completed exactly three first-attempt, quality-qualified repeats can. Both
-historical and candidate measurements require exactly three completed repeats, and a retried
-repeat or retried attempt never seeds a baseline. Failed/stale/probation/incomplete evidence
-never seeds the baseline.
+baseline or be used as a comparison candidate**; only a case validly bound to the reviewed nightly
+performance pack (standard §4.1, regression-scenarios §17.3) that completed exactly three
+first-attempt, quality-qualified repeats can. An absent binding, or any bound case that is not
+nightly, does not apply to the pinned main row, does not declare `repeats: 3`, declares no
+performance metric, or is retired, yields no valid pack: no nightly case can train these
+references and required performance stays NO_BASELINE/BLOCKED. Both historical and candidate
+measurements require exactly three completed repeats, and a retried repeat or retried attempt
+never seeds a baseline. Failed/stale/probation/incomplete evidence never seeds the baseline.
 
 The proposed 5% boundary is strict (`>5%`); `>20%` gives `CRITICAL` for calibrated metrics.
 Upward token/cost/latency moves and downward accuracy moves warn. **Downward token movement also
