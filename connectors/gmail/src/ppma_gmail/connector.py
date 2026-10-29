@@ -453,6 +453,11 @@ class GmailConnector:
             return
         body = {
             **content,
+            # The assignment's own id (ADR-0046 point 2): every report of this thread-and-task is
+            # the same item, so PPMA updates the entry the first one made instead of adding one
+            # per state (#1279). The stored key, so a task the connector already holds keeps its
+            # id when a reply rewords it.
+            "id": key,
             "change": "new" if previous is None else "changed",
             "previous_due": None if previous is None else _due_at(previous),
         }

@@ -136,6 +136,7 @@ ASSIGNMENT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "required": [
+        "id",
         "upstream_id",
         "thread_id",
         "work",
@@ -151,6 +152,13 @@ ASSIGNMENT_SCHEMA: dict[str, Any] = {
         "previous_due",
     ],
     "properties": {
+        "id": {
+            "type": "string",
+            "description": (
+                "The assignment's own id: one thread and one task. PPMA keeps one entry per "
+                "assignment and updates it as the notice moves (ADR-0046 point 2, #1279)."
+            ),
+        },
         "upstream_id": {"type": "string"},
         "thread_id": {"type": "string"},
         "work": {"type": "string", "description": "The thread's work URI (ADR-0041)."},

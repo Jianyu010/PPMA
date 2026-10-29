@@ -724,7 +724,7 @@ def test_the_payload_is_closed_and_labelled_personal() -> None:
     notice = education.extract(mail("CS 101 Homework 1 due November 3, 2026", ""))
     assert notice is not None
     jsonschema.validate(
-        {**notice.fact(), "change": "new", "previous_due": None},
+        {**notice.fact(), "id": notice.key, "change": "new", "previous_due": None},
         declared.payload_schema,
     )
 
@@ -869,6 +869,8 @@ async def test_a_reply_that_moves_the_deadline_is_one_change(tmp_path: Path) -> 
     found = assignments(messages)
     assert len(found) == 2
     first, second = found
+    # #1279: both reports name the one assignment, so PPMA updates one entry instead of adding one.
+    assert first["payload"]["id"] == second["payload"]["id"]
     assert first["payload"]["change"] == "new"
     assert second["payload"]["change"] == "changed"
     assert second["payload"]["previous_due"] == "2026-11-03T23:59:00-08:00"
@@ -909,6 +911,27 @@ async def test_a_reply_that_moves_the_deadline_from_a_day_to_a_day_is_one_change
     assert [message["payload"]["change"] for message in found] == ["new", "changed"]
     assert found[1]["payload"]["previous_due"] == "2026-11-03T23:59:00-08:00"
     assert found[1]["payload"]["due"]["at"] == "2026-11-10T23:59:00-08:00"
+
+
+@pytest.mark.anyio
+async def test_two_tasks_in_one_thread_are_two_items(tmp_path: Path) -> None:
+    """#1279: the fold is one assignment, not one thread, so a second task keeps its own entry."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(upstream, "hw3", "Homework 3 due November 3, 2026", "", thread="week10")
+    receive(upstream, "hw4", "Homework 4 due November 10, 2026", "", thread="week10")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 2
+    first, second = found
+    assert first["payload"]["thread_id"] == second["payload"]["thread_id"] == "week10"
+    assert first["payload"]["id"] != second["payload"]["id"]
 
 
 @pytest.mark.anyio
