@@ -935,6 +935,30 @@ async def test_two_tasks_in_one_thread_are_two_items(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_numbered_tasks_of_one_kind_in_a_thread_are_two_items(tmp_path: Path) -> None:
+    """#1279 review F1: word overlap must never fold two numbered tasks of the same kind, however
+    much of the subject they share ("CS 101 Problem Set 3" and "CS 101 Problem Set 4")."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(upstream, "ps3", "CS 101 Problem Set 3 due November 3, 2026", "", thread="cs101-week")
+    receive(upstream, "ps4", "CS 101 Problem Set 4 due November 10, 2026", "", thread="cs101-week")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 2
+    first, second = found
+    assert first["payload"]["change"] == second["payload"]["change"] == "new"
+    assert first["payload"]["id"] != second["payload"]["id"]
+    assert first["payload"]["previous_due"] is None
+    assert second["payload"]["previous_due"] is None
+
+
+@pytest.mark.anyio
 async def test_a_reminder_with_the_same_deadline_is_not_a_change(tmp_path: Path) -> None:
     upstream = FakeGmail()
     messages: dict[str, Any] = {}

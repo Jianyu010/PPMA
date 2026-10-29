@@ -184,6 +184,20 @@ def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
     return _assignment_state(previous) == _assignment_state({**content, "due": settled})
 
 
+def _same_words(wanted: set[str], other: set[str]) -> bool:
+    """Whether two task slugs name one assignment: one contains the other's words, and what the
+    longer adds is not a number that tells two tasks apart ("Problem Set 3" vs "Problem Set 4")."""
+    if not wanted or not other:
+        return False
+    if wanted <= other:
+        differing = other - wanted
+    elif other <= wanted:
+        differing = wanted - other
+    else:
+        return False
+    return not any(char.isdigit() for word in differing for char in word)
+
+
 class _InstallChanged(Exception):
     """A move to another PPMA install reset sensing while this sync was running."""
 
@@ -480,21 +494,24 @@ class GmailConnector:
     ) -> tuple[Any, ...] | None:
         """The stored assignment ``notice`` extends, when one thread holds the same task.
 
-        A reply keeps the thread and usually most of the subject; the task's words decide, so
-        "Problem Set 3" and "Problem set 3 — revised" stay one assignment while "Homework 3" and
-        "Homework 4" in one thread stay two.
+        A reply keeps the thread and usually most of the subject; the task's words decide. A
+        reword adds or drops modifiers, so one slug's words contain the other's: "Problem Set 3"
+        and "Problem set 3 — revised" stay one assignment. A word only one side has that carries
+        a number names a different task, so "Homework 3" and "Homework 4", or "CS 101 Problem
+        Set 3" and "CS 101 Problem Set 4", stay two (#1279 review F1).
         """
         wanted = set(notice.slug.split())
-        best: tuple[float, tuple[Any, ...]] | None = None
+        best: tuple[int, tuple[Any, ...]] | None = None
         for key, slug, payload in conn.execute(
             "SELECT key, slug, payload FROM gmail_assignments WHERE thread_id=?",
             (notice.thread_id,),
         ).fetchall():
             other = set(str(slug).split())
-            union = wanted | other
-            overlap = len(wanted & other) / len(union) if union else 0.0
-            if overlap >= 0.5 and (best is None or overlap > best[0]):
-                best = (overlap, (key, payload))
+            if not _same_words(wanted, other):
+                continue
+            shared = len(wanted & other)
+            if best is None or shared > best[0]:
+                best = (shared, (key, payload))
         return best[1] if best is not None else None
 
     async def sync(self) -> bool:
