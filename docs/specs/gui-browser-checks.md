@@ -306,24 +306,40 @@ Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the CN
 tier-1 self-hosted pool (see "Runner platform" below) and install the locked
 optional `gui` dependency group (Playwright `1.57.0`) and matching Chromium
 **only in this workflow**. `UV_CACHE_DIR` is one lane-private directory for the
-whole pool (`$HOME/.cache/ppma-gui-uv` on the runner user), written to
-`$GITHUB_ENV` by a step before the install because `$HOME` is not an allowed
-expression context and job-level `env` may not use the `runner` context (doing
-so makes GitHub reject the workflow file with no job at all). It is not under
+pool (`$HOME/.cache/ppma-gui-uv` on the runner user), written to `$GITHUB_ENV`
+by a step before the install because `$HOME` is not an allowed expression
+context and job-level `env` may not use the `runner` context (doing so makes
+GitHub reject the workflow file with no job at all). It is not under
 `runner.temp`, which is wiped between jobs, and it is not per runner either: the
-six `ppma-ci-cn-check` runners are one host and one user, so a
-`runner.tool_cache` path made the lane fetch the whole lock six times, cold each
-time, over a link measured at ~29 KB/s to `files.pythonhosted.org` on
-2026-10-29 (dispatch `40810200310` unpacked ~50 MB in thirty minutes on the cold
-`actions-runner-06`). Other soak/live jobs use the default cache, and
-`concurrency` already serialises this lane, so the warm copy has no other user
-and the shared-cache lock that once stalled a trusted Nightly for about 55
-minutes cannot recur. `UV_LOCK_TIMEOUT` is 120 seconds, so a lock left by a step
-killed at its cap fails the next step in two minutes instead of holding it for
-five. The 75-minute sync and 15-minute browser step caps remain fail-closed
-bounds for the one cold fetch the pool pays, not proof that Chromium is
-provisioned: at 29 KB/s a ~90 MB lock needs ~53 minutes, which is why 15
-(dispatch `40806366483`) and then 30 (`40810200310`) both fired mid-download.
+six `ppma-ci-cn-check` runners are one host and one user. It is also not uv's
+default `$HOME/.cache/uv`, which the pool does share, because uv locks a cache
+it writes to: one shared directory would let another lane's download fail this
+install after `UV_LOCK_TIMEOUT`, and let a 75-minute GUI fetch stall the night's
+check, soak and live jobs on their own lock timeout.
+
+The private directory is filled from the pool's warm cache by hardlink —
+`archive-v0`, `wheels-v7`, `interpreter-v4`, `simple-v27` and `builds-v0`, but not
+the `sdists-v10` source archives the `gui` group never builds from — so it never
+starts empty. The step tops up on every run (`cp -aln`), not only into an empty
+directory: a cancelled install leaves a partial cache, and an "only if empty"
+guard would read that as already seeded and never fill the gap. `-n` links only
+what the lane lacks, so a warm run costs a walk of 121k entries (~7 s on the
+host) and picks up whatever the pool fetched since, including new pins. No wheel
+bytes are copied and both caches share one copy of them;
+uv's relative `wheels-v7` links resolve inside the copy (checked on the host), and
+the 121k entries cost ~134 MB of directory metadata once. Both earlier choices
+started empty:
+`runner.tool_cache` made the lane fetch the whole lock six times, once per
+runner, and #1978/#1984 introduced the private directory without seeding it, so
+on 2026-10-29 dispatch `40816388356` spent its entire 75-minute install cap over
+a link measured at ~29 KB/s to `files.pythonhosted.org` and still had not
+fetched the 43.8 MiB playwright wheel, while `$HOME/.cache/uv` already held
+`playwright/1.57.0-py3-none-manylinux1_x86_64` from 2026-10-27.
+`UV_LOCK_TIMEOUT` is 120 seconds, so a lock left by a step killed at its cap
+fails the next step in two minutes instead of holding it for five. The 75-minute sync and 15-minute browser step caps remain
+fail-closed bounds, not proof that Chromium is provisioned: at 29 KB/s a cold
+~90 MB lock needs ~53 minutes, which is why 15 (dispatch `40806366483`) and then
+30 (`40810200310`) both fired mid-download.
 The canonical `tests.scenarios` run starts only when
 both the install and the browser step succeeded: otherwise every case fails at
 `BrowserType.launch` and the receipt reports the GUI controls as broken when the
