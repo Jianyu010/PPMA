@@ -25,7 +25,7 @@ from ppma.core.skeleton.links import node_key, skeleton_deltas
 from ppma.core.skeleton.nodes import Node, decision_node, entry_node, event_node
 from ppma.core.surface.entry import AwareUtc, Entry
 from ppma.core.surface.primitives import Actor
-from ppma.core.surface.size import SIZE_KEY, complete_record
+from ppma.core.surface.size import SIZE_KEY, aim_of, complete_record
 from ppma.core.surface.verb_types import Applied
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
@@ -108,7 +108,8 @@ class Replay:
     trim_threshold: int | None = None
     """A trimming pass's trigger (the size it passed): once the applications ran, the Core lets
     go of what has run its course itself (``shrink``, #835), and the proposal records the size
-    the trim left (``SIZE_KEY``), which moves the next trigger (#953)."""
+    the trim left (``SIZE_KEY``), which moves the next trigger (#953); when that size missed the
+    pass's aim, the record also holds its retry time (#1279)."""
     trim_failed: Mapping[str, Any] | None = None
     """For a trim with a failed ask, the ``SIZE_KEY`` value it records instead of its size: the
     last complete trim's result and a retry time, so a failure never moves the trigger (#1148)."""
@@ -278,7 +279,12 @@ async def build(
         # #953: what a complete trim left moves the next trigger, so it is not repeated every
         # commit; a trim with a failed ask leaves the trigger and waits to retry (#1148).
         failed = replay.trim_failed
-        size = dict(failed) if failed is not None else complete_record(surfaces.size(), now)
+        size = (
+            dict(failed)
+            if failed is not None
+            # #1279: a pass that could not reach its aim (half the trigger) waits to run again.
+            else complete_record(surfaces.size(), now, aim=aim_of(replay.trim_threshold))
+        )
         deltas.append(Delta(key=SIZE_KEY, value=size))
 
     nodes: list[Node] = [

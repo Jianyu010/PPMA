@@ -5,8 +5,10 @@ from datetime import UTC, datetime
 from ppma.core.surface.render import estimate_tokens
 from ppma.core.surface.size import (
     DEFAULT_TRIM_THRESHOLD,
+    TRIM_AIM_SHARE,
     TRIM_HEADROOM,
     TRIM_RETRY,
+    aim_of,
     complete_record,
     failed_record,
     measure,
@@ -30,12 +32,18 @@ def test_the_default_threshold_is_the_owners_64k_tokens() -> None:
     assert measure("x" * 4 * 64_000 + "x", "") > DEFAULT_TRIM_THRESHOLD
 
 
-def test_the_next_trigger_is_the_base_or_what_the_last_trim_left_plus_headroom() -> None:
-    """#953: a trim names no target; the trigger moves past what it left, never below the base."""
+def test_the_next_trigger_is_twice_what_the_last_trim_left_but_never_below_the_base() -> None:
+    """#1279: a trim aims for half the trigger. A pass that got there leaves the trigger where
+    it was (twice what it left); one that could not leaves a trigger twice what it left."""
     assert next_trigger(0, 64_000) == 64_000
-    assert next_trigger(40_000, 64_000) == 64_000
+    assert next_trigger(40_000, 64_000) == 80_000
     assert next_trigger(100_000, 64_000) == round(100_000 * (1 + TRIM_HEADROOM))
-    assert next_trigger(1_000_000, 64_000) > 1_000_000
+    assert TRIM_HEADROOM == 1.0
+    assert next_trigger(100_000, 64_000) == 200_000
+    assert next_trigger(1_000_000, 64_000) == 2_000_000
+    assert TRIM_AIM_SHARE == 0.5
+    assert aim_of(100_000) == 50_000
+    assert aim_of(1) == 1
 
 
 def test_resistance_steps_up_at_the_sticks_and_holds_above_the_last() -> None:
@@ -71,3 +79,24 @@ def test_only_a_complete_trims_result_sets_the_trigger_and_a_failure_waits_to_re
     assert trigger_of(failed_record(None, now), base) == base
     assert retry_at({"retry_at": "not a time"}) is None
     assert retry_at({"retry_at": "2026-10-22T07:00:00"}) is None
+
+
+def test_a_complete_trim_that_missed_its_aim_waits_before_the_next_one() -> None:
+    """#1279: a pass that could not reach half its trigger backs off like a failure, so a
+    surface neither the rules nor the model could shrink is not trimmed on every commit."""
+    now = datetime(2026, 10, 29, 6, tzinfo=UTC)
+    reached = complete_record(40_000, now, aim=50_000)
+    assert reached == {"after": 40_000, "at": now.isoformat(), "complete": True}
+    assert retry_at(reached) is None
+
+    missed = complete_record(60_000, now, aim=50_000)
+    assert retry_at(missed) == now + TRIM_RETRY
+    assert missed["complete"] is True
+    assert missed["after"] == 60_000
+    assert trigger_of(missed, 64_000) == next_trigger(60_000, 64_000)
+    # A record with no aim, or one written before #1279, records no retry time.
+    assert complete_record(60_000, now) == {
+        "after": 60_000,
+        "at": now.isoformat(),
+        "complete": True,
+    }

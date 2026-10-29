@@ -64,9 +64,10 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     assert tasks(agent) == ["ingest.trim"]
     labels = [block.label for block in agent.requests[0].context]
     assert labels == ["VERBS", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "SIZE", "NOW"]
-    assert agent.requests[0].context[3].content == '{"tokens": 70000}'
+    # #1279: the ask is told the size it aims for (half the trigger), not just the current one.
+    assert agent.requests[0].context[3].content == '{"aim": 32000, "tokens": 70000}'
     assert "Compress it as much as\nyou can" in agent.requests[0].instructions
-    assert "There is no size to reach" in agent.requests[0].instructions
+    assert "Aim for about the `aim` size" in agent.requests[0].instructions
 
     changed = entries_of(proposal)
     assert not changed["s1"].active
@@ -83,6 +84,8 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     # #953: what the trim left moves the next trigger.
     after = int(size.ref.split("after=")[1].split()[0])
     assert delta(proposal, SIZE_KEY) == complete_record(after, at(0))
+    # #1279: the pass left the surface below its aim, so the next trim runs at the trigger.
+    assert "retry_at" not in delta(proposal, SIZE_KEY)
     decision = delta(proposal, f"skeleton/nodes/{DECISION}")
     assert {"kind": "caused", "to": OVERSIZE} in decision["links"]
     assert proposal.external_changed is True
@@ -162,8 +165,10 @@ async def test_a_failed_trim_keeps_the_last_complete_trims_result() -> None:
     last = complete_record(100_000, at(-5))
     await write(state, SPACE, [Delta(SIZE_KEY, last)])
 
+    # The rules retire the one overdue situation; the surface that is left still measures over
+    # this low trigger, so the ask runs and fails (#1279 keeps the shrink-first path honest).
     proposal = await ingestor.trim(
-        SPACE, measured=200_000, threshold=125_000, decision_id=DECISION, caused_by=OVERSIZE
+        SPACE, measured=200_000, threshold=1, decision_id=DECISION, caused_by=OVERSIZE
     )
 
     assert not entries_of(proposal)["old1"].active
@@ -172,10 +177,11 @@ async def test_a_failed_trim_keeps_the_last_complete_trims_result() -> None:
     assert trigger_of(recorded, 64_000) == next_trigger(100_000, 64_000)
 
 
-async def test_episodes_past_their_until_bring_an_oversize_surface_below_the_trigger() -> None:
-    """A surface made of app episodes over the trigger, the trim ask timing out: every episode
-    whose ``until`` has passed leaves (#835), the ones still in their time and the held one stay,
-    and what is left is under the trigger. ``until`` alone decides (owner, #1148)."""
+async def test_rules_shrink_an_oversize_surface_before_any_model_ask() -> None:
+    """#1279: the Core retires what has run its course before it asks anything. When that brings
+    the surface under the trigger, the pass makes no model call at all: the episodes whose
+    ``until`` has passed leave, the ones still in their time and the held one stay. ``until``
+    alone decides (owner, #1148)."""
     episodes = [
         _aged(
             entry(
@@ -192,7 +198,9 @@ async def test_episodes_past_their_until_bring_an_oversize_surface_below_the_tri
     ]
     current = _aged(entry("now1", category="episode", text="PR #99 merged", until=at(6)), -1)
     held = _held("h1")
-    ingestor, _, state = build({"ingest.trim": BudgetExhaustedError("ask time budget exhausted")})
+    ingestor, agent, state = build(
+        {"ingest.trim": BudgetExhaustedError("ask time budget exhausted")}
+    )
     await seed(state, *episodes, current, held)
     loaded = await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)
     measured = loaded.size()
@@ -202,6 +210,8 @@ async def test_episodes_past_their_until_bring_an_oversize_surface_below_the_tri
         SPACE, measured=measured, threshold=threshold, decision_id=DECISION, caused_by=OVERSIZE
     )
 
+    assert tasks(agent) == []  # #1279: the rules were enough, so no model was asked
+    assert "brought the surface under the" in proposal.rationale
     changed = entries_of(proposal)
     assert sorted(changed) == sorted(item.entry_id for item in episodes)
     assert not any(item.active for item in changed.values())
@@ -237,6 +247,8 @@ async def test_the_core_trim_never_retires_what_it_may_not() -> None:
     assert "core trim" not in proposal.rationale
     # Nothing changed, yet the trim's result is on record: the next trigger moves (#953).
     assert "after" in delta(proposal, SIZE_KEY)
+    # #1279: the pass could not reach its aim (half the trigger), so it backs off.
+    assert delta(proposal, SIZE_KEY)["retry_at"] == (at(0) + TRIM_RETRY).isoformat()
 
 
 # ---------------------------------------------------------------- sliced trims (#953)

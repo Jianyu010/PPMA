@@ -649,12 +649,14 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
 - After each commit, the Core measures the rendered surface. When it exceeds the **trim
   trigger**, it records an internal event, `ppma.surface_oversize` (its `threshold` is the
   trigger it passed).
-- That event runs a **trimming pass**: a jurisdiction call whose question is "compress the
-  surface as much as you can without losing what matters: merge, retire or summarise entries,
-  and bring `until` forward where it fits". It names no size to reach. The trimming pass uses the
-  same verbs and primitives, so it is recorded like any memory change. It runs in the Ingestor,
-  not the Commander: only the Ingestor changes entries (ADR-0019 keeps action from changing
-  memory).
+- That event runs a **trimming pass**: the Core first lets go of what has run its course by rule
+  (below, no model), then, if the surface is still over the trigger, a jurisdiction call whose
+  question is "compress the surface as much as you can without losing what matters: merge, retire
+  or summarise entries, and bring `until` forward where it fits". It aims for half the trigger it
+  passed (`TRIM_AIM_SHARE`, #1279), told to every ask as `aim`, and stops earlier rather than lose
+  something that matters. The trimming pass uses the same verbs and primitives, so it is recorded
+  like any memory change. It runs in the Ingestor, not the Commander: only the Ingestor changes
+  entries (ADR-0019 keeps action from changing memory).
 - **One ask carries at most a slice** (#953): the surface has no limit, but one trimming ask
   does. A surface within `TRIM_SLICE_TOKENS` (16k, #1148) is shown whole in one `ingest.trim` ask. A
   larger one is cut into slices that each fit: the active entries grouped by category (so merges
@@ -670,11 +672,15 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   jurisdiction, burst, batch and the one-ask intake (§6.2a, §6.3, #1114), the Commander's decide
   ask (§8.2, #1244) and the exit check (§9, #1169): no ask reads the whole surface past a size.
   The base sets where the soft forces start.
-- **The trigger moves** (#953): each trimming pass whose every ask answered records the size it left
-  (`surface/size`, `{"after": tokens, "complete": true}`), also when it changed nothing. The next
-  trigger is the base or that size plus 25% (`TRIM_HEADROOM`), whichever is larger. A surface made
-  mostly of lasting entries is then trimmed again only after it has grown by the headroom, not on
-  every commit. **A failure never moves it** (#1148): a pass with a failed ask keeps the last
+- **The trigger moves, with hysteresis** (#953, #1279): each trimming pass whose every ask
+  answered records the size it left (`surface/size`, `{"after": tokens, "complete": true}`), also
+  when it changed nothing. The next trigger is the base or twice that size (`TRIM_HEADROOM`,
+  100%), whichever is larger. Because the pass aims for half the trigger it passed, a pass that
+  reached the aim leaves the trigger where it was; one that could not leaves it at twice what it
+  left, so the next pass is at least that far off. A pass that did not reach its aim also records
+  `retry_at` one hour ahead, like a failure: a surface neither the rules nor the model can shrink
+  is not trimmed minute after minute. **A failure never moves it** (#1148): a pass with a failed
+  ask keeps the last
   complete pass's result and records `retry_at`, an hour ahead (`TRIM_RETRY`); no trim runs before
   then, and the next one aims at the same trigger. (Before #1148 a failed pass recorded the size it
   measured, and live the trigger climbed from 64k to 337k in a day of timed-out asks. A record from
@@ -685,11 +691,13 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   inside the space's ingest lock, where a user's event waits for it. Each ask gets what is left,
   and a slice not asked in time is a failed ask; the record keeps the first such slice
   (`resume_slice`), and the retry asks from it on, wrapping round, so the tail is reached.
-- **The Core's own trim** (#835, #953): whether the asks failed or answered, the Core
-  then retires, with no model, every situation whose `until` has passed and that nothing holds:
-  it has run its course. It retires nothing still in its time and nothing lasting to make the
-  surface fit, never held work (ADR-0039) and never an entry with open work on it. The pass
-  records each failed ask in its rationale; it is a failure (§15) only when nothing changed.
+- **The Core's own trim** (#835, #953, #1279): before any ask, and again after the asks, the Core
+  retires, with no model, every situation whose `until` has passed and that nothing holds: it has
+  run its course. When the first, rule-only step alone brings the surface under the trigger, the
+  pass asks no model at all: the rules were enough. It retires nothing still in its time and
+  nothing lasting to make the surface fit, never held work (ADR-0039) and never an entry with open
+  work on it. The pass records each failed ask and each rule-only reduction in its rationale; it
+  is a failure (§15) only when nothing changed.
 - **Resistance** (#953): as the surface passes 50% and then 100% of the base, the framings that
   may create entries (jurisdiction, burst, batch, intake) say more firmly to reinforce, update,
   merge or supersede an existing entry, and, at the last level, to give a reason starting "new:"

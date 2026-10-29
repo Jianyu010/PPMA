@@ -7,11 +7,14 @@ judges it needs. It meets two soft forces instead.
 
 - **Trim trigger.** The Core measures the rendered surfaces after each commit and records
   ``ppma.surface_oversize`` above the *trigger*: the base threshold, or, once a trim has run, the
-  size that trim left plus ``TRIM_HEADROOM``, whichever is larger. A trim compresses as much as it
-  can and names no target; the trigger then moves, so a surface made mostly of lasting entries is
-  not trimmed again on every commit, only after it has grown by the headroom again. Only a trim
-  whose every ask answered moves it (#1148): a trim with a failed ask leaves the trigger where it
-  was and is retried at that trigger after ``TRIM_RETRY``, so failures never ratchet it up.
+  size that trim left plus ``TRIM_HEADROOM`` (100%, #1279), whichever is larger. A trim aims for
+  ``TRIM_AIM_SHARE`` of the trigger it passed; the trigger then moves, so a surface made mostly of
+  lasting entries is not trimmed again on every commit, only after it has grown by the headroom
+  again. A complete pass that could not reach its aim records ``retry_at`` (``TRIM_RETRY``), just
+  like a failed one, so a surface neither rules nor the model can shrink is not trimmed minute
+  after minute (#1279). Only a trim whose every ask answered moves the size (#1148): a trim with a
+  failed ask leaves the trigger where it was and is retried at that trigger after ``TRIM_RETRY``,
+  so failures never ratchet it up.
 - **Resistance.** Jurisdiction is told, more firmly at each of ``RESISTANCE_STICKS`` (shares of
   the base threshold), to update what PPMA holds rather than add to it. Above the last stick the
   wording stays the same however large the surface grows; adding is never refused.
@@ -28,8 +31,15 @@ DEFAULT_TRIM_THRESHOLD = 64_000
 """The base threshold, in tokens of rendered surface (owner decision, spec §10): the first size
 at which a trimming pass runs, and the unit of the resistance sticks."""
 
-TRIM_HEADROOM = 0.25
-"""How much a surface must grow past what the last trim left before the next one runs."""
+TRIM_HEADROOM = 1.0
+"""How much a surface must grow past what the last trim left before the next one runs (#1279).
+
+A trim aims for half the trigger it passed (``TRIM_AIM_SHARE``), so a pass that reached its aim
+leaves the trigger where it was, and one that could not leaves a trigger twice what it left."""
+
+TRIM_AIM_SHARE = 0.5
+"""The share of the trigger a trim aims for (#1279). The space below it is the hysteresis band:
+the next pass is at least that far off, instead of just above what the last one left."""
 
 RESISTANCE_STICKS = (0.5, 1.0)
 """The shares of the base threshold at which jurisdiction's resistance to new entries steps up."""
@@ -39,9 +49,10 @@ TRIM_RETRY = timedelta(hours=1)
 
 SIZE_KEY = "surface/size"
 """The state key holding the last complete trim's result, ``{"after": tokens, "at": time,
-"complete": true}``, and, after a trim with a failed ask, ``retry_at``: the earliest time the next
-trim may run (#1148). A record without ``complete`` was written before #1148, possibly by a
-failed trim, so its ``after`` is not trusted: the trigger is the base until a complete trim."""
+"complete": true}``, and ``retry_at``: the earliest time the next trim may run, after a trim with
+a failed ask (#1148) or a complete pass that could not reach its aim (#1279). A record without
+``complete`` was written before #1148, possibly by a failed trim, so its ``after`` is not
+trusted: the trigger is the base until a complete trim."""
 
 
 def measure(rendered_external: str, rendered_internal: str) -> int:
@@ -54,6 +65,11 @@ def next_trigger(after: int, base: int) -> int:
     return max(base, math.ceil(after * (1 + TRIM_HEADROOM)))
 
 
+def aim_of(trigger: int) -> int:
+    """The size a trim aims for: ``TRIM_AIM_SHARE`` of the trigger it passed (#1279)."""
+    return max(1, math.ceil(trigger * TRIM_AIM_SHARE))
+
+
 def last_after(record: Mapping[str, Any] | None) -> int | None:
     """The size the last complete trim left, from a ``SIZE_KEY`` value; None when there is none."""
     if record is None or record.get("complete") is not True:
@@ -64,9 +80,13 @@ def last_after(record: Mapping[str, Any] | None) -> int | None:
     return after
 
 
-def complete_record(after: int, now: datetime) -> dict[str, Any]:
-    """The ``SIZE_KEY`` value after a trim whose every ask answered: the size it left."""
-    return {"after": after, "at": now.isoformat(), "complete": True}
+def complete_record(after: int, now: datetime, *, aim: int | None = None) -> dict[str, Any]:
+    """The ``SIZE_KEY`` value after a trim whose every ask answered: the size it left, and,
+    when the pass could not reach ``aim``, the time it may run again (#1279)."""
+    found: dict[str, Any] = {"after": after, "at": now.isoformat(), "complete": True}
+    if aim is not None and after > aim:
+        found["retry_at"] = (now + TRIM_RETRY).isoformat()
+    return found
 
 
 def trigger_of(record: Mapping[str, Any] | None, base: int) -> int:
