@@ -710,7 +710,7 @@ def test_publish_refuses_a_merge_commit_with_a_frozen_first_parent() -> None:
     """#1284 F2: extra merge parents cannot be tagged as a frozen release."""
     files = {
         ("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.0"),
-        ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\\n"),
+        ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
     }
     gh = FakeGitHub(
         files=files,
