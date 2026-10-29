@@ -17,7 +17,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, LiveInvocation
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.harnesses._live import LiveChannel
-from ppma.hyper_agent.ports import AskBudget, AskRequest, ContextBlock, TextShape
+from ppma.hyper_agent.ports import AskBudget, AskRequest, ContextBlock, JsonShape, TextShape
 
 NOW = datetime(2026, 10, 28, 10, 0, tzinfo=UTC)
 ENV = {"PATH": "/usr/bin", "HOME": "/h"}
@@ -95,6 +95,63 @@ def _agent(runner: Any) -> ClaudeCodeAgent:
     )
 
 
+class _ShapeFailingRunner:
+    """A live ask whose first answer is not JSON, so the adapter re-asks once.
+
+    Each turn's answer is derived from the user message it answers, so an answer that comes from
+    a replayed input is visible in the parsed result. The mailbox is read the way the runner's
+    pump reads it: whatever is waiting, then the results in the order the messages were written.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[LiveInvocation] = []
+        self.waiting = asyncio.Event()
+
+    @staticmethod
+    def _answer(text: str, first_session: bool) -> str:
+        if "### PREVIOUS ANSWER" in text:
+            return '{"verdict": "noise"}'
+        if text.strip() == "the build is green again":
+            # The first session's last turn misses the shape, which is what asks for a re-ask;
+            # run again in the re-ask it would be a well-formed answer, so an answer taken from
+            # the replayed turn is visible as "stale" rather than as a shape failure.
+            return "not json either" if first_session else '{"verdict": "stale"}'
+        return "not json"
+
+    async def __call__(self, call: LiveInvocation) -> CompletedRun:
+        self.calls.append(call)
+        first_session = len(self.calls) == 1
+        self.waiting.set()
+        written = [call.message, *(call.encode(text) for text in call.replay)]
+        # The test delivers its input during the first session; a session that is asked again
+        # for an answer is not where this test puts one, so it does not wait for one.
+        if first_session:
+            arrived = await call.inbox.take()
+            assert arrived is not None, "the test delivered a message"
+            written.append(call.encode(arrived))
+        for message in written:
+            call.on_line(_result(self._answer(_text(message), first_session), _uuid(message)))
+        return CompletedRun(0, b"", b"")
+
+
+def _json_request(channel: LiveChannel | None) -> AskRequest:
+    return AskRequest(
+        task="mission.run",
+        instructions="carry out the goal",
+        question="Carry out the goal and report.",
+        shape=JsonShape(
+            {
+                "type": "object",
+                "properties": {"verdict": {"type": "string"}},
+                "required": ["verdict"],
+            }
+        ),
+        context=(ContextBlock("NOW", json.dumps(NOW.isoformat())),),
+        budget=AskBudget(max_seconds=30.0),
+        live=channel,
+    )
+
+
 def _request(channel: LiveChannel | None) -> AskRequest:
     return AskRequest(
         task="mission.run",
@@ -141,6 +198,22 @@ async def test_a_retried_session_is_handed_the_input_the_failed_one_had_taken() 
     await _agent(retry).ask(_request(channel))
 
     assert retry.calls[0].replay == ("the build is green again",)
+
+
+@pytest.mark.anyio
+async def test_a_shape_reask_does_not_rerun_input_the_first_session_answered() -> None:
+    """A re-ask corrects an answer; the input that produced it already ran and must not again."""
+    channel = LiveChannel()
+    runner = _ShapeFailingRunner()
+    running = asyncio.create_task(_agent(runner).ask(_json_request(channel)))
+    await runner.waiting.wait()
+
+    assert channel.deliver("the build is green again") is True
+
+    answer = await running
+
+    assert answer.json == {"verdict": "noise"}, "the re-ask's answer, not the replayed turn's"
+    assert runner.calls[1].replay == (), "the input already ran in the session being corrected"
 
 
 @pytest.mark.anyio

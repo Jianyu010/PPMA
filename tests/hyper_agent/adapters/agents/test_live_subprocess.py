@@ -256,6 +256,27 @@ async def test_a_session_cut_short_by_its_bound_leaves_no_task_behind(tmp_path: 
 
 
 @pytest.mark.anyio
+async def test_a_child_that_exits_without_answering_closes_the_mailbox(tmp_path: Path) -> None:
+    """Nothing reads the mailbox once the session is over, whatever ended it (#1910)."""
+    channel = LiveChannel()
+
+    call = LiveInvocation(
+        argv=(sys.executable, "-c", "import sys; sys.stdout.write('bye\\n'); sys.exit(3)"),
+        message=_Encoder()("first"),
+        timeout=30.0,
+        env=_env(),
+        cwd=tmp_path,
+        inbox=channel,
+        encode=_Encoder(),
+        on_line=lambda line: True,  # no result decides this session
+    )
+
+    await asyncio.wait_for(run_live_subprocess(call), 30)
+
+    assert channel.closed, "no reader survives the session, so nothing may be accepted"
+
+
+@pytest.mark.anyio
 async def test_a_child_that_exits_before_an_answer_returns_what_it_wrote(tmp_path: Path) -> None:
     channel = LiveChannel()
 

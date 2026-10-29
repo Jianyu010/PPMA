@@ -296,7 +296,7 @@ class ClaudeCodeAgent:
                 if reask is not None:
                     text = f"{prompt}\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
                 if request.live is not None:
-                    return await live_call(text)
+                    return await live_call(text, replay=reask is None)
                 transcript = _Transcript()
                 invocation = Invocation(
                     argv=argv,
@@ -311,8 +311,14 @@ class ClaudeCodeAgent:
                 opened.update(index for index, path in files.items() if path in read)
                 return raw
 
-            async def live_call(text: str) -> RawAnswer:
-                """One streaming session: the input stays open for what arrives while it runs."""
+            async def live_call(text: str, *, replay: bool) -> RawAnswer:
+                """One streaming session: the input stays open for what arrives while it runs.
+
+                ``replay`` carries what an earlier session of this ask took and never ran. It is
+                true for a retry, which starts from the same request; false for a re-ask, whose
+                session already ran that input and whose answer is being corrected, so replaying
+                it would answer the wrong turn.
+                """
                 assert request.live is not None
                 session = _LiveSession()
                 invocation = LiveInvocation(
@@ -324,8 +330,7 @@ class ClaudeCodeAgent:
                     inbox=request.live,
                     encode=session.message,
                     on_line=session.feed,
-                    # A retry is a new session: input the last one took goes into this one too.
-                    replay=request.live.taken(),
+                    replay=request.live.taken() if replay else (),
                 )
                 run = await self._invoke_live(invocation, request.task)
                 raw, read = self._parse(

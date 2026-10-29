@@ -57,6 +57,11 @@ class LiveChannel:
         """What this mailbox has handed out, oldest first: a new session replays it."""
         return tuple(self._taken)
 
+    @property
+    def closed(self) -> bool:
+        """Whether the mailbox has ended: ``deliver`` accepts nothing more."""
+        return self._closed
+
     def close(self) -> None:
         """End the mailbox: nothing more is accepted and a waiting reader wakes to ``None``."""
         self._closed = True

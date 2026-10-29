@@ -392,6 +392,10 @@ async def run_live_subprocess(call: LiveInvocation) -> CompletedRun:
         with contextlib.suppress(Exception):
             process.stdin.close()
         writer.cancel()
+        # The pump is the only reader and it is being cancelled, so from here on no message the
+        # mailbox accepts would run: it ends here whatever ended the session, not only on an
+        # answer (#1910).
+        call.inbox.close()
         if waiter.done():
             return  # the CLI exited before the turn was answered (an error, or a shorter run)
         try:
