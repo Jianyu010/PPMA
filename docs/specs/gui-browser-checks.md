@@ -25,9 +25,12 @@ The parent worker strips model API keys on the fake row and still bounds the
 subprocess by the case's minute cap. The worker also replaces `HOME` with a
 private temporary directory: Playwright's default browser cache under the
 runner's HOME is therefore invisible. The trusted manual workflow sets
-`PLAYWRIGHT_BROWSERS_PATH` to the same runner-temp directory for Chromium
+`PLAYWRIGHT_BROWSERS_PATH` to one lane-private directory for Chromium
 installation, the standalone browser reports, and the canonical scenario
 worker; only this non-secret browser-cache path is forwarded to the worker.
+That directory lives in the runner's tool cache (`ppma-gui-browsers`), not in
+`runner.temp`, so the browser is fetched once per runner instead of once per
+night (#1921).
 A missing or mismatched Chromium remains a failure, never a skip. Its `OBSERVED_PASS` is a local
 **report-only execution observation**, not a weekly/release credential.
 Default PR `make check` runs offline negative tests only (no Chromium install).
@@ -302,14 +305,24 @@ that calls it.
 Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the CN
 tier-1 self-hosted pool (see "Runner platform" below) and install the locked
 optional `gui` dependency group (Playwright `1.57.0`) and matching Chromium
-**only in this workflow**. `UV_CACHE_DIR` is set on each `uv` step to
-`runner.temp`-scoped run ID and attempt — job-level `env` may not use the
-`runner` context, and doing so makes GitHub reject the workflow file with no
-job at all — so this job's `uv sync` and `uv run` steps share one private cache
-but other soak/live/GUI attempts do not: this avoids the shared-cache lock that
-previously stalled a trusted Nightly for about 55 minutes. The 12-minute sync
-step cap remains a fail-closed safety bound, not proof that Chromium is
-provisioned.
+**only in this workflow**. `UV_CACHE_DIR` points at one lane-private directory
+in the runner's tool cache (`ppma-gui-uv`), set on each `uv` step because
+job-level `env` may not use the `runner` context and doing so makes GitHub
+reject the workflow file with no job at all. The tool cache survives between
+jobs, so this job's `uv sync` and `uv run` steps reuse a warm copy instead of
+re-downloading the whole locked workspace on a CN link measured at ~1 MB/s — the
+per-run, `runner.temp`-scoped cache it replaced made every night a cold sync that
+hit its cap and produced no GUI evidence at all (#1921). Other soak/live jobs
+use the default cache, and `concurrency` already serialises this lane, so the
+warm copy has no other user and the shared-cache lock that once stalled a
+trusted Nightly for about 55 minutes cannot recur. `UV_LOCK_TIMEOUT` is 120
+seconds, so a lock left by a step killed at its cap fails the next step in two
+minutes instead of holding it for five. The 15-minute sync and browser step caps
+remain fail-closed bounds for the first, cold fetch on a runner, not proof that
+Chromium is provisioned. The canonical `tests.scenarios` run starts only when
+both the install and the browser step succeeded: otherwise every case fails at
+`BrowserType.launch` and the receipt reports the GUI controls as broken when the
+cause is a missing browser (#1921).
 The job has a **100-minute** outer cap, including headroom for evidence upload
 and the summary. It executes `web-request-box` and `settings-controls`
 separately, each with isolated English/简体中文 normal and deliberately broken

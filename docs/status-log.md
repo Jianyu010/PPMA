@@ -4168,3 +4168,15 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   Core sends one plain-words "I did not go ahead" notice naming the app, the tool and the kind of
   check (privacy settings, someone else's hold, another check), never the withheld content. A
   claim that goes out and a notice beside no effect are unchanged (spec §8.2 Effect notices).
+- 2026-10-29 — **The GUI lane keeps its workspace and browser between nights (#1921, #1293)**: the
+  Nightly's `gui-fake` job failed at its first real step for a week while the night stayed green,
+  and the causes were the lane's own caches. `UV_CACHE_DIR` was scoped to `runner.temp` and the run
+  id, but `runner.temp` is wiped between jobs, so every night re-downloaded the whole locked
+  workspace over a CN link measured at ~1 MB/s until the 12-minute sync cap killed it (run
+  40741085397, 2026-10-28). `UV_CACHE_DIR` and `PLAYWRIGHT_BROWSERS_PATH` now live in the runner's
+  tool cache (`ppma-gui-uv`, `ppma-gui-browsers`); `concurrency` already serialises this lane, so
+  its warm copy has no other user, and `UV_LOCK_TIMEOUT=120` stops a lock left by a step killed at
+  its cap from holding the next step for five minutes. The sync and browser caps are 15 minutes
+  each. The canonical `tests.scenarios` run now starts only once the install **and** the browser
+  step succeeded: previously it ran with no browser, every case failed at `BrowserType.launch`,
+  and the receipt reported `declared step failed` — a missing browser read as a GUI regression.
