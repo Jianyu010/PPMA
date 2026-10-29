@@ -100,6 +100,23 @@ _THE_TURN_FAILS = _JSONRPC % {
     "steer": "pass",
 }
 
+# Says something it marks as preamble, then the answer: the preamble is not what the turn answered.
+_SAYS_PREAMBLE_FIRST = _JSONRPC % {
+    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
+    "body": "send({'method': 'item/completed', 'params': {'threadId': 'th-1', 'turnId': "
+    "'turn-1', 'completedAtMs': 0, 'item': {'type': 'agentMessage', 'id': 'item-0', "
+    "'text': 'looking into it', 'phase': 'commentary'}}}); complete('the answer')",
+    "steer": "pass",
+}
+
+# An error the server says it will retry, then a turn that completes: not the turn's failure.
+_RETRIES_AN_ERROR = _JSONRPC % {
+    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
+    "body": "send({'method': 'error', 'params': {'threadId': 'th-1', 'turnId': 'turn-1', "
+    "'willRetry': True, 'error': {'message': 'stream closed'}}}); complete('the answer')",
+    "steer": "pass",
+}
+
 
 def _turn(script: str, inbox: LiveChannel, **overrides: Any) -> LiveTurn:
     argv = (sys.executable, "-c", script)
@@ -185,6 +202,21 @@ async def test_a_replayed_input_runs_before_anything_new_arrives() -> None:
     )
 
     assert answer.text == "what the failed session took"
+
+
+@pytest.mark.anyio
+async def test_a_message_marked_as_preamble_is_not_the_answer() -> None:
+    """Codex marks mid-turn narration as ``commentary``; the turn's answer comes after it."""
+    answer = await run_live_turn(_turn(_SAYS_PREAMBLE_FIRST, LiveChannel()))
+
+    assert answer.text == "the answer"
+
+
+@pytest.mark.anyio
+async def test_an_error_the_server_will_retry_is_not_the_turns_failure() -> None:
+    answer = await run_live_turn(_turn(_RETRIES_AN_ERROR, LiveChannel()))
+
+    assert answer.text == "the answer"
 
 
 class _RecordingLive:

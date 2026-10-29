@@ -53,6 +53,9 @@ REQUEST_SECONDS = 120.0
 ANSWER = "agentMessage"
 """The item type whose ``text`` is the turn's answer (Codex's ``ThreadItem`` variant)."""
 
+COMMENTARY = "commentary"
+"""The ``phase`` of an assistant message that is preamble: the turn may say more after it."""
+
 
 @dataclass(frozen=True, slots=True)
 class LiveTurn:
@@ -206,12 +209,18 @@ class _Server:
                 text = item.get("text")
                 if not isinstance(text, str):
                     raise PermanentInferenceError("codex: malformed agent answer event")
-                # The newest answer is the turn's: a steer mid-turn lets the model say more.
-                self.answer = text
+                # The newest answer is the turn's: a steer mid-turn lets the model say more. A
+                # message the server marks as commentary is preamble it may still add to, so it
+                # becomes the answer only when the turn says nothing else.
+                if item.get("phase") != COMMENTARY or self.answer is None:
+                    self.answer = text
         elif method == "thread/tokenUsage/updated":
             self.usage = _usage(params.get("tokenUsage")) or self.usage
         elif method == "error":
-            self.failure = _reason_of(params.get("error")) or self.failure
+            # An error the server says it will retry is not the turn's failure; the turn that
+            # ends still decides, through its own status.
+            if not params.get("willRetry"):
+                self.failure = _reason_of(params.get("error")) or self.failure
         elif method == "turn/completed":
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             self.turn_id = _ident(turn) or self.turn_id

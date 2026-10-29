@@ -4,7 +4,10 @@
   measured on Codex 0.135.0): it opens an ephemeral thread, starts one turn with the rendered
   prompt, and writes each input the Core authorizes as `turn/steer` on that turn, naming the turn
   in `expectedTurnId` — the server refuses a steer into a turn that already ended, so input the
-  model cannot run is never reported as one it ran. The mailbox ends with `turn/completed`, the
+  model cannot run is never reported as one it ran. The answer is the turn's newest message,
+  except that a message the server marks as `commentary` — preamble the turn may still add to —
+  only counts when nothing else was said, and an error notification the server says it will retry
+  is not the turn's failure. The mailbox ends with `turn/completed`, the
   last moment the session could still have taken input, and not with the child being reaped; a
   steer the server refuses ends the session with the answer the turn already gave. A failed
   session is retried with the input the failed one had taken, while a re-ask of a shape failure
