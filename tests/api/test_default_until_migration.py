@@ -55,17 +55,18 @@ async def test_open_situations_get_the_cores_default_once_and_nothing_else_chang
     async with serving(data, no_model) as app:
         state = v0.state_of(app)
         loaded = await load_entries(state, v0.SPACE)
-        ends = [loaded[key].until for key in ("sit", "old")]
-        assert all(end is not None for end in ends)
-        assert min(ends) >= started + DEFAULT_SITUATION_TTL
-        assert max(ends) - min(ends) == STAGGER, "the ends are staggered a minute apart"
+        ends = []
         for key in ("sit", "old"):
             situation = loaded[key]
+            assert situation.until is not None
             assert situation.until_default, "the Core marks its own end (#1279 review F2)"
+            ends.append(situation.until)
             timer = await state.get(v0.SPACE, until_timer_key(key))
             assert timer is not None
             assert timer.value["status"] == "pending"
             assert timer.value["due_at"] == situation.until.isoformat()
+        assert min(ends) >= started + DEFAULT_SITUATION_TTL
+        assert max(ends) - min(ends) == STAGGER, "the ends are staggered a minute apart"
         for key in ("app", "profile", "ended"):
             assert loaded[key].model_dump(mode="json") == seeded[key].model_dump(mode="json"), key
         marker = await state.get(v0.SPACE, MIGRATION)
