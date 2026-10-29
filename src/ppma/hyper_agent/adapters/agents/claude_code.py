@@ -330,7 +330,7 @@ class ClaudeCodeAgent:
                 invocation = LiveInvocation(
                     argv=argv,
                     message=session.message(text),
-                    timeout=limit,
+                    timeout=self._limit(request),
                     env=env,
                     cwd=workdir,
                     inbox=request.live,
