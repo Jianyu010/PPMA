@@ -106,4 +106,5 @@ class MissionProxy:
                 "mission control processing failed for task %s (%s)",
                 key[1],
                 type(error).__name__,
+                exc_info=error,
             )
