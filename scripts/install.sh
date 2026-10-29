@@ -15,12 +15,11 @@
 #   4. writes ~/.config/ppma/desktop.json and opens PPMA.
 #
 # Options (environment):
-#   PPMA_CHANNEL=stable  the newest stable version, the newest `ppma-vX.Y.0` tag (default; ADR-0021
-#                        Amendment 4). Until the first tag exists it installs `main`, with a warning.
 #   PPMA_CHANNEL=nightly the newest nightly build, the newest `ppma-vX.Y.Z` tag: a commit that
-#                        passed the full nightly (ADR-0021 Amendment 14), or a stable release when
-#                        it is newer. Connectors download only on stable; a nightly offers the
-#                        connector wheels it ships.
+#                        passed the full nightly (ADR-0021 Amendments 14 and 19; default), or a
+#                        stable release when it is newer.
+#   PPMA_CHANNEL=stable  the newest stable version, the newest `ppma-vX.Y.0` tag (ADR-0021
+#                        Amendment 4). Until the first tag exists it installs `main`, with a warning.
 #   PPMA_CHANNEL=main    the rolling version: `main` as it is now
 #   PPMA_REF=<ref>       pin an exact branch or tag instead of a channel
 #   PPMA_SOURCE=<path>   install from a local checkout instead of fetching (development)
@@ -48,7 +47,7 @@ set -eu
 
 ELECTRON_VERSION="44.4.5"
 REPO="${PPMA_REPO:-Jianyu010/PPMA}"
-CHANNEL="${PPMA_CHANNEL:-stable}"
+CHANNEL="${PPMA_CHANNEL:-nightly}"
 PORT="${PPMA_PORT:-8765}"
 CONFIG_DIR="$HOME/.config/ppma"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ppma"

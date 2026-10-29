@@ -12,6 +12,7 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from ppma_bridge import connector_download
 from ppma_bridge.connector_download import (
     API,
     INDEX,
@@ -255,20 +256,46 @@ def test_without_access_or_release_downloads_say_why(tmp_path: Path) -> None:
 
 def test_only_an_install_of_the_exact_release_tag_downloads(tmp_path: Path) -> None:
     record = tmp_path / "install.json"
-    assert release_of("1.2.0", record) is None
+    assert release_of(record) is None
     record.write_text(json.dumps({"channel": "stable", "ref": "ppma-v1.2.0", "version": "1.2.0"}))
-    assert release_of("1.2.0", record) == "ppma-v1.2.0"
-    assert release_of("1.3.0", record) is None
-    assert release_of(None, record) is None
+    assert release_of(record) == ("ppma-v1.2.0", "1.2.0")
     record.write_text(json.dumps({"channel": "main", "ref": "main", "version": "1.2.0"}))
-    assert release_of("1.2.0", record) is None
-    # A nightly install (ADR-0021 Amendment 14) has no release: its shipped wheels only.
-    nightly = {"channel": "nightly", "ref": "ppma-v1.2.3", "version": "1.2.3"}
-    record.write_text(json.dumps(nightly))
-    assert release_of("1.2.3", record) is None
-    nightly_stable = {"channel": "nightly", "ref": "ppma-v1.3.0", "version": "1.3.0"}
-    record.write_text(json.dumps(nightly_stable))  # the nightly channel on a stable release
-    assert release_of("1.3.0", record) == "ppma-v1.3.0"
+    assert release_of(record) is None
+    # A nightly (ADR-0021 Amendment 14) is a tagged release too (Amendment 19).
+    record.write_text(json.dumps({"channel": "nightly", "ref": "ppma-v1.2.3", "version": "1.2.3"}))
+    assert release_of(record) == ("ppma-v1.2.3", "1.2.3")
+    # The nightly channel on a stable release, which is that release.
+    record.write_text(json.dumps({"channel": "nightly", "ref": "ppma-v1.3.0", "version": "1.3.0"}))
+    assert release_of(record) == ("ppma-v1.3.0", "1.3.0")
+    # A dev build after the tag, a branch pin, and a record naming another tag are no release.
+    record.write_text(
+        json.dumps({"channel": "nightly", "ref": "ppma-v1.2.3", "version": "1.2.4.dev1"})
+    )
+    assert release_of(record) is None
+    record.write_text(json.dumps({"channel": "ref", "ref": "feat/x", "version": "1.2.3"}))
+    assert release_of(record) is None
+    record.write_text(json.dumps({"channel": "nightly", "ref": "ppma-v1.2.4", "version": "1.2.3"}))
+    assert release_of(record) is None
+    record.write_text(json.dumps({"channel": "nightly", "ref": "ppma-v1.2.3"}))
+    assert release_of(record) is None
+    record.write_text("{not json")
+    assert release_of(record) is None
+
+
+def test_the_install_record_not_the_metadata_names_the_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A nightly's wheel keeps ``pyproject.toml``'s floor, so metadata cannot name it."""
+    record = tmp_path / "install.json"
+    record.write_text(json.dumps({"channel": "nightly", "ref": "ppma-v1.2.3", "version": "1.2.3"}))
+    monkeypatch.setattr(connector_download, "RECORD", record)
+    monkeypatch.setattr(connector_download, "ppma_version", lambda: "1.2.0")
+    nightly = Downloads.for_install(tmp_path)
+    assert (nightly.tag, nightly.installed) == ("ppma-v1.2.3", "1.2.3")
+    # Without a record (a dev checkout, a CI run) the metadata stands, and there is no release.
+    monkeypatch.setattr(connector_download, "RECORD", tmp_path / "missing.json")
+    checkout = Downloads.for_install(tmp_path)
+    assert (checkout.tag, checkout.installed) == (None, "1.2.0")
 
 
 def test_the_shipped_public_key_is_an_ed25519_key() -> None:

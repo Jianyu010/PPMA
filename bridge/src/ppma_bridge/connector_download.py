@@ -1,19 +1,20 @@
 """Connectors downloaded from this install's own release, signed and pinned (#543).
 
-A stable release (``ppma-vX.Y.0``) carries each connector's wheel, ``connectors.json`` (one entry
-per connector: app, version, wheel, sha256, the PPMA version it is built for) and
-``connectors.json.sig``, an Ed25519 signature over the index's exact bytes made on the release
-runner. The Bridge ships the public key, so a download is trusted only when:
+A release — a stable ``ppma-vX.Y.0`` or a nightly ``ppma-vX.Y.Z`` — carries each connector's
+wheel, ``connectors.json`` (one entry per connector: app, version, wheel, sha256, the PPMA version
+it is built for) and ``connectors.json.sig``, an Ed25519 signature over the index's exact bytes
+made on the release runner. The Bridge ships the public key, so a download is trusted only when:
 
-1. this install is that release: its install record names the tag ``ppma-v<installed version>``
-   and that version is stable, ``X.Y.0`` (a rolling ``main`` install has no release and offers
-   its shipped wheels only; so does a nightly install, ``ppma-vX.Y.Z`` with ``Z > 0``: a nightly's
-   release carries no connectors, and its base stable release's index is signed for that release's
-   PPMA version, so its connectors would never verify against the nightly's (ADR-0021 Amendments
-   14 and 18));
+1. this install is that release: its install record names the tag ``ppma-v<its version>``, whose
+   version is ``X.Y.Z`` — a release version, stable or nightly (a rolling ``main`` install, a
+   branch pin and a development build are no release, and offer their shipped wheels only);
 2. the index verifies against ``PUBLIC_KEY``, names that tag, and its entry's ``ppma`` equals the
    installed version;
 3. the wheel's sha256 equals the entry's.
+
+The version is the one the installer recorded, never the distribution's: it builds a nightly tag's
+wheel from that tree, whose ``pyproject.toml`` still names the last stable release, so the metadata
+would name the same version for every nightly (ADR-0021 Amendments 14 and 19).
 
 Where to download from is fixed (``REPOSITORY`` and the installed version), never taken from HTTP
 or configuration. While the repository is private, the request carries ``gh``'s token when one
@@ -46,8 +47,9 @@ logger = logging.getLogger(__name__)
 REPOSITORY = "Jianyu010/PPMA"
 API = "https://api.github.com"
 TAG_PREFIX = "ppma-v"
-STABLE = re.compile(r"^\d+\.\d+\.0$")
-"""A stable version: ``X.Y.0`` only; ``X.Y.Z`` with ``Z > 0`` is a nightly build (no release)."""
+VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+"""A release version: a stable ``X.Y.0`` or a nightly ``X.Y.Z`` with ``Z > 0`` (both are tagged, so
+both have a release); a dev build's ``X.Y.(Z+1).devN`` and a floor's ``X.Y.Z+unknown`` are not."""
 INDEX = "connectors.json"
 SIGNATURE = "connectors.json.sig"
 PUBLIC_KEY = "chWHnXRMM/rsoq1eQlLi1JFiXbe69XmzbSzoCmLuM6A="
@@ -113,19 +115,31 @@ def ppma_version() -> str | None:
         return None
 
 
-def release_of(installed: str | None, record: Path = RECORD) -> str | None:
-    """The release tag this install is, or None for a rolling, nightly, pinned or development
-    install."""
-    if installed is None or not STABLE.match(installed):
-        return None
+def release_of(record: Path | None = None) -> tuple[str, str] | None:
+    """The tag this install is and its version, or None for a rolling, branch-pinned or
+    development install.
+
+    The record is what decides, not the distribution's version: ``install.sh`` builds every tag's
+    wheel from its tree, so a nightly's metadata names the stable release its ``pyproject.toml``
+    still carries, and only the record says which nightly it is (ADR-0021 Amendments 14 and
+    19)."""
     try:
-        data = json.loads(record.read_text(encoding="utf-8"))
+        data = json.loads((record or RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    tag = TAG_PREFIX + installed
-    if not isinstance(data, dict) or data.get("ref") != tag or data.get("version") != installed:
+    if not isinstance(data, dict):
         return None
-    return tag
+    ref, version = data.get("ref"), data.get("version")
+    if not isinstance(ref, str) or not isinstance(version, str) or not VERSION.match(version):
+        return None
+    return (ref, version) if ref == TAG_PREFIX + version else None
+
+
+def installed_version(record: Path | None = None) -> str | None:
+    """This install's PPMA version: the record's when it names a release, else the
+    distribution's (a development checkout, a CI run). ``None`` when neither names one."""
+    release = release_of(record)
+    return release[1] if release is not None else ppma_version()
 
 
 def gh_token() -> str | None:
@@ -287,8 +301,12 @@ class Downloads:
 
     @classmethod
     def for_install(cls, directory: Path) -> "Downloads":
-        installed = ppma_version()
-        return cls(directory, installed=installed, tag=release_of(installed))
+        release = release_of()
+        return cls(
+            directory,
+            installed=release[1] if release is not None else ppma_version(),
+            tag=release[0] if release is not None else None,
+        )
 
     def release(self) -> GitHubRelease:
         if self.tag is None or self.installed is None:

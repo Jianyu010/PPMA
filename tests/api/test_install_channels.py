@@ -1,5 +1,5 @@
-"""Install channels (ADR-0021 Amendment 4 point 6, Amendment 14): stable by default, nightly or
-main on request, or a ref.
+"""Install channels (ADR-0021 Amendment 4 point 6, Amendments 14 and 19): nightly by default;
+stable, main or a ref on request.
 
 ``scripts/install.sh --print-ref`` resolves the channel with stub ``gh`` and ``git`` commands, so
 nothing here touches the network. The desktop.json merge is the installer's own Python, run with
@@ -63,11 +63,20 @@ def _resolve(
 def test_stable_installs_the_newest_release_tag(tmp_path: Path) -> None:
     listing = tmp_path / "ls-remote.txt"
     listing.write_text(LS_REMOTE + "\n")
-    result = _resolve(tmp_path, git=f'cat "{listing}"\n')
+    result = _resolve(tmp_path, git=f'cat "{listing}"\n', env={"PPMA_CHANNEL": "stable"})
     assert result.returncode == 0, result.stderr
     # Numeric order (0.10 after 0.9); contracts tags, pre-releases and nightly builds
     # (X.Y.Z with Z > 0, ADR-0021 Amendment 14) are not stable versions.
     assert result.stdout == "stable ppma-v0.10.0\n"
+
+
+def test_nightly_is_the_default_channel(tmp_path: Path) -> None:
+    """ADR-0021 Amendment 19: without PPMA_CHANNEL the installer takes the newest release."""
+    listing = tmp_path / "ls-remote.txt"
+    listing.write_text(LS_REMOTE + "\n")
+    result = _resolve(tmp_path, git=f'cat "{listing}"\n')
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "nightly ppma-v0.10.10\n"
 
 
 def test_nightly_installs_the_newest_version_tag(tmp_path: Path) -> None:
@@ -90,14 +99,18 @@ def test_nightly_installs_the_newest_version_tag(tmp_path: Path) -> None:
 
 
 def test_stable_falls_back_to_main_with_a_warning_before_the_first_tag(tmp_path: Path) -> None:
-    result = _resolve(tmp_path, git="printf '%s\\trefs/tags/contracts-v0.4.0\\n' abc\n")
+    result = _resolve(
+        tmp_path,
+        git="printf '%s\\trefs/tags/contracts-v0.4.0\\n' abc\n",
+        env={"PPMA_CHANNEL": "stable"},
+    )
     assert result.returncode == 0, result.stderr
     assert result.stdout == "stable main\n"
     assert "no stable version" in result.stderr
 
 
 def test_stable_without_access_to_the_repo_fails(tmp_path: Path) -> None:
-    result = _resolve(tmp_path, git="exit 128\n")
+    result = _resolve(tmp_path, git="exit 128\n", env={"PPMA_CHANNEL": "stable"})
     assert result.returncode != 0
     assert "couldn't list" in result.stderr
 
@@ -173,7 +186,7 @@ def test_the_installer_ships_itself_and_records_what_it_installed() -> None:
     assert 'case "$VERSION" in' in text
     assert "*+unknown)" in text
     assert "couldn't read $REPO's history" in text
-    assert 'CHANNEL="${PPMA_CHANNEL:-stable}"' in text
+    assert 'CHANNEL="${PPMA_CHANNEL:-nightly}"' in text
 
 
 @pytest.mark.skipif(shutil.which("awk") is None, reason="needs awk")

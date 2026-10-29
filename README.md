@@ -64,31 +64,30 @@ On **macOS, Linux, or Windows**. While the repo is private this needs your GitHu
 through `gh auth login` or a git credential/SSH setup:
 
 ```bash
-gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | PPMA_CHANNEL=nightly sh
+gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
 ```
 
 On Windows, run this in PowerShell:
 
 ```powershell
-$env:PPMA_CHANNEL='nightly'
 gh api repos/Jianyu010/PPMA/contents/scripts/install.ps1 -H 'Accept: application/vnd.github.raw' | iex
 ```
 
 It installs the newest **release**, the newest `ppma-vX.Y.Z` tag: every green full night tags its
 commit and publishes that release as a prerelease (ADR-0021 Amendments 14 and 18), so this is the
 newest build the nightly proved. Until a tag exists it installs `main` and says so. That is
-`PPMA_CHANNEL=nightly`; `PPMA_CHANNEL=stable` installs the newest **stable** version, the newest
-`ppma-vX.Y.0` tag (every other Friday, Amendment 4) — GitHub's *Latest*, and the only channel that
-downloads the signed connectors. `PPMA_CHANNEL=main` installs the **rolling** version (`main` as it
-is now), and `PPMA_REF=<branch or tag>` pins one:
+`PPMA_CHANNEL=nightly`, the default (Amendment 19); `PPMA_CHANNEL=stable` installs the newest
+**stable** version, the newest `ppma-vX.Y.0` tag (every other Friday, Amendment 4) — GitHub's
+*Latest*. Both are tagged releases, so both download their own signed connectors. `PPMA_CHANNEL=main`
+installs the **rolling** version (`main` as it is now), and `PPMA_REF=<branch or tag>` pins one:
 
 ```bash
 gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | PPMA_CHANNEL=main sh
 ```
 
-From a checkout: `PPMA_CHANNEL=nightly sh scripts/install.sh` on macOS/Linux, or
+From a checkout: `sh scripts/install.sh` on macOS/Linux, or
 `PPMA_SOURCE=. sh scripts/install.sh` to install that tree. On Windows run
-`./scripts/install.ps1` after `$env:PPMA_CHANNEL='nightly'` (or set `$env:PPMA_SOURCE='.'` first).
+`./scripts/install.ps1` (or set `$env:PPMA_SOURCE='.'` first to install that tree).
 The installers bring their own Python (through `uv`) and need no Node.
 
 Native Windows CLI sandboxing is not yet available (#466). Claude Code, Codex and OpenCode calls

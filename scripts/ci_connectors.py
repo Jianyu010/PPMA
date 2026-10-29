@@ -1,13 +1,14 @@
-"""Signed connector downloads on the newest stable release (#543).
+"""Signed connector downloads on the newest releases (#543).
 
 Runs as a step of ``.github/workflows/release-ppma.yml`` after ``ci_release publish`` (main's
 code, a ``ppma-gate`` runner, which never runs PR code), from the fetched scripts' root::
 
     uv run --no-project --with 'cryptography>=44' python -m scripts.ci_connectors
 
-For each of the newest ``REPAIR`` ``ppma-vX.Y.Z`` releases that has no ``connectors.json`` yet
-(so one whose run failed is redone on a later run, also after a newer release), it fetches the tag's
-tree as an API tarball (git to github.com stalls on hp-laptop, #518), builds the wheel of every
+For each of the newest ``REPAIR`` ``ppma-vX.Y.Z`` releases — stable or nightly, both are tagged —
+that has no ``connectors.json`` yet (so one whose run failed is redone on a later run, also after a
+newer release), it fetches the tag's tree as an API tarball (git to github.com stalls on hp-laptop,
+#518), builds the wheel of every
 connector that declares a ``ppma.connectors`` entry point, and attaches to the release:
 
 - each wheel;
@@ -46,7 +47,7 @@ from typing import Any
 
 from scripts import ci_upgrade
 from scripts.ci_gate import API, GitHub
-from scripts.ci_release import TAG_PREFIX, Release, _text, stable
+from scripts.ci_release import TAG_PREFIX, Release, _text, released
 
 GROUP = "ppma.connectors"
 INDEX = "connectors.json"
@@ -158,9 +159,10 @@ class Assets:
         self.gh = gh
 
     def newest_tags(self, count: int = REPAIR) -> list[str]:
-        """The newest ``count`` stable release tags (``X.Y.0``; a nightly's release carries no
-        connectors), newest first."""
-        versions = stable(list(Release(self.gh).tags()))
+        """The newest ``count`` release tags, newest first: a nightly ``X.Y.Z`` is as much a
+        release as a stable ``X.Y.0``, and each index names its own tag's version, so a nightly
+        install downloads from it (ADR-0021 Amendment 19)."""
+        versions = released(list(Release(self.gh).tags()))
         return [TAG_PREFIX + _text(v) for v in reversed(versions[-count:])]
 
     def release(self, tag: str) -> dict[str, Any] | None:
