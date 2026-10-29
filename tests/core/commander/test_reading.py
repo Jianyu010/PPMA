@@ -988,3 +988,49 @@ def test_the_optional_entries_give_way_when_the_must_entry_alone_outgrows_the_bu
     for item in optional:
         assert item.entry_id in _lines(tight), "a previable entry is still listed in the menu"
         assert tight.coverage.read_in_full(item.entry_id) is False
+
+
+async def test_a_menu_wake_writes_nothing_and_dispatches_nothing() -> None:
+    """A33, ID13: the build reads and renders; the store is untouched and no tool is reached.
+
+    The row's three clauses, at the layer that does the building. Nothing authoritative may move
+    (the store's version and key set are the whole of it), no second ask may be spent, and no
+    command or work slot may be written - a build that ran a tool to fill its details would need
+    one of those, because a dispatch is a record before it is a call. The zeros are made
+    non-vacuous by the reading itself: the menu must list the entries and the details must carry
+    the one the wake named, so the reading that wrote nothing is a reading that ran.
+    """
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health."})
+    entries = [_plain(entry("named", "A named change")), *_long_fillers(4)]
+    await seed(state, SPACE, [entry_delta(item) for item in entries])
+    version_before = await state.version(SPACE)
+    keys_before = [record.key for record in await state.list(SPACE)]
+    agent = FakeAgent({"command.decide": decide(review="Nothing to do.")}, clock=clock)
+    commander = Commander(
+        state,
+        agent,
+        PluginRegistry(state),
+        clock=clock,
+        ids=ids("plan"),
+        expiry=ExpiryPolicy(),
+        menu_reading=True,
+    )
+
+    await commander.wake(SPACE, woke(refs=("named",)))
+
+    assert len(agent.requests) == 1, "a menu reading adds no second business ask"
+    assert await state.version(SPACE) == version_before, "the build committed something"
+    assert [record.key for record in await state.list(SPACE)] == keys_before, (
+        "the build added, removed or replaced a record"
+    )
+    keys_after = [record.key for record in await state.list(SPACE)]
+    assert not [key for key in keys_after if key.startswith(("commands/", "work/"))], (
+        "a dispatch is a record before it is a call, so no record means no tool ran"
+    )
+    request = agent.requests[0]
+    assert request.context, "the ask carried nothing to decide from"
+    menu = next(b for b in request.context if b.label == SURFACE_MENU_EXTERNAL)
+    details = next(b for b in request.context if b.label == SURFACE_DETAILS_EXTERNAL)
+    assert "named" in menu.content, "the menu listed no entries, so the build did nothing"
+    assert "A named change" in details.content, "the named entry was not expanded in full"
