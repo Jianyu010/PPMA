@@ -672,6 +672,40 @@ async def test_a_restatement_does_not_displace_a_deferred_change(tmp_path: Path)
         assert await _count(app, CREATE) == 1, "the block it owns is moved, not duplicated"
 
 
+async def test_a_settled_report_supersedes_a_deferred_unresolved_one(tmp_path: Path) -> None:
+    """A mail that settles the date again is not dropped behind an unresolved report (#1946 F14)."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    free = (now + timedelta(hours=2), now + timedelta(hours=4))
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+
+        await v0.post(app, _notice(due=None, reason="conflicting"))
+        assert await app.state.runtime.settle(10.0)
+        assert (await _plan(app, notice))["pending"]["due"] is None
+
+        # The newest mail settles the deadline the open proposal already plans: it supersedes
+        # the unresolved report instead of being taken for a restatement of it.
+        await v0.post(app, _notice(due=due))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert "pending" not in plan
+        assert plan["due"] == due.isoformat()
+
+        await v0.post(app, _created(_id_of(proposal_key), "ppma-block"))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "written"
+        assert plan["due"] == due.isoformat()
+        assert await _count(app, "resources.read") == 1, "the date was never lost"
+
+
 async def test_a_write_without_an_id_is_never_duplicated(tmp_path: Path) -> None:
     """A block the calendar wrote but cannot be named is kept, and never added again (#1946 F13)."""
     agent = _agent()

@@ -20,7 +20,8 @@
   deadline that moves while the create is still awaiting an answer is kept on the plan as its
   pending report and planned as soon as that answer lands, so the change is deferred and not
   dropped, and a later report that only restates a deadline the plan already holds never
-  displaces it; the slot a proposal names is stored beside the block the calendar already holds,
+  displaces it, while a mail that settles the date again supersedes a deferred unresolved one;
+  the slot a proposal names is stored beside the block the calendar already holds,
   and only a landed write moves it. A write the calendar executes without reporting the event id
   is kept as the plan's unconfirmed block — it can no longer be moved by id, so no second block
   is ever proposed beside it. The plan of one assignment lives at `planner/deadline/<key>`,

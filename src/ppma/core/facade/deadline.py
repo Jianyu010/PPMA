@@ -160,18 +160,35 @@ class DeadlinePlans:
         not thrown away — what it reports is kept as the plan's pending report, and planned as
         soon as the open proposal is answered, rather than waiting for yet another mail.
         """
+        held = current.get("pending")
+        if (
+            _unresolved(held)
+            and isinstance(planned, planner.Deadline)
+            and planned.previous_due is None
+            and planned.due.isoformat() == current.get("due")
+        ):
+            # The newest mail settles the date again (#1946 F14). The open proposal already
+            # plans exactly this deadline, so the stalled report is dropped rather than kept:
+            # applying it once the answer lands would leave the plan waiting on a date it has.
+            return await self._record(
+                space,
+                message,
+                decision_id,
+                _drop(current, ("pending",)),
+                summary=f"{planned.task}: the date is settled again for the open proposal",
+            )
         pending = _report_of(planned, message.id)
         # A report that only restates a deadline the plan already holds — the one it planned, or
         # the change it deferred — says nothing new, and must not displace a deferred change
         # (#1946 F10). A moved-back deadline names its own previous due, so it is a real report.
-        known = (current.get("due"), _pending_due(current.get("pending")))
+        known = (current.get("due"), _pending_due(held))
         restated = (
             current.get("state") != "waiting"
             and isinstance(planned, planner.Deadline)
             and planned.previous_due is None
             and planned.due.isoformat() in known
         )
-        if pending == current.get("pending") or restated:
+        if _same_report(pending, held) or restated:
             # Nothing the open proposal does not already plan.
             return await self._noop(
                 space,
@@ -823,6 +840,18 @@ def _report_of(
 def _pending_due(pending: Any) -> Any:
     """The deadline a deferred report names, if the plan holds one."""
     return pending.get("due") if isinstance(pending, dict) else None
+
+
+def _unresolved(pending: Any) -> bool:
+    """Whether the plan's deferred report carries no settled date (#1946 F14)."""
+    return isinstance(pending, dict) and pending.get("due") is None
+
+
+def _same_report(report: dict[str, str | None], held: Any) -> bool:
+    """Whether the plan already reports what ``report`` does, its notice id aside."""
+    return isinstance(held, dict) and all(
+        held.get(name) == value for name, value in report.items() if name != "notice"
+    )
 
 
 def _drop(value: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
