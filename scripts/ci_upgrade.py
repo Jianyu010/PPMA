@@ -12,7 +12,15 @@ A release candidate must take over a data directory the previous stable version 
 4. checks: every seeded space is recovered (each event, entry and imported file of the old
    version's export is still there) and takes a new event; the candidate makes a backup and keeps
    the old version's copy beside it; ``ppma restore`` of the old version's copy into an empty
-   directory works, and the candidate started there holds the seeded spaces again.
+   directory works, and the candidate started there holds the seeded spaces again;
+5. the operational rollback drill (#2049): the old version's checkpoint copy is refused before
+   any restore when it is corrupt, names a backup format or storage schema newer than the
+   rollback binary, or was made by a different PPMA version; otherwise it is restored by the
+   *old* binary into an isolated rollback environment (its own home and data directory), the old
+   server started there must hold every seeded space and record new work, and an immutable
+   receipt names the checkpoint, the recovery point, the rows the rollback is supported on and
+   the recovery instructions. Old-stable-only confidence cannot substitute: the candidate's
+   installer and migration must have run first.
 
 ``python3 -m scripts.ci_upgrade --old SRC --new SRC [--new-version X.Y.Z]`` runs it on two source
 trees (a local check); ``scripts.ci_release prepare`` runs it on the tags through ``run``.
@@ -22,9 +30,11 @@ Standard library only; the checks are pure functions over the exports, tested of
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -53,6 +63,8 @@ START_S = 60.0
 SETTLE_S = 120.0
 BACKUP_S = 60.0
 LOG_TAIL = 40
+BACKUP_FORMAT = 1
+"""The backup copy layout this build reads (the copy's ``format``, _backup_copy.FORMAT)."""
 IMPORT_FILE = (
     "history.json",
     "application/json",
@@ -85,6 +97,8 @@ class Result:
     lines: list[str] = field(default_factory=list)
     detail: str = ""
     """The failure's full text with the server log's tail (empty when it passed)."""
+    rollback: dict[str, Any] | None = None
+    """The rollback drill's immutable receipt (#2049); ``None`` when the drill did not run."""
 
     def evidence(self) -> str:
         """Markdown for the release PR's evidence (or the "release owed" issue)."""
@@ -92,6 +106,12 @@ class Result:
         if not self.ran:
             head = f"Upgrade test: skipped. {self.summary}"
         text = head + "".join(f"\n- {line}" for line in self.lines)
+        if self.rollback is not None:
+            text += (
+                "\n\nRollback receipt:\n\n```json\n"
+                + json.dumps(self.rollback, indent=2, sort_keys=True)
+                + "\n```"
+            )
         if self.detail:
             text += f"\n\n<details><summary>Log</summary>\n\n```\n{self.detail}\n```\n</details>"
         return text
@@ -173,6 +193,141 @@ def kept_previous(state: dict[str, Any], old_version: str, new_version: str) -> 
     return []
 
 
+# ---------------------------------------------------------------- the rollback drill (#2049)
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    """A comparable key: release numbers, then a dev build below its own release.
+
+    ``0.5.0.dev1`` sorts below ``0.5.0`` (it is a build towards that release) but above
+    ``0.4.anything``; the dev counter keeps dev builds ordered among themselves.
+    """
+    lowered = version.lower()
+    if "dev" not in lowered:
+        return (*[int(part) for part in re.findall(r"\d+", lowered)], 0)
+    head, _, tail = lowered.partition("dev")
+    base = [int(part) for part in re.findall(r"\d+", head)]
+    counter = [int(part) for part in re.findall(r"\d+", tail)]
+    return (*base, -1, *(counter or [0]))
+
+
+def supersedes(candidate: str, stable: str) -> bool:
+    """Whether ``candidate`` is a strictly newer build than ``stable``.
+
+    A candidate that does not strictly supersede the previous stable cannot substitute for it
+    in the upgrade drill: an old stable installing successfully proves nothing about the
+    candidate (#2049).
+    """
+    left, right = version_key(candidate), version_key(stable)
+    width = max(len(left), len(right))
+    lpad = left + (0,) * (width - len(left))
+    rpad = right + (0,) * (width - len(right))
+    return lpad > rpad
+
+
+def read_copy_manifest(copy: Path) -> dict[str, Any] | None:
+    """The copy's ``manifest.json`` (``None`` when missing, unreadable or not an object)."""
+    try:
+        value: Any = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def sha256_file(path: Path) -> str | None:
+    """``path``'s digest (``None`` when it cannot be read)."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def rollback_refusals(
+    manifest: dict[str, Any] | None,
+    *,
+    database_sha256: str | None,
+    rollback_version: str,
+    max_schema: int,
+) -> list[str]:
+    """Why the checkpoint copy must not seed a rollback environment (empty: it may).
+
+    A rollback never opens a newer incompatible database in an old binary, never restores a
+    copy whose bytes do not match its manifest, and never claims recovery from a checkpoint a
+    different PPMA version made: any of these refuses the drill before any restore (#2049).
+    ``manifest`` is the parsed ``manifest.json`` (``None`` when corrupt); ``database_sha256``
+    is the on-disk digest of the copy's database file; ``rollback_version`` and ``max_schema``
+    describe the rollback binary itself.
+    """
+    if manifest is None:
+        return ["the checkpoint copy has no readable manifest.json"]
+    problems: list[str] = []
+    try:
+        layout = int(manifest["format"])
+    except (KeyError, TypeError, ValueError):
+        return ["the checkpoint manifest names no backup format"]
+    if layout > BACKUP_FORMAT:
+        problems.append(f"backup format {layout} is newer than this PPMA reads ({BACKUP_FORMAT})")
+    try:
+        schema = int(manifest["schema"])
+    except (KeyError, TypeError, ValueError):
+        return [*problems, "the checkpoint manifest names no storage schema"]
+    if schema > max_schema:
+        problems.append(
+            f"storage schema {schema} is newer than the rollback binary reads ({max_schema})"
+        )
+    if manifest.get("ppma_version") != rollback_version:
+        problems.append(
+            f"the checkpoint was made by PPMA {manifest.get('ppma_version')!r}, "
+            f"not the rollback binary's {rollback_version}"
+        )
+    if not isinstance(manifest.get("created_at"), str):
+        problems.append("the checkpoint manifest names no recovery point (created_at)")
+    declared = manifest.get("database")
+    declared = declared.get("sha256") if isinstance(declared, dict) else None
+    if database_sha256 is None:
+        problems.append("the checkpoint copy has no database file")
+    elif declared != database_sha256:
+        problems.append("the checkpoint database does not match its manifest's digest")
+    return problems
+
+
+def rollback_receipt(
+    *,
+    rollback_version: str,
+    checkpoint: str,
+    manifest: dict[str, Any],
+    platform: str,
+    backend: str,
+    agent: str,
+    model: str,
+) -> dict[str, Any]:
+    """The rollback drill's immutable receipt: what was restored, where it is supported, how.
+
+    The receipt names only what the drill proved: the checkpoint and its digests, the recovery
+    point, and the exact row (platform, backend, agent, model) the rollback ran on. Post-backup
+    data changes and untested platforms stay outside the recovery promise (#2049).
+    """
+    database = manifest.get("database")
+    return {
+        "rollback_version": rollback_version,
+        "checkpoint": checkpoint,
+        "recovery_point": manifest["created_at"],
+        "schema": manifest["schema"],
+        "fingerprint": manifest.get("fingerprint"),
+        "database_sha256": database.get("sha256") if isinstance(database, dict) else None,
+        "supported_rows": [
+            {"platform": platform, "backend": backend, "agent": agent, "model": model}
+        ],
+        "not_promised": ["post-backup data changes", "untested platforms"],
+        "recovery_instructions": [
+            f"install PPMA {rollback_version} into a clean environment",
+            f"ppma restore <backup-dir>/{checkpoint} --data-dir <fresh-data-dir>",
+            "start the restored server and confirm every seeded space answers",
+        ],
+    }
+
+
 # ---------------------------------------------------------------- fetching and installing
 
 
@@ -243,6 +398,25 @@ class Server:
             capture_output=True, text=True, timeout=60, env=self._env(),
         )  # fmt: skip
         return done.stdout.strip()
+
+    def schema(self) -> int:
+        """The storage schema this server's build reads (its ``SCHEMA_VERSION``)."""
+        command = [
+            str(self.ppma.parent / "python"),
+            "-c",
+            "from ppma.storage.adapters.sqlite import SCHEMA_VERSION; print(SCHEMA_VERSION)",
+        ]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60, env=self._env())
+        if done.returncode != 0:
+            raise UpgradeError(
+                f"could not read the rollback binary's schema: {(done.stderr or '').strip()[:200]}"
+            )
+        try:
+            return int(done.stdout.strip())
+        except ValueError:
+            raise UpgradeError(
+                f"the rollback binary answered no schema: {done.stdout.strip()[:200]!r}"
+            ) from None
 
     def _env(self) -> dict[str, str]:
         # The servers see none of the runner's PPMA_* settings (keys, engines) and their own HOME.
@@ -392,8 +566,8 @@ def serving(server: Server) -> Iterator[Server]:
 # ---------------------------------------------------------------- the test
 
 
-def upgrade(old_ppma: Path, new_ppma: Path, work: Path) -> list[str]:
-    """Steps 2 to 4 on two installed ``ppma`` commands; returns what was checked."""
+def upgrade(old_ppma: Path, new_ppma: Path, work: Path) -> tuple[list[str], dict[str, Any]]:
+    """Steps 2 to 5 on two installed ``ppma`` commands; returns what was checked and the receipt."""
     data, backup, restored, home = (work / n for n in ("data", "backup", "restored", "home"))
     home.mkdir(parents=True, exist_ok=True)
     checked: list[str] = []
@@ -451,7 +625,56 @@ def upgrade(old_ppma: Path, new_ppma: Path, work: Path) -> list[str]:
             if lost := missing(before[space], again.export(space)):
                 raise UpgradeError(f"restored {old_version} copy lost in {space}: {lost}")
     checked.append(f"{new_version} `ppma restore` of the {old_version} copy holds every space")
-    return checked
+
+    # The operational rollback drill (#2049): the checkpoint the old version made is restored
+    # by the old binary into an isolated environment, which must then hold every seeded space
+    # and record new work. Refusals are decided on the copy's manifest before any restore.
+    manifest = read_copy_manifest(copy)
+    digest = sha256_file(copy / "ppma.sqlite")
+    if problems := rollback_refusals(
+        manifest, database_sha256=digest, rollback_version=old_version, max_schema=old.schema()
+    ):
+        raise UpgradeError("rollback refused: " + "; ".join(problems))
+    assert manifest is not None  # rollback_refusals refused a missing manifest
+    rollback_home = work / "rollback-home"
+    rollback_home.mkdir()
+    rollback_data = work / "rollback-data"
+    done = subprocess.run(
+        [str(old_ppma), "restore", str(copy), "--data-dir", str(rollback_data)],
+        capture_output=True, text=True, timeout=300, env=old._env(),
+    )  # fmt: skip
+    if done.returncode != 0:
+        raise UpgradeError(f"the {old_version} rollback restore failed: {done.stderr}")
+    rollback = Server(
+        old_ppma, rollback_data, work / "rollback-backup", rollback_home, work / "rollback.log"
+    )
+    with serving(rollback):
+        for space in SPACES:
+            if lost := missing(before[space], rollback.export(space)):
+                raise UpgradeError(f"rollback {old_version} lost in {space}: {', '.join(lost)}")
+        marker = event(SPACES[0], "after_rollback", 1)
+        rollback.expect(
+            202,
+            "POST",
+            f"/v0/spaces/{SPACES[0]}/messages",
+            json.dumps({"messages": [marker]}).encode(),
+        )
+        rollback.settle(SPACES[0])
+        if str(marker["id"]) not in rollback.export(SPACES[0]).events:
+            raise UpgradeError(f"the rollback did not record new work ({marker['id']})")
+    checked.append(
+        f"rollback {old_version} restored `{copy.name}`, held every space and recorded new work"
+    )
+    receipt = rollback_receipt(
+        rollback_version=old_version,
+        checkpoint=copy.name,
+        manifest=manifest,
+        platform=sys.platform,
+        backend="fake",
+        agent="fake",
+        model="fake",
+    )
+    return checked, receipt
 
 
 def run_trees(old_src: Path, new_src: Path, work: Path, new_version: str | None) -> Result:
@@ -461,12 +684,18 @@ def run_trees(old_src: Path, new_src: Path, work: Path, new_version: str | None)
             set_version(new_src, new_version)
         old_ppma = install(old_src, work / "venv-old")
         new_ppma = install(new_src, work / "venv-new")
-        lines = upgrade(old_ppma, new_ppma, work)
+        lines, receipt = upgrade(old_ppma, new_ppma, work)
     except (UpgradeError, OSError, subprocess.SubprocessError, ValueError) as exc:
         text = str(exc)
         first = text.splitlines()[0] if text else type(exc).__name__
         return Result(True, False, first, detail=text[-3000:])
-    return Result(True, True, "Every space recovered; backup and restore worked.", lines)
+    return Result(
+        True,
+        True,
+        "Every space recovered; backup, restore and rollback worked.",
+        lines,
+        rollback=receipt,
+    )
 
 
 def run(

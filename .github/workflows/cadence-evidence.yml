@@ -283,6 +283,8 @@ jobs:
           PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
           # Only the directory; the install case is BLOCKED when it holds no release.json.
           PPMA_SCENARIO_STABLE_RELEASE: ${{ runner.temp }}/stable-release
+          # The exact candidate the upgrade/rollback drill installs over the stable one (#2049).
+          PPMA_SCENARIO_CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
         run: |
           set -euo pipefail
           if [ -z "$SOAK_MODEL" ]; then

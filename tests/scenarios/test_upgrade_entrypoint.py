@@ -1,0 +1,646 @@
+"""Offline rehearsals of the weekly candidate-upgrade and rollback drill (#2049).
+
+A stateful stub stands in for the installed ``ppma``: its installer records the hand-over the way
+the real one does (preserving app-written settings), and the stub itself serves the ``/_local``
+reads, keeps per-space state in its data directory, writes a checkpoint backup copy on every
+mutation, and answers ``restore``/``schema``. Sabotage markers in the candidate's source tree
+model a candidate that loses state on migration or leaves a corrupt, incompatible or foreign
+checkpoint behind, so every refusal path is rehearsed end to end without a real install. No
+model, no GitHub and no connection off loopback.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tests.scenarios import case_checks, install_entrypoint, runner
+from tests.scenarios.schema import Case, _read_yaml
+
+REPO = Path(__file__).resolve().parents[2]
+UPGRADE_YAML = Path(__file__).parent / "install-clean/cases/linux-upgrade/case.yaml"
+ROLLBACK_YAML = Path(__file__).parent / "install-clean/cases/linux-rollback/case.yaml"
+TAG = "ppma-v0.4.0"
+SHA = "d" * 40
+STABLE_VERSION = "0.4.0"
+CANDIDATE_VERSION = "0.5.0.dev1"
+
+LINUX_ONLY = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the worker runs the Linux-only case for real"
+)
+
+# The stand-in for an installed ppma. It is written into the stub release trees verbatim.
+STUB = """#!/usr/bin/env python3
+import hashlib
+import io
+import json
+import os
+import sys
+import time
+import zipfile
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
+
+SCHEMA = 2
+MARKERS = ("lose-state", "corrupt-checkpoint", "incompatible-checkpoint", "foreign-checkpoint")
+
+
+def config_dir():
+    return os.path.join(os.environ["HOME"], ".config", "ppma")
+
+
+def state_path(data):
+    return os.path.join(data, "state.json")
+
+
+def load_state(data):
+    try:
+        with open(state_path(data), encoding="utf-8") as handle:
+            state = json.load(handle)
+        if isinstance(state, dict) and isinstance(state.get("spaces"), dict):
+            return state
+    except (OSError, ValueError):
+        pass
+    return {"spaces": {}}
+
+
+def save_state(data, state):
+    os.makedirs(data, exist_ok=True)
+    temporary = state_path(data) + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(state, handle, sort_keys=True)
+    os.replace(temporary, state_path(data))
+    return json.dumps(state, sort_keys=True).encode()
+
+
+def installed_version():
+    try:
+        with open(os.path.join(config_dir(), "desktop.json"), encoding="utf-8") as handle:
+            record = json.load(handle)
+        return str(record.get("install", {}).get("version"))
+    except (OSError, ValueError):
+        return "unknown"
+
+
+def sync_backup(backup, state_bytes):
+    os.makedirs(backup, exist_ok=True)
+    name = "copy-%d-%d" % (time.time(), len(os.listdir(backup)))
+    copy = os.path.join(backup, name)
+    os.makedirs(copy)
+    with open(os.path.join(copy, "ppma.sqlite"), "wb") as handle:
+        handle.write(state_bytes)
+    digest = hashlib.sha256(state_bytes).hexdigest()
+    manifest = {
+        "format": 1,
+        "ppma_version": installed_version(),
+        "schema": SCHEMA,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "spaces": sorted(json.loads(state_bytes).get("spaces", {})),
+        "fingerprint": digest[:16],
+        "database": {"path": "ppma.sqlite", "sha256": digest},
+        "files": {},
+    }
+    with open(os.path.join(copy, "manifest.json"), "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=1, sort_keys=True)
+    record_path = os.path.join(backup, "state.json")
+    previous = None
+    try:
+        with open(record_path, encoding="utf-8") as handle:
+            previous = json.load(handle).get("current")
+    except (OSError, ValueError):
+        pass
+    record = {
+        "current": name,
+        "previous": (
+            {"copy": previous, "ppma_version": installed_version()} if previous else None
+        ),
+        "last": {
+            "at": manifest["created_at"],
+            "outcome": "ok",
+            "copy": name,
+            "ppma_version": installed_version(),
+        },
+    }
+    with open(record_path, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, indent=1, sort_keys=True)
+
+
+def has_marker(name):
+    return os.path.exists(os.path.join(config_dir(), name))
+
+
+def apply_markers(backup):
+    if not any(has_marker(name) for name in MARKERS) or not os.path.isdir(backup):
+        return
+    for name in sorted(os.listdir(backup)):
+        copy = os.path.join(backup, name)
+        database = os.path.join(copy, "ppma.sqlite")
+        manifest_path = os.path.join(copy, "manifest.json")
+        if not os.path.isfile(database) or not os.path.isfile(manifest_path):
+            continue
+        if has_marker("corrupt-checkpoint"):
+            with open(database, "ab") as handle:
+                handle.write(b"junk")
+        with open(manifest_path, encoding="utf-8") as handle:
+            manifest = json.load(handle)
+        if has_marker("incompatible-checkpoint"):
+            manifest["schema"] = 999
+        if has_marker("foreign-checkpoint"):
+            manifest["ppma_version"] = "9.9.9"
+        with open(manifest_path, "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle, indent=1, sort_keys=True)
+
+
+def record_install(channel, ref, version):
+    os.makedirs(config_dir(), exist_ok=True)
+    path = os.path.join(config_dir(), "desktop.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        if not isinstance(record, dict):
+            record = {}
+    except (OSError, ValueError):
+        record = {}
+    record["ppma"] = os.path.join(os.environ["HOME"], ".local", "bin", "ppma")
+    record["install"] = {"channel": channel, "ref": ref, "version": version}
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, indent=2, sort_keys=True)
+
+
+def restore(copy, data):
+    try:
+        with open(os.path.join(copy, "manifest.json"), encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError) as exc:
+        print("%s has no readable manifest.json: %s" % (copy, exc), file=sys.stderr)
+        return 1
+    if int(manifest.get("format", 0)) > 1:
+        print("backup format is newer than this ppma reads", file=sys.stderr)
+        return 1
+    if int(manifest.get("schema", 0)) > SCHEMA:
+        print("storage schema is newer than this ppma reads", file=sys.stderr)
+        return 1
+    database = os.path.join(copy, "ppma.sqlite")
+    try:
+        with open(database, "rb") as handle:
+            payload = handle.read()
+    except OSError as exc:
+        print("%s has no database: %s" % (copy, exc), file=sys.stderr)
+        return 1
+    if hashlib.sha256(payload).hexdigest() != manifest.get("database", {}).get("sha256"):
+        print("the database does not match its manifest", file=sys.stderr)
+        return 1
+    os.makedirs(data, exist_ok=True)
+    with open(state_path(data), "wb") as handle:
+        handle.write(payload)
+    return 0
+
+
+def serve(data, backup, port):
+    state = {"spaces": {}} if has_marker("lose-state") else load_state(data)
+    state_bytes = save_state(data, state)
+    sync_backup(backup, state_bytes)
+    apply_markers(backup)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, payload):
+            body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            query = parse_qs(parsed.query)
+            space = query.get("space", ["me"])[0]
+            if parsed.path == "/_local/status":
+                try:
+                    with open(os.path.join(backup, "state.json"), encoding="utf-8") as handle:
+                        last = json.load(handle).get("last")
+                except (OSError, ValueError):
+                    last = None
+                self._send(200, {
+                    "state": "idle",
+                    "inference": {"cap": {"max_calls": 0, "sent": 0, "refused": 0}},
+                    "failed_dispatches": [],
+                    "backup": {"last": last},
+                })
+            elif parsed.path == "/_local/ledger":
+                events = state["spaces"].get(space, {}).get("events", [])
+                self._send(200, {
+                    "entries": [{"kind": "event", "id": e.get("id")} for e in events],
+                    "head": len(events),
+                })
+            elif parsed.path == "/_local/feed":
+                self._send(200, {"items": []})
+            elif parsed.path.startswith("/_local/export"):
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, "w") as archive:
+                    room = state["spaces"].get(space, {})
+                    archive.writestr("manifest.json", json.dumps(
+                        {"counts": {"files": room.get("imports", 0)}}))
+                    archive.writestr("ledger/events.jsonl", "".join(
+                        json.dumps({"message": event}) + "\\n"
+                        for event in room.get("events", [])))
+                self._send(200, buffer.getvalue())
+            else:
+                self._send(404, {})
+
+        def do_POST(self):
+            nonlocal state, state_bytes
+            parsed = urlparse(self.path)
+            query = parse_qs(parsed.query)
+            space = query.get("space", ["me"])[0]
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length) if length else b""
+            parts = parsed.path.split("/")
+            if len(parts) >= 4 and parts[1] == "v0" and parts[2] == "spaces":
+                space = parts[3]
+            if parsed.path.startswith("/v0/spaces/") and parsed.path.endswith("/messages"):
+                room = state["spaces"].setdefault(space, {"events": [], "imports": 0})
+                for message in json.loads(body or b'{"messages": []}').get("messages", []):
+                    room["events"].append(message)
+                state_bytes = save_state(data, state)
+                sync_backup(backup, state_bytes)
+                self._send(202, {})
+            elif parsed.path == "/_local/imports":
+                room = state["spaces"].setdefault(space, {"events": [], "imports": 0})
+                room["imports"] = room.get("imports", 0) + 1
+                state_bytes = save_state(data, state)
+                sync_backup(backup, state_bytes)
+                self._send(202, {})
+            elif parsed.path == "/_local/settle":
+                # Settling is the quiesce point: a fresh copy records it, so a checkpoint can
+                # be requested for everything committed before the settle.
+                state_bytes = save_state(data, state)
+                sync_backup(backup, state_bytes)
+                self._send(200, {})
+            else:
+                self._send(404, {})
+
+    HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["record-install"]:
+        return record_install(
+            args[args.index("--channel") + 1],
+            args[args.index("--ref") + 1],
+            args[args.index("--version") + 1],
+        )
+    if args[:1] == ["restore"]:
+        return restore(args[1], args[args.index("--data-dir") + 1])
+    if args[:1] == ["schema"]:
+        print(SCHEMA)
+        return 0
+    if args[:1] == ["serve"]:
+        serve(
+            args[args.index("--data-dir") + 1],
+            args[args.index("--backup-dir") + 1],
+            int(args[args.index("--port") + 1]),
+        )
+        return 0
+    print("stub ppma: unknown command", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+"""
+
+INSTALL = """#!/bin/sh
+set -eu
+env > "{dump}"
+[ ! -f "$PPMA_HANDOVER_SRC/stub-markers/slow-install" ] || sleep 30
+mkdir -p "$HOME/.config/ppma" "$HOME/.local/bin"
+for mark in lose-state corrupt-checkpoint incompatible-checkpoint foreign-checkpoint; do
+  [ ! -f "$PPMA_HANDOVER_SRC/stub-markers/$mark" ] || touch "$HOME/.config/ppma/$mark"
+done
+cp "$PPMA_HANDOVER_SRC/ppma-stub" "$HOME/.local/bin/ppma"
+chmod +x "$HOME/.local/bin/ppma"
+"$HOME/.local/bin/ppma" record-install --channel "$PPMA_HANDOVER_CHANNEL" \\
+  --ref "$PPMA_HANDOVER_REF" --version "$(cat "$PPMA_HANDOVER_SRC/stub-version")"
+"""
+
+
+def _write_tree(root: Path, version: str, markers: tuple[str, ...] = ()) -> Path:
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    (root / "scripts" / "install.sh").write_text(INSTALL.format(dump=root / "install-env.txt"))
+    (root / "ppma-stub").write_text(STUB)
+    (root / "stub-version").write_text(version)
+    for mark in markers:
+        (root / "stub-markers").mkdir(exist_ok=True)
+        (root / "stub-markers" / mark).write_text("")
+    return root
+
+
+def _release(tmp_path: Path, version: str = STABLE_VERSION) -> Path:
+    release = tmp_path / "release"
+    _write_tree(release / "src", version)
+    (release / "release.json").write_text(json.dumps({"channel": "stable", "ref": TAG, "sha": SHA}))
+    (release / "electron").mkdir(parents=True)
+    return release
+
+
+def _candidate(
+    tmp_path: Path, version: str = CANDIDATE_VERSION, markers: tuple[str, ...] = ()
+) -> Path:
+    return _write_tree(tmp_path / "candidate", version, markers)
+
+
+@pytest.fixture
+def loopback_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any connection off loopback fails the test; proxy env vars never reroute loopback."""
+    connect = socket.socket.connect
+
+    def guarded(self: socket.socket, address: Any) -> Any:
+        if isinstance(address, tuple) and address[0] not in ("127.0.0.1", "::1", "localhost"):
+            raise AssertionError(f"the drill tried to reach {address!r}")
+        return connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded)
+    monkeypatch.setattr(install_entrypoint, "ON_LINUX", True)
+    for var in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def _context(tmp_path: Path) -> dict[str, Any]:
+    return {
+        "platform": "linux",
+        "agent": "openai",
+        "model": "pinned-model",
+        "backend": "openai-compat",
+        "artifact_dir": str(tmp_path / "evidence"),
+    }
+
+
+def _run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_yaml: Path,
+    *,
+    release: Path | None,
+    candidate: Path,
+) -> dict[str, Any]:
+    if release is None:
+        monkeypatch.delenv(install_entrypoint.RELEASE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(install_entrypoint.RELEASE_ENV, str(release))
+    monkeypatch.setenv(install_entrypoint.CANDIDATE_ENV, SHA)
+    monkeypatch.setattr(install_entrypoint, "CANDIDATE_ROOT", candidate)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-row-key")
+    case = Case.model_validate(_read_yaml(case_yaml)).model_dump(mode="json")
+    return install_entrypoint.run_upgrade_case(case, _context(tmp_path))
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_the_upgrade_drill_passes_on_the_stub_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert receipt == {
+        "steps": [True, True, True, True],
+        "predicates": [True, True, True, True],
+        "hard_invariants": True,
+        "calls_used": 0,
+    }
+    evidence = tmp_path / "evidence"
+    for name in ("ledger.json", "feed.json", "status.json", "log.txt"):
+        assert (evidence / name).is_file(), name
+    assert not (evidence / "rollback.json").exists(), "the upgrade case never rolls back"
+    log = (evidence / "log.txt").read_text()
+    assert log.splitlines()[-1] == "unsettled: 0"
+    verdicts = case_checks.assess(evidence)
+    assert verdicts.decided["settles"] is True
+    assert verdicts.decided["no_errors"] is True
+    # The candidate went through its own installer with the hand-over, runner secrets withheld.
+    seen = dict(
+        line.split("=", 1)
+        for line in (tmp_path / "candidate" / "install-env.txt").read_text().splitlines()
+        if "=" in line
+    )
+    assert seen["PPMA_HANDOVER_CHANNEL"] == "nightly"
+    assert seen["PPMA_HANDOVER_REF"] == SHA
+    assert seen["PPMA_HANDED_OVER"] == "1"
+    assert "OPENAI_API_KEY" not in seen
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_the_rollback_drill_passes_and_writes_the_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        ROLLBACK_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert receipt == {
+        "steps": [True, True, True, True, True],
+        "predicates": [True, True, True, True, True],
+        "hard_invariants": True,
+        "calls_used": 0,
+    }
+    evidence = tmp_path / "evidence"
+    log = (evidence / "log.txt").read_text()
+    assert log.splitlines()[-1] == "unsettled: 0"
+    written = json.loads((evidence / "rollback.json").read_text())
+    assert written["rollback_version"] == STABLE_VERSION
+    assert written["stable"] == {"version": STABLE_VERSION, "ref": TAG, "sha": SHA}
+    assert written["candidate"] == {"version": CANDIDATE_VERSION, "channel": "nightly", "ref": SHA}
+    assert written["recovery_point"]
+    assert written["checkpoint"].startswith("copy-")
+    assert len(written["database_sha256"]) == 64
+    assert written["supported_rows"] == [
+        {
+            "platform": "linux",
+            "backend": "openai-compat",
+            "agent": "openai",
+            "model": "pinned-model",
+        }
+    ]
+    assert written["not_promised"] == ["post-backup data changes", "untested platforms"]
+    assert any("ppma restore" in step for step in written["recovery_instructions"])
+    assert case_checks.assess(evidence).decided["settles"] is True
+
+
+@pytest.mark.usefixtures("loopback_only")
+@pytest.mark.parametrize(
+    ("marker", "refusal"),
+    [
+        ("corrupt-checkpoint", "the checkpoint database does not match its manifest's digest"),
+        ("incompatible-checkpoint", "storage schema 999"),
+        ("foreign-checkpoint", "the checkpoint was made by PPMA '9.9.9'"),
+    ],
+)
+def test_a_sabotaged_checkpoint_refuses_the_rollback_before_any_restore(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    marker: str,
+    refusal: str,
+) -> None:
+    """Corrupt, incompatible and foreign checkpoints never reach a restore (#2049)."""
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        ROLLBACK_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path, markers=(marker,)),
+    )
+    assert receipt["steps"][:3] == [True, True, True]
+    assert receipt["steps"][3:] == [False, False]
+    assert receipt["predicates"][2] is False
+    assert receipt["predicates"][4] is False
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert f"rollback refused: {refusal}" in log
+    assert not (tmp_path / "evidence" / "rollback.json").exists(), (
+        "a refused rollback has no receipt"
+    )
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_candidate_that_does_not_supersede_the_stable_cannot_substitute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Old-stable-only confidence proves nothing: the candidate must be strictly newer (#2049)."""
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path, version=STABLE_VERSION),
+    )
+    assert receipt["steps"] == [True, True, False, False]
+    assert receipt["predicates"] == [True, False, False, False]
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert f"candidate version {STABLE_VERSION} does not supersede stable {STABLE_VERSION}" in log
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_candidate_that_loses_state_on_migration_fails_the_predicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partial migration is a failed predicate, never a pass on a port that opened."""
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path, markers=("lose-state",)),
+    )
+    assert receipt["steps"] == [True, True, True, True], "the candidate ran and accepted work"
+    assert receipt["predicates"] == [True, False, True, True]
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert "the candidate lost in me:" in log
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_missing_candidate_installer_is_a_blocked_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decline happens before any install: nothing is proven, nothing is spent (#2049)."""
+    bare = tmp_path / "bare-candidate"
+    bare.mkdir()
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=bare,
+    )
+    assert receipt["calls_used"] == 0
+    assert receipt["blocked"].startswith("the candidate tree has no scripts/install.sh")
+    assert (tmp_path / "evidence" / "blocked.txt").is_file()
+    assert not (tmp_path / "evidence" / "status.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_missing_prefetch_is_a_blocked_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=None,
+        candidate=_candidate(tmp_path),
+    )
+    assert receipt["calls_used"] == 0
+    assert receipt["blocked"].startswith("PPMA_SCENARIO_STABLE_RELEASE")
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_slow_candidate_installer_is_stopped_at_the_budgets_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install_entrypoint, "START_RESERVE_S", 10_000.0)
+    monkeypatch.setattr(install_entrypoint, "INSTALL_FLOOR_S", 1.0)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path, markers=("slow-install",)),
+    )
+    assert receipt["steps"] == [True, True, False, False]
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert "install.sh did not finish within 1 s" in log
+
+
+def test_other_case_shapes_are_refused(tmp_path: Path) -> None:
+    case = Case.model_validate(_read_yaml(UPGRADE_YAML)).model_dump(mode="json")
+    case["steps"] = [{"install": {"platform": "linux", "action": "upgrade", "channel": "stable"}}]
+    with pytest.raises(ValueError, match="unsupported upgrade/rollback case contract"):
+        install_entrypoint.run_upgrade_case(case, _context(tmp_path))
+
+
+def test_the_drill_cases_are_automated_through_this_entrypoint() -> None:
+    for path, case_id in ((UPGRADE_YAML, "linux-upgrade"), (ROLLBACK_YAML, "linux-rollback")):
+        case = Case.model_validate(_read_yaml(path))
+        assert case.implementation == "automated", case_id
+        assert case.status == "probation", case_id
+        assert case.entrypoint == "tests/scenarios/install_entrypoint.py::run_upgrade_case"
+        assert case.backends == ["any"]  # never selected on the fake row
+        assert case.platforms == ["linux"]
+
+
+def _through_runner(tmp_path: Path, yaml_path: Path) -> dict[str, Any]:
+    case = Case.model_validate(_read_yaml(yaml_path))
+    scenario = SimpleNamespace(id="install-clean", hard_invariants="default")
+    return runner._case_result(
+        REPO, scenario, case, "a" * 64,  # type: ignore[arg-type]  # a stand-in scenario
+        agent="openai", model="pinned", backend="openai-compat", platform="linux",
+        evidence_dir=tmp_path / "attempt",
+    )  # fmt: skip
+
+
+@LINUX_ONLY
+def test_the_runner_records_a_missing_prefetch_as_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The weekly worker wiring declines before any install and accounts the zero spend."""
+    monkeypatch.delenv(install_entrypoint.RELEASE_ENV, raising=False)
+    result = _through_runner(tmp_path, ROLLBACK_YAML)
+    assert result["state"] == "BLOCKED"
+    assert result["reason"].startswith("entrypoint blocked: ")
+    assert result["calls_used"] == 0

@@ -245,6 +245,29 @@ constant: a cold `uv tool install` of PPMA's dependency tree is minutes of downl
 240 s window expired under it on the gate box — three repeats at 240.29 s with 1.35 s of CPU,
 which read as a failed installer (#1284).
 
+### Weekly candidate upgrade and rollback drill (#2049)
+
+`install-clean/linux-upgrade` and `install-clean/linux-rollback` run
+`install_entrypoint.py::run_upgrade_case`: the same pre-fetched previous stable is installed into
+a fresh `HOME`, populated through the installed server's HTTP API (events in two spaces, an
+import, a settings marker in `desktop.json`), and given an automatic checkpoint backup; then the
+candidate — the entrypoint's own tree, pinned by the lane to `CANDIDATE_SHA`, handed over as
+`channel: nightly` with the commit in `PPMA_SCENARIO_CANDIDATE_SHA` — is installed over the same
+home by the candidate's own `scripts/install.sh`. The upgrade case stops there: the migrated
+candidate must hold every seeded space and record new work, and its version must strictly
+supersede the stable (an old stable re-installing cannot substitute). The rollback case then
+stops the candidate, reinstalls the previous stable into an isolated rollback home, and refuses
+the restore before it starts on a checkpoint that is corrupt, names a newer backup format or
+storage schema than the rollback binary reads, or was made by a different PPMA version. A passing
+rollback writes `rollback.json` beside the §7.3 files: the checkpoint, version/backup/schema
+digests, the recovery point, the exact row the rollback is supported on and the recovery
+instructions, with post-backup changes and untested platforms outside the promise. The physical
+Linux drill runs on the trusted-main Weekly lane only; until its receipt exists both cases stay
+probation and the lane stays report-only. Offline rehearsals and every refusal path run on a
+stateful loopback stub in `test_upgrade_entrypoint.py`, and the release-time `scripts/ci_upgrade.py`
+test gained the same rollback phase (with the same pure refusals, unit-tested in
+`tests/ci/test_ci_upgrade.py`).
+
 ### Missions cadence bridge (#1477, #1492 J/L)
 
 The generic `run` command now exists; newer main also supplies a zero-call fake row.

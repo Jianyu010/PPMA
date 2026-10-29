@@ -1,15 +1,25 @@
 id: linux-upgrade
-title: Upgrade an existing stable synthetic installation
-tier: biweekly
+title: Upgrade a populated stable install to the exact candidate
+tier: weekly
 status: probation
-implementation: documented
+implementation: automated
+entrypoint: tests/scenarios/install_entrypoint.py::run_upgrade_case
+# A populated install upgraded in place by the candidate's own installer: memory,
+# materials and settings must survive the migration and the candidate must do new work.
+# Old-stable-only confidence cannot substitute (#2049).
 differs_by: state
 platforms: [linux]
 backends: [any]
-budget: {calls: 1, minutes: 5}
-setup: {profile: installed-stable, channel: stable}
+budget: {calls: 1, minutes: 45}
+setup: {profile: populated-upgrade, channel: stable, candidate: nightly}
 steps:
-  - install: {platform: linux, action: upgrade, channel: stable}
+  - install: {platform: linux, action: install, channel: stable}
+  - install: {platform: linux, action: populate, checkpoint: backup}
+  - install: {platform: linux, action: upgrade, channel: nightly}
+  - install: {platform: linux, action: work, after: upgrade}
 predicates:
-  - install: {channel: stable, prior_state: preserved}
-source_tests: [tests/api/test_install_channels.py, tests/api/test_windows_installer.py]
+  - install: {channel: stable, startup: succeeds}
+  - install: {action: upgrade, prior_state: preserved}
+  - install: {channel: nightly, startup: succeeds}
+  - install: {action: work, effect: recorded}
+source_tests: [tests/api/test_install_channels.py, tests/scenarios/test_upgrade_entrypoint.py, tests/ci/test_ci_upgrade.py]
