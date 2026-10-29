@@ -8,9 +8,12 @@ platforms: [linux, macos, windows]
 backends: [openai-compat]
 # 10 calls was the edge: one of three repeats spent the whole budget and the engine
 # refused the next call (#1284, run 40800424663 attempt-0017, `within_cap` false and
-# `model_call_refused`), which vetoes every Weekly checkpoint. `wait: settled` after an
-# import and a request is a two-operation run, so 14 leaves room for one more turn.
-budget: {calls: 14, minutes: 3}
+# `model_call_refused`), which vetoes every Weekly checkpoint. 14 moved the edge rather
+# than clearing it: repeat 3 of run 40826365962 spent all fourteen over 158 s and was
+# refused (repeats 1 and 2 settled in 6). Two operations that occasionally take three
+# times the usual turns need 28, and the window grows with them: 28 turns at that day's
+# ~11 s a turn need more than the old 3 minutes.
+budget: {calls: 28, minutes: 8}
 setup: {profile: fresh}
 fixtures: [../../fixtures/synthetic-note.txt]
 steps:

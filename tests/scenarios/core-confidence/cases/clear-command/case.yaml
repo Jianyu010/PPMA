@@ -7,10 +7,11 @@ differs_by: state
 platforms: [linux, macos, windows]
 backends: [openai-compat]
 # 5 calls was the edge as well: run 40810347167 refused the sixth (`within_cap` false
-# with `model_call_refused`) and vetoed that run's checkpoint (#1284). A request on a
-# fresh feed keeps one turn of headroom at 7, and the window grows with it: 7 calls at
-# the ~17 s a slow day spent per call need more than the old 2 minutes (#1986 F1).
-budget: {calls: 7, minutes: 3}
+# with `model_call_refused`) and vetoed that run's checkpoint (#1284). 7 still was not
+# enough: repeat 1 of run 40826365962 spent all seven and was refused, while repeats 2
+# and 3 settled in 3, so 14 keeps a turn of margin over the widest sample and the window
+# grows with it (7 calls took 34 s on a slow day, so 14 need more than 3 minutes; #1986 F1).
+budget: {calls: 14, minutes: 5}
 setup: {profile: fresh, inbox_user: first_option}
 steps:
   - request: "Please organize the fictional project Atlas reading task."
