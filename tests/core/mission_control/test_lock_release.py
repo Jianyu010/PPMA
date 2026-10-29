@@ -268,6 +268,8 @@ async def test_an_unreadable_owner_record_blocks_instead_of_releasing(
         await _handle_prepare(harness, dispatch_id)
 
     assert await harness.absent(keys.task_key(dispatch_id)), "an unreadable holder stops the start"
+    held = await harness.stored(records.dispatch_key(dispatch_id))
+    assert keys.task_key(OLD_TASK) in held["summary"], "the block names the record to repair"
     lock = await harness.stored(keys.lock_key(keys.UNKNOWN_RESOURCE))
     assert lock["task_id"] == OLD_TASK, "a parse failure never releases the lock"
     assert any("unreadable mission task" in row.getMessage() for row in caplog.records)
@@ -324,6 +326,7 @@ async def test_an_unreadable_attempt_record_blocks_instead_of_refusing(
     held = await harness.stored(records.dispatch_key(dispatch_id))
     assert held["status"] == "queued", "the dispatch waits instead of being refused"
     assert held["mission_waiting"] is True
+    assert keys.attempt_key(OLD_TASK) in held["summary"], "the block names the record to repair"
     assert any("unreadable mission attempt" in row.getMessage() for row in caplog.records)
 
 
@@ -389,6 +392,61 @@ async def test_a_dispatch_that_starts_after_blocking_clears_its_waiting_flag() -
     assert started["mission_task_id"] == dispatch_id
     assert started["mission_waiting"] is False, "a started dispatch is not waiting"
     assert started["summary"] is None, "the stale block reason is cleared"
+
+
+@pytest.mark.anyio
+async def test_a_resumed_dispatch_carries_no_stale_waiting_state() -> None:
+    """A resume start clears the waiting state it copies from the source dispatch (#1996 F8)."""
+    harness = Harness()
+    task_id = "01M60KR202PSJH1Y4AKXB6CWXM"
+    source_id = new_ulid()
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(extra=(_queued(source_id),)), trigger="test.seed"
+    )
+    source_key = records.dispatch_key(source_id)
+    queued = await harness.stored(source_key)
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            records=(
+                _holder(
+                    task_id=task_id,
+                    lifecycle=TaskLifecycle.PAUSED,
+                    source_dispatch_id=source_id,
+                ),
+            ),
+            extra=(
+                MissionWrite(
+                    source_key,
+                    {
+                        **queued,
+                        "mission_waiting": True,
+                        "summary": "mission resources are still held by another task",
+                    },
+                ),
+            ),
+        ),
+        trigger="test.seed",
+    )
+    operations = MissionOperations(
+        harness.committer,
+        harness.state,
+        harness.ledger,
+        ids=lambda: next(harness.ids),
+        clock=lambda: NOW,
+    )
+
+    await operations.handle(SPACE, MissionOperation(kind="mission.resume", task_id=task_id))
+
+    resumed = [
+        record
+        for record in await harness.state.list(SPACE, prefix="dispatches/")
+        if record.key != source_key
+    ]
+    assert len(resumed) == 1, "the resume queued exactly one dispatch"
+    assert resumed[0].value["mission_task_id"] == task_id
+    assert resumed[0].value["mission_waiting"] is False, "the resumed dispatch is not waiting"
+    assert resumed[0].value["summary"] is None, "no stale block reason survives the resume"
 
 
 @pytest.mark.anyio

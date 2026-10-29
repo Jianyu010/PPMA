@@ -613,6 +613,9 @@ class MissionOperations:
                 "status": DispatchStatus.QUEUED.value,
                 "attempt": 0,
                 "mission_task_id": task.task_id,
+                # The start settles whatever made an earlier prepare or resume wait (#1994).
+                "mission_waiting": False,
+                "summary": None,
             }
             if task.watch is not None:
                 assert deadline is not None
@@ -836,8 +839,11 @@ class MissionOperations:
             except ValidationError:
                 # An unreadable attempt may be this task's live execution, so the start waits
                 # instead of failing the prepare (which would refuse a watch dispatch for good).
+                # The block names the record so an owner can repair the one that freezes the space.
                 logger.warning("unreadable mission attempt %s may still be running", record.key)
-                raise MissionBlocked("previous execution has not been reconciled") from None
+                raise MissionBlocked(
+                    f"previous execution has not been reconciled; unreadable attempt {record.key}"
+                ) from None
             if attempt.task_id == task.task_id and attempt.live:
                 raise MissionBlocked("previous execution has not been reconciled")
         released: list[str] = []
@@ -858,8 +864,8 @@ class MissionOperations:
                 held.canonical_key, keys.UNKNOWN_RESOURCE
             ):
                 continue
-            if not await self._lock_releasable(space, held.task_id):
-                raise MissionBlocked("mission resources are still held by another task")
+            if (block := await self._lock_block(space, held.task_id)) is not None:
+                raise MissionBlocked(block)
             # A task that can no longer be running may not keep the space-wide lock: a revoke
             # whose stop was never confirmed would otherwise block every later mission forever
             # (#1994). The new task's own lock replaces one at the same key, so that key is not
@@ -929,24 +935,26 @@ class MissionOperations:
             deletes=tuple(released),
         )
 
-    async def _lock_releasable(self, space: str, task_id: str) -> bool:
-        """Whether a held lock may be released so the new task can start (handoff §13.3).
+    async def _lock_block(self, space: str, task_id: str) -> str | None:
+        """The block a held lock imposes, or ``None`` when it may be released (§13.3).
 
         A missing task record cannot hold a resource, and a terminal lifecycle releases even when
         its execution was never confirmed stopped (#1994). A non-terminal lifecycle still blocks:
         a paused task may resume after a confirmed stop, and this start cannot rely on that stop
         to take its reservation. An unreadable record is not evidence of retirement, so it blocks
-        too rather than granting a second mission access to the resource.
+        too, naming the record an owner has to repair.
         """
         found = await self.state.get(space, keys.task_key(task_id))
         if found is None:
-            return True
+            return None
         try:
             owner = MissionTask.model_validate(found.value)
         except ValidationError:
             logger.warning("unreadable mission task %s may still hold a lock", found.key)
-            return False
-        return owner.lifecycle in TERMINAL_LIFECYCLES
+            return f"mission resources are still held by another task; unreadable task {found.key}"
+        if owner.lifecycle in TERMINAL_LIFECYCLES:
+            return None
+        return "mission resources are still held by another task"
 
     async def _stage(
         self, space: str, task: MissionTask, op: MissionOperation

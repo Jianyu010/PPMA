@@ -865,5 +865,6 @@ owning task can no longer be running — no task record, or a terminal lifecycle
 execution was never confirmed stopped — does not block the start and is released by it (#1994).
 A lock held by a non-terminal task still blocks, exactly as before. A lock, attempt or grant record
 the Core cannot parse is not evidence of retirement: the start waits with a warning instead of
-failing the prepare, and the block names the unreadable lock so its owner can repair it. A dispatch
-the start commits is no longer marked as waiting and carries no block summary.
+failing the prepare, and the block names the unreadable record so its owner can repair it. A
+dispatch the start commits is no longer marked as waiting and carries no block summary, on the
+prepare and the resume path alike.
