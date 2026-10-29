@@ -249,6 +249,24 @@ def test_routing_off_asks_the_api_and_changes_nothing() -> None:
     assert api.seen[0].deadline == deadline, "the caller's own deadline is handed through"
 
 
+def test_routing_off_asks_the_chain_below_and_not_the_api_peer() -> None:
+    """§17.1: off is the legacy chain, so the routing-on peer is never what it asks.
+
+    ``api_peer`` exists so a routed ask has two direct peers instead of an Options-to-System-1
+    hop (§20 R11). It is a routing-on target, not an answer to "what does off ask". Wiring one and
+    leaving the switch off pins the difference the old code lost: the peer must not see the ask
+    and the chain below must, because System-1's fast path and the plain request key travel with
+    that chain (§17.1's feature-off identity, §20 A01).
+    """
+    chain, peer, local = Leg("chain"), Leg("peer"), Leg("local")
+    router = _router(chain, local, _view(enabled=False), peer=lambda: peer)
+    answer = _run(router)
+    assert (answer.provenance.adapter, answer.text) == ("chain", "from chain")
+    assert len(chain.seen) == 1, "off asks the chain below, exactly as before #773"
+    assert peer.seen == [], "the routing-on peer is not a feature-off target"
+    assert local.seen == [], "and neither is the local leg"
+
+
 @pytest.mark.parametrize(
     "task",
     [Task.CONVERSE_REPLY.value, Task.INGEST_GATE.value, Task.COMMAND_DECIDE.value],

@@ -21,18 +21,28 @@ What this file pins:
   ``OSError`` — a failure the router switches on — which is exactly why this leg has to be a tape.
 * **A01, the route is decided again, not replayed.** The cassette is inside each leg, so a replayed
   ask reads the switch as it stands now and looks for *that* leg's record: a take recorded on and
-  replayed at 100 raises ``ReplayMiss`` for the API key and reaches no engine, while the same file
-  replayed at 0 still answers ``replay:local``. The second half is what makes the first meaningful —
+  replayed with the switch off raises ``ReplayMiss`` and reaches no engine, while the same file
+  replayed on still answers ``replay:local``. The second half is what makes the first meaningful —
   the recording was there, so the miss is the route and not an empty tape.
 * **A01, on both legs.** Each key is the other's key: the local leg names its provider, model,
   endpoint and policy, the API leg names the main slot's adapter, model, endpoint and policy, and an
   engine change on either side starts a new namespace (one model's answer is not another's). The
   switch is deliberately absent from both: the preference decides which leg is asked first, not what
   an engine answers.
-* **R11, in both switch states.** With a System-1 model configured, an Options ask is answered by
-  a real engine on whichever leg the switch asks first — the local leg on, the API main off — and
-  S1 records no ask either way. The peer is named by the router, so the chain below never gets to
-  dispatch the shape to the slot it belongs to.
+* **A01, the plain key is the feature-off identity.** Both namespaces above exist only while the
+  router runs. With the switch off the chain below keeps the plain ``ask_request_key`` that predates
+  #773, because §17.1 makes feature-off preserve an existing cassette's identity: an install that
+  re-points its main slot still finds the previous engine's record under that plain key and serves
+  it as ``replay:<adapter>``. That residue is the price of not rewriting the identity of every agent
+  on the system, and the stricter per-engine identity is what switching routing on buys. Both
+  halves are pinned below, so an off state that quietly moved the recordings somewhere else would
+  fail rather than pass.
+* **R11, in both switch states.** With a System-1 model configured, an Options ask is answered by a
+  real engine and the peer is the one the router names: the local leg while the switch is on, the
+  API main while it is on with nothing local bound, and System-1 itself while the switch is off.
+  Only the last of those is the chain below dispatching the shape to the slot it belongs to — that
+  is §17.1's fast path, which switching the local model on must not take away — so the two peers
+  are kept apart by the router only while it is routing.
 
 Offline: both engines are counting stand-ins that fail the ask if replay reaches them, and the
 "local" one is patched in before the manager builds it, so no client is ever asked.
@@ -96,14 +106,23 @@ class _Engine:
         )
 
 
-def _settings(path: Path, *, enabled: bool, api_model: str = "api-model") -> Path:
-    """A saved install: an API main, the local model attached, and the switch where asked."""
+def _settings(
+    path: Path, *, enabled: bool, api_model: str = "api-model", attached: bool = True
+) -> Path:
+    """A saved install: an API main, the local model when one is attached, and the switch state.
+
+    ``attached=False`` is the switch-on install with no local engine bound. That is the state the
+    router reaches its API peer in, so the tests about the API leg's own recording use it rather
+    than switching routing off: off is the legacy chain (§17.1), which records under the plain
+    request key and never names an engine.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     manager = EngineManager(path=path, secrets=MemorySecrets())
     manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model=api_model))
-    manager.attach_local(
-        LocalAttach(mode="external", base_url=LOCAL_URL, model=LOCAL_MODEL, enable=True)
-    )
+    if attached:
+        manager.attach_local(
+            LocalAttach(mode="external", base_url=LOCAL_URL, model=LOCAL_MODEL, enable=True)
+        )
     manager.set_routing(RoutingUpdate(enabled=enabled))
     return path
 
@@ -133,6 +152,21 @@ def _stand_ins(monkeypatch: pytest.MonkeyPatch) -> tuple[_Engine, _Engine]:
     _stand_in_for(monkeypatch, api)  # type: ignore[arg-type]
     monkeypatch.setattr(EngineManager, "_build_local", lambda self: local)
     return api, local
+
+
+def _api_only(monkeypatch: pytest.MonkeyPatch) -> _Engine:
+    """An API main and nothing local bound, with routing on.
+
+    The local build is pinned to ``None`` — the value a manager with no binding produces — because
+    ``_stand_ins`` patches it to hand back an engine whatever the saved install says, so borrowing
+    that helper would leave the router a local leg and this state unreachable. It is the state in
+    which the router's API peer is the only target, the one the API leg's own key and the Options
+    hop have to be observed in.
+    """
+    api = _Engine("api", "the api said this")
+    _stand_in_for(monkeypatch, api)  # type: ignore[arg-type]
+    monkeypatch.setattr(EngineManager, "_build_local", lambda self: None)
+    return api
 
 
 def test_both_legs_share_one_store_and_replay_to_their_own_side(
@@ -223,8 +257,9 @@ def test_a_replay_re_decides_the_route_and_does_not_serve_the_recorded_leg(
     §17 (line 480) puts record/replay at the *leg*, and §17.1 keeps the existing cassette identity
     when the feature is off — so the router stays outside the recording and runs again on every
     replayed ask. This test pins that consequence in the one direction nothing covered: an answer
-    recorded local-first is not served to an ask the switch now sends to the API. The miss is
-    the route, and the third step proves it: the same file still holds the local answer.
+    recorded local-first is not served to a replayed ask whose switch is now off, because that ask
+    goes back to the chain below and looks under the plain key. The miss is the route, and the
+    third step proves it: the same file still holds the local answer.
     """
     api, local = _stand_ins(monkeypatch)
     take = _cassette(tmp_path)
@@ -240,8 +275,8 @@ def test_a_replay_re_decides_the_route_and_does_not_serve_the_recorded_leg(
     assert asyncio.run(recorded.ask(request)).text == "the local said this"
     assert (len(api.seen), len(local.seen)) == (0, 1)
 
-    # The same file, asked with the switch off: the router is consulted first, so it wants
-    # the API leg's record — which no run ever made.
+    # The same file, asked with the switch off: routing does not run, so the chain below asks for
+    # the legacy plain key — which no run ever wrote.
     replayed = _wired(
         tmp_path / "again",
         settings=_settings(tmp_path / "preferring.json", enabled=False),
@@ -251,14 +286,11 @@ def test_a_replay_re_decides_the_route_and_does_not_serve_the_recorded_leg(
     with pytest.raises(ReplayMiss) as missed:
         asyncio.run(replayed.ask(request))
 
-    # The key names the leg by the name that leg calls itself, so the miss has to be the API's own.
-    assert api_request_key(
-        request,
-        adapter=api.name,
-        model="api-model",
-        base_url=API_URL,
-        policy_version=POLICY_VERSION,
-    ) in str(missed.value), "the leg the router chose is the leg whose tape was missing"
+    # With the feature off the identity is the plain request key (§17.1, §20 A01), not the API
+    # leg's per-engine namespace: the namespace belongs to the router, which is not running.
+    assert ask_request_key(request) in str(missed.value), (
+        "the feature-off ask looks for the legacy plain record, not the API leg's namespace"
+    )
     assert (len(api.seen), len(local.seen)) == (0, 1), (
         "a miss did not fall back to the leg that does have a record, and reached no engine"
     )
@@ -332,14 +364,20 @@ def test_the_api_key_names_the_engine_and_leaves_the_switch_out() -> None:
 def test_an_api_take_names_the_main_engine_so_another_main_cannot_play_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A01: the same prompt on another main is a miss, not the first main's words."""
-    api, local = _stand_ins(monkeypatch)
+    """A01: the same prompt on another main is a miss, not the first main's words.
+
+    The per-engine identity is the router's (§20 A01): it exists while routing runs, which is the
+    switch-on install with no local engine bound, where the API peer is the only target. With the
+    switch off the chain below keeps the plain key that predates #773 and this miss would be a hit
+    instead — the residue §17.1 accepts, pinned on its own below.
+    """
+    api = _api_only(monkeypatch)
     take = _cassette(tmp_path)
     request = _asked()
 
     recorded = _wired(
         tmp_path / "took",
-        settings=_settings(tmp_path / "recorded.json", enabled=False),
+        settings=_settings(tmp_path / "recorded.json", enabled=True, attached=False),
         cassette=take,
         inference="record",
     )
@@ -348,7 +386,9 @@ def test_an_api_take_names_the_main_engine_so_another_main_cannot_play_it(
     # The owner re-points the main slot at another model: same adapter, same endpoint, new engine.
     repointed = _wired(
         tmp_path / "repointed-ask",
-        settings=_settings(tmp_path / "repointed.json", enabled=False, api_model="another-model"),
+        settings=_settings(
+            tmp_path / "repointed.json", enabled=True, attached=False, api_model="another-model"
+        ),
         cassette=take,
         inference="replay",
     )
@@ -358,12 +398,12 @@ def test_an_api_take_names_the_main_engine_so_another_main_cannot_play_it(
     # The recording is still the first engine's, so the binding that made it still replays it.
     again = _wired(
         tmp_path / "again",
-        settings=_settings(tmp_path / "same.json", enabled=False),
+        settings=_settings(tmp_path / "same.json", enabled=True, attached=False),
         cassette=take,
         inference="replay",
     )
     assert asyncio.run(again.ask(request)).provenance.adapter == "replay:api"
-    assert (len(api.seen), len(local.seen)) == (1, 0), "no replay reached an engine"
+    assert len(api.seen) == 1, "no replay reached an engine"
 
 
 def test_the_leg_is_none_until_an_engine_is_attached(
@@ -416,12 +456,17 @@ def _options_asked() -> AskRequest:
 def test_an_options_ask_with_routing_on_answers_from_main_not_s1(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R11: two peers, two bindings, and no Options-to-S1 hop while the feature is on."""
+    """R11: two peers, two bindings, and no Options-to-S1 hop while the feature is on.
+
+    The switch is on with nothing attached, because that is the state in which the router's API
+    peer is the only target: the Options shape reaches that binding and never the slot the chain
+    below would dispatch it to. Off is the opposite case, pinned just below.
+    """
     api, s1 = _Engine("api", "the api said this"), _Engine("s1", "the s1 said this")
     _per_slot(monkeypatch, {"api-model": api, "s1-model": s1})
     take = _cassette(tmp_path)
     request = _options_asked()
-    settings = _settings(tmp_path / "engines.json", enabled=False)
+    settings = _settings(tmp_path / "engines.json", enabled=True, attached=False)
     # The install the case is about: an Options shape and an S1 model both exist.
     EngineManager(path=settings, secrets=MemorySecrets()).update(
         "system1", EngineUpdate(kind="openai", base_url=API_URL, model="s1-model")
@@ -469,3 +514,70 @@ def test_an_options_ask_at_the_local_end_still_avoids_the_s1_hop(
     answer = asyncio.run(replayed.ask(request))
     assert (answer.text, answer.provenance.adapter) == ("the local said this", "replay:local")
     assert (len(api.seen), len(s1.seen), len(local.seen)) == (0, 0, 1), "replay reached no engine"
+
+
+def test_an_options_ask_with_the_switch_off_still_reaches_s1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11 (§17.1): the fast path is a feature-off path, so off hands the shape to System-1.
+
+    This is the half a feature switch must not take away: an install that never turns local routing
+    on keeps answering closed-option questions with the model it configured for them. Asking the
+    API peer here instead would move every Options ask off S1 the moment routing exists.
+    """
+    api, s1 = _Engine("api", "the api said this"), _Engine("s1", "the s1 said this")
+    _per_slot(monkeypatch, {"api-model": api, "s1-model": s1})
+    take = _cassette(tmp_path)
+    request = _options_asked()
+    settings = _settings(tmp_path / "engines.json", enabled=False)
+    EngineManager(path=settings, secrets=MemorySecrets()).update(
+        "system1", EngineUpdate(kind="openai", base_url=API_URL, model="s1-model")
+    )
+
+    recorded = _wired(tmp_path / "took", settings=settings, cassette=take, inference="record")
+    answer = asyncio.run(recorded.ask(request))
+
+    assert answer.text == "the s1 said this", "the chain below dispatched the shape to System-1"
+    assert not api.seen, "feature-off keeps its own dispatch; the router has no peer in it"
+    assert len(s1.seen) == 1
+
+    # And the legacy key holds it, so §17.1's existing cassette still replays with the switch off.
+    replayed = _wired(tmp_path / "again", settings=settings, cassette=take, inference="replay")
+    assert asyncio.run(replayed.ask(request)).text == "the s1 said this"
+    assert (len(api.seen), len(s1.seen)) == (0, 1), "replay reached neither engine"
+
+
+def test_a_re_pointed_main_still_serves_its_plain_key_record_when_the_switch_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A01 (§17.1): the feature-off residue, pinned so it is a decision and not an accident.
+
+    With the switch off the recording names no engine, so pointing the main slot at another model
+    still finds the previous main's answer. That is the price of keeping the legacy identity every
+    agent on the system already has, and the reason the per-engine namespace is bought by switching
+    routing on; an off state that started missing here would have silently rewritten that identity.
+    """
+    api, local = _stand_ins(monkeypatch)
+    take = _cassette(tmp_path)
+    request = _asked()
+
+    recorded = _wired(
+        tmp_path / "took",
+        settings=_settings(tmp_path / "recorded.json", enabled=False),
+        cassette=take,
+        inference="record",
+    )
+    assert asyncio.run(recorded.ask(request)).text == "the api said this"
+
+    repointed = _wired(
+        tmp_path / "repointed-ask",
+        settings=_settings(tmp_path / "repointed.json", enabled=False, api_model="another-model"),
+        cassette=take,
+        inference="replay",
+    )
+    answer = asyncio.run(repointed.ask(request))
+
+    assert (answer.text, answer.provenance.adapter) == ("the api said this", "replay:api"), (
+        "the plain key names no engine, so a re-pointed main still serves the old record (§17.1)"
+    )
+    assert (len(api.seen), len(local.seen)) == (1, 0), "a replay reached no engine"

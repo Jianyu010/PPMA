@@ -37,7 +37,6 @@ from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape, 
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
     BudgetExhaustedError,
-    EngineUnavailableError,
     InferenceError,
     NotClearedError,
     TransientInferenceError,
@@ -623,10 +622,18 @@ class LocalRouterAgent:
     async def ask(self, request: AskRequest) -> AskAnswer:
         view = self._state()
         if not view.settings.enabled:
-            # Off is "pure API" (§8.3.1): every ask goes to the allowed API engine, and no local
-            # answer, fallback, comparison or generative warm-up happens. Every
-            # branch owes this, retries and background work included (§8.3.3), and an API failure
-            # is never answered from the local engine (A26, SW05).
+            # Off is the legacy path, and the chain below answers it (§17.1): System-1's fast path
+            # is a feature-off path, so an Options shape still reaches System-1 exactly as it did
+            # before #773, and the ask keeps the plain request key that chain has always used
+            # (§17.1's feature-off identity, §20 A01). Asking the API peer here instead would move
+            # every closed-option question off System-1 and file its recordings under the per-engine
+            # namespace, which changes what a default install answers *and* replays.
+            #
+            # Off is also "pure API" (§8.3.1): no local answer, fallback, comparison or generative
+            # warm-up happens. Every branch owes this, retries and background work included
+            # (§8.3.3), and an API failure is never answered from the local engine (A26, SW05). The
+            # local leg is this router's own and is not part of the chain below, so delegating
+            # cannot reach it.
             #
             # The request travels unchanged. The old dial had to redraw a slice here because a
             # second target was waiting for what was left, but with the dial gone there is nothing
@@ -635,14 +642,7 @@ class LocalRouterAgent:
             #
             # Nothing is measured either (§8.3.4): off is the legacy path, and there is no
             # comparison to feed in either state, so no counter is written here.
-            api = self._api_peer()
-            if api is None:
-                unavailable = EngineUnavailableError(
-                    "no API/main peer is configured in API-only mode"
-                )
-                unavailable.calls = 0
-                raise unavailable
-            return await api.ask(request)
+            return await self._inner.ask(request)
         if not routed_task(request.task):
             # §17.5: a mission is a command that already ran somewhere, so a chat preference does
             # not replay it on another engine, and its own trust, deadline and budget travel with
