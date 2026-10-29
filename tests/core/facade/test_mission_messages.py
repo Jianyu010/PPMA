@@ -14,6 +14,8 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from ppma.common.mission_protocol import (
     AttemptDisposition,
     ContentKind,
@@ -31,6 +33,7 @@ from ppma.common.mission_protocol import (
     MissionMatcher,
     MissionReportPayload,
     MissionToCore,
+    MissionTransportError,
     RouteOperation,
     RouteRequestPayload,
     RouteState,
@@ -39,7 +42,7 @@ from ppma.common.mission_protocol import (
     TaskLifecycle,
     body_digest,
 )
-from ppma.core.commit import Committer
+from ppma.core.commit import Committer, MissionCommitted
 from ppma.core.core import Handled
 from ppma.core.decisions import DecisionKind
 from ppma.core.facade.mission_messages import MissionMessages, sender_key
@@ -2935,5 +2938,181 @@ def test_a_revoke_never_rewrites_a_task_that_already_ended() -> None:
         assert route["state"] == RouteState.INSTALLED.value
         control = await harness.stored(keys.control_key(CONTROL_ID))
         assert control["state"] == ControlState.STOPPED.value
+
+    _run(scenario())
+
+
+# ---------------------------------------------------------------- the commit seam
+
+
+class _FaultySeam:
+    """The real committer behind a switchable failure, so a lost commit can be proven.
+
+    It speaks only the ``MissionCommitter`` contract (``commit_mission``), which is all this
+    module is allowed to rely on. A seam that cannot record must answer a retryable transport
+    failure; it may never look like an acceptance, and it may never leave half a commit behind.
+    """
+
+    def __init__(self, inner: Committer, *, failures: int = 0) -> None:
+        self._inner = inner
+        self.failures = failures
+        self.commits = 0
+
+    async def commit_mission(self, *args: Any, **kwargs: Any) -> MissionCommitted:
+        if self.failures:
+            self.failures -= 1
+            raise MissionTransportError("the commit could not be recorded")
+        self.commits += 1
+        return await self._inner.commit_mission(*args, **kwargs)
+
+
+class FaultyHarness(Harness):
+    """The same adapter triple and real committer, with the commit seam failing on demand."""
+
+    def __init__(self, *, failures: int = 0) -> None:
+        super().__init__()
+        self.seam = _FaultySeam(self.committer, failures=failures)
+        self.messages = MissionMessages(
+            self.seam, self.state, ids=lambda: next(self.ids), clock=_now
+        )
+
+
+class _GateSeam:
+    """The real committer behind a gate, so a second delivery is provably held outside it.
+
+    The first commit announces that it is inside ``commit_mission`` and waits, which is the one
+    point where a racing delivery could still read the absent receipt. Whatever the second delivery
+    does next is therefore observed, not assumed: it either waits outside the gate (serialized) or
+    walks in beside it (a real race).
+    """
+
+    def __init__(self, inner: Committer) -> None:
+        self._inner = inner
+        self.inside = asyncio.Event()
+        self.release = asyncio.Event()
+        self.arrived = 0
+        self.commits = 0
+
+    async def commit_mission(self, *args: Any, **kwargs: Any) -> MissionCommitted:
+        self.arrived += 1
+        self.inside.set()
+        await self.release.wait()
+        self.commits += 1
+        return await self._inner.commit_mission(*args, **kwargs)
+
+
+class GateHarness(Harness):
+    """The same adapter triple, with the first commit held open for the test to observe."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seam = _GateSeam(self.committer)
+        self.messages = MissionMessages(
+            self.seam, self.state, ids=lambda: next(self.ids), clock=_now
+        )
+
+
+async def _settle() -> None:
+    """Let every ready callback reach its suspension point; nothing here waits on time.
+
+    The first commit is gated, so no amount of yielding can advance it: the only work that becomes
+    ready is the second delivery, which either parks outside the gate or walks in beside it.
+    """
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+def test_a_lost_commit_leaves_neither_a_record_nor_a_receipt() -> None:
+    """§5/§12.2: a commit that never lands is a transport failure, never a silent acceptance."""
+    harness = FaultyHarness(failures=1)
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(
+            _status(status=ExecutionCondition.WAITING),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+        )
+        before = await harness.state.version(SPACE)
+
+        with pytest.raises(MissionTransportError):
+            await harness.handle(message)
+
+        assert await harness.state.version(SPACE) == before, "a lost commit writes nothing"
+        receipt = await harness.messages.receipt(
+            SPACE, message.message_id, sender_key=sender_key(TASK_ID)
+        )
+        assert receipt is None, "no receipt may exist for a commit that never happened"
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["condition"] == ExecutionCondition.RUNNING.value, (
+            "a status never reaches the record on a failed commit"
+        )
+        assert attempt["status_sequence"] == 1, "not even the sequence may advance on a lost commit"
+
+    _run(scenario())
+
+
+def test_the_retry_after_a_lost_commit_commits_exactly_once() -> None:
+    """§6: the sender retries the same id and body, and the record moves exactly once."""
+    harness = FaultyHarness(failures=1)
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(
+            _status(status=ExecutionCondition.WAITING),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+        )
+
+        with pytest.raises(MissionTransportError):
+            await harness.handle(message)
+        await harness.handle(message)
+
+        assert harness.seam.commits == 1, "the retry is the first and only commit"
+        receipt = await harness.messages.receipt(
+            SPACE, message.message_id, sender_key=sender_key(TASK_ID)
+        )
+        assert receipt is not None, "the committed receipt answers later resends"
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["condition"] == ExecutionCondition.WAITING.value
+        assert attempt["status_sequence"] == 2, "one status, applied once"
+
+    _run(scenario())
+
+
+def test_two_concurrent_copies_of_one_message_commit_once() -> None:
+    """§5: a second delivery that arrives mid-commit waits, then is answered from the receipt."""
+    harness = GateHarness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(_status(), attempt_id=ATTEMPT_ID, dispatch_id=DISPATCH_ID)
+
+        first = asyncio.create_task(harness.handle(message))
+        await harness.seam.inside.wait()
+        second = asyncio.create_task(harness.handle(message))
+        await _settle()
+
+        # The second delivery has been given every chance to race the open commit. A handler that
+        # read the absent receipt here would be inside the commit beside the first one.
+        assert harness.seam.arrived == 1, (
+            "the second delivery must wait outside the commit, not re-read state and commit too"
+        )
+        assert second.done() is False
+
+        harness.seam.release.set()
+        _, duplicate = await asyncio.gather(first, second)
+
+        assert harness.seam.commits == 1, "one message, one commit, however often it arrives"
+        assert "already answered from its committed receipt" in duplicate.decision.rationale, (
+            "the duplicate is answered from the durable receipt, not suppressed in process memory"
+        )
+        receipt = await harness.messages.receipt(
+            SPACE, message.message_id, sender_key=sender_key(TASK_ID)
+        )
+        assert receipt is not None
+        assert receipt.message_id == message.message_id
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["status_sequence"] == 2, "the duplicate is answered, not re-applied"
 
     _run(scenario())
