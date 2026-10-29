@@ -905,12 +905,13 @@ number alone.
    and costs the release job no candidate. A nightly is a tag with no GitHub Release.
 4. **A nightly channel.** `PPMA_CHANNEL=nightly` installs the newest `ppma-vX.Y.Z` tag (a stable
    release when it is the newest); `stable` stays the default and `main` stays rolling. The
-   desktop tray updates within the channel.
+   desktop tray updates within the channel. *(Superseded by Amendment 19, #1962.)*
 5. **Connectors download only on stable.** Signed connectors are attached to stable releases
    only. A nightly install offers the connector wheels it ships and no download: a nightly has
    no GitHub Release, and its base stable release's index is signed for that release's PPMA
    version, so it would never verify (`ppma_bridge.connector_download.release_of` returns no
    release for `Z > 0`). It is never offered a download that does not exist.
+   *(Superseded by Amendment 19, #1962.)*
 6. **Release notes name the nightlies.** A stable release's notes say which nightlies it covers
    (`0.1.1` → `0.1.N`, then the dev builds after the last when the candidate itself is untagged),
    or, with no nightly since the last stable tag, its dev builds `X.Y.1.dev1` → `X.Y.1.devN`.
@@ -1137,7 +1138,8 @@ installed the stable release. The owner asked for the published version to follo
    `X.Y.0` (`Assets.newest_tags`), so signed connectors stay attached to stable releases only;
    the nightly release carries no asset, and `ppma_bridge.connector_download` keeps answering
    "no release" for `Z > 0`. `scripts/ci_release.py`'s `publish` (the release PR's version) is
-   untouched.
+   untouched. *(The connectors half is superseded by Amendment 19, #1962: the index is attached
+   to every release, the nightly's included, and only the `publish` half stands.)*
 3. **The tag stays the source of truth.** `install.sh` and `install.ps1` keep resolving installs
    from the `ppma-v*` tags, so the release page and the nightly channel list the same versions,
    and a release deleted by hand changes no install. `PPMA_CHANNEL=nightly` still means the
@@ -1149,12 +1151,15 @@ installed the stable release. The owner asked for the published version to follo
 5. **The README installs the newest release.** *Install the PPMA app* documents
    `PPMA_CHANNEL=nightly` — the newest `ppma-vX.Y.Z` release — as its command, and `stable` as the
    biweekly channel and the one that downloads signed connectors. Rejected as the default: see
-   below.
+   below. *(Superseded by Amendment 19, #1962: the nightly is the default and every release
+   downloads signed connectors.)*
 
 **Rejected: make the nightly the `install.sh` default channel.** A fresh install would then start
 on a build that was proved by one night's run rather than by the biweekly release's upgrade test
 and signed artifacts, and nine installs in ten want the stable one; the README can name the nightly
-without moving the default.
+without moving the default. *(Reverted by Amendment 19, #1962, on the owner's call: the newest
+proved build is what a fresh install should be, and the signed artifacts no longer depend on the
+channel.)*
 
 **Rejected: one release per night, *Latest* kept on the newest build.** That is exactly what
 `prerelease: true` gives on the release page (newest first, marked *Pre-release*) without making a
@@ -1169,3 +1174,50 @@ one-night build the version GitHub and the dashboard call current.
 - Deleting a nightly release leaves its tag: the nightly channel keeps offering that build, and a
   re-run of the night will not publish it again (Amendment 14: a commit already tagged is left
   alone). Re-publishing is a manual act, deliberately.
+
+## Amendment 19 (Proposed 2026-10-29, #1962): the nightly is the default channel, and every release carries its own signed connectors
+
+**Supersedes Amendment 14 points 4 and 5 and Amendment 18 point 5**, and answers Amendment 18's
+"Rejected: make the nightly the `install.sh` default channel": the owner asked for the newest
+proved build on a fresh install (#1962), and the cost that rejection named — losing the signed
+connectors — is paid by attaching them to every release instead of by keeping the default stable.
+
+1. **`PPMA_CHANNEL` unset is the nightly channel.** `scripts/install.sh` and `scripts/install.ps1`
+   resolve the newest `ppma-vX.Y.Z` tag — a stable release when it is the newest — with no
+   environment. `stable` still means the newest `X.Y.0`, `main` the rolling version, and
+   `PPMA_REF` pins one ref; the tray keeps updating within the channel it recorded. A fresh
+   install therefore starts on a build the full nightly (soak and live) proved, never on `main`.
+2. **Every release carries the signed connectors.** `scripts/ci_connectors.py` no longer filters
+   `X.Y.0` (`Assets.newest_tags` takes the newest `REPAIR` tags, stable or nightly) and signs each
+   index for its own tag's version, so a nightly's `connectors.json` names that nightly. The
+   assets go up with the same key, the index last, and a release that has one is left alone.
+3. **An install is its tag, and the installer's record says which.** `release_of` in
+   `ppma_bridge.connector_download` no longer requires a stable version: it reads
+   `<tool env>/share/ppma/install.json` and accepts an install whose `ref` is `ppma-v<version>`
+   and whose `version` has the release form `X.Y.Z`. The distribution's metadata cannot stand in:
+   `install.sh` builds every tag's wheel from its tree, whose `pyproject.toml` still names the
+   last stable release, so it reads `X.Y.0` for every nightly. A rolling `main` install, a branch
+   pin and a development build (`X.Y.(Z+1).devN`, `…+dirty`) are not `X.Y.Z` and still offer
+   their shipped wheels only. `installed_version` is that one answer, and
+   `connector_install.Installer` without a `Downloads` (the `ppma-bridge connect` path) uses it
+   too, so it no longer judges a nightly's downloaded connectors by the metadata's floor.
+4. **Nothing verification-side changes.** The index must still verify against the Bridge's Ed25519
+   key, name the install's tag, carry that version in `ppma`, and the wheel must match its signed
+   sha256. A nightly release stays a *prerelease*, so GitHub's *Latest* and the dashboard's
+   `latest` stay on the newest stable `X.Y.0` (Amendment 18).
+
+**Accepted cost.** A nightly is proved by one night's full run, not by the biweekly release's
+upgrade test, and a fresh install now starts there. The channel offers tags only, never `main`,
+and re-running the installer upgrades within it, so a stable release is one
+`PPMA_CHANNEL=stable` re-run away.
+
+**Consequences.**
+- `release-ppma.yml`'s connectors step now backfills the newest `REPAIR` releases, so after this
+  lands it attaches an index to the nightlies already on the page (at most `REPAIR` of them).
+- A nightly tagged after that step's run gets its index on the next run (the release job is daily,
+  on a schedule and on dispatch). Until then its install reports `no_release` and offers the
+  connector wheels it ships, which is the whole behaviour of a nightly install before this
+  amendment.
+- A nightly install downloads connectors built from its own tag's tree. A copy installed from
+  another release stays inactive until that release offers one: `connector_install` compares the
+  copy's recorded `ppma` with the install's version.

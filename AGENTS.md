@@ -359,7 +359,7 @@ uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent 
 uv run ppma backup DIR | restore DIR  # copy the data dir / restore into an empty one (#461)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
-sh scripts/install.sh                # the newest ppma-vX.Y.0 (PPMA_CHANNEL=nightly|main; PPMA_REF pins)
+sh scripts/install.sh                # the newest ppma-vX.Y.Z (PPMA_CHANNEL=stable|main; PPMA_REF pins)
 uv run ppma --version                # X.Y.(Z+1).devN, N = merges into main since the newest ppma-vX.Y.Z (Am. 15)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main

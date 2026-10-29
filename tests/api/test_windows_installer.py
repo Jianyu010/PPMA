@@ -193,6 +193,8 @@ def test_windows_stable_means_x_y_0_and_nightly_takes_any_version_tag() -> None:
     assert [t for t in tags if stable.match(t)] == ["ppma-v0.1.0", "ppma-v0.2.0"]
     assert [t for t in tags if nightly.match(t)] == ["ppma-v0.1.0", "ppma-v0.1.3", "ppma-v0.2.0"]
     assert "(stable, nightly or main)" in script
+    # Amendment 19: the nightly channel is the default, as in install.sh.
+    assert "if ($env:PPMA_CHANNEL) { $env:PPMA_CHANNEL } else { 'nightly' }" in script
 
 
 def test_windows_installer_records_the_build_version_not_the_floor() -> None:
