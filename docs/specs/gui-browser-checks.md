@@ -327,6 +327,12 @@ cause is a missing browser (#1921). A failed install or browser step also writes
 with all three outcomes when none failed outright) — because the
 upload keeps `if-no-files-found: error`: without it a lane that never reached a GUI case
 publishes no artifact at all, and the red run cannot be told apart from a broken GUI (#1921).
+On that blocked path the case, validator and verifier steps are gated on the install and the
+browser as well, and the validators are bounded at 5 minutes: run `40803266790` showed the
+validators re-downloading the dev group over the link that had just failed (five minutes), then
+failing the verifier on a lock the killed sync left behind. Every `uv` step also sets
+`UV_HTTP_TIMEOUT` to 120 seconds, because uv's 30-second default failed a 1.2 MB wheel
+(`distlib`) after four retries on the CN link and took the whole sync with it.
 The job has a **110-minute** outer cap, including headroom for evidence upload
 and the summary. It executes `web-request-box` and `settings-controls`
 separately, each with isolated English/简体中文 normal and deliberately broken
