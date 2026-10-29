@@ -388,6 +388,18 @@ scenario has more than one, all run. The nightly does not rotate cases.
 - Failure retry (nightly only, §9): a nightly case that failed **only** on predicates or the judge
   is run once more; both attempts are recorded and the second decides. A hard-invariant failure
   (§8.1) is never retried: it fails the case, and so the scenario, whatever another attempt does.
+- **Runner capability and cancellation (#1286 §13):** every run records the session probe
+  (`scripts/ci_capability_probe.py`) in its receipt under `capabilities` — platform, session,
+  display proof, method and `probed_at` — so a receipt says which machine it came from rather than
+  which label the job ran under. `--verify-runner` turns that record into a gate: a run pinned to
+  `--platform X` is refused before any child or model call when the probe confirms another
+  platform, and refused when it can confirm none; `runner_verified` is `true` only then. A
+  cancelled run (`SIGTERM`/`SIGINT`, or the job's own cancellation) starts no further attempt,
+  keeps the attempts it already observed, records `cancelled: true` and the slots it skipped, and
+  exits non-zero even when every planned slot had been decided — a receipt completed under a stop
+  request is not a completed run. A lane opts into `--verify-runner` only after the nightly it runs
+  carries the flag: a cadence job executes the proven tarball with main's command line, so an older
+  candidate would reject the flag before writing any receipt.
 
 ### 7.3 Results
 

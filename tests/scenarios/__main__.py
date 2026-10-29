@@ -3,14 +3,45 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
+import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from tests.scenarios.distill import distill, write_draft
 from tests.scenarios.manual import load_manual_cases
 from tests.scenarios.runner import run
 from tests.scenarios.schema import ValidationProblem, load_reservoir
+
+
+def _install_cancel_handlers() -> Callable[[], bool]:
+    """Stop starting attempts when the job or the operator cancels this run (#1286).
+
+    The run keeps writing its redacted receipt instead of dying mid-attempt: the first
+    SIGTERM/SIGINT asks it to finish the current attempt and stop, and a second one hands the
+    signal back to the default action so a hung run can still be killed from outside.
+    """
+    state = {"cancelled": False}
+
+    def handler(signum: int, _frame: Any) -> None:
+        if state["cancelled"]:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+            return
+        state["cancelled"] = True
+
+    for name in ("SIGTERM", "SIGINT"):
+        signum = getattr(signal, name, None)
+        if signum is None:
+            continue
+        # A worker thread or an odd platform without these signals keeps the run going;
+        # the runner then simply has no cancellation channel, which is what it had before.
+        with contextlib.suppress(ValueError, OSError):
+            signal.signal(signum, handler)
+    return lambda: state["cancelled"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,6 +59,11 @@ def main(argv: list[str] | None = None) -> int:
         "--gui",
         action="store_true",
         help="allow `ui: web` cases; needs the opt-in gui group and a browser",
+    )
+    parser.add_argument(
+        "--verify-runner",
+        action="store_true",
+        help="refuse to run unless the session probe confirms --platform (#1286)",
     )
     parser.add_argument("--out", type=Path)
     parser.add_argument(
@@ -75,7 +111,8 @@ def main(argv: list[str] | None = None) -> int:
                 "run requires --tier, --agent, --agent-model, --backend, "
                 "--platform, --max-calls and --out"
             )
-        return run(
+        cancelled = _install_cancel_handlers()
+        code = run(
             root=Path(__file__).resolve().parents[2],
             scenario_root=args.root.resolve(),
             tier=args.tier,
@@ -87,7 +124,12 @@ def main(argv: list[str] | None = None) -> int:
             out=args.out,
             sha=os.environ.get("CANDIDATE_SHA", ""),
             gui=args.gui,
+            verify_runner=args.verify_runner,
+            cancelled=cancelled,
         )
+        # A signal that lands after the runner's last poll (during its final fsync, say) is
+        # still a stop request: the caller must never read a cancelled run as a success.
+        return 2 if cancelled() else code
     try:
         entries = load_reservoir(args.root)
         manuals = load_manual_cases(args.root)
