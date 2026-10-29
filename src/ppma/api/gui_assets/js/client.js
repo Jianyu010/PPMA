@@ -290,6 +290,145 @@ function enginesChanged(result) {
   return result;
 }
 
+// ------------------------------------------------------- engine preference (HyperAgent, #773)
+//
+// RoutingView   { settings: { enabled, policy_version, interactive_deadline_seconds,
+//                 max_target_switches, shadow: { enabled, warmup_sample_rate, steady_sample_rate } },
+//                 local: LocalEngineView, api_ready, shared_engine, migration_required,
+//                 legacy_policy_version }
+// LocalEngineView { deployment_mode: "none"|"managed"|"external", provider, base_url, model,
+//                 status: "not_installed"|"untested"|"works"|"failing"|"stopped", detail,
+//                 trust, cleared, catalog_selection }
+// RoutingUpdate { enabled?, interactive_deadline_seconds?, max_target_switches? }
+//
+// `settings.shadow` is read-only and always off: it is what an old file says, not a switch this
+// page can set (#773 §8.3.2, §8.3.4). The one switch is a preference, not a clearance: saving it
+// never changes what an engine may see (#773, ADR-0033). No preview stands in for it: an invented
+// position would claim a setting this PPMA does not have, so a page that is not connected gets
+// null and offers nothing to save.
+export const preference = {
+  read: async (signal) => {
+    if (sources.engines.mode !== "live") return null;
+    return live("engines", () => call("GET", "/_local/routing", undefined, { signal }), () => null);
+  },
+  save: async (change) => {
+    if (sources.engines.mode === "preview") await engines.list();
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
+    }
+    return call("PUT", "/_local/routing", change);
+  },
+  // RoutingCounts { asks, first_api, first_local, answered_api, answered_local, switched,
+  //                 not_asked, failed, reasons: {reason: n}, last_reason, last_at,
+  //                 last_latency_ms }
+  //
+  // Counts of what routing did since this PPMA started: integers, one timestamp and one duration
+  // in milliseconds, no request id, label, prompt or answer. They describe and never decide, so a failed read is answered with
+  // null — the card then shows no numbers rather than numbers it does not have. Never cached:
+  // a count that only updates on reload would be a stale claim about what just happened.
+  diagnostics: async (signal) => {
+    if (sources.engines.mode !== "live") return null;
+    try {
+      return await call("GET", "/_local/routing/diagnostics", undefined, { signal });
+    } catch {
+      return null;
+    }
+  },
+};
+
+// ---------------------------------------------------------------- local model install (#773 §8.4)
+//
+// CandidateList { snapshot: {snapshot_id, platform, machine, cpu_count, memory_bytes,
+//                 free_disk_bytes, accelerator}, catalog_revision, candidates: [Candidate],
+//                 api_only, note }
+// Candidate    { catalog_id, label, model, digest, download_bytes, memory_bytes, context_tokens,
+//                tier, evidence: "unprofiled"|"measured", reason,
+//                trial_peak: {version, context_tokens, slots, weights_bytes, kv_bytes,
+//                             runtime_bytes, slot_bytes, total_bytes}|null }
+// InstallStart { catalog_id, snapshot_id, idempotency_key }
+// InstallJob   { schema_version, job_id, idempotency_key, catalog_id, model, digest, snapshot_id,
+//                catalog_revision, install_volume, phase, resume_phase, completed_bytes,
+//                total_bytes, advertised_context_tokens, probe_seconds, profile, error,
+//                error_detail, created_at, updated_at }
+// BenchmarkProfile { checks: [CheckResult], verdict: "ready"|"slow"|"limited"|"unsuitable",
+//                memory: "unknown"|"none_observed"|"named_by_runtime"|"service_lost",
+//                cold_seconds, warm_seconds, advice }
+// CheckResult  { check: "text"|"json"|"truncation"|"window", cold, outcome:
+//                "answered"|"unproven"|"refused"|"failed", seconds, prompt_tokens, output_tokens,
+//                stopped_at_token_cap, detail }
+//
+// probe_seconds is the first, cold answer of the same run that filled `profile`, so the two can
+// never disagree. `profile` is absent until the checks have been judged, and its `advice` is a
+// sentence for a log or an API caller: the card renders the verdict and the check notes instead,
+// which are enums and can be translated.
+//
+// Installing is skippable and never a precondition: reading candidates inspects the machine and
+// filters the reviewed catalog, and nothing is downloaded, started or probed until the owner opens
+// a job. An app that never installs anything answers from the API engine exactly as before, so
+// every read here answers null rather than inventing a list for a PPMA that cannot see the machine.
+export const localInstall = {
+  candidates: async (signal) => {
+    if (sources.engines.mode !== "live") return null;
+    try {
+      return await call("GET", "/_local/routing/local/candidates", undefined, { signal });
+    } catch {
+      return null;
+    }
+  },
+  // The record of a job that was already running when the page opened: PPMA keeps it in its data
+  // directory, so a reopened page shows the same download instead of a fresh empty card.
+  recent: async (signal) => {
+    if (sources.engines.mode !== "live") return null;
+    try {
+      return await call("GET", "/_local/routing/local/install", undefined, { signal });
+    } catch {
+      return null;
+    }
+  },
+  // Accepted, not created: the download outlives the request, and the answer is the job (§8.4).
+  start: async (start) => {
+    if (sources.engines.mode === "preview") await engines.list();
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
+    }
+    return call("POST", "/_local/routing/local/install", start);
+  },
+  job: async (jobId, signal) => call(
+    "GET", `/_local/routing/local/install/${encodeURIComponent(jobId)}`, undefined, { signal },
+  ),
+  cancel: async (jobId) => call(
+    "POST", `/_local/routing/local/install/${encodeURIComponent(jobId)}/cancel`,
+  ),
+  resume: async (jobId) => call(
+    "POST", `/_local/routing/local/install/${encodeURIComponent(jobId)}/resume`,
+  ),
+  // The flow's last step: bind the verified model and switch routing on, in one save (§8.5). The
+  // answer is the routing view the rest of the card already renders, so nothing is guessed here.
+  attach: async (jobId) => call(
+    "POST", `/_local/routing/local/install/${encodeURIComponent(jobId)}/attach`,
+  ),
+  // Start again a runtime PPMA itself started and no longer finds (§8.1). The answer is the local
+  // engine alone, so one card can update it without re-reading the whole preference. An engine the
+  // owner runs has no handle on any install record, so PPMA never starts it.
+  startLocal: async () => {
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
+    }
+    return call("POST", "/_local/routing/local/start");
+  },
+  // A start says a process answered; it never says the model can answer. The probe is the second
+  // question, and it does not generate, so asking it costs no tokens (§8.4).
+  probeLocal: async () => call("POST", "/_local/routing/local/probe"),
+  // Delete the model PPMA installed and go back to the API alone (§8.2). A refusal is PPMA's
+  // answer, not a failure to retry: a model the owner already had is theirs and stays.
+  deleteModel: async () => {
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
+    }
+    return call("DELETE", "/_local/routing/local/model");
+  },
+};
+
 // ------------------------------------------------- saved connections (HyperAgent, #1464)
 //
 // ProfileView      { id, revision, name, kind, base_url, model, allow_insecure_http,
@@ -391,6 +530,7 @@ export const profiles = {
 // The existing owner-only local status route reports completed live calls and tokens.
 // Reading it costs no model tokens and changes no Core state.
 export const inference = {
+  localResources: async (signal) => (await call("GET", "/_local/metrics/local-runtime", undefined, { signal }))?.local_runtime ?? null,
   tally: async (signal) => (await call("GET", "/_local/status?space=me", undefined, { signal }))?.inference ?? null,
 };
 

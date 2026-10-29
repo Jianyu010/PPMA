@@ -1,0 +1,200 @@
+"""#773 §20 I01: the finished install is the engine the switch reaches, and it agrees with itself.
+
+The handoff's I01 asks that "install finished → shadow → normal routing" be walked as one thing.
+§8.3.4 cancels the comparison half in both states, so the flow I01 walks is the other two: the
+install's own record says the model is ready, the routing state that record produces is what the
+next ask reads, and the owner still gets exactly one answer — with no second run beside it. Each
+half has a test of its own — the install walk in ``test_engine_routing_settings.py``, the two legs
+under replay in ``test_local_leg_replay.py`` — and neither starts from a *finished install* and
+then asks through the composed chain, so a binding the install writes but the chain does not read
+(or a chain that reads a different engine than the one whose bytes were verified) would pass both.
+
+What this file pins:
+
+* **The binding the install wrote is the one the ask reaches.** The engine is built by ``build()``
+  from the saved settings, not handed to the router, so the route from ``engines.json`` to the
+  leg that answers is the one exercised.
+* **One reply, from the installed engine, with one counted call.** Local first means the leg the
+  install verified answers; nothing failed, so the API peer is never asked — and no comparison is
+  drawn beside either (§8.3.4: no pair, no sampler, in this state or the other).
+* **The binding survives the process.** A fresh manager reads the same engine and the same switch
+  off the same file, and the comparison a saved file may still carry reads as off.
+
+Offline: the install runtime is a stand-in that answers the synthetic checks, and both legs are
+counting stand-ins, so no socket is opened and no model is downloaded.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from ppma.api.engine_settings import router_for
+from ppma.bootstrap import build
+from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
+from ppma.hyper_agent.ports.ask import (
+    Agent,
+    AskAnswer,
+    AskBudget,
+    AskRequest,
+    TextShape,
+)
+from ppma.hyper_agent.ports.settings import EngineUpdate, RoutingUpdate
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from tests.hyper_agent.test_engine_routing_settings import (
+    _FakeRuntime,
+    _fixed_machine,
+    _manager,
+    _ready,
+)
+from tests.hyper_agent.test_engine_runtime import MemorySecrets
+
+API_URL = "https://api.example.test/v1"
+NOW = datetime(2026, 10, 24, 12, 0, tzinfo=UTC)
+
+
+class _Leg:
+    """A stand-in leg: it answers in its own words, and remembers being asked at all."""
+
+    def __init__(self, label: str, text: str, *, request_id: str | None = None) -> None:
+        self.label = label
+        self.text = text
+        self.request_id = request_id
+        self.seen: list[AskRequest] = []
+
+    @property
+    def name(self) -> str:
+        return self.label
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.seen.append(request)
+        return AskAnswer(
+            text=self.text,
+            json=None,
+            options=None,
+            calibrated=False,
+            provenance=ModelProvenance(
+                adapter=self.label, model=self.label, at=NOW, request_id=self.request_id
+            ),
+            usage=Usage(input_tokens=2, output_tokens=1),
+        )
+
+
+def _interactive_ask() -> AskRequest:
+    """One interactive reply, the only task this build dials (``INTERACTIVE_TASKS``)."""
+    return AskRequest(
+        task="converse.reply",
+        instructions="Answer in one word.",
+        question="Which city is the capital of France?",
+        shape=TextShape(),
+        budget=AskBudget(max_seconds=30),
+        sensitivity=frozenset(),
+    )
+
+
+def _router_of(agent: Agent) -> LocalRouterAgent:
+    """The router inside the composed chain, whatever wrappers the profile put around it."""
+    seen: list[object] = []
+    node: Any = agent
+    while node is not None and len(seen) < 12:
+        if isinstance(node, LocalRouterAgent):
+            return node
+        seen.append(node)
+        node = getattr(node, "_inner", None)
+    raise AssertionError(f"no LocalRouterAgent in the chain: {[type(n).__name__ for n in seen]}")
+
+
+def _installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, _FakeRuntime, dict[str, Any]]:
+    """Walk the install flow to a bound, enabled engine; return its path and the attach body."""
+    _fixed_machine(monkeypatch)
+    settings = tmp_path / "engines.json"
+    runtime = _FakeRuntime()
+    manager = _manager(settings, monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        job = _ready(client)
+        assert job["phase"] == "ready_unprofiled", "the walk must reach a verified model first"
+        attached = client.post(f"/_local/routing/local/install/{job['job_id']}/attach").json()
+    return settings, runtime, attached
+
+
+def _save_main_and_stand_in(
+    settings: Path, monkeypatch: pytest.MonkeyPatch, api: _Leg, local: _Leg
+) -> None:
+    """Save the main slot, switch routing on, then stand in for both legs.
+
+    The switch is saved through the manager, which is today's only way to set it: the comparison
+    block an old file may carry has no API to write it (§8.3.2).
+    """
+    manager = EngineManager(path=settings, secrets=MemorySecrets())
+    manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model="api-model"))
+    manager.set_routing(RoutingUpdate(enabled=True))
+    monkeypatch.setattr(
+        EngineManager,
+        "_build",
+        lambda self, value, secret: api if value["kind"] else None,
+    )
+    monkeypatch.setattr(EngineManager, "_build_local", lambda self: local)
+
+
+def test_install_then_routing_agree_on_one_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I01: the finished install is the engine the ask reaches, and one turn is one call."""
+    settings, runtime, attached = _installed(tmp_path, monkeypatch)
+
+    # Stage 1, the install's own evidence: a verified model bound as the local engine, with routing
+    # switched on by the same save (not a second step), timed by the probe the flow ran.
+    assert attached["local"]["model"] == "qwen3:8b"
+    assert attached["local"]["deployment_mode"] == "external"
+    assert attached["local"]["base_url"] == runtime.base_url, "the binding names the verified store"
+    assert attached["local"]["status"] == "works", "the install measured this model answering"
+    assert attached["settings"]["enabled"] is True
+
+    api, local = (
+        _Leg("api", "the api said this", request_id="ask-1"),
+        _Leg("local", "the local said this"),
+    )
+    _save_main_and_stand_in(settings, monkeypatch, api, local)
+
+    # Stage 2, the composed chain reading that saved binding, not a manager handed to a test.
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "data",
+        engine_secrets=MemorySecrets(),
+        engine_settings_path=settings,
+        inference="live",
+    )
+    asked = app.state.core._events._asks._agent
+    router = _router_of(asked)
+    # §8.3.4 cancels the local/API comparison in both states, so nothing is drawn beside the reply
+    # and the chain is wired with no store to draw from (SW12: no parallel generation anywhere).
+    assert not hasattr(router, "_shadow"), "no comparison store is wired in either state"
+
+    # Stage 3, the reply: local first answers from the engine the install verified — one answer,
+    # one counted call, and the API peer is not asked because nothing failed.
+    answer = asyncio.run(asked.ask(_interactive_ask()))
+    assert (answer.text, answer.provenance.adapter) == ("the local said this", "local")
+    assert answer.calls == 1, "one target answered, so the reply is one call"
+    assert len(local.seen) == 1, "the installed engine is the leg the switch prefers"
+    assert api.seen == [], "nothing failed, so there is no fallback — and no comparison either"
+
+    # The binding survives the process, which is what makes stage 2 reproducible: a fresh manager
+    # reads the same engine and the same switch off the same file.
+    reopened = EngineManager(path=settings, secrets=MemorySecrets()).routing()
+    assert reopened.local.model == "qwen3:8b"
+    assert reopened.local.deployment_mode == "external"
+    assert reopened.settings.enabled is True
+    assert reopened.settings.shadow.enabled is False, "a saved comparison still reads as off (SW13)"

@@ -6,9 +6,10 @@ plan deltas, the plan check's markers and its one ``plan_check`` wake (#909, spe
 the skeleton nodes, the deletion of the wake records it consumed, the closing of
 the finished work it saw (``work.closed``, #377), and the retiring of the rule 2 episode of each
 ``user.request`` it answered (rule 14, #691). Before the
-commit it re-reads the keys the Commander relied on; a key that changed reruns the ask (at most
-three times), any other newer version only rebuilds the deltas. A failed ask is recorded and the
-wake records are consumed, so a dead wake never loops.
+commit it re-reads the keys the Commander relied on, and (A22) looks for an entry its search would
+now find but did not when the ask read the space; either reruns the ask (at most three times), any
+other newer version only rebuilds the deltas. A failed ask is recorded and the wake records are
+consumed, so a dead wake never loops.
 """
 
 import logging
@@ -17,6 +18,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
+
+from pydantic import ValidationError
 
 from ppma.common.mission_protocol import TaskLifecycle
 from ppma.core import effects, proactivity
@@ -69,10 +72,11 @@ from ppma.core.facade.turns import recent_turns
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import core_actor
+from ppma.core.ingestor.closeness import content_words, entry_tokens
 from ppma.core.ingestor.progress import FAST_WAKE, progress_key
 from ppma.core.ingestor.progress import parse as parse_progress
 from ppma.core.ingestor.proposal import USER_REQUEST_WAKE, until_timer_key
-from ppma.core.ingestor.surfaces import entry_key
+from ppma.core.ingestor.surfaces import ENTRIES_PREFIX, entry_key
 from ppma.core.ingestor.user_words import answered_requests
 from ppma.core.mission_control import keys as mission_keys
 from ppma.core.mission_control.models import DecisionStatus, MissionDecisionRequest, MissionTask
@@ -88,7 +92,7 @@ from ppma.core.records import (
 from ppma.core.reply_language import ENGLISH, copy_instruction, select
 from ppma.core.skeleton.nodes import Node, entry_node
 from ppma.core.surface import holding
-from ppma.core.surface.entry import EventSource, Hold
+from ppma.core.surface.entry import Entry, EventSource, Hold
 from ppma.core.surface.primitives import set_holder
 from ppma.core.triggers import EventTrigger
 from ppma.core.workers.route import Routed, route
@@ -99,7 +103,11 @@ from ppma_contracts.standard import UI_ASK, USER_REQUEST
 logger = logging.getLogger(__name__)
 
 RERUNS = 3
-"""How often a wake reruns its ask because a relied-on key changed meanwhile (spec §15)."""
+"""How often a wake reruns its ask because a relied-on key changed meanwhile (spec §15).
+
+Past it the wake neither asks again nor decides on what it read: it records that the surface
+kept changing and consumes its records (``Wake._kept_changing``), so a writer active throughout
+every ask costs one recorded outcome instead of an unbounded run of asks."""
 
 COMMAND_EXPIRY = "command_expiry"
 
@@ -172,7 +180,11 @@ def shown_meanwhile(seen: WorkRecord, now: WorkRecord | None) -> bool:
 
 
 class ReliedOnChanged(Exception):
-    """A key the Commander relied on changed between its read and the commit."""
+    """The surface moved under the decision between its read and the commit.
+
+    Either a key the Commander relied on changed, or an entry it never saw appeared: a negative
+    conclusion ("nothing conflicts") is only as good as the set it searched (A22).
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,8 +359,13 @@ class Wake:
         read. It is offered a restricted tool set, its commands pass the Core's allowlist, its
         effects get a durable receipt, and its work records carry the phase.
         """
+        # The last attempt's records and answer, for the terminal record: a wake whose relied-on
+        # keys change on every attempt ends by recording that, never by raising (``RERUNS``).
+        last_wakes: Sequence[StateRecord] = ()
+        last_proposal: CommandProposal | None = None
         for _ in range(RERUNS):
             wakes = await self.due(space)
+            last_wakes = wakes
             if not wakes and not extra.kinds:
                 return None
             fast_wakes = [wake for wake in wakes if FAST_WAKE in wake.value.get("kinds", [])]
@@ -423,6 +440,10 @@ class Wake:
             # The versions the Commander reads are taken *before* the ask: an entry intake rewrites
             # while the model is thinking must rerun the ask, not pass the pre-commit check.
             before = await self._surface_versions(space)
+            entries_before = frozenset(key for key in before if key.startswith(ENTRIES_PREFIX))
+            # A22: the words this wake's search reads (handoff §5.1), so an entry that appears
+            # while the model is thinking can be held to whether it would have been found.
+            entry_words = content_words([woke_by.text])
             manifests = await self._manifest_versions()
             tools = await load_manifests(self._commit.state) if phase == FAST else {}
             already = await self._receipts(space, events) if events else {}
@@ -472,6 +493,7 @@ class Wake:
                     review="Retired a stale Mission decision request without asking the Commander"
                 )
             )
+            last_proposal = proposal
             snapshot: dict[str, int | None] = dict(missions.versions)
             for key in proposal.relied_on:
                 if key in snapshot:
@@ -489,6 +511,8 @@ class Wake:
                     proposal,
                     wakes,
                     snapshot,
+                    entries_before=entries_before,
+                    entry_words=entry_words,
                     manifests=manifests,
                     tools=tools,
                     already=already,
@@ -502,8 +526,12 @@ class Wake:
                     stale_missions=missions.stale,
                 )
             except ReliedOnChanged:
-                logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
-        raise AssertionError("unreachable")
+                logger.info(
+                    "v0 wake on %s: the surface moved under the decision; asking again", trigger
+                )
+        return await self._kept_changing(
+            space, last_wakes, last_proposal, trigger=trigger, extra=extra
+        )
 
     async def _late_answers(
         self,
@@ -700,6 +728,40 @@ class Wake:
         now = await self._commit.work(space)
         return not all(still_holds(by_key[key], now.get(by_key[key].id)) for key in changed)
 
+    async def _entry_appeared(
+        self, space: str, before: frozenset[str], words: frozenset[str]
+    ) -> bool:
+        """Whether an entry this wake's search would now find appeared while it was thinking (A22).
+
+        A negative conclusion — "nothing conflicts", "the week is free" — is a statement about the
+        set that was searched, so an addition to that set can falsify it while leaving every id the
+        decision cited untouched: ``relied_on`` cannot name an entry that did not exist yet. The
+        scope is the search's own, not the whole surface: for an entry that just appeared, the only
+        way into that scope is §5.1's fourth step, lexical closeness, because the first three all
+        match on an ID, a handle or a link the entry could not have had before it existed. So a new
+        entry enters the read set exactly when it shares a content word with the wake:
+        :func:`~ppma.core.ingestor.closeness.entry_tokens` against the wake's own words, the rule
+        :func:`~ppma.core.retrieval.search.search_entries` applies.
+
+        Checking the whole surface instead would be conservative in the wrong place: an intake that
+        commits entries unrelated to this wake — another event arriving, or one still being
+        ingested — would rerun every ask and, past ``RERUNS``, drop a decision nobody got wrong.
+        Removals are not checked: an entry that left the surface can only take a constraint away.
+        ``entry_tokens`` reads the whole claim and its data, so a hit cannot hide behind a preview.
+        """
+        if not words:
+            return False
+        for record in await self._commit.state.list(space, prefix=ENTRIES_PREFIX):
+            if record.key in before:
+                continue
+            try:
+                entry = Entry.model_validate(record.value)
+            except ValidationError:  # pragma: no cover - a broken record is skipped, not fatal
+                continue
+            if entry_tokens(entry) & words:
+                return True
+        return False
+
     async def _manifest_versions(self) -> dict[str, int]:
         """Every app manifest's version: the tools a proposal was validated against."""
         found = await self._commit.state.list(SYSTEM_SPACE, prefix=MANIFESTS_PREFIX)
@@ -717,6 +779,8 @@ class Wake:
         wakes: Sequence[StateRecord],
         snapshot: dict[str, int | None],
         *,
+        entries_before: frozenset[str],
+        entry_words: frozenset[str],
         manifests: dict[str, int],
         tools: Mapping[str, AppManifest],
         already: Mapping[str, receipts.Receipt],
@@ -835,6 +899,8 @@ class Wake:
         async def build(version: int) -> ActivationDecision:
             nonlocal filter_result, mission_sends, issued
             if await self._relied_on_changed(space, snapshot, proposal.work):
+                raise ReliedOnChanged
+            if await self._entry_appeared(space, entries_before, entry_words):
                 raise ReliedOnChanged
             if (issued.commands or plans) and await self._manifest_versions() != manifests:
                 # An app re-registered while the model was thinking: its tools may have changed.
@@ -1328,6 +1394,51 @@ class Wake:
             )
 
         logger.info("v0 wake on %s held: %s", trigger, rationale)
+        return await self._commit.apply(space, build, trigger=trigger)
+
+    async def _kept_changing(
+        self,
+        space: str,
+        wakes: Sequence[StateRecord],
+        proposal: CommandProposal | None,
+        *,
+        trigger: str,
+        extra: WakeInput,
+    ) -> Handled:
+        """Record a wake whose relied-on keys changed on every attempt, and stop asking.
+
+        ``RERUNS`` bounds how often one wake reruns its ask (spec §15): a change to an entry or a
+        work record the decision relied on discards that decision and the wake asks again on the
+        newer surface. An owner - or an app catching up - writing throughout every ask would
+        otherwise rerun without end, and the wake had no outcome to report when the bound ran out:
+        it raised, and the lane recorded that as a failure with nothing the owner could read. The
+        last attempt is recorded instead. Its wake records are consumed so the same ones cannot
+        drive the asks again, no command is issued, and no failure event is written: nothing
+        failed, the surface was never still. A change still pending wakes the Commander again on
+        its own trigger; this record never re-asks by itself.
+        """
+        decision_id = self._ids()
+        reason = f"the surface kept changing while PPMA was reading it ({RERUNS} attempts)"
+        rationale = f"could not decide on {trigger} because {reason}; nothing was published"
+        basis: tuple[BasisRef, ...] = (
+            *(proposal.basis if proposal is not None else ()),
+            BasisRef("surface", trigger, reason),
+        )
+        deltas = (
+            *extra.deltas,
+            *(Delta(key=record.key, value=None) for record in wakes),
+        )
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale=rationale,
+                basis=basis,
+                deltas=deltas,
+                expected_version=version,
+            )
+
+        logger.warning("v0 wake on %s: %s; recording it instead of asking again", trigger, reason)
         return await self._commit.apply(space, build, trigger=trigger)
 
     async def _record_failure(

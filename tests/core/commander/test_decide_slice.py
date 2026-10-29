@@ -228,7 +228,7 @@ def test_an_entry_holding_the_item_the_wake_names_is_in_the_part() -> None:
 
 
 def test_the_profile_tier_is_kept_though_the_words_rank_it_last() -> None:
-    profiles = [_profile(f"zzp{index:02d}") for index in range(20)]
+    profiles = [_profile(f"zzp{index:02d}", words=300) for index in range(20)]
     view = _view([*_fillers(20, words=3000), *profiles])
 
     shown = _chosen(view, _wake())
@@ -239,13 +239,13 @@ def test_the_profile_tier_is_kept_though_the_words_rank_it_last() -> None:
 def test_a_long_profile_tier_leaves_most_of_the_part_for_the_others() -> None:
     # The share: profiles packed first must not take the whole part, or a wake would read
     # nothing but the durable tier (#1114, review F4).
-    profiles = [_profile(f"zzp{index:02d}") for index in range(20)]
-    view = _view([*profiles, *_fillers(20, words=3000)])
+    profiles = [_profile(f"zzp{index:02d}", words=300) for index in range(20)]
+    view = _view([*profiles, *_fillers(20, words=300)])
 
     shown = _chosen(view, _wake())
 
     assert any(item.entry_id in shown for item in profiles), "the tier still gets its share"
-    assert any(item.entry_id in shown for item in _fillers(20, words=3000)), (
+    assert any(item.entry_id in shown for item in _fillers(20, words=300)), (
         "the rest of the part goes to the entries the wake is about"
     )
 
@@ -325,7 +325,7 @@ async def test_a_wake_over_a_small_surface_is_not_told_it_sees_a_part() -> None:
 
 
 def test_the_budget_stays_under_the_long_context_window() -> None:
-    assert DECIDE_SLICE_TOKENS == 32_000
+    assert DECIDE_SLICE_TOKENS == 6_000
     assert DECIDE_SLICE_TOKENS < 272_000
 
 
@@ -362,3 +362,50 @@ def test_a_whole_surface_is_stamped_as_it_was() -> None:
     assert part.sliced is False
     assert part.shown == {"named", "other"}
     assert call.decide_labels(view, wake, carried=part.shown) == call.decide_labels(view, wake)
+
+
+def test_a_moderate_surface_is_bounded_without_losing_the_waking_entry() -> None:
+    view = _view([_plain(entry("named", "A named change")), *_fillers(30, words=200)])
+    assert 8_000 < estimate_tokens(render_surface(view.external, {})) < 32_000
+    selected = _part(view, _wake("named"))
+    assert selected is not None
+    assert selected.sliced
+    assert estimate_tokens(_shown(selected)) <= 8_000
+    assert '"id": "named"' in _shown(selected)
+
+
+def test_the_final_split_keeps_every_must_beside_a_long_profile_tier() -> None:
+    # A07: several musts, from three different rules, beside a profile tier long enough to fill
+    # the part on its own. The musts are packed outside the profile's share and the final split
+    # never trims one, so the tail takes none of the room they need — even though they alone
+    # overrun the budget (A06's rule, for several musts at once).
+    named = _long("zzm-named", "A named change", words=1000).model_copy(
+        update={"links": (Link(kind=LinkKind.ABOUT, to="zzm-linked"),)}
+    )
+    linked = _long("zzm-linked", "The item the change is about", words=1000)
+    commanded = _long("zzm-commanded", "A command is out on this", words=1000)
+    profiles = [_profile(f"zzp{index:02d}", words=1000) for index in range(20)]
+    tail = _fillers(20, words=1000)
+    view = _view(
+        [named, linked, commanded, *profiles, *tail],
+        open_work={"zzm-commanded": (_work("zzm-commanded"),)},
+    )
+    wake = _wake("zzm-named")
+    part = _part(view, wake)
+
+    assert part is not None
+    assert part.sliced is True
+    chosen = _chosen(view, wake)
+    musts = {"zzm-named", "zzm-linked", "zzm-commanded"}
+    assert musts <= chosen, "the split drops no must to stay under the budget"
+    assert not chosen & {item.entry_id for item in profiles}, (
+        "the profile tier takes none of the room the musts need"
+    )
+    assert estimate_tokens(_shown(part)) > DECIDE_SLICE_TOKENS, (
+        "they survive the split, not by fitting: the musts alone overrun the budget"
+    )
+
+    without_musts = _view([*profiles, *tail])
+    assert any(item.entry_id in _chosen(without_musts, _wake()) for item in profiles), (
+        "the same tier is carried when nothing else claims the room"
+    )

@@ -206,7 +206,13 @@ def _plugin(kind: PluginKind, name: str, body: dict[str, Any], by: str) -> Delta
     return Delta(key=plugin_key(kind, name), value=record.model_dump(mode="json"))
 
 
-def commander(state: InMemoryStateStore, agent: Agent, *, mission_seconds: int = 600) -> Commander:
+def commander(
+    state: InMemoryStateStore,
+    agent: Agent,
+    *,
+    mission_seconds: int = 600,
+    menu_reading: bool = False,
+) -> Commander:
     return Commander(
         state,
         agent,
@@ -215,6 +221,7 @@ def commander(state: InMemoryStateStore, agent: Agent, *, mission_seconds: int =
         ids=ids("plan"),
         expiry=ExpiryPolicy(),
         mission_seconds=mission_seconds,
+        menu_reading=menu_reading,
     )
 
 

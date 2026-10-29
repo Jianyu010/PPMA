@@ -156,6 +156,88 @@ def s1_request_key(request: AskRequest, *, engine: str, version: str) -> str:
     )
 
 
+def local_request_key(
+    request: AskRequest,
+    *,
+    provider: str,
+    model: str,
+    base_url: str,
+    policy_version: str,
+) -> str:
+    """The optional local leg's own cassette namespace (#773 A01, A02).
+
+    One store holds both legs of an ask, so each leg has to name itself. Without that, a take
+    recorded while the API answered would be replayed to the local model, and a local answer would
+    be handed back as the API's own work — the confusion A02's "the winner and its purpose are
+    right" forbids. The engine is in the key because a recording belongs to the model that made
+    it: replaying `qwen3:4b`'s answer to `qwen3:8b` is a wrong answer, not a stale one, and two
+    endpoints that happen to serve the same model name are different engines too.
+
+    The dial is deliberately *not* here. ``strictness`` decides which leg is asked first, not what
+    an engine answers, so moving it must not invalidate recordings — otherwise sliding the
+    preference would look like a change of engine. ``policy_version`` is here, because it is what
+    the prompts and labels mean: an answer recorded under older routing semantics is not an answer
+    this build's policy would have produced.
+
+    Opt-in, like ``s1_request_key``: the legacy key and the cassette file format are unchanged, and
+    a leg that does not ask for a namespace keeps the old hash.
+    """
+    return request_key(
+        {
+            "namespace": "local-key-v1",
+            "leg": "local",
+            "provider": provider,
+            "model": model,
+            "base_url": base_url,
+            "policy": policy_version,
+            "ask": ask_request_key(request),
+        }
+    )
+
+
+def api_request_key(
+    request: AskRequest,
+    *,
+    adapter: str,
+    model: str,
+    base_url: str,
+    policy_version: str,
+) -> str:
+    """The API leg's own cassette namespace, so a take names the engine that gave it (#773 A01).
+
+    The local leg has named itself since A01's first half; this is the same treatment for the side
+    that answers first. Without it the API leg keeps the plain request key, which names no engine
+    at all: a take recorded from an ``openai`` main replays without complaint to a ``claude-code``
+    main, and those two mains answer the same free-form question very differently. Handing one
+    engine's words to another is not a stale answer but a wrong one, so the adapter, the model and
+    the endpoint go in the key beside the request itself.
+
+    ``model`` and ``base_url`` are empty strings when the main slot does not name them, which is
+    ordinary for a CLI or the gateway. A take is then filed under its adapter alone, and the gap is
+    stated rather than filled in from a guess, the way ``EngineIdentity`` states an unstated model.
+    Two endpoints that happen to serve one model name are different engines here too.
+
+    ``policy_version`` is here for the reason the local key gives it: it is what the prompts and
+    labels mean, so an answer recorded under older routing semantics is not one this build would
+    have produced. The dial is deliberately absent: sliding the preference between the two legs is
+    not a change of engine, and must not invalidate a recording.
+
+    Opt-in, like ``s1_request_key`` and ``local_request_key``: a leg that does not ask for a
+    namespace keeps the hash it had, and the cassette file format is unchanged.
+    """
+    return request_key(
+        {
+            "namespace": "api-key-v1",
+            "leg": "api",
+            "adapter": adapter,
+            "model": model,
+            "base_url": base_url,
+            "policy": policy_version,
+            "ask": ask_request_key(request),
+        }
+    )
+
+
 def _payload(answer: AskAnswer) -> AskPayload:
     try:
         return AskPayload(

@@ -29,3 +29,6 @@ node_modules/
 
 # Local runtime data (fake/dev profiles)
 .ppma/
+
+# A working copy's own local state (tool config, machine ids): never part of the repo
+.local/

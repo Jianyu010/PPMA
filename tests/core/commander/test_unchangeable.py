@@ -259,3 +259,132 @@ def test_a_gerund_offer_is_caught_too() -> None:
     assert asyncio.run(_wake([ask])).commands == ()
     ask = _tool("ui.ask", {"question": "Deleting the tennis block?", "options": ["Yes", "No"]})
     assert asyncio.run(_wake([ask])).commands == ()
+
+
+SHARED = "Tennis with Alex on Saturday."
+"""One claim text for both namesakes: the name is what a resolver could mistake for identity."""
+
+
+def _namesakes() -> tuple[Any, Any]:
+    """A04's permission half: one name, two entries, two item ids, and two clearances (#1767).
+
+    The two entries say the same words on purpose. A command that finds its target by the name -
+    rather than by the entry id it names or the item id it carries - lands on the writable
+    namesake and changes an object the Core may not touch, and nothing would say so.
+    """
+    read_only_namesake = entry("alex_ro", f"{SHARED} {FACT}", category="commitment").model_copy(
+        update={
+            "claim": Claim(
+                text=SHARED,
+                data={"id": ITEM, "changeable": False, "calendar": "Gmail", "ppma": False},
+            ),
+            "source_app": EVENTKIT,
+            "shaped_by": (EventSource(app=EVENTKIT, type="eventkit.event_added"),),
+        }
+    )
+    changeable_namesake = entry("alex_rw", SHARED, category="commitment").model_copy(
+        update={
+            "claim": Claim(text=SHARED, data={"id": "ppma-1"}),
+            "source_app": EVENTKIT,
+            "shaped_by": (EventSource(app=EVENTKIT, type="eventkit.event_added"),),
+        }
+    )
+    assert read_only_namesake.claim.text == changeable_namesake.claim.text, (
+        "the fixture is only about a shared name if the names really are shared"
+    )
+    return read_only_namesake, changeable_namesake
+
+
+async def _wake_both(commands: list[dict[str, Any]]) -> CommandProposal:
+    """Both namesakes seeded, both named by the wake, so clearance is the only variable."""
+    read_only_namesake, changeable_namesake = _namesakes()
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (eventkit_manifest(),))
+    await seed(
+        state,
+        SPACE,
+        [entry_delta(read_only_namesake), entry_delta(changeable_namesake)],
+    )
+    agent = FakeAgent({"command.decide": decide(commands=commands)}, clock=clock)
+    return await commander(state, agent).wake(SPACE, woke(refs=("alex_ro", "alex_rw")))
+
+
+def test_a_move_naming_the_read_only_namesake_is_withheld_though_the_other_may_change() -> None:
+    # The writable namesake is in the same view and may change. The command names the other one,
+    # so its clearance is the one that decides - a resolver that matched on the shared words
+    # would hand the move to the namesake that can carry it, and the read-only item would be
+    # moved by a command that never named it.
+    move = command(
+        EVENTKIT,
+        MOVE,
+        {"id": ITEM, "start": "2026-10-17T14:00:00Z", "end": "2026-10-17T15:00:00Z"},
+        about=("alex_ro",),
+    )
+    proposal = asyncio.run(_wake_both([move]))
+
+    assert proposal.commands == ()
+    unmet = _unmet(proposal)
+    assert [ref for ref, _ in unmet] == [f"{EVENTKIT}.{MOVE}"]
+    note = unmet[0][1] or ""
+    assert "alex_ro" in note, "the reason names the entry whose clearance withheld it"
+    assert "alex_rw" not in note, "the writable namesake is not offered as the way round it"
+    assert "not change" in note
+
+
+def test_a_move_naming_the_changeable_namesake_is_kept() -> None:
+    # The counterweight to the test above: the same two entries, the same wake, and a command
+    # that names the entry which may change. Clearance is per entry, not per name - withholding
+    # this one would be the mirror error, a permission lost rather than borrowed.
+    move = command(
+        EVENTKIT,
+        MOVE,
+        {"id": "ppma-1", "start": "2026-10-17T14:00:00Z", "end": "2026-10-17T15:00:00Z"},
+        about=("alex_rw",),
+    )
+    proposal = asyncio.run(_wake_both([move]))
+
+    assert [draft.type for draft in proposal.commands] == [MOVE]
+    assert _unmet(proposal) == []
+
+
+def test_a_move_about_the_changeable_namesake_that_carries_the_read_only_item_is_withheld() -> None:
+    # The item id is what the change lands on, so it decides: a command that names the entry
+    # which may change but carries the read-only item's id is a change to the read-only object.
+    # This is the borrowing the row names - the writable namesake's clearance does not travel
+    # with the shared name to the item it does not hold.
+    move = command(
+        EVENTKIT,
+        MOVE,
+        {"id": ITEM, "start": "2026-10-17T14:00:00Z", "end": "2026-10-17T15:00:00Z"},
+        about=("alex_rw",),
+    )
+    proposal = asyncio.run(_wake_both([move]))
+
+    assert proposal.commands == ()
+    unmet = _unmet(proposal)
+    assert [ref for ref, _ in unmet] == [f"{EVENTKIT}.{MOVE}"]
+    note = unmet[0][1] or ""
+    assert "alex_ro" in note, "the entry the change would land on is the one named in the reason"
+
+
+def test_a_change_about_the_read_only_namesake_is_withheld_with_no_item_id_in_its_arguments() -> (
+    None
+):
+    # ``about`` is an identity channel of its own: it names entries by id, so a command that
+    # carries no item id still says which object it means. Without this, the item id in the
+    # arguments would be the only thing that ever tied a change to an entry, and a model that
+    # omitted it would reach the read-only object through the shared name.
+    move = command(
+        EVENTKIT,
+        MOVE,
+        {"start": "2026-10-17T14:00:00Z", "end": "2026-10-17T15:00:00Z"},
+        about=("alex_ro",),
+    )
+    proposal = asyncio.run(_wake_both([move]))
+
+    assert proposal.commands == ()
+    unmet = _unmet(proposal)
+    assert [ref for ref, _ in unmet] == [f"{EVENTKIT}.{MOVE}"]
+    note = unmet[0][1] or ""
+    assert "alex_ro" in note, "the entry it names is the one that withheld it"
+    assert "alex_rw" not in note

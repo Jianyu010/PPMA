@@ -134,6 +134,11 @@ _PREFIX_RANK = {
     "GUIDE": 3,
     "SURFACE_EXTERNAL": 4,
     "SURFACE_INTERNAL": 5,
+    # A menu-first decide ask (#1767) carries the same two slots under the labels it reads
+    # instead. The pairs are unambiguous: a decide ask carries a menu and its details, an ingest
+    # ask carries the external and internal surfaces, and no ask carries both pairs.
+    "SURFACE_MENU_EXTERNAL": 4,
+    "SURFACE_DETAILS_EXTERNAL": 5,
     # Volatile event / command / record blocks keep their original relative order.
     "NOW": 99,
 }
@@ -575,6 +580,7 @@ class Asks:
         question: str,
         model: type[T],
         *,
+        schema: dict[str, Any] | None = None,
         context: Sequence[ContextBlock] = (),
         attachments: Sequence[Attachment] = (),
         history: Sequence[HistoryMessage] = (),
@@ -599,7 +605,7 @@ class Asks:
             task=task,
             instructions=instructions(framing),
             question=question,
-            shape=JsonShape(schema=model.model_json_schema()),
+            shape=JsonShape(schema=model.model_json_schema() if schema is None else schema),
             context=_stamp_context(cache_order(blocks), self._sensitivity),
             attachments=_stamp_attachments(attachments, self._sensitivity),
             history=_stamp_history(history, self._sensitivity),
@@ -668,8 +674,24 @@ class Asks:
         *,
         context: Sequence[ContextBlock] = (),
         budget: AskBudget = DEFAULT_BUDGET,
+        deadline: datetime | None = None,
+        space: str | None = None,
     ) -> tuple[str, AskAnswer]:
-        """Ask for free text (``converse.reply``); the text and the raw answer."""
+        """Ask for free text (``converse.reply``); the text and the raw answer.
+
+        ``deadline`` is the absolute instant the answer is no longer wanted, when the caller has
+        one: a dispatch passes its run's deadline. The runtime no longer stamps one for an
+        interactive reply (§8.3.3), so the ordinary conversational turn carries ``None`` here and
+        is bounded instead by the wait each leg is given - the owner's local setting for the local
+        engine, the API's own allowance after it.
+
+        ``space`` is the space the turn happened in: routing metadata, not prompt material. No
+        adapter renders it and it is not part of the replay key, so a recorded answer stays valid
+        whatever a caller names. §18.3 used it to keep one space's shadow samples out of another's
+        count, and §8.3.4 cancelled that comparison together with the store that read it, so the
+        value is now carried and not consumed (§20 A06). ``None`` means the caller has no space to
+        name, never a guess.
+        """
         request = AskRequest(
             task=task,
             instructions=instructions(framing),
@@ -677,7 +699,9 @@ class Asks:
             shape=TextShape(),
             context=_stamp_context(cache_order(context), self._sensitivity),
             budget=budget,
+            deadline=deadline,
             sensitivity=self._sensitivity,
+            space=space,
         )
         answer = await self._ask(request)
         return answer.text or "", answer

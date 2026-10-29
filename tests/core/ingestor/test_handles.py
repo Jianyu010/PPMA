@@ -3,16 +3,19 @@
 Covers points 2-4 and 7 below the system test (``tests/api/test_entry_handles.py``): how a
 handle joined (``own``, ``model``, ``identity``, ``rule-20``), one handle on one entry (a move), a
 removal report, an event that shaped several entries, the redirect to the entry holding an
-app's handle, rule 20 finding another app's entry by identity, and the read-only sentence
-leaving the claim once another app's handle may change the item.
+app's handle, rule 20 finding another app's entry by identity, what a reader of the text an app
+re-reported still holds after the edit, and the read-only sentence leaving the claim once another
+app's handle may change the item.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ppma.core.ingestor.applying import Pending, apply_all
 from ppma.core.ingestor.changeability import apply_newest, mark_unchangeable
 from ppma.core.ingestor.handles import attach_handles
+from ppma.core.retrieval.lookup import render_digest
+from ppma.core.retrieval.types import EntryView, entry_version
 from ppma.core.surface.categories import BUILTIN_CATEGORIES, by_name
 from ppma.core.surface.entry import (
     Claim,
@@ -26,6 +29,7 @@ from ppma.core.surface.entry import (
     Times,
 )
 from ppma.core.surface.handles import can_change, handles_of
+from ppma.core.surface.menu import preview
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import Applied, ExtractRecord, VerbApplication
 from ppma.core.surface.verbs import BUILTIN_VERBS
@@ -239,6 +243,61 @@ def test_a_changed_report_of_an_apps_own_item_updates_its_entry() -> None:
     assert entries["e1"].claim.text == "Tennis at 23:30"
     assert entries["e1"].claim.data["what"] == "tennis 23:30"
     assert applied.reason.startswith("overwrite: eventkit's handle ek-1 on e1")
+
+
+def test_an_edited_item_keeps_its_id_and_leaves_the_version_a_reader_recorded_behind() -> None:
+    """ID09: the edit lands on the entry the handle names, and a read of the old text goes stale.
+
+    The re-report itself is #697's, pinned next door: ``e1`` is updated rather than duplicated, so
+    the id stays. What that test cannot see is what a reader of the *old* text still holds. A read
+    set records the version it read and the digest of the text it rendered, and both have to move
+    when the text does - otherwise a decision that read ``tennis 22:15`` goes on being told its
+    version is current and its digest matches, and a later lookup never learns to re-read.
+
+    The actor is later than the entry's own last change on purpose. ``_entry`` and ``_actor`` both
+    stand at ``NOW``, and a version only moves if the edit's instant is later, so with the shared
+    builders this test would assert nothing and pass; the premise is asserted for that reason. The
+    defect it is written against is real and lives one module over: ``changeability`` rewrites a
+    claim's text (adding or removing #1092's read-only sentence) without stamping ``times``, so
+    there the digest moves while the version does not.
+    """
+    held = _entry("e1", app="eventkit", data={"owner": "user", "what": "tennis 22:15"})
+    entries: Entries = {"e1": held.model_copy(update={"handles": (_handle("eventkit", "ek-1"),)})}
+    view = EntryView(space="me", version=1, entries=entries)
+    before_version = entry_version(entries["e1"])
+    before_digest = render_digest(entries["e1"], view)
+    before_preview = preview(entries["e1"])
+    records = (
+        ExtractRecord(
+            category="commitment",
+            text="Tennis at 23:30",
+            data={"owner": "user", "what": "tennis 23:30"},
+            asserted=True,
+        ),
+    )
+    observe = VerbApplication(verb="observe", args={"record": 0, "confidence": 0.9}, reason="new")
+    at = NOW + timedelta(minutes=3)
+    actor = Actor(event_id=EVENTS["eventkit"], at=at, source_app="eventkit", user=False)
+    # The premise: the report arrives after the entry's last change, so a version that moved is
+    # the edit's doing and not an instant the fixture happened to share with it.
+    assert actor.at > entries["e1"].times.last_changed
+    outcome = apply_all(
+        entries,
+        [Pending(actor, observe, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+        items={EVENTS["eventkit"]: ("eventkit", "ek-1")},
+    )
+    [applied] = outcome.applied
+    assert applied.created == ()
+    assert applied.changed == ("e1",)
+    assert tuple(entries) == ("e1",)
+    assert entries["e1"].claim.text == "Tennis at 23:30"
+    assert preview(entries["e1"]) == "Tennis at 23:30"
+    assert preview(entries["e1"]) != before_preview
+    assert entry_version(entries["e1"]) > before_version
+    assert render_digest(entries["e1"], view) != before_digest
 
 
 def test_a_changed_profile_item_supersedes_its_entry() -> None:

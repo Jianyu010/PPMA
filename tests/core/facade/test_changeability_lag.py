@@ -8,6 +8,7 @@ on the event, so the Core applies the newest report it has received to what the 
 not only the newest one intake has reached.
 """
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -17,10 +18,13 @@ import pytest
 
 from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FixedCalibrator
+from ppma.core.commander import call
 from ppma.core.commit import Committer
 from ppma.core.core import Handled
 from ppma.core.facade import EpistemicCore
 from ppma.core.ingestor.surfaces import entry_key
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.render import render_surface
 from ppma.core.triggers import (
     BACKGROUND,
     SURFACE_TRIGGER_PREFIXES,
@@ -197,6 +201,42 @@ async def test_the_newest_read_only_report_still_wins_over_an_older_writable_one
     assert [draft.type for draft in woken.decision.commands] == []
     unmet = [ref.note or "" for ref in woken.decision.basis if ref.kind == "unmet"]
     assert any("not change it" in note for note in unmet)
+
+
+async def test_the_surface_the_model_reads_carries_the_newest_report_too() -> None:
+    """A35's render half: the text the model reads says read-only before intake catches up.
+
+    The tests around this one pin the *commit basis* - a decision refuses the move once the ledger
+    holds a newer read-only report. They say nothing about the surface, which is the other half of
+    the row: a model that reads ``changeable: true`` asks for a change the guard then refuses, and
+    the refusal looks arbitrary from the outside. What the render must carry is the same dependency
+    the guard does, and it carries it in three places at once - the handle's flag, the claim's
+    ``data.changeable`` and the claim's own sentence - so a bug that moves one and not the others
+    would hand the model a self-contradicting line. All three are asserted here.
+    """
+    built = await _build()
+    first = _report(True, NOW)
+    handled = await _handle(built, first)
+    await built.core.ingest(_report(False, NOW + timedelta(minutes=1)))
+
+    stored = await _tennis(built, handled)
+    assert [held["changeable"] for held in stored["handles"]] == [True], (
+        "the stored entry still says writable: intake has not reached the newer report"
+    )
+    assert "changeable" not in stored["claim"]["data"]
+
+    view = await call.view(built.state, PluginRegistry(built.state), SPACE)
+    (line,) = json.loads(render_surface(view.external, view.open_work))
+
+    assert [shown["changeable"] for shown in line["handles"]] == [False], (
+        "the handle the model reads carries the newest report, not the stored one"
+    )
+    assert line["data"]["changeable"] is False, (
+        "the claim's own data says so too, so neither carrier can disagree with the other"
+    )
+    assert "PPMA can read it but not change it" in line["text"], (
+        "and the sentence the model reasons over says it in words"
+    )
 
 
 async def test_the_newest_report_wins_however_many_events_came_after_it() -> None:

@@ -122,6 +122,23 @@ class SessionKey:
     model: str | None
     effort: str | None
     labels: frozenset[str] | None
+    representation: tuple[str, ...]
+    """The section names this ask renders, sorted: its representation, not its content.
+
+    A session holds what it has shown, so an ask whose sections differ from the ones a session
+    remembers is not a turn of that session - it is a different rendering of the same task. The
+    case the handoff names (§8.2) is the full surface giving way to a menu: the old blocks are
+    then announced as "not part of this ask" while the session's history still holds them, so the
+    first menu ask is charged the whole full-surface history. It is *not* cheaper than the ask it
+    replaced, and it grows with each further menu ask.
+
+    The names are the ones ``sections`` derives from the blocks the Core handed in -
+    ``INSTRUCTIONS``, each block's label, ``TOOLS`` - so this stays a technical signature: it says
+    which shape of prompt the session was built on, never what the prompt decided. No business
+    task is added and the adapter judges no candidate (#1979, handoff §8.2). The one direction
+    that must keep resuming is ``menu -> menu``: equal signatures are equal keys, so a compatible
+    representation reuses its session rather than cold-starting on every ask.
+    """
 
 
 def session_key(space: str, workdir: Path, model: str | None, request: AskRequest) -> SessionKey:
@@ -133,6 +150,7 @@ def session_key(space: str, workdir: Path, model: str | None, request: AskReques
         model=model,
         effort=request.budget.effort,
         labels=request.sensitivity,
+        representation=tuple(sorted(sections(request))),
     )
 
 

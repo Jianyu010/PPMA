@@ -599,6 +599,30 @@ def fast_events_enabled(environ: Mapping[str, str]) -> bool:
     return environ.get(FAST_EVENTS_ENV, "").strip().lower() == "on"
 
 
+SURFACE_MENU_ENV = "PPMA_SURFACE_MENU"
+"""Set to ``on`` to let a decide ask read a menu of the surface instead of the surface (#1767).
+
+Off by default: the menu reading is the new representation of the surface, so it is turned on
+knowingly. ``off`` is today's behaviour, the 6,000-token slice included.
+"""
+
+
+def surface_menu_enabled(environ: Mapping[str, str]) -> bool:
+    """Whether decide reads a menu, from ``PPMA_SURFACE_MENU`` (default: off, #1767).
+
+    ``on`` and ``off`` are the only settings, as for ``PPMA_MISSIONS``: a mistyped value fails
+    before serving starts rather than leaving an operator believing the menu reading is on.
+    """
+    setting = environ.get(SURFACE_MENU_ENV)
+    if setting is None:
+        return False
+    if setting == "on":
+        return True
+    if setting == "off":
+        return False
+    raise ValueError(f"{SURFACE_MENU_ENV} must be on or off")
+
+
 CACHE_PRICE_RATIO_ENV = "PPMA_CACHE_PRICE_RATIO"
 """The engine's price of an uncached input token over a cached one (#677), which decides when a
 full surface's stable layout rebases (``core.surface.layout``): about 10 for OpenAI, the
@@ -735,6 +759,7 @@ def wire_core(
     default_zone: str = "UTC",
     cache_price_ratio: float = PRICE_RATIO,
     missions_enabled: bool = False,
+    menu_reading: bool = False,
     files: FileReader | None = None,
     rotation_grace: timedelta = ROTATION_GRACE,
     profiling: ProfilingWiring = NO_PROFILING,
@@ -750,7 +775,9 @@ def wire_core(
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``default_zone`` is the
     user's timezone until the PPMA app reports one (#668). One ``SurfaceLayouts`` registry is
     shared by the Ingestor and the Commander, so every full-surface ask of a Core extends the
-    same stable base (#677); ``cache_price_ratio`` decides when it rebases. ``rotation_grace``
+    same stable base (#677); ``cache_price_ratio`` decides when it rebases. ``menu_reading``
+    makes each decide ask read a bounded menu plus the entries the Core expanded for it
+    (:func:`surface_menu_enabled`, #1767, off). ``rotation_grace``
     is how long a rotated app token stays valid (:func:`rotation_grace`, #1503). Whether a
     mission task may declare live input follows from the wired harness's own declaration
     (ADR-0029 point 5, ADR-0044 §6.2), never from a flag set beside it.
@@ -781,6 +808,7 @@ def wire_core(
         dispatch_capabilities=dispatch_capabilities,
         layouts=layouts,
         missions_enabled=missions_enabled,
+        menu_reading=menu_reading,
         profiling=profiling,
     )
     core = EpistemicCore(

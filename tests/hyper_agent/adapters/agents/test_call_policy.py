@@ -19,6 +19,7 @@ from ppma.hyper_agent.ports import (
     JsonShape,
     PermanentInferenceError,
     TransientInferenceError,
+    Usage,
     is_transient,
 )
 
@@ -53,6 +54,21 @@ class _Flaky:
         if self._errors:
             raise self._errors.pop(0)
         return await self._inner.ask(request)
+
+
+class _Measured:
+    """Wraps an agent so its answer reports a usage a test chose (#2021)."""
+
+    def __init__(self, usage: Usage, inner: _Flaky) -> None:
+        self._usage = usage
+        self._inner = inner
+
+    @property
+    def name(self) -> str:
+        return "measured"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        return replace(await self._inner.ask(request), usage=self._usage)
 
 
 class _Clock:
@@ -462,6 +478,91 @@ def test_zero_seconds_budget_is_permanent_and_does_not_bill_a_call() -> None:
         asyncio.run(_policy_agent(inner, clock).ask(request))
     assert inner.calls == 0
     assert info.value.calls == 0
+
+
+def test_reported_usage_survives_a_transport_retry() -> None:
+    failed = TransientInferenceError("repair connection closed")
+    failed.calls = 2
+    failed.usage = Usage(input_tokens=23, output_tokens=7)
+    engine = _Flaky(failed)
+    baseline = asyncio.run(_Flaky().ask(_request()))
+    answer = asyncio.run(
+        CallPolicyAgent(
+            engine,
+            clock=lambda: NOW,
+            policy=CallPolicy(max_attempts=2, base_delay=0),
+        ).ask(_request())
+    )
+    assert answer.calls == baseline.calls + 2
+    assert answer.usage.input_tokens == baseline.usage.input_tokens + 23
+    assert answer.usage.output_tokens == baseline.usage.output_tokens + 7
+
+
+def test_reported_usage_survives_a_terminal_failure_after_retry() -> None:
+    first = TransientInferenceError("lost after response")
+    first.usage = Usage(input_tokens=23, output_tokens=7)
+    last = AnswerShapeError("bad shape")
+    last.usage = Usage(input_tokens=11, output_tokens=3)
+    with pytest.raises(AnswerShapeError) as caught:
+        asyncio.run(
+            CallPolicyAgent(
+                _Flaky(first, last),
+                clock=lambda: NOW,
+                policy=CallPolicy(max_attempts=2, base_delay=0),
+            ).ask(_request())
+        )
+    assert caught.value.calls == 2
+    assert caught.value.usage == Usage(input_tokens=34, output_tokens=10)
+
+
+def test_an_unmeasured_leg_is_left_out_rather_than_counted_as_zero() -> None:
+    """#2021: ``Usage()`` for a leg that reported nothing erased what the other leg measured."""
+    measured = TransientInferenceError("connection closed after the response")
+    measured.calls = 1
+    measured.usage = Usage(input_tokens=23, output_tokens=7, cache_read_tokens=100)
+    unmeasured = AnswerShapeError("bad shape")  # its usage stays None: unknown, not zero
+    with pytest.raises(AnswerShapeError) as caught:
+        asyncio.run(
+            CallPolicyAgent(
+                _Flaky(measured, unmeasured),
+                clock=lambda: NOW,
+                policy=CallPolicy(max_attempts=2, base_delay=0),
+            ).ask(_request())
+        )
+    assert caught.value.usage == Usage(input_tokens=23, output_tokens=7, cache_read_tokens=100)
+
+
+def test_a_retry_that_reported_nothing_does_not_claim_a_complete_measurement() -> None:
+    """#2021: the summed total keeps what the answer measured and states it is a lower bound."""
+    inner = _Flaky(TransientInferenceError("connection closed before a response"))
+    answer = asyncio.run(
+        CallPolicyAgent(
+            _Measured(Usage(input_tokens=11, output_tokens=3, cost_known=True), inner),
+            clock=lambda: NOW,
+            policy=CallPolicy(max_attempts=2, base_delay=0),
+        ).ask(_request())
+    )
+    assert (answer.usage.input_tokens, answer.usage.output_tokens) == (11, 3)
+    assert answer.usage.cost_known is False, "a leg went unmeasured, so this is not the whole cost"
+
+
+def test_the_reask_path_keeps_the_first_calls_cache_counts_when_the_reask_reports_nothing() -> None:
+    """#2021: the fabricated zero on the failed re-ask wiped the first call's cache counts."""
+    from ppma.hyper_agent.adapters.agents._render import RawAnswer, ReAsk, answer_with_reask
+    from ppma.hyper_agent.ports import ModelProvenance
+
+    async def call(reask: ReAsk | None) -> RawAnswer:
+        if reask is not None:
+            raise TransientInferenceError("503 on the re-ask")
+        return RawAnswer(
+            text="not json",
+            usage=Usage(input_tokens=5, output_tokens=2, cache_read_tokens=100),
+            provenance=ModelProvenance(adapter="t", model=None, at=NOW),
+        )
+
+    with pytest.raises(TransientInferenceError) as info:
+        asyncio.run(answer_with_reask(_request(), call))
+    assert info.value.usage == Usage(input_tokens=5, output_tokens=2, cache_read_tokens=100)
 
 
 def _rate_limited(retry_after: float | None = None) -> TransientInferenceError:

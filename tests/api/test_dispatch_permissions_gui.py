@@ -17,6 +17,8 @@ def test_dispatch_permission_editor_shows_and_saves_effective_labels() -> None:
         constructor(tag, text = null) {
           this.tag = tag; this.text = text; this.children = [];
           this.events = {}; this.attrs = {}; this.isConnected = true;
+          // local.js sets the dial's fill through the CSSOM (the page's CSP refuses inline style).
+          this.style = { setProperty: (key, value) => { this.attrs["style:" + key] = value; } };
         }
         setAttribute(k, v) { this.attrs[k] = v; if(k === 'checked') this.checked = true; }
         addEventListener(name, cb) { this.events[name] = cb; }
@@ -44,6 +46,7 @@ def test_dispatch_permission_editor_shows_and_saves_effective_labels() -> None:
           view = {...view, checked_in:saved.checked_in, cleared:saved.authorization.cleared};
           value = view;
         } else if (url === '/_local/engines/dispatch') value = [view];
+        else if (url.startsWith('/_local/routing')) value = null;
         else value = [{slot:'main',kind:'openai',status:'works'},
           {slot:'system1',kind:null,status:'not_configured'}];
         return new Response(JSON.stringify(value), {status:200});

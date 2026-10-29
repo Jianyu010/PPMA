@@ -161,6 +161,7 @@ from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.flow.state import FlowState
 from ppma.core.mission_control.watch import WatchSpec
 from ppma.core.records import INBOX_APP
+from ppma.core.retrieval.types import ReadCoverage
 from ppma.core.surface.entry import Entry, EventSource, Handle, Unplaced
 from ppma.core.surface.handles import can_change, handle_for, handles_of
 from ppma.core.surface.holding import INTERNAL_PREFIX
@@ -684,10 +685,24 @@ class FlowVerdict:
 
 
 class _Assembly:
-    def __init__(self, space_view: SpaceView, woke_by: WokeBy, settings: Settings) -> None:
+    def __init__(
+        self,
+        space_view: SpaceView,
+        woke_by: WokeBy,
+        settings: Settings,
+        coverage: ReadCoverage | None = None,
+    ) -> None:
         self._view = space_view
         self._woke_by = woke_by
         self._settings = settings
+        self._coverage = coverage
+        """What the ask put in front of the model, when it could say (handoff §6.1, #1767).
+
+        ``None`` means the ask did not declare a read set - a whole or sliced surface, or a
+        caller that passes none - and then nothing here withholds on coverage grounds: absence of
+        a declaration is not evidence that the entry was read, so it is also not evidence that it
+        was not, and inventing a refusal for it would break every path that reads the surface
+        whole."""
         self.commands: list[CommandDraft] = []
         self.unmet: list[str] = []
         self.unmet_refs: list[BasisRef] = []
@@ -954,7 +969,32 @@ class _Assembly:
                 "withheld by core rule 12: on a wake about an unplaced response "
                 f"({', '.join(self.woken_unplaced)}), an effect must name the entries it serves"
             )
-        return None
+        return self._unread_note(about)
+
+    def _unread_note(self, ids: Iterable[str]) -> str | None:
+        """Why an entry this decision relies on was only listed in the menu, or ``None`` (#1767).
+
+        Handoff A10-A12: a menu line is a pointer, not the entry. An effect whose premises name an
+        entry the ask only previewed would be acting on text the model never saw, so it is withheld
+        with the entry named - not re-read, not inferred from the preview, and not turned into a
+        second business ask. Only ids the ask *listed* are refused: an id the ask never mentioned is
+        left to the existing premise, unplaced and clearance rules, whose reasons are more
+        specific."""
+        if self._coverage is None:
+            return None
+        unread = [
+            entry_id
+            for entry_id in dict.fromkeys(ids)
+            if entry_id in self._coverage.menu_versions
+            and not self._coverage.read_in_full(entry_id)
+        ]
+        if not unread:
+            return None
+        named = ", ".join(repr(entry_id) for entry_id in unread)
+        return (
+            f"withheld: {named} was listed in the surface menu but its text was not read; "
+            "a preview is not the entry"
+        )
 
     def _answer_note(
         self,
@@ -1105,7 +1145,8 @@ class _Assembly:
 
         For a ``ui.*`` command (``to_user``) an unplaced entry is a resolved premise: telling or
         asking the user about it is what rule 12 allows (ADR-0032 amendment 1). A ``user.request``
-        that woke this decision is one too (#1695): the request is on record and in view."""
+        that woke this decision is one too (#1695): the request is on record and in view. A menu
+        line is likewise enough for a ``ui.*`` command and never for an effect (#1767 A10)."""
         if not to_user:
             unplaced = self._unplaced_note(premises)
             if unplaced is not None:
@@ -1124,7 +1165,12 @@ class _Assembly:
                 f"withheld: premise {', '.join(repr(p) for p in missing)} names no live entry "
                 "or PPMA work on record"
             )
-        return None
+        if to_user:
+            # Telling or asking the user about an entry is not an effect on an app, and the user
+            # is the authority on their own memory: a preview is enough to ask about, and asking
+            # is how the model hears the rest without a second read (#1767 A10 covers effects).
+            return None
+        return self._unread_note(premises)
 
     def _read_only_entries(self, answered: CommandAnswer) -> list[tuple[str, Entry]]:
         """The read-only entries this command names: by ``about``/``premises``, by an item id in
@@ -2570,12 +2616,15 @@ def assemble(
     cost: Cost,
     settings: Settings,
     withheld: Sequence[Withheld] = (),
+    coverage: ReadCoverage | None = None,
 ) -> CommandProposal:
     """The proposal for ``answer`` over ``space_view``.
 
     ``withheld`` is what a retried ask left out to fit the engine's clearance (#447): named in
-    the basis, never its content."""
-    work = _Assembly(space_view, woke_by, settings)
+    the basis, never its content. ``coverage`` is what that ask put in front of the model, when it
+    can say (handoff §6.1, #1767): an entry it only listed in the menu is not read, and an effect
+    that relies on it is withheld rather than acted on (A10-A12)."""
+    work = _Assembly(space_view, woke_by, settings, coverage)
     missions, mission_notes = mission_ops.validate(
         answer.missions, space_view.missions, fast=settings.fast
     )

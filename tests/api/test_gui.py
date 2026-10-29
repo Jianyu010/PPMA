@@ -1490,11 +1490,9 @@ def test_usage_display_splits_cached_input_and_warns_on_billable_only() -> None:
       await settle();
       const splitShown = display.textContent.includes(
         `10k new · 340k cached · 2k out · ${loc(4)} calls`);
-      const noteShown = display.textContent.includes(
-        `Cache use not reported for ${loc(3)} asks since PPMA started: `
-          + "their input is counted as new");
-      // The dock takes no pointer events, so the explanation is a visible line (#1051 F1).
-      const cacheNoteShown = display.textContent.includes(
+      // The owner's compact dock keeps numeric rows; detailed cache accounting stays in status.
+      const noteShown = !display.textContent.includes("Cache use not reported");
+      const cacheNoteShown = !display.textContent.includes(
         "Cached input is read from the provider's prompt cache")
         && !display.flatten().some(node => node.attrs.title !== undefined);
       // 352,000 tokens but only 12,000 billable: no warning at the 20k threshold.
@@ -1813,7 +1811,14 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
     assert observed["requests"] == [
         "GET /_local/engines",
         "GET /_local/engines/dispatch",
-        # #857: the panel reads the purpose routes before the slot's model list.
+        # The model page also shows the local preference card (#773), so it reads what routing is
+        # set to, which candidates this machine offers and whether an install is already running.
+        # Those three reads fail in this stub and the card renders empty; the page keeps working.
+        "GET /_local/routing",
+        "GET /_local/routing/local/candidates",
+        "GET /_local/routing/local/install",
+        # Advanced model routing (#857) reads the purpose routes beside the slots. This stub does
+        # not serve them, and the section stays closed, which is exactly the fallback it promises.
         "GET /_local/engines/purposes",
         "GET /_local/engines/models?kind=opencode",
         "PUT /_local/engines/main",

@@ -105,6 +105,20 @@ async def test_applications_are_remapped_when_a_record_of_an_unknown_category_is
     assert "dropped observe: its record was of an unknown category" in proposal.rationale
 
 
+async def test_an_out_of_range_record_index_is_refused_rather_than_committed() -> None:
+    """The intake answer's own ``records`` is the list a verb indexes, so its bound is applied
+    when the application is bound: an index past the end makes no entry and leaves a note."""
+    ingestor, _, _ = build(
+        {"ingest.intake": intake(record("fact", "One fact"), apply=(observe(3, 0.9),))}
+    )
+    proposal = await ingestor.ingest(
+        SPACE, user_request("One fact, named as the fourth"), skip_gate=True, decision_id=DECISION
+    )
+    assert sorted(entries_of(proposal)) == ["e0001"], "only the request itself made an entry"
+    assert entries_of(proposal)["e0001"].claim.text.startswith("User asked: ")
+    assert "record 3 is not in RECORDS (1 records)" in proposal.rationale
+
+
 async def test_a_permanent_intake_failure_still_surfaces_the_request_by_rule_2() -> None:
     ingestor, _, _ = build({"ingest.intake": PermanentInferenceError("replay miss")})
     proposal = await ingestor.ingest(

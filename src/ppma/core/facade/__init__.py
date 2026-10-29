@@ -809,9 +809,13 @@ class EpistemicCore:
                 async with self._ingest_lock(space).hold():
                     return await self._events.continue_ingest(trigger)
 
-            case UserMessageTrigger(turn_id=turn_id, request=request):
+            case UserMessageTrigger(turn_id=turn_id, request=request, deadline=deadline):
                 return await self._events.converse(
-                    space, turn_id, request, on_delta=on_delta if profile.stream else None
+                    space,
+                    turn_id,
+                    request,
+                    on_delta=on_delta if profile.stream else None,
+                    deadline=deadline,
                 )
             case TimerTrigger():
                 if str(trigger.payload.get("kind", "")).startswith("mission."):

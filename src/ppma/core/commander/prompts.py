@@ -5,7 +5,9 @@ work; through the stable, append-only layout when a registry is wired, #677), ``
 ``OPEN_WORK`` (the open ``surface/work/*`` records plus the active plans), ``ASKED`` (the asks
 of the last two weeks and how each ended, #690), ``RECENT_FAILURES`` (the commands and
 dispatches of the last two weeks that failed or were rejected, #1046), ``TOOLS``, ``GUIDE``
-and, for the exit check, ``ENTRY``. ``NOW`` comes from ``core.asking``.
+and, for the exit check, ``ENTRY``. A decide ask with ``PPMA_SURFACE_MENU`` on carries
+``SURFACE_MENU_EXTERNAL`` and ``SURFACE_DETAILS_EXTERNAL`` in place of ``SURFACE_EXTERNAL``: a
+bounded catalogue plus the entries the Core expanded (#1767). ``NOW`` comes from ``core.asking``.
 """
 
 from collections.abc import Mapping, Sequence
@@ -18,7 +20,13 @@ from ppma.core.commander.plans import Plan
 from ppma.core.commander.wakes import WokeBy, render_woke_by
 from ppma.core.commander.work import WorkRecord, render_work
 from ppma.core.surface.entry import Entry
-from ppma.core.surface.layout import SURFACE_EXTERNAL, SurfaceLayouts
+from ppma.core.surface.layout import (
+    SURFACE_DETAILS_EXTERNAL,
+    SURFACE_EXTERNAL,
+    SURFACE_MENU_EXTERNAL,
+    SurfaceLayouts,
+)
+from ppma.core.surface.menu import render_menu
 from ppma.core.surface.render import OpenWorkItem, render_entry, render_surface
 from ppma.hyper_agent.ports.ask import AskBudget, ContextBlock
 from ppma.hyper_agent.ports.tasks import Task
@@ -196,6 +204,27 @@ carries the surface whole (#1114 did the same for the stages that create entries
 that reads it whole carries exactly what it always did."""
 
 
+DECIDE_MENU_ADDITION = """\
+`SURFACE_MENU_EXTERNAL` is the catalogue of this space: one short line per entry, naming it by its
+id with its category, the app it came from and a preview of its opening words. The catalogue is a
+way to find entries, not a substitute for them: a line is a pointer, its preview is a truncated
+hint, and neither is the entry. `SURFACE_DETAILS_EXTERNAL` carries the full text of the entries
+this decision starts from, with their open work; only there is an entry yours to decide from. The
+catalogue is bounded and its own header says so (`visible_total`, `menu_shown`, `details_shown`,
+`menu_incomplete`): when it is incomplete, the entries missing from it still exist, so never read
+"not listed" as "not there". Work from what you were shown: do not claim there is no other task,
+no other conflict or nothing pending, and when a decision needs a fact the details do not carry, do
+not assert the opposite of what you were not shown. Name real entry ids in `about` and `premises`,
+never a title, a line number or an app's own item id."""
+"""``command.decide``'s menu addition (#1767, handoff §5.5): the ask carries a bounded catalogue
+plus the full text of the entries the Core expanded for it.
+
+The catalogue is a pointer set and the details block is what the decision reads, so this says
+nothing about the ask carrying the surface whole: the model is told exactly where the full text is
+and that anything unlisted still exists. A menu ask is never sliced (:class:`reading.Reading` keeps
+``sliced`` false), so this and ``DECIDE_SLICE_ADDITION`` never arrive together."""
+
+
 def decide_framing(
     level_line: str,
     *,
@@ -203,6 +232,7 @@ def decide_framing(
     filters_line: str = "",
     language_line: str = "",
     sliced: bool = False,
+    menu: bool = False,
 ) -> str:
     """The stable framing with optional proactivity and vendor-free dispatch capabilities.
 
@@ -211,16 +241,20 @@ def decide_framing(
     ``DECIDE_SLICE_ADDITION``, so a wake whose surface fits the budget carries the framing it
     always did (#1244). ``language_line`` (#1024) names the language the user reads the ``ui.*``
     texts in; an English conversation leaves it empty, so its ask carries the framing it always
-    did and keeps its prompt-cache prefix.
+    did and keeps its prompt-cache prefix. ``menu`` adds ``DECIDE_MENU_ADDITION`` for a decide ask
+    that reads ``SURFACE_MENU_EXTERNAL`` and ``SURFACE_DETAILS_EXTERNAL`` instead of the surface
+    (#1767); it is off by default, so every other ask carries the framing it always did.
     """
-    if not (level_line or dispatch_capabilities or filters_line or language_line or sliced):
+    if not (level_line or dispatch_capabilities or filters_line or language_line or sliced or menu):
         return DECIDE_FRAMING
     level = f"- {level_line}\n" if level_line else ""
     capabilities = (
         f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""
     )
-    addition = f"\n\n{DECIDE_SLICE_ADDITION}" if sliced else ""
-    return f"{DECIDE_FRAMING}{filters_line}{level}{capabilities}{language_line}{addition}"
+    additions = f"\n\n{DECIDE_SLICE_ADDITION}" if sliced else ""
+    if menu:
+        additions = f"{additions}\n\n{DECIDE_MENU_ADDITION}"
+    return f"{DECIDE_FRAMING}{filters_line}{level}{capabilities}{language_line}{additions}"
 
 
 DECIDE_QUESTION = (
@@ -280,6 +314,35 @@ def stable_surface_block(
         label=SURFACE_EXTERNAL,
         content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now, task=task),
     )
+
+
+def menu_block(
+    visible: Sequence[Entry],
+    *,
+    listed: Sequence[Entry] | None = None,
+    details_shown: int = 0,
+) -> ContextBlock:
+    """``SURFACE_MENU_EXTERNAL``: the bounded catalogue, one short line per listed entry (#1767).
+
+    ``visible`` is every entry this ask could read, so the header's ``visible_total`` stays true
+    when the window lists fewer (handoff §5.3): that difference is what keeps a bounded menu from
+    reading as an empty surface.
+    """
+    return ContextBlock(
+        label=SURFACE_MENU_EXTERNAL,
+        content=render_menu(visible, listed=listed, details_shown=details_shown, scope="external"),
+    )
+
+
+def details_block(
+    entries: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
+) -> ContextBlock:
+    """``SURFACE_DETAILS_EXTERNAL``: the entries the Core expanded, in full with their open work.
+
+    Reuses ``render_surface`` so a detail is exactly what the same entry looked like on a surface
+    ask, ``challenged`` marks and all (#1767, handoff §5.2).
+    """
+    return ContextBlock(label=SURFACE_DETAILS_EXTERNAL, content=render_surface(entries, open_work))
 
 
 def woke_by_block(

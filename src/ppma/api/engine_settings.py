@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from ppma.hyper_agent.ports.engine_profiles import ProfileUnavailable
+from ppma.hyper_agent.ports.local_install import CandidateList, InstallJob, InstallStart
+from ppma.hyper_agent.ports.local_runtime import LocalRuntimeError
 from ppma.hyper_agent.ports.settings import (
     DispatchAgentView,
     DispatchCheckIn,
@@ -21,9 +23,15 @@ from ppma.hyper_agent.ports.settings import (
     EngineUpdate,
     EngineView,
     Kind,
+    LocalAttach,
+    LocalEngineView,
+    LocalSelectionUpdate,
     Purpose,
     PurposeRouteUpdate,
     PurposeRouteView,
+    RoutingCounts,
+    RoutingUpdate,
+    RoutingView,
     SettingsConflict,
     Slot,
     TrustUpdate,
@@ -102,6 +110,178 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         local_only(request, setup_token)
 
     router = APIRouter(dependencies=[Depends(authorize)])
+
+    @router.get("/_local/routing", response_model=RoutingView)
+    def routing(response: Response) -> RoutingView:
+        """The local-first switch, the local engine and API readiness (#773 §9)."""
+        response.headers["Cache-Control"] = "no-store"
+        return manager.routing()
+
+    @router.get("/_local/routing/diagnostics", response_model=RoutingCounts)
+    def routing_diagnostics(response: Response) -> RoutingCounts:
+        """How routing answered since this process started: counts and durations, never content."""
+        response.headers["Cache-Control"] = "no-store"
+        return manager.routing_counts()
+
+    @router.put("/_local/routing", response_model=RoutingView)
+    def update_routing(payload: RoutingUpdate, response: Response) -> RoutingView:
+        """Save the switch and the bounds; never a clearance, and never the old comparison."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.set_routing(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
+    @router.put("/_local/routing/local", response_model=RoutingView)
+    def attach_local(payload: LocalAttach, response: Response) -> RoutingView:
+        """Bind a local service the owner already runs; nothing is downloaded here (#773 §8.2)."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.attach_local(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
+    @router.delete("/_local/routing/local", response_model=RoutingView)
+    async def detach_local(response: Response) -> RoutingView:
+        """Forget the local engine and switch routing off; a managed model's files stay."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await manager.detach_local()
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
+    @router.delete("/_local/routing/local/model", response_model=LocalEngineView)
+    async def delete_local_model(response: Response) -> LocalEngineView:
+        """Delete the model PPMA installed, then leave the owner on the API alone (#773 §8.2).
+
+        Refusals are answers, not best efforts: a model the owner already had, and one whose origin
+        this PPMA never recorded, come back as 409 with the reason and nothing is deleted.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await manager.delete_local_model()
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
+    @router.post("/_local/routing/local/start", response_model=LocalEngineView)
+    async def start_local(response: Response) -> LocalEngineView:
+        """Start again the runtime PPMA owns for the bound engine; never one the owner runs."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await manager.restore_local()
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
+    @router.post("/_local/routing/local/probe", response_model=LocalEngineView)
+    async def probe_local(response: Response) -> LocalEngineView:
+        """A non-generating check that the bound local engine answers and lists its model."""
+        response.headers["Cache-Control"] = "no-store"
+        return await manager.probe_local()
+
+    @router.get("/_local/routing/local/candidates", response_model=CandidateList)
+    def local_candidates(response: Response) -> CandidateList:
+        """What this machine could install; the read half of the optional install flow.
+
+        Read-only by design: it inspects the machine and filters the reviewed catalog, and never
+        downloads, starts or probes a model. An install that never attaches a local engine gets an
+        ``api_only`` answer here, which is a normal state, not an error.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        return manager.local_candidates()
+
+    @router.put("/_local/routing/local/selection", response_model=RoutingView)
+    def select_local_candidate(payload: LocalSelectionUpdate, response: Response) -> RoutingView:
+        """Record the candidate the owner chose; nothing is installed or enabled (§773 §8.3)."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.select_local_candidate(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
+    @router.get("/_local/routing/local/install", response_model=list[InstallJob])
+    def list_installs(response: Response) -> list[InstallJob]:
+        """Every install attempt this PPMA remembers, newest first (#773 §8.4).
+
+        A record is the explanation of what happened, so a failed or cancelled attempt stays here
+        instead of disappearing: the owner's next question is usually "what did it do".
+        """
+        response.headers["Cache-Control"] = "no-store"
+        return list(manager.installs())
+
+    @router.post("/_local/routing/local/install", response_model=InstallJob, status_code=202)
+    async def start_install(payload: InstallStart, response: Response) -> InstallJob:
+        """Open an install and start walking it; the answer is the job, not the result (§8.4).
+
+        Accepted rather than created, because the download outlives the request. A candidate whose
+        manifest digest this build has not pinned is refused here, so nothing is ever pulled from a
+        tag that can be re-pointed.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await manager.start_install(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to start the install") from None
+
+    @router.get("/_local/routing/local/install/{job_id}", response_model=InstallJob)
+    def get_install(job_id: str, response: Response) -> InstallJob:
+        """One install job's record: its phase, its bytes, and why it ended if it did (§16)."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.install(job_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="No such install job") from None
+
+    @router.post("/_local/routing/local/install/{job_id}/cancel", response_model=InstallJob)
+    async def cancel_install(job_id: str, response: Response) -> InstallJob:
+        """Stop an install; what already landed stays on disk for the next attempt (§8.4)."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.cancel_install(job_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="No such install job") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @router.post("/_local/routing/local/install/{job_id}/resume", response_model=InstallJob)
+    async def resume_install(job_id: str, response: Response) -> InstallJob:
+        """Continue a paused install; the step re-checks the disk instead of trusting a flag."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.resume_install(job_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="No such install job") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @router.post("/_local/routing/local/install/{job_id}/attach", response_model=RoutingView)
+    def attach_install(job_id: str, response: Response) -> RoutingView:
+        """Make a finished install the local engine and switch routing on, in one save (§8.5).
+
+        The one action the install flow ends in. It refuses a job that has not finished, a model the
+        runtime no longer holds at the pinned digest, and a second local endpoint, so the answer is
+        either a complete new state or nothing written at all.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.attach_install(job_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="No such install job") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except LocalRuntimeError:
+            raise HTTPException(
+                status_code=503, detail="The local runtime did not answer"
+            ) from None
 
     @router.get("/_local/engines", response_model=list[EngineView])
     def list_engines(response: Response) -> list[EngineView]:
