@@ -651,6 +651,15 @@ def test_a_background_local_wait_is_300_seconds_unless_someone_bounded_it() -> N
     assert local_wait(capped, _view().settings) == pytest.approx(30.0)
 
 
+def test_a_generous_background_budget_never_widens_the_owners_figure() -> None:
+    """#2033: the owner's figure is the base, so a longer caller budget is clamped not adopted."""
+    ask = replace(_ask(), task="ingest.extract", budget=AskBudget(max_seconds=600))
+    assert local_wait(ask, _view(background=45.0).settings) == pytest.approx(45.0)
+    assert local_wait(ask, _view().settings) == pytest.approx(BACKGROUND_LOCAL_SECONDS)
+    short = replace(ask, budget=AskBudget(max_seconds=20))
+    assert local_wait(short, _view(background=45.0).settings) == pytest.approx(20.0)
+
+
 @pytest.mark.parametrize(
     ("seconds", "window"),
     [(120.0, 115.0), (30.0, 25.0), (10.0, 5.0), (5.0, 0.0), (3.0, 0.0), (0.0, 0.0)],

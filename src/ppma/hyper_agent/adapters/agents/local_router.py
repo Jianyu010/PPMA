@@ -157,11 +157,10 @@ def local_wait(request: AskRequest, settings: RoutingSettings) -> float:
     if _is_interactive(request.task):
         seconds = settings.interactive_deadline_seconds
     else:
-        seconds = (
-            request.budget.max_seconds
-            or settings.local_background_deadline_seconds
-            or BACKGROUND_LOCAL_SECONDS
-        )
+        # The owner's figure is the base here too, so the ``min`` below can only shorten it. Using
+        # the caller's budget as the base made that ``min`` a no-op and let a 600 s budget hold a
+        # background pass for twice the 300 s window the owner configured (#2033).
+        seconds = settings.local_background_deadline_seconds or BACKGROUND_LOCAL_SECONDS
     if request.budget.max_seconds is not None:
         seconds = min(seconds, request.budget.max_seconds)
     return seconds
