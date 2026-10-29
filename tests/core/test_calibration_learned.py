@@ -15,6 +15,7 @@ from ppma.core.calibration import (
     Learned,
     LearnedCalibrator,
     Learning,
+    Tally,
     band,
     fit,
     issued_key,
@@ -45,6 +46,7 @@ def _draft(
     confidence: float = 0.6,
     calibrated: bool = False,
     origin: str = "model",
+    model_version: str | None = None,
 ) -> CommandDraft:
     return CommandDraft(
         target="calendar",
@@ -54,7 +56,12 @@ def _draft(
         calibrated=calibrated,
         rationale="why",
         origin=origin,
+        model_version=model_version,
     )
+
+
+def _versioned(version: str | None, *, confidence: float = 0.9) -> CommandDraft:
+    return replace(_draft(confidence=confidence), model_version=version)
 
 
 async def _commit(state: InMemoryStateStore, changes: Sequence[StateChange]) -> None:
@@ -96,9 +103,36 @@ def _learn(
     return asyncio.run(calibrator.learn(state, SPACE, [draft], [prior], ["next"], phase=phase))
 
 
-def test_cold_start_uses_raw_confidence_as_a_bounded_signal_and_records_it() -> None:
+async def _recalibrate(
+    state: InMemoryStateStore,
+    calibrator: LearnedCalibrator,
+    version: str,
+    *,
+    start: int = 900,
+) -> None:
+    """Give ``version`` its own judged labels on a command type no test measures.
+
+    Since #156 the raw self-rating moves a prior only once the answering version has
+    ``min_labels`` labels of its own; tests that need that gate passed without polluting the
+    bucket they assert on seed it through an unrelated type.
+    """
+    seed = _draft(type_="_seed", model_version=version)
+    await _history(
+        state,
+        calibrator,
+        seed,
+        [("executed", "asked")] * calibrator.learning.min_labels,
+        start=start,
+    )
+
+
+def test_a_recalibrated_versions_raw_confidence_moves_the_prior_and_is_recorded() -> None:
+    """#156: the raw self-rating counts only after the version has labels of its own, and even
+    then it is a bounded signal: the record keeps all three numbers (#1802 review F2)."""
     state = InMemoryStateStore(clock=_clock)
-    learned = _learn(LearnedCalibrator(FixedCalibrator()), state, _draft(confidence=0.9), 0.5)
+    calibrator = LearnedCalibrator(FixedCalibrator())
+    asyncio.run(_recalibrate(state, calibrator, "test-engine"))
+    learned = _learn(calibrator, state, _versioned("test-engine"), 0.5)
     assert learned.confidences == pytest.approx((0.7,))
     (record,) = learned.records
     assert record.key == issued_key("next")
@@ -108,6 +142,7 @@ def test_cold_start_uses_raw_confidence_as_a_bounded_signal_and_records_it() -> 
     assert record.value["effective_prior"] == pytest.approx(0.7)
     assert record.value["confidence"] == pytest.approx(0.7)
     assert record.value["band"] == "normal|model|calendar|calendar.add_block|high"
+    assert record.value["model_version"] == "test-engine"
 
 
 def test_raw_confidence_is_shrunk_toward_the_configured_prior() -> None:
@@ -119,24 +154,33 @@ def test_raw_confidence_is_shrunk_toward_the_configured_prior() -> None:
     assert raw_informed_prior(0.1, 0.0, learning) == pytest.approx(0.05)
 
 
-def test_below_min_labels_uses_the_raw_informed_cold_start_prior() -> None:
+def test_below_min_labels_the_raw_rating_does_not_move_the_prior() -> None:
+    """#156, #1802 review F2: one label short of its check, a version's raw self-rating is still
+    ignored and the configured prior is emitted."""
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=10))
-    asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")] * 9))
-    assert _learn(calibrator, state, _draft()).confidences == pytest.approx((0.55,))
+    draft = _versioned("test-engine")
+    asyncio.run(_history(state, calibrator, draft, [("executed", "asked")] * 9))
+    learned = _learn(calibrator, state, draft)
+    assert learned.confidences == (0.5,)
+    (record,) = learned.records
+    assert record.value is not None
+    assert record.value["effective_prior"] is None
 
 
 def test_judged_successes_raise_the_confidence_by_tool_then_band() -> None:
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=10, strength=10.0))
-    asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")] * 20))
+    draft = _draft(model_version="test-engine")
+    asyncio.run(_recalibrate(state, calibrator, "test-engine"))
+    asyncio.run(_history(state, calibrator, draft, [("executed", "asked")] * 20))
     mid_prior = raw_informed_prior(0.5, 0.6, calibrator.learning)
     mid_coarse = (10 * mid_prior + 20) / 30
     # Every label is in this band: one update, never counted twice (review F4).
-    (value,) = _learn(calibrator, state, _draft()).confidences
+    (value,) = _learn(calibrator, state, draft).confidences
     assert value == pytest.approx(mid_coarse)
     # Another raw band of the same tool uses its own effective prior around the same tool labels.
-    high = _draft(confidence=0.95)
+    high = replace(draft, confidence=0.95)
     high_prior = raw_informed_prior(0.5, 0.95, calibrator.learning)
     high_coarse = (10 * high_prior + 20) / 30
     (other,) = _learn(calibrator, state, high).confidences
@@ -145,7 +189,7 @@ def test_judged_successes_raise_the_confidence_by_tool_then_band() -> None:
     asyncio.run(_history(state, calibrator, high, [("rejected", "asked")] * 10, start=100))
     (split,) = _learn(calibrator, state, high).confidences
     assert split == pytest.approx((10 * high_coarse + 0) / 20)
-    (mid,) = _learn(calibrator, state, _draft()).confidences
+    (mid,) = _learn(calibrator, state, draft).confidences
     rest = (10 * mid_prior + 0) / 20  # the high band's ten failures
     assert mid == pytest.approx((10 * rest + 20) / 30)
 
@@ -166,8 +210,10 @@ def test_judged_failures_lower_it() -> None:
 def test_auto_outcomes_and_silence_are_not_labels(status: str, path: str) -> None:
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator())
-    asyncio.run(_history(state, calibrator, _draft(), [(status, path)] * 30))
-    assert _learn(calibrator, state, _draft()).confidences == pytest.approx((0.55,))
+    draft = _versioned("test-engine")
+    asyncio.run(_history(state, calibrator, draft, [(status, path)] * 30))
+    # Not a judgement, so it must not even qualify the version for its raw self-rating (#156).
+    assert _learn(calibrator, state, draft).confidences == (0.5,)
 
 
 def test_judged_statuses() -> None:
@@ -265,7 +311,10 @@ def test_reliability_summarises_judged_commands() -> None:
     report = reliability(asyncio.run(judged_pairs(state, SPACE)))
     assert report["judged"] == 4
     assert report["correct"] == 3
-    assert report["brier"] == pytest.approx(0.2275)
+    # At most four judged labels exist when each command is learned, still below ``min_labels``,
+    # and the version behind the raw self-rating has none: every command is emitted at the
+    # configured prior (#156).
+    assert report["brier"] == pytest.approx(0.25)
     (cell,) = [cell for cell in report["bins"] if cell["count"]]
     assert cell["lower"] == 0.5
     assert cell["correct_rate"] == 0.75
@@ -274,7 +323,7 @@ def test_reliability_summarises_judged_commands() -> None:
         "bucket": "normal|model|calendar|calendar.add_block",
         "judged": 4,
         "correct_rate": 0.75,
-        "mean_confidence": 0.55,
+        "mean_confidence": 0.5,
     }
 
 
@@ -436,10 +485,6 @@ def test_ignored_outcomes_do_not_change_incremental_tallies() -> None:
     asyncio.run(exercise())
 
 
-def _versioned(version: str | None, *, confidence: float = 0.9) -> CommandDraft:
-    return replace(_draft(confidence=confidence), model_version=version)
-
-
 def test_a_new_engine_version_earns_its_self_rating_with_its_own_labels() -> None:
     """#156, ADR-0006: swapping the S1 model is a config change, not a calibration carry-over.
 
@@ -481,10 +526,46 @@ def test_a_new_engine_version_earns_its_self_rating_with_its_own_labels() -> Non
             "the new version's own labels recalibrate it"
         )
 
-        # A source that names no engine has no self-rating to qualify: unchanged behaviour.
-        unnamed = (await learn(_versioned(None))).records[0].value
+        # An engine that reports no version fails closed: with no name there is no evidence its
+        # raw self-rating belongs to a version that passed the check, so the configured prior is
+        # the only anchor and the tool's labels alone move it (#1802 review F2).
+        anonymous = await learn(_versioned(None))
+        unnamed = anonymous.records[0].value
         assert unnamed is not None
-        assert unnamed["effective_prior"] == pytest.approx(0.7)
+        assert unnamed["effective_prior"] is None
+        assert anonymous.confidences == pytest.approx(((10 * 0.5 + 4) / 14,))
+
+    asyncio.run(exercise())
+
+
+def test_fast_phase_labels_do_not_qualify_a_versions_raw_rating() -> None:
+    """#1802 review F3: the fast phase never applies the raw adjustment, so its labels must not
+    count toward the version check that opens that adjustment for the normal phase."""
+
+    async def exercise() -> None:
+        state = InMemoryStateStore(clock=_clock)
+        calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=2))
+        draft = _versioned("claude-sonnet-5-5")
+        await _history(state, calibrator, draft, [("executed", "asked")] * 5, phase=FAST)
+        # The pair-scanned fit leaves the version out…
+        assert (await tallied_fit(state, SPACE)).versions == {}
+        unrecalibrated = await calibrator.learn(state, SPACE, [draft], [0.5], ["next"])
+        (record,) = unrecalibrated.records
+        assert record.value is not None
+        assert record.value["effective_prior"] is None
+        # …and so does the materialized tally, even when a fast-phase label is corrected.
+        await _materialized_commit(
+            state,
+            (
+                Delta(
+                    "calibration/labels/c0000",
+                    {"status": "rejected", "path": "asked", "outcome_id": "correction"},
+                ),
+            ),
+        )
+        materialized = await tallied_fit(state, SPACE)
+        assert materialized.versions == {}
+        assert materialized.tools["fast|model|calendar|calendar.add_block"] == Tally(4, 5)
 
     asyncio.run(exercise())
 
@@ -523,7 +604,7 @@ def test_a_space_backfilled_before_the_version_tallies_gains_them_once() -> None
         )
         marks = await state.get(SPACE, "calibration/tallies_ready")
         assert marks is not None
-        assert marks.value["version"] == 2
+        assert marks.value["version"] == 3
         incremental = await tallied_fit(state, SPACE)
         assert incremental == fit(await judged_pairs(state, SPACE))
         assert incremental.versions["claude-sonnet-5-5"].total == 1
