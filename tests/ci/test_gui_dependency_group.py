@@ -82,7 +82,8 @@ def test_manual_gui_report_exercises_the_canonical_fake_scenario_runner() -> Non
     # Chromium is installed before the worker swaps HOME to a private directory.
     # All three install/execute steps must share one trusted cache that outlives the job, so the
     # browser is fetched once per runner instead of once per night (#1921).
-    assert workflow.count("PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers") == 3
+    shared = "PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers"
+    assert workflow.count(shared) == 3
     assert "PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}" not in workflow
     assert "CANDIDATE_SHA: ${{ github.sha }}" in workflow
     assert "python -m tests.scenarios run" in workflow
