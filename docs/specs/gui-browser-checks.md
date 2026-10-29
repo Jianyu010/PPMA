@@ -28,9 +28,20 @@ runner's HOME is therefore invisible. The trusted manual workflow sets
 `PLAYWRIGHT_BROWSERS_PATH` to one lane-private directory for Chromium
 installation, the standalone browser reports, and the canonical scenario
 worker; only this non-secret browser-cache path is forwarded to the worker.
-That directory lives in the runner's tool cache (`ppma-gui-browsers`), not in
-`runner.temp`, so the browser is fetched once per runner instead of once per
-night (#1921).
+That directory is one pool-wide path for the six `ppma-ci-cn-check` runners,
+`$HOME/.cache/pw-browsers` on the runner user, written to `$GITHUB_ENV` before
+the install because `$HOME` is not an allowed expression context. It is not
+`runner.temp`, which is wiped between jobs, and not `runner.tool_cache`, which
+is per runner *instance*: that made each of the six fetch the 164.7 MiB
+Chromium separately — dispatch `40836336487` downloaded 122 MiB into
+`actions-runner-03/_work/_tool` and its 15-minute cap killed it at 74%.
+Sharing this directory is safe where sharing uv's cache was not: playwright
+holds its own `__dirlock` around an install and `concurrency:
+gui-controls-report` serialises the lane, so no lock makes one lane wait on
+another. On 2026-10-29 the pool directory already held Chromium build v1200 —
+the build `playwright 1.57.0` pins — with `INSTALLATION_COMPLETE`, laid down on
+2026-10-27 and verified launching a page on that host, so a warm directory makes
+the browser step a no-op (#1921).
 A missing or mismatched Chromium remains a failure, never a skip. Its `OBSERVED_PASS` is a local
 **report-only execution observation**, not a weekly/release credential.
 Default PR `make check` runs offline negative tests only (no Chromium install).
@@ -446,9 +457,10 @@ dnf -y install alsa-lib atk at-spi2-atk at-spi2-core cairo cups-libs \
 
 Verified on 2026-10-27: the downloaded Chromium starts headlessly both as
 root and as the `ppma-ci` runner user (`title: ppma-probe`), and the download
-itself is ~172 MB at ~1 MB/s, so the provisioning step is bounded at 15
-minutes, and the browser is kept in the runner's tool cache so later nights
-on that runner skip the download. A host without these packages fails at browser launch inside the
+itself is ~172 MB — a ~1 MB/s burst over a ~130 KB/s sustained rate — so the
+provisioning step is bounded at 15 minutes, and the browser is kept in one
+pool-wide directory so every runner on the host, and every later night, skips
+the download. A host without these packages fails at browser launch inside the
 case run, not at provisioning.
 
 **First CN-pool execution (2026-10-27):** dispatch
