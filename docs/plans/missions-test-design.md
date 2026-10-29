@@ -77,8 +77,12 @@ spec says so explicitly for revocation (§6.6).
 
 1. **Table, then completeness check.** Each state machine keeps an explicit expected table plus a
    test that the table covers every input. `test_matrix_is_complete` and
-   `test_full_lifecycle_action_matrix` are the model: 8 lifecycles x 7 execution conditions x 11
-   actions, all 616 cells. A new action without a table change fails the completeness test.
+   `test_full_lifecycle_action_matrix` check the table itself over 8 lifecycles x 11 actions at one
+   canonical execution condition per lifecycle (88 cells). The full enumeration over all 7
+   execution conditions (616 cells) is done by two property tests:
+   `test_l13_no_action_completes_a_task_except_deliverable_acceptance` (only acceptance reaches
+   `completed`) and `test_applying_an_action_twice_never_moves_the_pair_again` (replay safety). A
+   new action without a table change fails the completeness test.
 2. **Properties over examples where the property is the contract.** Refusal echoes the input pair
    and clears every flag; a second identical action never moves the pair again; only
    `DELIVERABLE_ACCEPTED` reaches `completed` (over every input).
@@ -106,12 +110,13 @@ new cases added with this document or still open.
 | G2b replay safety | applying one action twice never moves the pair (616 cells) | implemented |
 | G3 records | schema version, unknown fields fail loudly, key routing | implemented |
 | G4 Core handling | 80+ cases across status, control, input, route, report, decision request | implemented |
-| G4b commit seam | a lost commit writes nothing and returns a transport failure; the retry commits once; two concurrent copies commit once | implemented |
+| G4b commit seam | a lost commit writes nothing and returns a transport failure; the retry commits once; a second delivery arriving mid-commit waits outside it and is answered from the receipt | implemented |
+| G4c error-code triggers | one constructing case per `MissionErrorCode`, so a new code cannot stay unreachable | **open** |
 | G5 Missions runtime | task manager, executor, worker, sandbox, checkout, inbox receipts | implemented |
 | G6 revocation and epochs | fenced epoch, dispositions, inspections, retained attempts | implemented |
 | G7 locks and ordering | canonical keys, unknown resource, takeover preconditions | implemented |
 | G8 Host integration | launch, pause/resume, revoke, update fence, fresh Host, unreadable records | implemented |
-| G9 scenarios | 10 nightly fake cases plus one weekly real-engine case | implemented |
+| G9 scenarios | nine nightly fake cases plus one weekly case (`adaptive-watch`) | implemented |
 | G9b observer trace | `--mission-trace` export from real events | **open (#1492)** |
 | G10 limits | data budget, pending refs, stream cap, retention | budget implemented; stream cap and retention partially covered |
 | G11 authorization | scope subset, clearance recheck, app token denial, snapshot states | mostly implemented; app-token denial belongs to L4 |
@@ -143,3 +148,6 @@ Linux is the gate (executable-mode and symlink cases are Linux-only).
 4. **Off-path retention inside the loop.** `PPMA_MISSIONS=off` retention is proven in
    `tests/bootstrap/test_missions_rollout.py`; an integration-loop case would exercise the same
    rule through the real Host.
+5. **Error-code trigger map.** `MissionErrorCode` has 17 members; some have no constructing case in
+   the mission suites. A map from code to the case that produces it (G4c) would make a newly added
+   code fail until it is reachable.

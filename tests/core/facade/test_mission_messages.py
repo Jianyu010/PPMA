@@ -2977,13 +2977,62 @@ class FaultyHarness(Harness):
         )
 
 
+class _GateSeam:
+    """The real committer behind a gate, so a second delivery is provably held outside it.
+
+    The first commit announces that it is inside ``commit_mission`` and waits, which is the one
+    point where a racing delivery could still read the absent receipt. Whatever the second delivery
+    does next is therefore observed, not assumed: it either waits outside the gate (serialized) or
+    walks in beside it (a real race).
+    """
+
+    def __init__(self, inner: Committer) -> None:
+        self._inner = inner
+        self.inside = asyncio.Event()
+        self.release = asyncio.Event()
+        self.arrived = 0
+        self.commits = 0
+
+    async def commit_mission(self, *args: Any, **kwargs: Any) -> MissionCommitted:
+        self.arrived += 1
+        self.inside.set()
+        await self.release.wait()
+        self.commits += 1
+        return await self._inner.commit_mission(*args, **kwargs)
+
+
+class GateHarness(Harness):
+    """The same adapter triple, with the first commit held open for the test to observe."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seam = _GateSeam(self.committer)
+        self.messages = MissionMessages(
+            self.seam, self.state, ids=lambda: next(self.ids), clock=_now
+        )
+
+
+async def _settle() -> None:
+    """Let every ready callback reach its suspension point; nothing here waits on time.
+
+    The first commit is gated, so no amount of yielding can advance it: the only work that becomes
+    ready is the second delivery, which either parks outside the gate or walks in beside it.
+    """
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
 def test_a_lost_commit_leaves_neither_a_record_nor_a_receipt() -> None:
     """§5/§12.2: a commit that never lands is a transport failure, never a silent acceptance."""
     harness = FaultyHarness(failures=1)
 
     async def scenario() -> None:
         await harness.seed(await harness.task(), await harness.attempt())
-        message = _message(_status(), attempt_id=ATTEMPT_ID, dispatch_id=DISPATCH_ID)
+        message = _message(
+            _status(status=ExecutionCondition.WAITING),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+        )
         before = await harness.state.version(SPACE)
 
         with pytest.raises(MissionTransportError):
@@ -2998,6 +3047,7 @@ def test_a_lost_commit_leaves_neither_a_record_nor_a_receipt() -> None:
         assert attempt["condition"] == ExecutionCondition.RUNNING.value, (
             "a status never reaches the record on a failed commit"
         )
+        assert attempt["status_sequence"] == 1, "not even the sequence may advance on a lost commit"
 
     _run(scenario())
 
@@ -3031,14 +3081,27 @@ def test_the_retry_after_a_lost_commit_commits_exactly_once() -> None:
 
 
 def test_two_concurrent_copies_of_one_message_commit_once() -> None:
-    """§5: two deliveries of the same message are serialized into one commit and one receipt."""
-    harness = FaultyHarness()
+    """§5: a second delivery that arrives mid-commit waits, then is answered from the receipt."""
+    harness = GateHarness()
 
     async def scenario() -> None:
         await harness.seed(await harness.task(), await harness.attempt())
         message = _message(_status(), attempt_id=ATTEMPT_ID, dispatch_id=DISPATCH_ID)
 
-        await asyncio.gather(harness.handle(message), harness.handle(message))
+        first = asyncio.create_task(harness.handle(message))
+        await harness.seam.inside.wait()
+        second = asyncio.create_task(harness.handle(message))
+        await _settle()
+
+        # The second delivery has been given every chance to race the open commit. A handler that
+        # read the absent receipt here would be inside the commit beside the first one.
+        assert harness.seam.arrived == 1, (
+            "the second delivery must wait outside the commit, not re-read state and commit too"
+        )
+        assert second.done() is False
+
+        harness.seam.release.set()
+        await asyncio.gather(first, second)
 
         assert harness.seam.commits == 1, "one message, one commit, however often it arrives"
         receipt = await harness.messages.receipt(
