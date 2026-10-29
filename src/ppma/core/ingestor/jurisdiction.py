@@ -175,15 +175,18 @@ async def run_trim(
     *,
     now: datetime,
     measured: int,
+    aim: int,
     blocks: tuple[ContextBlock, ContextBlock],
     verbs: Mapping[str, Verb],
     part: tuple[int, int] | None = None,
     max_seconds: float | None = None,
 ) -> tuple[JurisdictionAnswer, Cost]:
-    """One ``ingest.trim`` ask: both surfaces, the verbs and the size; no target (#953).
+    """One ``ingest.trim`` ask: both surfaces, the verbs, the size and its aim (#953, #1279).
 
-    ``max_seconds`` bounds ``TRIM_BUDGET`` to what is left of the pass (#1148 F1); without one the
-    deployment's per-ask limit applies (#564).
+    ``aim`` is the size the pass aims for (half its trigger, #1279), told beside ``measured``:
+    every trim has one, so the framing's aim and the ``SIZE`` block always agree.
+    ``max_seconds`` bounds ``TRIM_BUDGET`` to what is left of the pass (#1148 F1); without one
+    the deployment's per-ask limit applies (#564).
 
     ``blocks`` are the surfaces as the caller rendered them, before it stamped the ask's labels
     (#1393). ``part`` is ``(part, of)`` when they are one slice of a larger surface: the ask is
@@ -200,7 +203,7 @@ async def run_trim(
             external,
             internal,
             prompts.verbs_block(verbs.values()),
-            prompts.size_block(measured),
+            prompts.size_block(measured, aim),
             *(() if part is None else (prompts.slice_block(*part),)),
         ],
         budget=(
