@@ -18,7 +18,6 @@ from ppma.core.mission_control.assignment import assign_context
 from ppma.core.mission_control.backlog import return_backlog
 from ppma.core.mission_control.decision_requests import refresh_decisions
 from ppma.core.mission_control.evidence import MissionEvidence
-from ppma.core.mission_control.locks import release_allowed
 from ppma.core.mission_control.models import (
     ControlState,
     MissionAttempt,
@@ -405,6 +404,7 @@ class MissionOperations:
                         ),
                         intents=(*prepared.intents, *subscription.intents),
                         extra=prepared.extra,
+                        deletes=(*prepared.deletes, *subscription.deletes),
                         boundary_routes=subscription.boundary_routes,
                     )
                 return prepared
@@ -899,11 +899,13 @@ class MissionOperations:
         )
 
     async def _lock_releasable(self, space: str, task_id: str) -> bool:
-        """Whether the task that took a lock can no longer be running (handoff §13.3).
+        """Whether a held lock may be released so the new task can start (handoff §13.3).
 
-        A record that is gone or unreadable cannot hold a resource, and a terminal lifecycle
-        may release even when its execution was never confirmed stopped — the rule
-        :func:`locks.release_allowed` states (#1994).
+        A missing task record cannot hold a resource, and a terminal lifecycle releases even when
+        its execution was never confirmed stopped (#1994). A non-terminal lifecycle still blocks:
+        a paused task may resume after a confirmed stop, and this start cannot rely on that stop
+        to take its reservation. An unreadable record is not evidence of retirement, so it blocks
+        too rather than granting a second mission access to the resource.
         """
         found = await self.state.get(space, keys.task_key(task_id))
         if found is None:
@@ -911,11 +913,9 @@ class MissionOperations:
         try:
             owner = MissionTask.model_validate(found.value)
         except ValidationError:
-            return True
-        return release_allowed(
-            owner.lifecycle,
-            execution_confirmed_stopped=owner.execution == wire.ExecutionCondition.STOPPED,
-        )
+            logger.warning("unreadable mission task %s may still hold a lock", found.key)
+            return False
+        return owner.lifecycle in TERMINAL_LIFECYCLES
 
     async def _stage(
         self, space: str, task: MissionTask, op: MissionOperation

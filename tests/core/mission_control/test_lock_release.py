@@ -7,7 +7,8 @@ would block every later mission forever — including the mission that would fix
 path applies it.
 """
 
-from datetime import UTC, datetime
+import logging
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -18,15 +19,17 @@ from ppma.core.mission_control import keys
 from ppma.core.mission_control.models import MissionResourceLock, MissionTask
 from ppma.core.mission_control.operations import MissionOperation, MissionOperations
 from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+from ppma.core.mission_control.watch import WatchSpec
 from ppma.hyper_agent.ports.harness import Budget
 from ppma_contracts.ids import new_ulid
+from tests.core.commander import helpers
 from tests.core.facade.test_mission_messages import SPACE, Harness
 
 NOW = datetime(2026, 10, 29, 6, 6, tzinfo=UTC)
 OLD_TASK = "01M60KR202PSJH1Y4AKXB6CWXJ"
 
 
-def _queued(dispatch_id: str) -> MissionWrite:
+def _queued(dispatch_id: str, *, watch: WatchSpec | None = None) -> MissionWrite:
     """A Core-approved queued dispatch the prepare lane may commission."""
     request = DispatchRequest(
         title="the feature",
@@ -35,6 +38,7 @@ def _queued(dispatch_id: str) -> MissionWrite:
         context=(),
         stop_conditions=("the checkout never arrives",),
         budget=Budget(max_wall_seconds=600),
+        watch=watch,
     )
     return MissionWrite(
         records.dispatch_key(dispatch_id),
@@ -82,9 +86,20 @@ def _holder(task_id: str = OLD_TASK, **overrides: object) -> MissionTask:
     return MissionTask(**fields)
 
 
-async def _prepare(harness: Harness) -> str:
-    """Prepare a fresh queued dispatch in ``harness`` and return its id."""
-    dispatch_id = new_ulid()
+def _watch() -> WatchSpec:
+    """A bounded continuing watch whose owner entry is active."""
+    return WatchSpec.model_validate(
+        {
+            "owner_entry": "situation",
+            "until": NOW + timedelta(days=8),
+            "review_at": NOW + timedelta(days=2),
+            "matcher": {"clauses": [{"app": "notes", "event_type": "notes.page_saved"}]},
+        }
+    )
+
+
+async def _handle_prepare(harness: Harness, dispatch_id: str) -> None:
+    """Run the prepare lane for a dispatch already committed as queued."""
     operations = MissionOperations(
         harness.committer,
         harness.state,
@@ -92,13 +107,19 @@ async def _prepare(harness: Harness) -> str:
         ids=lambda: next(harness.ids),
         clock=lambda: NOW,
     )
-    await harness.committer.commit_mission(
-        SPACE, MissionCommit(extra=(_queued(dispatch_id),)), trigger="test.seed"
-    )
     await operations.handle(
         SPACE,
         MissionOperation(kind="mission.prepare", task_id=dispatch_id, dispatch_id=dispatch_id),
     )
+
+
+async def _prepare(harness: Harness) -> str:
+    """Prepare a fresh queued dispatch in ``harness`` and return its id."""
+    dispatch_id = new_ulid()
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(extra=(_queued(dispatch_id),)), trigger="test.seed"
+    )
+    await _handle_prepare(harness, dispatch_id)
     return dispatch_id
 
 
@@ -188,3 +209,92 @@ async def test_a_live_task_keeps_its_lock_and_still_blocks_a_start() -> None:
     assert held["summary"] == "mission resources are still held by another task"
     lock = await harness.stored(keys.lock_key(keys.UNKNOWN_RESOURCE))
     assert lock["task_id"] == OLD_TASK, "a live task's lock is never taken"
+
+
+@pytest.mark.anyio
+async def test_a_paused_task_keeps_its_lock_even_after_a_confirmed_stop() -> None:
+    """Only a terminal lifecycle releases at start: a paused task may still resume (#1996 F2)."""
+    harness = Harness()
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            records=(
+                _holder(lifecycle=TaskLifecycle.PAUSED, execution=ExecutionCondition.STOPPED),
+                _lock(),
+            )
+        ),
+        trigger="test.seed",
+    )
+    dispatch_id = new_ulid()
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(extra=(_queued(dispatch_id),)), trigger="test.seed"
+    )
+
+    await _handle_prepare(harness, dispatch_id)
+
+    assert await harness.absent(keys.task_key(dispatch_id)), "a paused holder stops the start"
+    held = await harness.stored(records.dispatch_key(dispatch_id))
+    assert held["mission_waiting"] is True
+    assert held["summary"] == "mission resources are still held by another task"
+    lock = await harness.stored(keys.lock_key(keys.UNKNOWN_RESOURCE))
+    assert lock["task_id"] == OLD_TASK, "a paused task's lock is never taken"
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_owner_record_blocks_instead_of_releasing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A parse failure is not retirement, so it must not grant a fresh start (#1996 F3)."""
+    harness = Harness()
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            records=(_lock(),),
+            extra=(MissionWrite(keys.task_key(OLD_TASK), {"not": "a task"}),),
+        ),
+        trigger="test.seed",
+    )
+    dispatch_id = new_ulid()
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(extra=(_queued(dispatch_id),)), trigger="test.seed"
+    )
+
+    with caplog.at_level(logging.WARNING, logger="ppma.core.mission_control.operations"):
+        await _handle_prepare(harness, dispatch_id)
+
+    assert await harness.absent(keys.task_key(dispatch_id)), "an unreadable holder stops the start"
+    lock = await harness.stored(keys.lock_key(keys.UNKNOWN_RESOURCE))
+    assert lock["task_id"] == OLD_TASK, "a parse failure never releases the lock"
+    assert any("unreadable mission task" in row.getMessage() for row in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_a_watch_launch_keeps_the_release_in_the_merged_commit() -> None:
+    """The continuing-watch prepare merge must not drop the released keys (#1996 F1)."""
+    harness = Harness()
+    dispatch_id = new_ulid()
+    owner = helpers.entry("situation", until=NOW + timedelta(days=30))
+    held = MissionResourceLock(
+        canonical_key="github:jianyu010/ppma",
+        task_id=OLD_TASK,
+        owner_epoch=1,
+        acquired_at=NOW,
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            records=(_holder(), held),
+            extra=(
+                MissionWrite("surface/entries/situation", owner.model_dump(mode="json")),
+                _queued(dispatch_id, watch=_watch()),
+            ),
+        ),
+        trigger="test.seed",
+    )
+
+    await _handle_prepare(harness, dispatch_id)
+
+    assert not await harness.absent(keys.task_key(dispatch_id)), "the watch mission started"
+    assert await harness.absent(keys.lock_key("github:jianyu010/ppma")), "the stale key is gone"
+    lock = await harness.stored(keys.lock_key(keys.UNKNOWN_RESOURCE))
+    assert lock["task_id"] == dispatch_id, "the new task's own lock survives the commit"
