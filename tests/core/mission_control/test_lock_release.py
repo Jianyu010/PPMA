@@ -12,12 +12,17 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from ppma.common import mission_protocol as wire
 from ppma.common.mission_protocol import ExecutionCondition, TaskLifecycle
 from ppma.core import records
 from ppma.core.decisions import DispatchRequest
 from ppma.core.mission_control import keys
 from ppma.core.mission_control.models import MissionResourceLock, MissionTask
-from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+from ppma.core.mission_control.operations import (
+    MissionBlocked,
+    MissionOperation,
+    MissionOperations,
+)
 from ppma.core.mission_control.plan import MissionCommit, MissionWrite
 from ppma.core.mission_control.watch import WatchSpec
 from ppma.hyper_agent.ports.harness import Budget
@@ -292,8 +297,98 @@ async def test_an_unreadable_lock_record_blocks_the_start_cleanly(
     assert await harness.absent(keys.task_key(dispatch_id)), "a corrupt lock blocks the start"
     held = await harness.stored(records.dispatch_key(dispatch_id))
     assert held["mission_waiting"] is True
-    assert held["summary"] == "mission resources are still held by another task"
+    assert keys.lock_key("github:jianyu010/ppma") in held["summary"], "the block names the record"
     assert any("unreadable mission lock" in row.getMessage() for row in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_attempt_record_blocks_instead_of_refusing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A corrupt attempt record must not permanently refuse a dispatch (#1996 F6)."""
+    harness = Harness()
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(extra=(MissionWrite(keys.attempt_key(OLD_TASK), {"not": "an attempt"}),)),
+        trigger="test.seed",
+    )
+    dispatch_id = new_ulid()
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(extra=(_queued(dispatch_id),)), trigger="test.seed"
+    )
+
+    with caplog.at_level(logging.WARNING, logger="ppma.core.mission_control.operations"):
+        await _handle_prepare(harness, dispatch_id)
+
+    assert await harness.absent(keys.task_key(dispatch_id)), "a corrupt attempt blocks the start"
+    held = await harness.stored(records.dispatch_key(dispatch_id))
+    assert held["status"] == "queued", "the dispatch waits instead of being refused"
+    assert held["mission_waiting"] is True
+    assert any("unreadable mission attempt" in row.getMessage() for row in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_grant_blocks_the_start(caplog: pytest.LogCaptureFixture) -> None:
+    """A grant the Core cannot read must stop the launch, not fail the operation (#1996 F6)."""
+    harness = Harness()
+    scope_id = "01M60KR202PSJH1Y4AKXB6CWXK"
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(extra=(MissionWrite(keys.scope_key(scope_id), {"not": "a grant"}),)),
+        trigger="test.seed",
+    )
+    operations = MissionOperations(
+        harness.committer,
+        harness.state,
+        harness.ledger,
+        ids=lambda: next(harness.ids),
+        clock=lambda: NOW,
+    )
+    task = _holder(lifecycle=TaskLifecycle.PAUSED, scope_ids=(scope_id,))
+
+    with (
+        caplog.at_level(logging.WARNING, logger="ppma.core.mission_control.operations"),
+        pytest.raises(MissionBlocked, match="mission grant expired or was revoked"),
+    ):
+        await operations._start(SPACE, task, wire.ControlOperation.RESUME, new_ulid(), extra=())
+
+    assert any("unreadable mission grant" in row.getMessage() for row in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_a_dispatch_that_starts_after_blocking_clears_its_waiting_flag() -> None:
+    """A started dispatch is no longer waiting, so status stops reporting it blocked (#1996 F7)."""
+    harness = Harness()
+    dispatch_id = new_ulid()
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(extra=(_queued(dispatch_id),)), trigger="test.seed"
+    )
+    key = records.dispatch_key(dispatch_id)
+    queued = await harness.stored(key)
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    key,
+                    {
+                        **queued,
+                        "mission_waiting": True,
+                        "summary": "mission resources are still held by another task",
+                    },
+                ),
+            )
+        ),
+        trigger="test.seed",
+    )
+
+    await _handle_prepare(harness, dispatch_id)
+
+    assert not await harness.absent(keys.task_key(dispatch_id)), "the mission starts anyway"
+    started = await harness.stored(key)
+    assert started["mission_task_id"] == dispatch_id
+    assert started["mission_waiting"] is False, "a started dispatch is not waiting"
+    assert started["summary"] is None, "the stale block reason is cleared"
 
 
 @pytest.mark.anyio
