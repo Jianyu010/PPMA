@@ -1,7 +1,7 @@
 """The PPMA app's own feed app, ``inbox`` (docs/specs/ppma-app.md §3.3; #599).
 
 An app like any other, built into the server the way the importer is (``api.imports``): it
-registers a manifest (no tools of its own; every app accepts the standard ``ui.*`` commands), so
+registers a manifest (mission publication tools plus the standard ``ui.*`` commands), so
 the Commander sees it in TOOLS, follows its own stream and answers on the one ingestion path (the
 doorbell behind ``POST /v0/spaces/{space}/messages``, as ``inbox``). It **never writes memory**:
 
@@ -9,7 +9,9 @@ doorbell behind ``POST /v0/spaces/{space}/messages``, as ``inbox``). It **never 
   receipt (``path: auto``);
 - ``ui.ask`` waits for the user: an answer is ``executed`` with a ``UiAskResult`` (``path:
   asked``), a dismissal ``dismissed``; one still open at its ``expires_at`` is ``expired``;
-- anything else (``resources.read``, another app's tool) is ``rejected``: the inbox has nothing.
+- ``inbox.list_deliverable_missions`` reads completed patches; ``inbox.deliver_mission`` waits
+  for owner confirmation before publishing, then reports the actual receipt (#1952);
+- anything else (``resources.read``, another app's tool) is ``rejected``.
 
 A delivered notice or brief the owner dismisses is the inbox's own UI state (``dismiss_shown``,
 ``api.dismissals``, #647): the feed reads it ``dismissed``; no outcome, event or commit records it.
@@ -47,6 +49,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ppma.api.dismissals import Dismissals
+from ppma.api.inbox_delivery import DELIVER, LIST, TOOLS, InboxDelivery
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.commit import PPMA_VERSION
 from ppma.core.core import Core
@@ -76,8 +79,8 @@ from ppma_contracts.standard import (
 
 logger = logging.getLogger(__name__)
 
-MANIFEST = AppManifest(app=INBOX_APP, version=PPMA_VERSION, display_name="PPMA")
-"""No events, tools or resources: the inbox takes the standard ``ui.*`` commands only."""
+MANIFEST = AppManifest(app=INBOX_APP, version=PPMA_VERSION, display_name="PPMA", tools=TOOLS)
+"""The built-in inbox accepts standard UI commands and owner-confirmed mission delivery."""
 
 SHOWN = (UI_NOTIFY, UI_DELIVER_BRIEF)
 
@@ -146,6 +149,9 @@ class Inbox:
         self._runtime = runtime
         self._views = views
         self._space = space
+        self.deliveries = InboxDelivery(
+            getattr(runtime, "outbound", None), space, self._delivery_report
+        )
         self._open: dict[str, Message] = {}  # open questions by command id
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[None]] = set()
@@ -394,7 +400,13 @@ class Inbox:
             return
         if await self._views.has_outcome(self._space, command.id):
             return  # answered before (a re-read after a restart)
-        if command.type in SHOWN:
+        if command.type in (LIST, DELIVER):
+            await self.deliveries.receive(command)
+            if command.id in self.deliveries.pending and command.expires_at is not None:
+                self._expiries[command.id] = self._spawn(
+                    self._expire_delivery_at(command.id, command.expires_at)
+                )
+        elif command.type in SHOWN:
             await self._report(
                 command,
                 CommandOutcomePayload(status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO),
@@ -413,6 +425,18 @@ class Inbox:
                     detail=f"the PPMA app shows ui.* commands only; it cannot run {command.type}",
                 ),
             )
+
+    async def _expire_delivery_at(self, command_id: str, expires_at: datetime) -> None:
+        await asyncio.sleep(max(0.0, (expires_at - datetime.now(UTC)).total_seconds()))
+        await self.deliveries.expire(command_id)
+
+    async def _delivery_report(self, command: Message, outcome: CommandOutcomePayload) -> None:
+        await self._report(command, outcome)
+        waiting = self._expiries.pop(command.id, None)
+        if waiting is not None and waiting is not asyncio.current_task():
+            waiting.cancel()
+        for listener in self._close_listeners:
+            listener()
 
     async def _expire_at(self, command_id: str, expires_at: datetime) -> None:
         await asyncio.sleep(max(0.0, (expires_at - datetime.now(UTC)).total_seconds()))

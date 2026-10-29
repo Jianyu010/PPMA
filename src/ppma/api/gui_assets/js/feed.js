@@ -547,7 +547,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     const answered = item.status === "answered";
     const expired = item.status === "expired";
     const body = typeof item.body === "string" ? item.body : "";
-    const longBody = body.length > BODY_PREVIEW_LIMIT;
+    const longBody = item.kind !== "confirmation" && body.length > BODY_PREVIEW_LIMIT;
     const detailsOpen = openDetails.has(item.id);
     const pending = waiting(item);
     const current = submitting.get(item.id) ?? null;
@@ -567,13 +567,18 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
         item.severity !== "info" && h("span", { class: `sev-pill sev-${item.severity}` }, SEVERITY_TEXT[item.severity] ?? item.severity),
       );
     }));
-    slots.push(slot("title", sig([item.title]), () => h("h3", { class: "card-title" }, item.title)));
+    slots.push(slot("title", sig([item.title]), () => h("h3", { class: "card-title" }, item.tool === "inbox.deliver_mission" ? t(item.title) : item.title)));
     if (body) {
       // A confirmation is shown whole: the owner is being asked to decide on exactly this text
       // (#1650), so it never gets the preview treatment that hides the tail of a message.
       slots.push(slot("body", sig([body, longBody && detailsOpen, item.kind]), () =>
         h("p", { class: `card-body${item.kind === "confirmation" ? " card-body-exact" : ""}${longBody && !detailsOpen ? " card-body-preview" : ""}` },
           longBody && !detailsOpen ? `${body.slice(0, BODY_PREVIEW_LIMIT).trimEnd()}…` : body)));
+    }
+    if (item.delivery_url && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.delivery_url)) {
+      slots.push(slot("delivery", item.delivery_url, () => h("a", {
+        href: item.delivery_url, target: "_blank", rel: "noopener noreferrer", class: "btn",
+      }, t("Open pull request"))));
     }
     if (links.length) slots.push(slot("artifacts", sig(links), () => artifactActions(item, links)));
     // Only a question is answered from PPMA's own options: an app's confirmation answers through
@@ -700,7 +705,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
             title: choice.effect || undefined,
             onclick: () => submitConfirm(item, action, choice.label),
           },
-          choice.label,
+          item.tool === "inbox.deliver_mission" ? t(action === "allow" ? "Publish draft PR" : "Cancel") : choice.label,
         );
       }),
     );
@@ -715,7 +720,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       if (!["executed", "modified", "rejected", "dismissed"].includes(done?.status)) {
         // The owner said yes and the app could not do it, or it ran out meanwhile: say so.
         rememberDetached(item.id);
-        errors.set(item.id, tx("{app} did not do it: {status}", { app: item.app, status: done?.status ?? "" }));
+        errors.set(item.id, done?.detail || tx("{app} did not do it: {status}", { app: item.app, status: done?.status ?? "" }));
       }
     } catch (error) {
       if (submitting.get(item.id) !== pending) return;

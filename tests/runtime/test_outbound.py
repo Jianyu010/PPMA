@@ -303,3 +303,27 @@ def test_the_port_is_structural() -> None:
     """The Runtime depends on the port, not on the GitHub adapter (AGENTS.md invariant 6)."""
     target: DeliveryTarget = _Target()
     assert target.name == "github"
+
+
+@pytest.mark.anyio
+async def test_preview_does_not_publish_and_binds_the_actual_patch() -> None:
+    wired = _Wired()
+    await wired.add_dispatch()
+    preview = await wired.service.preview(_SPACE, _DISPATCH, _TARGET, title="Fix lock")
+    assert preview["base"] == _BASE
+    assert preview["patch_bytes"] == len(_PATCH)
+    assert wired.target.requests == []
+    assert wired.committer.plans == []
+    with pytest.raises(ValueError, match="changed"):
+        await wired.service.request(
+            _SPACE,
+            _DISPATCH,
+            _TARGET,
+            title="Fix lock",
+            expected=("b" * 40, preview["patch_sha256"]),
+        )
+    assert wired.target.requests == []
+    assert wired.committer.plans == []
+    candidates = await wired.service.candidates(_SPACE)
+    assert candidates[0]["dispatch_id"] == _DISPATCH
+    assert candidates[0]["target"] == _TARGET

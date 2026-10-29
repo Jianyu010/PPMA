@@ -18,12 +18,13 @@ Three properties are deliberate:
 """
 
 import asyncio
+import hashlib
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
-from typing import Protocol
+from typing import Any, Protocol
 
 from ppma.common.delivery import DeliveryRequest, DeliveryTarget
 from ppma.core import records
@@ -103,6 +104,7 @@ class OutboundDelivery:
         *,
         title: str,
         body: str = "",
+        expected: tuple[str, str] | None = None,
     ) -> DeliveryRecord:
         """Deliver ``dispatch_id``'s patch to ``target``, or return its recorded delivery.
 
@@ -132,11 +134,15 @@ class OutboundDelivery:
             else:
                 # A retry keeps what the owner first confirmed, because the commit message and
                 # tree must stay identical for the push to be a no-op (#1826 review F6).
+                if expected is not None and (title, body) != (existing.title, existing.body):
+                    raise ValueError("the publication details changed; review a new confirmation")
                 title, body = existing.title, existing.body
             repository = await self._dispatch_repository(space, dispatch_id, adapter, target)
             patch, base = await self._patch(space, dispatch_id)
             if existing is not None:
                 base = existing.base
+            if expected is not None and expected != (base, hashlib.sha256(patch).hexdigest()):
+                raise ValueError("the mission result changed; review a new confirmation")
             now = self._clock()
             created_at = existing.created_at if existing is not None else now
             record = DeliveryRecord(
@@ -194,6 +200,71 @@ class OutboundDelivery:
             return await self._failed(
                 record, receipt.message or "the target refused the delivery", receipt.retryable
             )
+
+    async def preview(
+        self, space: str, dispatch_id: str, target: str, *, title: str, body: str = ""
+    ) -> dict[str, Any]:
+        """Read the concrete publication without committing or invoking the target."""
+        adapter = self._adapter(target)
+        repository = await self._dispatch_repository(space, dispatch_id, adapter, target)
+        patch, base = await self._patch(space, dispatch_id)
+        existing = next(
+            (
+                r
+                for r in await self.list(space)
+                if r.dispatch_id == dispatch_id and r.target == target
+            ),
+            None,
+        )
+        title, body = (existing.title, existing.body) if existing else (title.strip(), body.strip())
+        if not title or len(title) > MAX_TITLE_CHARS or len(body) > MAX_BODY_CHARS:
+            raise ValueError("a delivery needs a bounded, nonempty title and bounded body")
+        if existing:
+            base = existing.base
+        rows = await self._artifacts.for_dispatch(space, dispatch_id)
+        patch_url = next(
+            r["download_url"] for r in rows if PurePosixPath(r["name"]).name == _PATCH_NAME
+        )
+        return {
+            "dispatch_id": dispatch_id,
+            "target": target,
+            "repository": repository,
+            "title": title,
+            "body": body,
+            "base": base,
+            "patch_sha256": hashlib.sha256(patch).hexdigest(),
+            "patch_bytes": len(patch),
+            "patch_url": patch_url,
+            "url": existing.url if existing and existing.state is DeliveryState.SUCCEEDED else None,
+        }
+
+    async def candidates(self, space: str) -> list[dict[str, Any]]:
+        """Recent completed repository missions with a usable persisted patch and base."""
+        rows = sorted(
+            await self._state.list(space, prefix="dispatches/"),
+            key=lambda row: row.updated_at,
+            reverse=True,
+        )
+        found: list[dict[str, Any]] = []
+        for row in rows[:100]:
+            work = row.value.get("work")
+            repo = work_repository(work if isinstance(work, str) else None)
+            if row.value.get("status") != "completed" or not repo:
+                continue
+            dispatch = row.key.removeprefix("dispatches/")
+            try:
+                preview = await self.preview(
+                    space,
+                    dispatch,
+                    f"github://{repo}",
+                    title=str(row.value.get("title") or "Mission result"),
+                )
+            except ValueError:
+                continue
+            found.append(preview | {"work": row.value.get("work")})
+            if len(found) >= 20:
+                break
+        return found
 
     async def list(self, space: str) -> list[DeliveryRecord]:
         """Every committed delivery in ``space``, newest first; unreadable rows are skipped."""

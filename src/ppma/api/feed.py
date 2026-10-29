@@ -160,9 +160,11 @@ def feed_router(
         asked = await _app_confirmations(confirmations)
         if inbox is None and not asked:
             return listed
-        merged = [*(inbox.overlay(listed) if inbox is not None else listed), *asked]
+        merged = [*listed, *asked]
         if inbox is not None:
             merged.extend(await inbox.requests())
+            merged.extend(await inbox.deliveries.items())
+            merged = inbox.overlay(merged)
         return sorted(merged, key=lambda item: (item["created_at"], item["id"]))
 
     @router.get("/_local/feed")
@@ -207,6 +209,8 @@ def feed_router(
     async def _item(item_id: str) -> dict[str, Any]:
         found = (item for item in await views.feed_items(LOCAL_SPACE) if item["id"] == item_id)
         item = next(found, None)
+        if item is None and inbox is not None:
+            item = next((i for i in await inbox.deliveries.items() if i["id"] == item_id), None)
         if item is None:
             raise HTTPException(status_code=404, detail="No such feed item.")
         return item
@@ -236,6 +240,13 @@ def feed_router(
 
     @router.post("/_local/feed/{item_id}/confirm")
     async def confirm(item_id: str, body: ConfirmationAnswer) -> dict[str, Any]:
+        if inbox is not None and inbox.deliveries.owns(item_id):
+            try:
+                native_done = await inbox.deliveries.confirm(item_id, body.action, body.digest)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            snapshot.invalidate()
+            return native_done
         waiting = await _app_confirmations(confirmations)
         item = next((i for i in waiting if i["id"] == item_id), None)
         if confirmations is None or item is None:
