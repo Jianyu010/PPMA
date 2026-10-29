@@ -88,9 +88,9 @@ jobs:
     # generic `chromium-linux.zip` there, and the host provides the browser's shared libraries
     # (see docs/specs/gui-browser-checks.md, "Runner platform").
     runs-on: [self-hosted, ppma-ci-cn-check] # six-runner stage pool on the CN host (#1163)
-    # The step caps already sum to 84 minutes; the outer cap keeps its 26-minute headroom for
+    # The step caps already sum to 99 minutes; the outer cap keeps its 31-minute headroom for
     # validation, receipts and the artifact upload on top of them.
-    timeout-minutes: 110
+    timeout-minutes: 130
     # `runner` is not an allowed context in job-level `env`, and GitHub rejects the whole
     # workflow file for it (no job at all). The lane's own uv and browser caches therefore go in
     # each step's `env` below, so every step shares them without reading another workflow's cache.
@@ -129,9 +129,13 @@ jobs:
       - name: Install locked PPMA workspace with the opt-in browser test group
         id: install
         # Bounded: an unbounded sync waiting on the runner's shared uv cache lock once held the
-        # whole 90-minute budget and never reached a browser step (#1293). The lane's own cache is
-        # warm after its first run on a runner, so this cap is a stall guard, not the normal path.
-        timeout-minutes: 15
+        # whole 90-minute budget and never reached a browser step (#1293). The cap has to clear a
+        # *cold* sync as well: the lane's own cache is per runner, so the first run of the lane on
+        # each of the six runners downloads the whole lock over the CN link, and 15 minutes was
+        # not enough — dispatch 40806366483 on the cold `actions-runner-02` was still downloading
+        # (pygments, then ast-serialize) when the cap fired. 30 minutes is a stall guard with room
+        # for the cold case; a warm runner finishes in a couple of minutes.
+        timeout-minutes: 30
         env:
           UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"

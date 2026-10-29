@@ -317,9 +317,10 @@ use the default cache, and `concurrency` already serialises this lane, so the
 warm copy has no other user and the shared-cache lock that once stalled a
 trusted Nightly for about 55 minutes cannot recur. `UV_LOCK_TIMEOUT` is 120
 seconds, so a lock left by a step killed at its cap fails the next step in two
-minutes instead of holding it for five. The 15-minute sync and browser step caps
+minutes instead of holding it for five. The 30-minute sync and 15-minute browser step caps
 remain fail-closed bounds for the first, cold fetch on a runner, not proof that
-Chromium is provisioned. The canonical `tests.scenarios` run starts only when
+Chromium is provisioned; the sync cap was 15 minutes until dispatch `40806366483`
+found it short of a cold fetch on `actions-runner-02`. The canonical `tests.scenarios` run starts only when
 both the install and the browser step succeeded: otherwise every case fails at
 `BrowserType.launch` and the receipt reports the GUI controls as broken when the
 cause is a missing browser (#1921). A failed install or browser step also writes
@@ -333,7 +334,7 @@ validators re-downloading the dev group over the link that had just failed (five
 failing the verifier on a lock the killed sync left behind. Every `uv` step also sets
 `UV_HTTP_TIMEOUT` to 120 seconds, because uv's 30-second default failed a 1.2 MB wheel
 (`distlib`) after four retries on the CN link and took the whole sync with it.
-The job has a **110-minute** outer cap, including headroom for evidence upload
+The job has a **130-minute** outer cap, including headroom for evidence upload
 and the summary. It executes `web-request-box` and `settings-controls`
 separately, each with isolated English/简体中文 normal and deliberately broken
 route runs (eight disposable fake servers in total). It also invokes the

@@ -108,7 +108,7 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     setup_uv = next(step for step in job["steps"] if step.get("uses") == "astral-sh/setup-uv@v7")
     # The CN pool ships uv; only a hosted image needs it installed.
     assert setup_uv["if"] == "${{ runner.environment == 'github-hosted' }}"
-    assert job["timeout-minutes"] == 110
+    assert job["timeout-minutes"] == 130
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]
     assert "tarball/$GITHUB_SHA" in steps[0]["run"]  # trusted exact main tree.
@@ -126,7 +126,9 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert not any("--with-deps" in line for line in commands)
     assert provision["timeout-minutes"] == 15  # a first fetch of ~172 MB at the host's ~1 MB/s
     sync = next(step for step in steps if "Install locked PPMA workspace" in step.get("name", ""))
-    assert sync["timeout-minutes"] == 15  # a shared cache lock cannot eat the whole lane
+    # A stall guard that still clears a cold fetch of the whole lock on each of the six runners
+    # (dispatch 40806366483 hit the old 15-minute cap mid-download on a cold runner).
+    assert sync["timeout-minutes"] == 30
     execute = next(step for step in steps if step.get("id") == "execute")
     assert execute.get("continue-on-error") is not True
     canonical = next(step for step in steps if step.get("id") == "canonical")
@@ -313,7 +315,8 @@ def test_gui_spec_matches_reusable_nightly_contract() -> None:
     assert "GUI controls browser report (manual)" not in spec
     assert "**manual-only**" not in spec
     assert "60-minute outer timeout" not in spec
-    assert "110-minute" in spec
+    assert "130-minute" in spec
+    assert "110-minute" not in spec
     # Both jobs run on the pool that can actually install the pinned browser.
     assert "ppma-ci-cn-check" in spec
     # F1/F2 (#1293): the spec must name the admission verdict as the only source of tolerance,
