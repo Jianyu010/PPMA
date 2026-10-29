@@ -42,6 +42,7 @@ from ppma.core.triggers import (
 )
 from ppma.hyper_agent.ports.errors import EngineUnavailableError
 from ppma.hyper_agent.ports.harness import Harness
+from ppma.missions.checkout import CheckoutPreparer
 from ppma.missions.roots import detached_root
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
@@ -246,6 +247,7 @@ class Runtime:
         mission_inbox: MissionInbox | None = None,
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        mission_prepare: CheckoutPreparer | None = None,
         outbound_targets: Mapping[str, DeliveryTarget] | None = None,
         files: FileReader | None = None,
         profiling: ProfilingWiring = NO_PROFILING,
@@ -341,6 +343,7 @@ class Runtime:
             state=state,
             mission_repos=mission_repos,
             mission_code=mission_code,
+            mission_prepare=mission_prepare,
             profiling=profiling,
         )
         # The Host gateway Missions reaches: it validates an envelope, queues it as a typed trigger

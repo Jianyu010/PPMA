@@ -110,6 +110,9 @@ class OutboundDelivery:
         title: str,
         body: str = "",
         expected: tuple[str, str] | None = None,
+        update_of: str | None = None,
+        command_id: str | None = None,
+        decision_id: str | None = None,
     ) -> DeliveryRecord:
         """Deliver ``dispatch_id``'s patch to ``target``, or return its recorded delivery.
 
@@ -126,7 +129,11 @@ class OutboundDelivery:
                 else None
             )
             if existing is not None and existing.state is DeliveryState.SUCCEEDED:
+                if existing.update_of != update_of:
+                    raise ValueError("this dispatch was already delivered to another publication")
                 return existing
+            if existing is not None and existing.update_of != update_of:
+                raise ValueError("a retry cannot change the publication being updated")
             title = title.strip()
             body = body.strip()
             if existing is None:
@@ -144,6 +151,10 @@ class OutboundDelivery:
                 title, body = existing.title, existing.body
             repository = await self._dispatch_repository(space, dispatch_id, adapter, target)
             patch, base = await self._patch(space, dispatch_id)
+            digest = hashlib.sha256(patch).hexdigest()
+            if existing is not None and existing.patch_sha256 not in (None, digest):
+                raise ValueError("the retained patch changed after publication was requested")
+            prior = await self._update_source(space, update_of, repository, target, base)
             if existing is not None:
                 base = existing.base
             if expected is not None and expected != (base, hashlib.sha256(patch).hexdigest()):
@@ -156,7 +167,7 @@ class OutboundDelivery:
                 dispatch_id=dispatch_id,
                 target=target,
                 repository=repository,
-                branch=delivery_branch(dispatch_id),
+                branch=prior.branch if prior else delivery_branch(dispatch_id),
                 base=base,
                 title=title,
                 body=body,
@@ -164,6 +175,15 @@ class OutboundDelivery:
                 attempts=(existing.attempts if existing is not None else 0) + 1,
                 created_at=created_at,
                 updated_at=now,
+                update_of=update_of,
+                expected_head=prior.commit if prior else None,
+                update_url=prior.url if prior else None,
+                patch_sha256=digest,
+                requested_via=existing.requested_via
+                if existing
+                else ("feed_confirmation" if command_id and decision_id else "owner_api"),
+                command_id=existing.command_id if existing else command_id,
+                decision_id=existing.decision_id if existing else decision_id,
             )
             await self._commit(record, trigger="delivery.request")
             request = DeliveryRequest(
@@ -178,6 +198,8 @@ class OutboundDelivery:
                 body=body,
                 patch=patch,
                 created_at=created_at,
+                update_url=record.update_url,
+                expected_head=record.expected_head,
             )
             try:
                 receipt = await adapter.deliver(request)
@@ -207,11 +229,20 @@ class OutboundDelivery:
             )
 
     async def preview(
-        self, space: str, dispatch_id: str, target: str, *, title: str, body: str = ""
+        self,
+        space: str,
+        dispatch_id: str,
+        target: str,
+        *,
+        title: str,
+        body: str = "",
+        update_of: str | None = None,
     ) -> dict[str, Any]:
         """Read the concrete publication without committing or invoking the target."""
         adapter = self._adapter(target)
         existing = await self._existing(space, dispatch_id, target)
+        if existing is not None and existing.update_of != update_of:
+            raise ValueError("this dispatch already names another publication")
         if existing is not None and existing.state is DeliveryState.SUCCEEDED:
             # A durable receipt remains authoritative even if the old patch is unavailable.
             return {
@@ -225,9 +256,15 @@ class OutboundDelivery:
                 "patch_sha256": None,
                 "patch_bytes": 0,
                 "patch_url": None,
+                "update_of": existing.update_of,
+                "expected_head": existing.expected_head,
+                "update_url": existing.update_url,
+                "delivery_id": existing.delivery_id,
+                "commit": existing.commit,
             }
         repository = await self._dispatch_repository(space, dispatch_id, adapter, target)
         patch, base = await self._patch(space, dispatch_id)
+        prior = await self._update_source(space, update_of, repository, target, base)
         title, body = (existing.title, existing.body) if existing else (title.strip(), body.strip())
         if not title or len(title) > MAX_TITLE_CHARS or len(body) > MAX_BODY_CHARS:
             raise ValueError("a delivery needs a bounded, nonempty title and bounded body")
@@ -248,7 +285,38 @@ class OutboundDelivery:
             "patch_bytes": len(patch),
             "patch_url": patch_url,
             "url": existing.url if existing and existing.state is DeliveryState.SUCCEEDED else None,
+            "update_of": update_of,
+            "expected_head": prior.commit if prior else None,
+            "update_url": prior.url if prior else None,
+            "delivery_id": make_delivery_id(dispatch_id, target),
+            "commit": None,
         }
+
+    async def _update_source(
+        self, space: str, update_of: str | None, repository: str | None, target: str, base: str
+    ) -> DeliveryRecord | None:
+        """Only a recorded PPMA publication in this space/repository can be advanced."""
+        if update_of is None:
+            return None
+        row = await self._state.get(space, delivery_key(update_of))
+        if row is None:
+            raise ValueError("the previous publication does not exist in this space")
+        prior = parse_delivery_record(row.key, row.value)
+        if (
+            prior.state is not DeliveryState.SUCCEEDED
+            or prior.space != space
+            or not prior.commit
+            or not prior.url
+            or prior.repository != repository
+            or prior.target != target
+            or not prior.branch.startswith(BRANCH_PREFIX)
+        ):
+            raise ValueError("only a succeeded publication in the same repository can be updated")
+        if base != prior.commit:
+            raise ValueError(
+                "repair must be based on the previous PR head; prepare that revision first"
+            )
+        return prior
 
     async def candidates(self, space: str) -> list[dict[str, Any]]:
         """Recent completed repository missions with a usable persisted patch and base."""
@@ -281,6 +349,7 @@ class OutboundDelivery:
                     dispatch,
                     target,
                     title=str(row.value.get("title") or "Mission result"),
+                    update_of=existing.update_of if existing else None,
                 )
             except ValueError:
                 continue
@@ -404,6 +473,7 @@ class OutboundDelivery:
             trigger=trigger,
             actor="delivery",
             basis=(record.dispatch_id,),
+            decision_id=record.decision_id,
         )
         self._receipt_epoch[record.space] = self._receipt_epoch.get(record.space, 0) + 1
         self._recent.pop(record.space, None)

@@ -809,9 +809,30 @@ same branch, commit date, title and body, so the target's commit stays identical
 The routes require loopback plus owner authentication and are outside the published `/v0`
 contract.
 
+Publication progression (#2003, ADR-0051) adds optional `update_of` to the local delivery request
+and `inbox.deliver_mission`. It names a succeeded delivery in this space, fixing the same repository,
+PR URL, branch and expected head. A later completed mission's patch must be based on that head;
+the Feed shows these details and requires a new confirmation. The target verifies the current PR
+and remote head, uses a normal fast-forward push, and never opens a replacement PR for an update.
+Repairs should bind their work to `code://github/<owner>/<repo>/pulls/<number>`: when code execution
+is enabled and the repository is approved, PPMA prepares that open same-repository PPMA PR's exact
+head before the agent runs, without giving it credentials. Resuming preserves its edits.
+
+Delivery records add `requested_via` (`owner_api`, `feed_confirmation`, or `unknown` for old records),
+`command_id`, `decision_id`, `patch_sha256`, `update_of`, `expected_head`, and `update_url`. These
+are local fields, not a north-contract change. A successful direct API call does not establish
+Commander causation. Only the Feed confirmation path supplies originating command/decision ids.
+
+The code connector's additive `code.ready_for_review` tool takes repo, number and expected_head,
+always requires confirmation, and reads back the open PR after promotion. `code.pr_status` accepts
+optional `required_checks` and returns current-head `gate` evidence across check runs and commit
+statuses. It cannot claim a gate pass with no named policy, a draft, missing/skipped/unknown checks,
+incomplete pagination or a changed head. These names are supplied from the repository's actual
+policy, never inferred from whatever checks happened to run. Neither tool merges a PR.
+
 The native inbox manifest also exposes `inbox.list_deliverable_missions` (read-only, up to 20
 results among the latest 100 dispatches, with at most 20 patch reads) and `inbox.deliver_mission` with
-`{dispatch_id, target, title, body?}` (#1952). The latter **prepares** a Feed confirmation; it
+`{dispatch_id, target, title, body?, update_of?}` (#1952, #2003). The latter **prepares** a Feed confirmation; it
 never publishes on receipt. These two native tools stay owner-local in `me` (ADR-0049),
 so their previews need no clearance to an external app; no other inbox tool is exempt. The owner sees the repository, task id, exact title/body, base,
 patch SHA-256 and downloadable persisted patch. `POST /_local/feed/{id}/confirm` uses the existing

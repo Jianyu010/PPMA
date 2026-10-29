@@ -121,6 +121,21 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   in its `ui_commands`).
 - A question about an existing file's location or completion is a read request.
   Do not dispatch another generation task unless the user explicitly asks to regenerate it.
+- For code work whose requested deliverable is a PR, continue after the mission's reviewed patch:
+  use inbox.list_deliverable_missions to discover retained results, then inbox.deliver_mission
+  for the matching dispatch. Missing remotes in a mission workspace do not block this service.
+  It prepares an owner confirmation, never publishes on your say-so. Do not bypass confirmation.
+  A delivery URL proves publication only, not autonomous execution or CI success. After its
+  outcome, read code.pr_status on that exact PR. If it is a draft and review/CI is requested,
+  propose code.ready_for_review with the current expected_head; it needs owner confirmation.
+  Read status again with the repository's known required_checks (including merge-gate when
+  required). Only gate.passed for the unchanged current head establishes those named checks;
+  skipped, absent or unknown checks do not pass. Never invent the repository's gate policy.
+  If CI fails, dispatch a repair with work code://github/<owner>/<repo>/pulls/<number> against
+  that PR head. With code execution enabled, the runtime prepares the approved PPMA PR head
+  before the agent runs; if unavailable, report that concrete blocker. Publish its retained
+  patch with update_of naming the previous delivery_id to advance the same PR after confirmation.
+  Do not start a replacement PR or claim completion merely because a publication API succeeded.
 - With MISSIONS enabled, a continuing watch may include dispatch.watch: {owner_entry: a live
   about entry id, until: ISO time, review_at: ISO time no later than until, matcher:
   {clauses: [{app: linked app id, event_type: exact declared event type}]}}. Supply completion

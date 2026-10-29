@@ -31,6 +31,15 @@ token in the backend environment; do not record it. The base commit must exist o
 5. Repeat on another completed task with the token missing. Check that the real token error is
    shown and no successful publication is claimed. Restore the token and request a new preview.
 6. With a pending card, change its digest or let it expire. Confirmation must not publish.
+7. Retain the originating Commander command id and decision id in the delivery record. Compare
+   with a direct owner-API publication: it must say `owner_api`, not claim autonomous causation.
+8. Ask PPMA to run review/CI on the draft. Inspect and approve the separate ready-for-review
+   action bound to its current SHA. Verify actual required check runs and commit statuses,
+   including this repository's `merge-gate`; skipped/absent/pending evidence must not pass.
+9. In the disposable repository, arrange a genuine failing check and request a repair on that
+   PR. The approved code-enabled mission must receive the current PR head, not main. Inspect
+   the new patch, confirm `update_of`, and verify the original PR gains a normal fast-forward
+   commit. A competing head change must refuse the stale repair. Check the new head's gates.
 
 ## Expected evidence
 
@@ -38,6 +47,9 @@ Candidate SHA, redacted conversation and confirmation card, patch hash, cancella
 actual PR URL/diff, one-PR count after retry/restart, and the missing-token failure. Fake automated
 coverage is in tests/api/test_inbox_delivery.py and test_feed_gui_interactions.py; this live case
 requires an owner-controlled disposable repository and is not claimed by offline tests.
+The added progression paths have offline coverage in `test_pr_progression.py`,
+`test_publication_updates.py`, and `test_repair_checkout.py`; the latter uses real local Git
+against a temporary bare remote. They still do not establish a real autonomous model trace.
 
 ## Pass when
 

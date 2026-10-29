@@ -115,6 +115,7 @@ from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.observe.workers import WorkersReport
 from ppma.runtime.outbound_github import GitHubPullRequestTarget
+from ppma.runtime.repair_checkout import RepairCheckout
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
 from ppma.runtime.timers.backup import DEFAULT_INTERVAL, BackupTimer
@@ -387,6 +388,7 @@ def _wire(
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
     activity = ActivityBoard(clock=clock, state=state)
+    repair_checkout = RepairCheckout(repositories, enabled=code_missions)
     runtime = Runtime(
         wired.core,
         wired.router,
@@ -410,6 +412,7 @@ def _wire(
         mission_inbox=missions_inbox if managed_missions else None,
         mission_repos=repositories,
         mission_code=code_missions,
+        mission_prepare=repair_checkout,
         outbound_targets={"github": GitHubPullRequestTarget()},
         files=file_store,
         profiling=profiling,
@@ -428,6 +431,7 @@ def _wire(
                 clock=clock,
                 mission_repos=repositories,
                 mission_code=code_missions,
+                mission_prepare=repair_checkout,
                 profiling=profiling,
             ),
             committer,

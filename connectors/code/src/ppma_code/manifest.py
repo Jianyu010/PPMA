@@ -212,6 +212,7 @@ def _tool(
     reversible: bool = True,
     holding: ToolHolding | None = None,
     any_of: list[list[str]] | None = None,
+    confirmation: bool = False,
 ) -> ToolDecl:
     schema = _object(properties, required)
     if any_of:
@@ -224,6 +225,7 @@ def _tool(
         reversible=reversible,
         default_threshold=threshold,
         holding=holding,
+        requires_confirmation=confirmation,
     )
 
 
@@ -279,11 +281,31 @@ MANIFEST = AppManifest(
         ),
         _tool(
             "pr_status",
-            "A pull request's state, assignees, head, checks and reviews (with their text), now.",
-            _PR,
+            "Read a PR's current head, checks and reviews. Supply required_checks to assess "
+            "specific gates; gate.passed is false for missing, skipped or stale evidence. "
+            "checks=passing alone is not merge authorization.",
+            {
+                **_PR,
+                "required_checks": {
+                    "type": "array",
+                    "maxItems": 50,
+                    "items": {"type": "string", "minLength": 1},
+                },
+            },
             ["repo", "number"],
             ToolEffect.NONE,
             threshold=0.0,
+        ),
+        _tool(
+            "ready_for_review",
+            "After owner confirmation, mark an open draft PR ready for review so CI can run. "
+            "Requires the exact expected_head from pr_status; never merges or changes code.",
+            {**_PR, "expected_head": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}},
+            ["repo", "number", "expected_head"],
+            ToolEffect.EXTERNAL,
+            threshold=0.85,
+            reversible=False,
+            confirmation=True,
         ),
         _tool(
             "issue_status",

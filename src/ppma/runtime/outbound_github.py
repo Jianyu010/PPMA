@@ -107,6 +107,12 @@ class GitHubPullRequestTarget:
         repository, chosen_base = _parse_target(request.target)
         if request.repository is None or repository != repository_key(request.repository):
             raise _Refusal("the target names another repository", retryable=False)
+        if not re.fullmatch(r"ppma/mission/[A-Za-z0-9_-]+", request.branch):
+            raise _Refusal("publication branch is outside PPMA's namespace", retryable=False)
+        if bool(request.update_url) != bool(request.expected_head):
+            raise _Refusal("a PR update needs its URL and expected head", retryable=False)
+        if request.expected_head and request.expected_head != request.base:
+            raise _Refusal("repair base is not the expected PR head", retryable=False)
         owner = repository.split("/", 1)[0]
         self._require_base(repository, request.base, token)
         base_branch = chosen_base or self._default_branch(repository, token)
@@ -134,8 +140,10 @@ class GitHubPullRequestTarget:
             message_file.write_text(_commit_message(request), encoding="utf-8")
             self._run_git(workspace, ["commit", "-q", "-F", str(message_file)], env)
             commit = self._run_git(workspace, ["rev-parse", "HEAD"], env).strip()
+            if request.update_url:
+                self._require_update(request, repository, commit, workspace, env, token)
             self._push(workspace, request.branch, commit, env, token)
-            url = self._open_pull_request(
+            url = request.update_url or self._open_pull_request(
                 repository,
                 owner,
                 base_branch,
@@ -144,6 +152,40 @@ class GitHubPullRequestTarget:
                 token,
             )
         return DeliveryReceipt(ok=True, url=url, commit=commit, message="draft pull request opened")
+
+    def _require_update(
+        self,
+        request: DeliveryRequest,
+        repository: str,
+        commit: str,
+        workspace: Path,
+        env: Mapping[str, str],
+        token: str,
+    ) -> None:
+        """Bind an append to the recorded open PR and its exact head, including a lost receipt."""
+        match = re.fullmatch(
+            r"https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]*)", request.update_url or ""
+        )
+        if match is None or match[1].casefold() != repository:
+            raise _Refusal(
+                "the update URL names another repository or is not a GitHub PR", retryable=False
+            )
+        status, pr = self._api("GET", f"{API}/repos/{repository}/pulls/{match[2]}", token, None)
+        if status != 200 or not isinstance(pr, Mapping):
+            raise _Refusal("could not verify the PR to update", retryable=status >= 500)
+        head = pr.get("head") or {}
+        if (
+            pr.get("state") != "open"
+            or head.get("ref") != request.branch
+            or str((head.get("repo") or {}).get("full_name", "")).casefold() != repository
+            or head.get("sha") not in (request.expected_head, commit)
+        ):
+            raise _Refusal(
+                "PR branch, repository or head changed; review a new repair", retryable=False
+            )
+        remote = self._remote_branch(workspace, request.branch, env)
+        if remote not in (request.expected_head, commit):
+            raise _Refusal("remote PR head changed; no branch was updated", retryable=False)
 
     def _apply(self, workspace: Path, patch: Path, env: Mapping[str, str], token: str) -> None:
         """Apply the patch to the fetched base; a conflict is the owner's, not a retry."""

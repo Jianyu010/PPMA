@@ -1094,6 +1094,27 @@ read them through this table.
 `tests/` mirrors the same tree (`tests/core/`, `tests/storage/adapters/`, …). Provenance actor
 strings follow the module path (`ppma.core.memory.surface`).
 
+### Reviewed code publication and CI progression (#2003)
+
+Commander guidance connects reviewed patch discovery to the existing owner-confirmed delivery
+service, then follows the returned PR/head with the code connector. Local delivery records preserve
+the originating command and decision for Feed confirmations, distinguish direct owner API calls,
+and leave old origins unknown. A successful HTTP publication is never autonomous E2E evidence.
+
+A later confirmed repair may name a prior delivery with `update_of`. The stored receipt fixes its
+PR, repository, PPMA branch and expected head; the patch base must match. GitHub revalidates that
+open PR and the remote head, then accepts only a normal fast-forward push. In code-enabled approved
+repositories, work bound to a PR is prepared at its verified same-repository PPMA head before the
+agent starts (`runtime/repair_checkout.py`); the shallow checkout retains no credentials/remotes and
+is preserved on resume. Commander never hands a publishing token to Missions.
+
+Draft creation and ready-for-review stay separate. The code connector's `ready_for_review` requires
+owner confirmation and an expected SHA. `pr_status(required_checks=[...])` reports the named gates'
+check-run and commit-status evidence, including `merge-gate` when requested. A skipped/unknown or
+missing check, draft, incomplete read or changed head cannot establish a pass. The list is policy
+input, not an inferred merge authorization. See ADR-0051; real-model autonomous acceptance remains
+separate from the offline regression and local-Git proofs.
+
 ## 4. Memory: entries and surfaces
 
 The decisions are ADR-0025 and ADR-0026; the detail is `docs/specs/epistemic-core-v0.md` §4–§12.

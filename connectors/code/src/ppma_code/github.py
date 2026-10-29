@@ -20,6 +20,8 @@ from urllib.parse import quote
 
 import httpx
 
+from ppma_code.checks import summarize
+
 API = "https://api.github.com"
 MAX_REPOSITORY_FILE_BYTES = 1024 * 1024
 """Only GitHub Contents API text files up to 1 MiB may be read."""
@@ -488,8 +490,8 @@ class GitHub:
                 )
         return out
 
-    async def checks(self, repo: str, sha: str) -> tuple[str | None, tuple[str, ...]]:
-        """``passing``, ``failing``, ``pending`` or ``None`` (no checks), and the failing names."""
+    async def check_runs(self, repo: str, sha: str) -> tuple[list[dict[str, Any]], bool]:
+        """Observed checks for one SHA and whether pagination was complete."""
         runs: list[dict[str, Any]] = []
         for page in range(1, MAX_PAGES + 1):
             body = await self._call(
@@ -498,25 +500,96 @@ class GitHub:
                 params={"per_page": 100, "page": page},
             )
             batch = body.get("check_runs", [])
+            if not isinstance(batch, list) or any(not isinstance(r, dict) for r in batch):
+                return runs, False
+            for run in batch:
+                if run.get("head_sha", sha) != sha:
+                    return runs, False
             runs.extend(batch)
             if len(batch) < 100:
                 break
         else:
-            return "pending", ()  # more runs than read: no verdict from part of them
-        if not runs:
-            return None, ()
-        failing = tuple(
-            sorted(
-                str(r["name"])
-                for r in runs
-                if r.get("conclusion") in {"failure", "timed_out", "cancelled", "action_required"}
+            return runs, False
+        return runs, True
+
+    async def checks(self, repo: str, sha: str) -> tuple[str | None, tuple[str, ...]]:
+        runs, complete = await self.check_runs(repo, sha)
+        return summarize(runs, complete=complete)
+
+    async def gate_runs(self, repo: str, sha: str) -> tuple[list[dict[str, Any]], bool]:
+        """Check runs plus commit-status contexts (merge-gate is a status, not a check run)."""
+        runs, complete = await self.check_runs(repo, sha)
+        for page in range(1, MAX_PAGES + 1):
+            batch = await self._call(
+                "GET",
+                f"/repos/{repo}/commits/{sha}/statuses",
+                params={"per_page": 100, "page": page},
             )
-        )
-        if failing:
-            return "failing", failing
-        if any(r.get("status") != "completed" or r.get("conclusion") == "stale" for r in runs):
-            return "pending", ()  # a stale run is waiting to be run again, not a pass
-        return "passing", ()
+            if not isinstance(batch, list) or any(not isinstance(s, dict) for s in batch):
+                return runs, False
+            for status in batch:
+                state = status.get("state")
+                runs.append(
+                    {
+                        "id": status.get("id"),
+                        "name": status.get("context"),
+                        "app": {"id": "commit-status"},
+                        "head_sha": sha,
+                        "status": "completed"
+                        if state in ("success", "failure", "error")
+                        else "in_progress",
+                        "conclusion": "success"
+                        if state == "success"
+                        else "failure"
+                        if state in ("failure", "error")
+                        else None,
+                    }
+                )
+            if len(batch) < 100:
+                return runs, complete
+        return runs, False
+
+    async def ready_for_review(self, repo: str, number: int, expected_head: str) -> dict[str, Any]:
+        """Promote an exact open draft, then read back the resulting state; never merge."""
+        pr = dict(await self._call("GET", f"/repos/{repo}/pulls/{number}"))
+        if pr.get("state") != "open" or pr.get("head", {}).get("sha") != expected_head:
+            raise GitHubError("PR is closed or its head changed; read pr_status again")
+        if pr.get("draft"):
+            node = pr.get("node_id")
+            if not isinstance(node, str) or not node:
+                raise GitHubError("GitHub did not return a PR node id")
+            reply = await self._call(
+                "POST",
+                "/graphql",
+                json={
+                    "query": (
+                        "mutation($id:ID!){markPullRequestReadyForReview("
+                        "input:{pullRequestId:$id}){pullRequest{id}}}"
+                    ),
+                    "variables": {"id": node},
+                },
+            )
+            if reply.get("errors") or not reply.get("data", {}).get(
+                "markPullRequestReadyForReview"
+            ):
+                raise GitHubError("GitHub did not confirm ready-for-review")
+        fresh = dict(await self._call("GET", f"/repos/{repo}/pulls/{number}"))
+        if (
+            fresh.get("draft")
+            or fresh.get("head", {}).get("sha") != expected_head
+            or fresh.get("state") != "open"
+        ):
+            raise GitHubError(
+                "PR state/head changed during ready-for-review; inspect it before retrying"
+            )
+        return {
+            "repo": repo,
+            "number": number,
+            "head": expected_head,
+            "draft": False,
+            "url": fresh.get("html_url"),
+            "state": "open",
+        }
 
     async def pending_review(self, repo: str, number: int) -> dict[str, Any] | None:
         """The user's pending review on a PR (GitHub returns it only to its author)."""

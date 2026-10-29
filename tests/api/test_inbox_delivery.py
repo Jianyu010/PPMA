@@ -8,6 +8,8 @@ import pytest
 
 from ppma.api.inbox_delivery import DELIVER, LIST, InboxDelivery
 from ppma.common.delivery import DeliveryReceipt, DeliveryRequest
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports.ask import AskRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.flow import Sensitivity
 from ppma_contracts.standard import CommandOutcomePayload, OutcomeStatus
@@ -15,6 +17,71 @@ from tests.api import helpers
 from tests.api import system_helpers as v0
 from tests.api.test_inbox import NOTES, _agent, _feed, _outcomes
 from tests.runtime.test_outbound import _BASE, _DISPATCH, _SPACE, _TARGET, _Wired
+
+
+@pytest.mark.anyio
+async def test_user_request_discovers_retained_patch_then_confirms_commander_publication(
+    tmp_path: Path,
+) -> None:
+    """An assembled fake-model path, not a direct POST to the publication endpoint."""
+    calls = 0
+
+    def decide(request: AskRequest) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        if calls > 2:
+            return v0.SILENT_DECIDE
+        command = {
+            "target": "inbox",
+            "type": LIST if calls == 1 else DELIVER,
+            "args": {} if calls == 1 else _command().payload,
+            "about": [],
+            "confidence": 0.9,
+            "reason": "continue the requested PR deliverable",
+        }
+        return v0.decide([command])
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.intake": v0.intake_title,
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    wired = _Wired()
+    await wired.add_dispatch()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        app.state.inbox.deliveries.outbound = wired.service
+        response = await helpers.request(
+            app,
+            "POST",
+            "/_local/requests",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=helpers.json_body({"text": "Publish my completed code mission as a PR"}),
+        )
+        assert response.status == 202
+
+        async def pending() -> object:
+            return next((i for i in await _feed(app) if i["kind"] == "confirmation"), None)
+
+        card = await v0.wait_for(pending)
+        assert wired.target.requests == []
+        discoveries = await _outcomes(app)
+        assert any(o.get("result", {}).get("missions") for o in discoveries)
+        response = await helpers.request(
+            app,
+            "POST",
+            f"/_local/feed/{card['id']}/confirm",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=helpers.json_body({"action": "allow", "digest": card["digest"]}),
+        )
+        assert response.status == 200
+        publication = (await wired.service.list(_SPACE))[0]
+        assert publication.requested_via == "feed_confirmation"
+        assert publication.command_id == card["id"]
+        assert publication.decision_id == card["decision_id"]
+        assert len(wired.target.requests) == 1
 
 
 def _command() -> Message:
@@ -107,6 +174,14 @@ async def test_chat_command_is_confirmed_once_and_returns_actual_pr(
             assert response.status == 200, response.body
             assert response.json()["result"]["url"] == wired.target.receipt.url
         assert len(wired.target.requests) == 1
+        publication = (await wired.service.list(_SPACE))[0]
+        assert publication.requested_via == "feed_confirmation"
+        assert publication.command_id == card["id"]
+        assert publication.decision_id == card["decision_id"]
+        assert publication.decision_id is not None
+        committed = await wired.state.get(_SPACE, "deliveries/" + publication.delivery_id)
+        assert committed is not None
+        assert committed.provenance.decision_id == publication.decision_id
         outcomes = await v0.wait_for(lambda: _outcomes(app))
         assert outcomes[0]["status"] == "executed"
         assert outcomes[0]["path"] == "asked"

@@ -187,10 +187,16 @@ OS; without it, a Mac shows its own dialog and other systems ask nobody (#1607).
     pending review on that pull request, it refuses rather than touch it. A line comment is on the
     diff's new side unless `side` is `LEFT`.
   - `discard_draft_review` (threshold 0.7) deletes only a review it created.
-  - `pr_status` (effect `none`) reads a pull request's state, head, checks and reviews.
+  - `pr_status` (effect `none`) reads a pull request's state, head, checks and reviews. Optional
+    `required_checks` names the gates to verify. `gate` includes current-SHA check runs and commit
+    statuses (including `merge-gate` when requested); missing/skipped/unknown evidence, a draft,
+    incomplete reads and a changed head cannot pass. No required list means no gate-pass claim.
+  - `ready_for_review` always asks for confirmation. It takes `repo`, `number`, `expected_head`,
+    promotes that open draft and reads the result back; it never merges. Read `pr_status` again
+    after promotion or any new push. A concurrent head change is reported, not hidden.
   Which pending reviews are its own is saved state (`Tools.dump`/`load`), since GitHub shows them as
-  the user's. Apart from a claim, nothing is ever submitted, sent, merged, labelled, assigned,
-  commented or closed.
+  the user's. Apart from claims and confirmed ready-for-review transitions, nothing is submitted,
+  sent, merged, labelled, assigned, commented or closed.
 - **Issue reads** — `issue_status` (effect `none`) reads an issue's title, description, state,
   labels and assignees by its work URI or repo and number. The sensor reports an item's title and
   comments, never its description, so this is how a delegation learns what an issue asks for

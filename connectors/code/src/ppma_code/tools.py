@@ -15,6 +15,7 @@ from typing import Any, Literal
 from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ppma_code.changes import payload
+from ppma_code.checks import gate_evidence
 from ppma_code.claiming import Claimer, Refused
 from ppma_code.github import GitHub, GitHubError, issue_body, text
 from ppma_code.holders import Claim
@@ -36,6 +37,14 @@ class DraftComment(OnPr):
     line: int | None = Field(default=None, ge=1)
     side: Literal["LEFT", "RIGHT"] = "RIGHT"
     """The diff side a line comment is on: ``LEFT`` for a removed line, else ``RIGHT``."""
+
+
+class PrStatus(OnPr):
+    required_checks: list[str] = Field(default_factory=list, max_length=50)
+
+
+class ReadyForReview(OnPr):
+    expected_head: str = Field(pattern=r"^[0-9a-f]{40,64}$")
 
 
 class OnIssue(OnPr):
@@ -178,7 +187,15 @@ class Tools:
             if name == "discard_draft_review":
                 return "executed", await self.discard(OnPr.model_validate(args))
             if name == "pr_status":
-                return "executed", await self.status(OnPr.model_validate(args))
+                return "executed", await self.status(PrStatus.model_validate(args))
+            if name == "ready_for_review":
+                ready = ReadyForReview.model_validate(args)
+                try:
+                    return "executed", await self.github.ready_for_review(
+                        ready.repo, ready.number, ready.expected_head
+                    )
+                except GitHubError as exc:
+                    raise Refused(str(exc)) from exc
             if name == "issue_status":
                 return "executed", await self.issue_status(OnIssue.model_validate(args))
             if name == "search_repositories":
@@ -245,7 +262,7 @@ class Tools:
         self.claims.pop(args.key, None)
         return {"released": True, "work": _work(args)}
 
-    async def status(self, args: OnPr) -> dict[str, Any]:
+    async def status(self, args: PrStatus) -> dict[str, Any]:
         try:
             hit = await self.github.issue(args.repo, args.number)
         except GitHubError as exc:
@@ -255,10 +272,21 @@ class Tools:
         item = await self.github.item(hit, detail=True)
         login = await self.github.me()
         bodies = dict(item.review_text)
+        runs, complete = await self.github.gate_runs(args.repo, item.head or "")
+        fresh = await self.github._call("GET", f"/repos/{args.repo}/pulls/{args.number}")
         return {
             **payload(item, login),
             "failing": list(item.failing),
             "reviews": [_review(r, s, bodies.get(i)) for i, r, s in item.reviews],
+            "gate": gate_evidence(
+                runs,
+                args.required_checks,
+                item.head or "",
+                complete=complete,
+                draft=bool(fresh.get("draft")),
+                unchanged=fresh.get("head", {}).get("sha") == item.head
+                and fresh.get("state") == "open",
+            ),
         }
 
     async def issue_status(self, args: OnIssue) -> dict[str, Any]:

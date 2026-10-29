@@ -44,6 +44,9 @@ class DeliveryRequest:
     patch: bytes
     created_at: datetime
     """When the delivery was first requested; a retry keeps it, so the commit is stable."""
+    update_url: str | None = None
+    """An existing PPMA PR to advance, never a model-selected arbitrary branch."""
+    expected_head: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
