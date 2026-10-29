@@ -1908,7 +1908,10 @@ def test_single_case_userinfo_keys_are_screened(token: str) -> None:
 
 def test_mixed_case_descriptive_userinfo_is_not_a_secret() -> None:
     """#1931 F5: a named human/service account must not poison normal logs."""
-    assert runner._endpoint_secret_values("https://DeployBotProduction2024@gateway.example/v1") == ()
+    assert (
+        runner._endpoint_secret_values("https://DeployBotProduction2024@gateway.example/v1")
+        == ()
+    )
 
 
 @pytest.mark.parametrize("query", ["debug=", "format=", "v=", "x==", "format=="])
