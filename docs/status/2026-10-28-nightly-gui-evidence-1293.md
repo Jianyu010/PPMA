@@ -1,1 +1,0 @@
-- 2026-10-28 — **Nightly GUI receipt paths (#1293)**: The advisory Chromium verifier reads each case from its SHA-bound scenario-runner v2 run/attempt path, refuses stale/traversal paths and missing EN/ZH results, and keeps zero-model-call observations separate from release evidence.
