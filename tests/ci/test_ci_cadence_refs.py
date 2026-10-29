@@ -195,13 +195,13 @@ class FakeCandidateRefs:
                 "object": {"type": "tag", "sha": stored},
             }
         if method == "GET" and path.startswith("/git/tags/"):
-            stored = self.objects.get(path.rsplit("/", 1)[1])
-            if stored is None:
+            tag_object = self.objects.get(path.rsplit("/", 1)[1])
+            if tag_object is None:
                 raise urllib.error.HTTPError(path, 404, "missing", Message(), None)
             return {
                 "tag": CANDIDATE,
-                "object": {"type": "commit", "sha": stored["commit"]},
-                "message": self.broken_message or stored["message"],
+                "object": {"type": "commit", "sha": tag_object["commit"]},
+                "message": self.broken_message or tag_object["message"],
             }
         if method == "POST" and path == "/git/tags":
             assert body["tag"] == CANDIDATE
@@ -240,7 +240,8 @@ class CandidateTests(unittest.TestCase):
         return create_biweekly_candidate(self.gh, **args)
 
     def test_approval_is_required_before_even_reading_refs(self) -> None:
-        for value in (False, None, 0, 1, "true", [], {}):
+        approvals: tuple[object, ...] = (False, None, 0, 1, "true", [], {})
+        for value in approvals:
             with self.subTest(policy=value):
                 assert self.apply(policy_approved=value).state == "BLOCKED"
         assert self.gh.calls == []
@@ -289,8 +290,9 @@ class CandidateTests(unittest.TestCase):
         assert self.gh.posts("/git/refs") == 1
 
     def test_duplicate_same_candidate_race_is_idempotent(self) -> None:
-        message = candidate_manifest(sha=A, cutoff_at=CUTOFF, pins=candidate_pins()) + "\n"
-        self.gh.racer = (A, message)
+        message = candidate_manifest(sha=A, cutoff_at=CUTOFF, pins=candidate_pins())
+        assert message is not None
+        self.gh.racer = (A, message + "\n")
         assert self.apply().state == "PASS"
         assert self.gh.posts("/git/refs") == 1
 
@@ -306,9 +308,9 @@ class CandidateTests(unittest.TestCase):
 
     def test_non_canonical_tag_message_is_not_a_frozen_candidate(self) -> None:
         assert self.apply().state == "PASS"
-        self.gh.broken_message = candidate_manifest(
-            sha=A, cutoff_at=CUTOFF, pins=candidate_pins()
-        ).replace('{"backend"', '{ "backend"')
+        message = candidate_manifest(sha=A, cutoff_at=CUTOFF, pins=candidate_pins())
+        assert message is not None
+        self.gh.broken_message = message.replace('{"backend"', '{ "backend"')
         assert self.apply().state == "BLOCKED"
         assert self.gh.posts("/git/refs") == 1
 
