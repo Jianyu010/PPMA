@@ -42,11 +42,11 @@ CEILING = 20_000  # two cents per attempt, so one attempt holds CEILING * REASK_
 HELD = CEILING * REASK_RESERVE  # what one admitted attempt reserves
 
 
-def _terms(dispatch_ceiling: int = DISPATCH) -> MoneyTerms:
+def _terms(dispatch_ceiling: int = DISPATCH, *, daily_ceiling: int = DAY) -> MoneyTerms:
     return MoneyTerms(
         space="owner-space",
         dispatch_id="dispatch-1",
-        daily_ceiling_micro_usd=DAY,
+        daily_ceiling_micro_usd=daily_ceiling,
         dispatch_ceiling_micro_usd=dispatch_ceiling,
         attempt_prefix="dispatch-1",
     )
@@ -67,10 +67,12 @@ class _Engine:
         *,
         cost_known: bool = True,
         failures: int = 0,
+        on_ask: Callable[[], None] | None = None,
     ) -> None:
         self._cost_usd = cost_usd
         self._cost_known = cost_known
         self._failures = failures
+        self._on_ask = on_ask
         self.asked = 0
 
     @property
@@ -81,8 +83,12 @@ class _Engine:
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Answer, or raise a transient failure that counts the call it spent."""
         self.asked += 1
-        if self.asked <= self._failures:
+        if self._failures and self.asked <= self._failures:
             raise TransientInferenceError("the gateway answered 503")
+        if self._on_ask is not None:
+            # Runs between admission and settlement, which is the only window a test can use to
+            # move the wall clock past the reservation's day (#2005 F1).
+            self._on_ask()
         return AskAnswer(
             text="answer",
             json=None,
@@ -182,7 +188,7 @@ async def test_a_hot_swapped_engine_pays_into_the_ledger_it_did_not_open(tmp_pat
         balance = await store.dispatch("dispatch-1")
         assert balance is not None
         assert (balance.settled, balance.unknown) == (4_000, 2 * HELD)
-        assert balance.settled + balance.unknown <= DISPATCH
+        assert balance.settled + balance.pending + balance.unknown <= DISPATCH
 
 
 @pytest.mark.anyio
@@ -194,15 +200,32 @@ async def test_an_attempt_admitted_before_midnight_is_billed_to_that_day(tmp_pat
     is what makes yesterday's spend unable to block today's first ask.
     """
     async with SqliteMonetaryBudget(tmp_path / "ppma.sqlite") as store:
-        await _gate(_Engine(0.004), store, clock=lambda: LATE).ask(_request(_terms()))
-        await _gate(_Engine(0.004), store, clock=lambda: NEXT_DAY).ask(_request(_terms()))
+        # The day is one attempt plus three cents: admitting the next day's attempt *and* carrying
+        # yesterday's four-cent settlement would total 44_000 and be refused, so the second
+        # admission below is what proves the spend was not inherited.
+        tight = HELD + 3_000
+        now = [LATE]
+        # The engine flips the wall clock between admission and settlement, so the settlement
+        # really does happen on the next day while the reservation was made on the previous one.
+        await _gate(
+            _Engine(0.004, on_ask=lambda: now.__setitem__(0, NEXT_DAY)),
+            store,
+            clock=lambda: now[0],
+        ).ask(_request(_terms(daily_ceiling=tight)))
         yesterday = await store.daily("owner-space", at=LATE)
-        today = await store.daily("owner-space", at=NEXT_DAY)
         assert yesterday is not None
-        assert today is not None
         assert yesterday.settled == 4_000, "the late attempt stayed on its admission day"
+        assert yesterday.available == tight - 4_000
+        assert await store.daily("owner-space", at=NEXT_DAY) is None, (
+            "a settlement never opens the next day's ledger"
+        )
+        await _gate(_Engine(0.004), store, clock=lambda: NEXT_DAY).ask(
+            _request(_terms(daily_ceiling=tight))
+        )
+        today = await store.daily("owner-space", at=NEXT_DAY)
+        assert today is not None
         assert today.settled == 4_000, "the new day admits against its own ceiling"
-        assert yesterday.available == DAY - 4_000
+        assert today.available == tight - 4_000, "yesterday's spend is not carried forward"
 
 
 @pytest.mark.anyio
