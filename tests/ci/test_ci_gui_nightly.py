@@ -319,15 +319,20 @@ def test_gui_uv_cache_is_lane_private_and_seeded_from_the_pool() -> None:
     assert steps.index(cache) < steps.index(uv_steps[0])
 
 
-def test_gui_browser_is_provisioned_once_per_runner() -> None:
-    """The ~110 MB Chromium is not re-downloaded into a per-job temp directory every night."""
-    envs = [
-        step["env"]["PLAYWRIGHT_BROWSERS_PATH"]
-        for step in _workflow(GUI)["jobs"]["report"]["steps"]
-        if "PLAYWRIGHT_BROWSERS_PATH" in step.get("env", {})
-    ]
-    assert envs
-    assert set(envs) == {"${{ runner.tool_cache }}/ppma-gui-browsers"}
+def test_gui_browser_directory_is_one_pool_wide_path() -> None:
+    """The 164.7 MiB Chromium is not fetched once per runner instance (#1921)."""
+    steps = _workflow(GUI)["jobs"]["report"]["steps"]
+    # A per-step value would win over `$GITHUB_ENV` and put the directory back under a per-runner
+    # path (`runner.tool_cache` is per runner *instance*, so six cold downloads on one host) or
+    # `runner.temp`, which is wiped between jobs.
+    for step in steps:
+        assert "PLAYWRIGHT_BROWSERS_PATH" not in step.get("env", {}), step["name"]
+    browsers = next(step for step in steps if step.get("id") == "browsers")
+    assert 'browsers="${XDG_CACHE_HOME:-$HOME/.cache}/pw-browsers"' in browsers["run"]
+    assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$browsers" >> "$GITHUB_ENV"' in browsers["run"]
+    # Before the step that would otherwise download into whatever path it inherits.
+    browser = next(step for step in steps if step.get("id") == "browser")
+    assert steps.index(browsers) < steps.index(browser)
 
 
 def test_gui_canonical_run_waits_for_the_install_and_the_browser() -> None:
