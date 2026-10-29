@@ -1069,6 +1069,11 @@ class _PlatformLauncher:
 PLATFORM_LAUNCHER: _PlatformLauncher = _PlatformLauncher()
 """The default ``install_process``: launch what this machine has, logging beside its records."""
 
+_LocalSnapshot = tuple[
+    RoutingSettings, DeploymentMode, dict[str, Any] | None, CatalogSelection | None
+]
+"""The routing state a delete found, and what a delete that removed nothing puts back (§8.2)."""
+
 
 class EngineManager:
     """Mutable local engine registry behind a fixed Agent port."""
@@ -1173,6 +1178,9 @@ class EngineManager:
         # The local sends in flight, which an uninstall waits for before deleting the model
         # (§8.2, D15): the router counts them, because it is the one place a local send starts.
         self.local_sends = LocalSends()
+        # Stops of a runtime PPMA started that a delete began after its caller had gone: kept so a
+        # task nobody awaits is not collected while the thread it wraps is still running (#2034).
+        self._pending_stops: set[asyncio.Future[Any]] = set()
         self._local_status: Literal["not_installed", "untested", "works", "failing", "stopped"] = (
             "not_installed"
         )
@@ -1181,6 +1189,10 @@ class EngineManager:
         # the owner saves it under the current policy (A09, #773 §9).
         self._migration_required = False
         self._legacy_policy_version: str | None = None
+        # How many routing writes this process has made. A failed delete captures it after its own
+        # release, so a save that landed while the delete was waiting is recognisable as newer than
+        # the snapshot the delete would put back (#2034 F16).
+        self._routing_revision = 0
         # Named saved connections (#1464). Only metadata is in memory from the file; a
         # credential is read from its own account in the vault, never copied into a view.
         self._book = ProfileBook()
@@ -1753,6 +1765,11 @@ class EngineManager:
                 revisions_for_disk = self._raw_revisions
         # Every save path writes the saved connections too, so no set_trust, roster change,
         # Disconnect or Forget can ever drop the owner's named connections (#1464 §9.3).
+        # Every routing write advances the revision, and every one of them is taken under both
+        # locks, so a caller that captured the revision after its own write can tell whether
+        # anything else has written routing since (#2034 F16).
+        if routing is not None:
+            self._routing_revision += 1
         payload = {
             "version": 1,
             "slots": next_config,
@@ -2308,26 +2325,42 @@ class EngineManager:
         mode: DeploymentMode,
         binding: dict[str, Any] | None,
         selection: CatalogSelection | None,
-    ) -> None:
+        *,
+        revision: int,
+    ) -> bool:
         """Put the local binding and the switch back as they were before a failed delete (§8.2).
 
         A delete that removes nothing has to leave the owner where they started. The release it runs
         first is what makes the delete safe, not a change they asked for, so routing off and the
         binding gone would be a move back to the API that the "nothing was removed" answer never
-        mentions. Only the routing state is restored: a migration flag the release resolved stays
-        resolved, because the saved switch is still written in today's semantics (A09).
+        mentions.
+
+        It is a reconciliation, not a snapshot write. ``revision`` is what the release left, and a
+        save or a second attach that landed while the delete waited for its replies is the owner's
+        newer answer: the restore steps aside rather than putting the older state back over it
+        (#2034 F16). The write carries today's policy version instead of the one the snapshot was
+        loaded with — the release already wrote one, and a file that claimed the older semantics
+        would be read as un-migrated on the next start while this process believes it migrated
+        (#2034 F18). Only the routing state is reconciled: a migration flag the release resolved
+        stays resolved, because the saved switch is written in today's semantics (A09).
+
+        Returns whether the state was put back.
         """
         with self._guard, self._update_lock:
+            if self._routing_revision != revision:
+                return False
+            restored = settings.model_copy(update={"policy_version": POLICY_VERSION})
             self._persist(
                 self._config,
                 self._dispatch,
-                routing=settings,
+                routing=restored,
                 local=_local_payload(mode, binding, self._local_trust, selection),
             )
             self._local_mode, self._local_binding = mode, binding
             self._local_selection = selection
-            self._routing = settings
+            self._routing = restored
             self._bind_local()
+            return True
 
     async def detach_local(self) -> RoutingView:
         """Forget the local engine, switch routing off and stop a runtime PPMA started (§8.1).
@@ -2355,7 +2388,8 @@ class EngineManager:
         ends the runtime PPMA started, and the owner's API configuration is never part of this.
         The release is not a move the owner asked for, so a delete that removes nothing (the reply
         bound passed, or the runtime refused) puts the binding and the switch back exactly as they
-        were before answering (§8.2).
+        were before answering (§8.2) — unless the owner saved something newer while the delete was
+        waiting, which is theirs and stays (#2034).
 
         Two refusals carry the whole safety story, and both are answers rather than best efforts: a
         model the owner already held before PPMA pulled it, and one whose origin was never recorded,
@@ -2373,8 +2407,16 @@ class EngineManager:
                 "PPMA's to delete; remove it with the local runtime the owner uses"
             )
         # What the release below overwrites, kept so a delete that removes nothing can put it back.
-        state = (self._routing, self._local_mode, self._local_binding, self._local_selection)
+        state: _LocalSnapshot = (
+            self._routing,
+            self._local_mode,
+            self._local_binding,
+            self._local_selection,
+        )
         _, endpoint = self._release()
+        # What the release left: anything written after this is newer than the snapshot above, and
+        # the restore below must not put the older state over it (#2034 F16).
+        revision = self._routing_revision
         try:
             # The binding is gone, so no new send can start; the ones already writing hold the
             # binding they froze, and cutting them off would fail a reply the owner is waiting for.
@@ -2385,16 +2427,30 @@ class EngineManager:
                     "a local reply is still being written, so the model was not deleted; try again "
                     "when it finishes"
                 )
-            try:
-                await asyncio.to_thread(self._install_runtime.remove, job.model)
-            except LocalRuntimeError as exc:
-                raise ValueError(
-                    f"the local runtime could not delete {job.model} ({exc}); nothing was removed"
-                ) from exc
         except BaseException:
-            # Nothing was removed, so nothing may be left changed. A cancellation lands here too:
-            # the owner's own interrupt has to leave them bound to the model they still have.
-            self._restore_local(*state)
+            # Nothing reached the runtime, so nothing was removed and the owner may be put back.
+            # A cancellation lands here too: the owner's own interrupt has to leave them bound to
+            # the model they still have.
+            self._reconcile_local(state, revision)
+            raise
+        # The worker cannot be recalled once the request is out, so it is shielded and its own
+        # answer decides: a caller that goes away must not rebind a model the daemon is still
+        # deleting (#2034 F17).
+        removal: asyncio.Future[None] = asyncio.ensure_future(
+            asyncio.to_thread(self._install_runtime.remove, job.model)
+        )
+        try:
+            await asyncio.shield(removal)
+        except LocalRuntimeError as exc:
+            # The runtime answered "no", so nothing was removed.
+            self._reconcile_local(state, revision)
+            raise ValueError(
+                f"the local runtime could not delete {job.model} ({exc}); nothing was removed"
+            ) from exc
+        except BaseException:
+            removal.add_done_callback(
+                functools.partial(self._settle_abandoned_delete, job, state, revision, endpoint)
+            )
             raise
         self.install_jobs.mark_removed(job.job_id)
         stopped = await asyncio.to_thread(self._stop_managed, endpoint)
@@ -2404,6 +2460,41 @@ class EngineManager:
         # said the model was there, and the answer has to be the state the owner now has.
         with self._guard:
             return self._local_view()
+
+    def _reconcile_local(self, state: _LocalSnapshot, revision: int) -> None:
+        """Put the pre-delete state back, unless routing has moved on since the release.
+
+        The delete's release is not a move the owner asked for, so a delete that removes nothing
+        undoes it. A save that landed meanwhile is their newer answer and wins (#2034 F16); saying
+        so is worth a line, because the alternative is a restore that silently did nothing.
+        """
+        if not self._restore_local(*state, revision=revision):
+            logger.info("local: kept a newer routing save instead of the pre-delete state")
+
+    def _settle_abandoned_delete(
+        self,
+        job: InstallJob,
+        state: _LocalSnapshot,
+        revision: int,
+        endpoint: str | None,
+        removal: asyncio.Future[None],
+    ) -> None:
+        """Finish a delete whose caller went away, on the answer the runtime finally gives (§8.2).
+
+        The request is already at the daemon, so only its own answer says whether the model's files
+        are gone. Rebinding before that answer arrives could point routing at a model that is being
+        removed (F17); waiting here means the record never claims a model the daemon deleted, and
+        never deletes the model and leaves the card saying it is installed. A removal that failed
+        after all lands in the same reconcile a failure that was still awaited would have used.
+        """
+        if removal.cancelled() or removal.exception() is not None:
+            self._reconcile_local(state, revision)
+            return
+        self.install_jobs.mark_removed(job.job_id)
+        logger.info("local: %s was deleted after its request was abandoned", job.model)
+        stopping = asyncio.ensure_future(asyncio.to_thread(self._stop_managed, endpoint))
+        self._pending_stops.add(stopping)
+        stopping.add_done_callback(self._pending_stops.discard)
 
     def _stop_managed(self, endpoint: str | None) -> ProcessHandle | None:
         """Stop the runtime PPMA started for ``endpoint``, if any, and only if it is still ours.

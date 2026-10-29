@@ -3218,6 +3218,179 @@ def test_a_delete_the_runtime_refuses_puts_the_engine_back(
         assert any(held.model == PINNED.model for held in runtime.models())
 
 
+def test_a_save_made_while_the_delete_waits_survives_a_failed_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2034 F16: the restore is a reconciliation, so it may not put a snapshot over a newer save.
+
+    The delete releases the binding, then waits for the replies already writing and for the runtime.
+    A save that lands in that window is the owner's newer answer: writing the pre-release snapshot
+    back verbatim would delete it from ``engines.json`` and from the card, after an answer that
+    only claimed nothing was removed.
+    """
+
+    class _SlowStuck(_FakeRuntime):
+        """Takes the delete, holds it until the test says so, then refuses it."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        def remove(self, model: str) -> None:
+            self.entered.set()
+            assert self.release.wait(10.0), "the delete was never let go"
+            raise LocalRuntimeError("the store is busy")
+
+    _fixed_machine(monkeypatch)
+    runtime = _SlowStuck()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        client.put("/_local/routing", json={"enabled": True, "interactive_deadline_seconds": 12.5})
+        _installed(client, runtime)
+
+        async def scenario() -> None:
+            """Save a new deadline from inside the runtime's window, then let the delete fail."""
+            deleting = asyncio.create_task(manager.delete_local_model())
+            assert await asyncio.to_thread(runtime.entered.wait, 10.0)
+            manager.set_routing(RoutingUpdate(interactive_deadline_seconds=30.0))
+            runtime.release.set()
+            with pytest.raises(ValueError, match="nothing was removed"):
+                await deleting
+
+        asyncio.run(scenario())
+        body = client.get("/_local/routing").json()
+        # The newer save stands — saved on the released state, which is what the card showed — and
+        # the model is still there to bind again, because the runtime refused to remove it.
+        assert body["settings"]["interactive_deadline_seconds"] == 30.0
+        assert body["settings"]["enabled"] is False
+        saved = json.loads((tmp_path / "engines.json").read_text(encoding="utf-8"))
+        assert saved["routing"]["interactive_deadline_seconds"] == 30.0
+        assert saved["local"]["binding"] is None
+        assert any(held.model == PINNED.model for held in runtime.models())
+
+
+def test_a_cancelled_delete_does_not_rebind_a_model_the_runtime_still_removes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2034 F17: the worker cannot be recalled, so the answer waits for it rather than guess.
+
+    ``asyncio.to_thread`` does not stop its thread when the awaiting task is cancelled. The request
+    is already at the daemon, so only the daemon's own answer says whether the files are gone:
+    rebinding at cancellation could point routing at a model that is being deleted, and skipping
+    the record would leave the card offering a model the daemon has already removed.
+    """
+
+    class _SlowRemove(_FakeRuntime):
+        """Removes the model for real, once the test lets the worker go."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        def remove(self, model: str) -> None:
+            self.entered.set()
+            assert self.release.wait(10.0), "the delete was never let go"
+            super().remove(model)
+
+    _fixed_machine(monkeypatch)
+    runtime = _SlowRemove()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        client.put("/_local/routing", json={"enabled": True})
+        job_id = _installed(client, runtime)
+
+        async def scenario() -> None:
+            """Cancel the caller while the daemon is working, then let the removal land."""
+            deleting = asyncio.create_task(manager.delete_local_model())
+            assert await asyncio.to_thread(runtime.entered.wait, 10.0)
+            deleting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await deleting
+            # The request is out, so nothing may be pointed back at the model yet.
+            assert manager.routing().local.model is None
+            assert manager.routing().settings.enabled is False
+            runtime.release.set()
+            record = None
+            for _ in range(500):
+                record = manager.install_jobs.get(job_id)
+                if record is not None and record.phase is InstallPhase.REMOVED:
+                    break
+                await asyncio.sleep(0.01)
+            assert record is not None
+            assert record.phase is InstallPhase.REMOVED
+            # The stop a successful delete runs is nobody's to await, so give it its turn here
+            # rather than letting the loop close over it.
+            await asyncio.gather(*manager._pending_stops)
+
+        asyncio.run(scenario())
+        assert [held.model for held in runtime.models()] == []
+        assert client.get(f"/_local/routing/local/install/{job_id}").json()["phase"] == "removed"
+        # The model is gone, so the card must not claim it is bound: it stays as released.
+        body = client.get("/_local/routing").json()
+        assert body["local"]["model"] is None
+        saved = json.loads((tmp_path / "engines.json").read_text(encoding="utf-8"))
+        assert saved["local"]["binding"] is None
+
+
+def test_a_failed_delete_leaves_a_migrated_file_at_todays_policy_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2034 F18: memory and disk have to agree on the version, or the next start un-migrates it.
+
+    The snapshot is the settings loaded before migration, so writing it straight back says "written
+    by an older PPMA" while this process has already resolved the migration. The next start reads
+    the old version with no dial as "off" and asks for the migration again — a delete that removed
+    nothing would have silently switched routing off.
+    """
+
+    class _Stuck(_FakeRuntime):
+        """Refuses the delete the way a daemon with the model still loaded would."""
+
+        def remove(self, model: str) -> None:
+            raise LocalRuntimeError("the store is busy")
+
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                # An older build's file: the leftmost dial end meant "local first", and the version
+                # it was written at is not this one, so reading it asks for a migration.
+                "routing": {
+                    "enabled": True,
+                    "strictness": 0,
+                    "policy_version": "strict-two-end-v0",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _fixed_machine(monkeypatch)
+    runtime = _Stuck()
+    manager = _manager(path, monkeypatch, install_runtime=runtime)
+    assert manager.routing().migration_required is True
+    _walked_install(manager, catalog_id="qwen3-8b", model=PINNED.model, total_bytes=5_000, key="m1")
+
+    with pytest.raises(ValueError, match="nothing was removed"):
+        asyncio.run(manager.delete_local_model())
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["routing"]["policy_version"] == POLICY_VERSION
+    assert saved["routing"]["enabled"] is True, "the switch comes back as the owner left it"
+    reopened = _manager(path, monkeypatch).routing()
+    assert (reopened.migration_required, reopened.legacy_policy_version) == (False, None)
+    assert reopened.settings.enabled is True
+
+
 # --- deleting is newest-first, and the model before it comes back (D12, §8.2) ---------------
 
 
