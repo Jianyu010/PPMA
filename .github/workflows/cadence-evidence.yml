@@ -238,7 +238,7 @@ jobs:
           dir="$RUNNER_TEMP/stable-release"
           rm -rf "$dir"
           mkdir -p "$dir/src" "$dir/electron"
-          read -r channel ref < <(PPMA_REPO="$GITHUB_REPOSITORY" sh scripts/install.sh --print-ref)
+          read -r channel ref < <(PPMA_CHANNEL=stable PPMA_REPO="$GITHUB_REPOSITORY" sh scripts/install.sh --print-ref)
           [[ "$channel" == stable && "$ref" =~ ^ppma-v[0-9]+\.[0-9]+\.0$ ]] || {
             echo "::error::no stable ppma-vX.Y.0 release resolved ($channel $ref)"; exit 2; }
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)

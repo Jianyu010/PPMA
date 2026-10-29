@@ -210,7 +210,7 @@ attempted, but the observation remains FAIL because descendants may survive.
 own `scripts/install.sh`, into a fresh `HOME`, then the `ppma` its `desktop.json` names, started on
 a fresh data directory with the fake agent (zero model calls) through `scripts/ci_upgrade.py`'s
 `Server`. The child has no GitHub token, so `cadence-evidence.yml`'s `stable` step resolves the
-newest `ppma-vX.Y.0` with `install.sh --print-ref` and fetches its API tarball with the job token,
+newest `ppma-vX.Y.0` with `PPMA_CHANNEL=stable sh scripts/install.sh --print-ref` (not the runner's default nightly channel) and fetches its API tarball with the job token,
 plus the checksum-verified Electron zip; the runner forwards only the directory
 (`PPMA_SCENARIO_STABLE_RELEASE`). The entrypoint hands that tree to its installer through the
 installer's own hand-over, so `desktop.json` must record `channel: stable` and the tag. No
