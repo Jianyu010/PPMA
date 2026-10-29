@@ -13,6 +13,8 @@ records retain the originating command and decision for Feed confirmations; dire
 are marked separately. Old records have unknown origin, never retrospectively autonomous origin.
 GitHub repository-case aliases adopt an existing receipt, including historical mixed-case owner
 API targets. This preserves discovery/retry idempotence without changing case-sensitive base refs.
+An unqualified inbox target inherits a unique base-qualified receipt; explicit different bases and
+ambiguous matches are refused. Discovery reuses one delivery-history snapshot across previews.
 
 A later completed dispatch may name `update_of`, the id of a successful delivery in the same space
 and repository. The old receipt fixes the PR URL, branch and expected head; no arbitrary branch or
@@ -24,7 +26,9 @@ For code-enabled work bound to `code://github/<owner>/<repo>/pulls/<number>`, an
 may be prepared at the current same-repository PPMA PR head. The Runtime's preparation callback reads
 that head and fetches its exact SHA before the agent runs. The checkout has no remote or credentials;
 it is shallow so the existing collector records that SHA as the patch base. A resumed workspace is
-preserved. Preparation refuses inaccessible, closed or foreign PRs and unsafe paths before execution.
+preserved. The URL, repository, branch and SHA must match a successful delivery recorded in the same
+space, including on resume; a branch prefix alone grants no trust. Preparation refuses inaccessible,
+closed or foreign PRs and unsafe paths before execution.
 
 The GitHub target verifies the open PR, same-repository head, PPMA branch and current remote SHA,
 then makes a normal fast-forward push. It never force-pushes, changes a foreign branch or opens a
@@ -41,6 +45,7 @@ commit-status evidence on the observed head. The newest attempt per check/app su
 attempts. Empty policy, incomplete pagination, skipped/unknown conclusions, missing checks, a draft
 or a head change never establish `gate.passed`. This is evidence for the named checks, not an
 inferred branch-protection policy or permission to merge.
+Check evidence is read once. Two PR snapshots bracket evidence and review reads to detect head changes.
 
 ## Verification boundary
 

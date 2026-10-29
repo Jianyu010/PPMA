@@ -235,10 +235,11 @@ class OutboundDelivery:
         title: str,
         body: str = "",
         update_of: str | None = None,
+        receipt_snapshot: Sequence[DeliveryRecord] | None = None,
     ) -> dict[str, Any]:
         """Read the concrete publication without committing or invoking the target."""
         adapter = self._adapter(target)
-        existing = await self._existing(space, dispatch_id, target)
+        existing = await self._existing(space, dispatch_id, target, receipts=receipt_snapshot)
         if existing is not None and existing.update_of != update_of:
             raise ValueError("this dispatch already names another publication")
         if existing is not None and existing.state is DeliveryState.SUCCEEDED:
@@ -306,7 +307,7 @@ class OutboundDelivery:
             or not prior.commit
             or not prior.url
             or prior.repository != repository
-            or _canonical_target(prior.target) != _canonical_target(target)
+            or not _matches_target(prior.target, target)
             or not prior.branch.startswith(BRANCH_PREFIX)
         ):
             raise ValueError("only a succeeded publication in the same repository can be updated")
@@ -324,6 +325,9 @@ class OutboundDelivery:
             reverse=True,
         )
         found: list[dict[str, Any]] = []
+        by_dispatch: dict[str, list[DeliveryRecord]] = {}
+        for receipt in await self.list(space):
+            by_dispatch.setdefault(receipt.dispatch_id, []).append(receipt)
         prepared = 0
         for row in rows[:100]:
             work = row.value.get("work")
@@ -333,7 +337,8 @@ class OutboundDelivery:
             dispatch = row.key.removeprefix("dispatches/")
             try:
                 target = f"github://{repo}"
-                existing = await self._existing(space, dispatch, target)
+                receipts = by_dispatch.get(dispatch, [])
+                existing = await self._existing(space, dispatch, target, receipts=receipts)
                 if existing is None or existing.state is not DeliveryState.SUCCEEDED:
                     artifacts = await self._artifacts.for_dispatch(space, dispatch)
                     available = {PurePosixPath(a["name"]).name for a in artifacts if a["available"]}
@@ -348,6 +353,7 @@ class OutboundDelivery:
                     target,
                     title=str(row.value.get("title") or "Mission result"),
                     update_of=existing.update_of if existing else None,
+                    receipt_snapshot=receipts,
                 )
             except ValueError:
                 continue
@@ -358,22 +364,31 @@ class OutboundDelivery:
                 break
         return found
 
-    async def _existing(self, space: str, dispatch_id: str, target: str) -> DeliveryRecord | None:
+    async def _existing(
+        self,
+        space: str,
+        dispatch_id: str,
+        target: str,
+        *,
+        receipts: Sequence[DeliveryRecord] | None = None,
+    ) -> DeliveryRecord | None:
         key = delivery_key(make_delivery_id(dispatch_id, target))
-        stored = await self._state.get(space, key)
-        if stored is not None:
-            return parse_delivery_record(key, stored.value)
+        if receipts is None:
+            stored = await self._state.get(space, key)
+            if stored is not None:
+                return parse_delivery_record(key, stored.value)
+            receipts = await self.list(space)
+        else:
+            exact = next((r for r in receipts if delivery_key(r.delivery_id) == key), None)
+            if exact is not None:
+                return exact
         # Older owner API calls stored mixed-case GitHub URIs. Discovery lowercases the repo;
         # adopt its existing receipt instead of opening a duplicate PR under a new hash.
-        matches = []
-        for row in await self._state.list(space, prefix=DELIVERY_PREFIX):
-            prior_target = row.value.get("target")
-            if (
-                row.value.get("dispatch_id") == dispatch_id
-                and isinstance(prior_target, str)
-                and _canonical_target(prior_target) == _canonical_target(target)
-            ):
-                matches.append(parse_delivery_record(row.key, row.value))
+        matches = [
+            r
+            for r in receipts
+            if r.dispatch_id == dispatch_id and _matches_target(r.target, target)
+        ]
         if len(matches) > 1:
             raise ValueError("multiple previous publications match; inspect their exact targets")
         return matches[0] if matches else None
@@ -506,3 +521,14 @@ def _canonical_target(target: str) -> str:
     """GitHub repository names ignore case; an optional base-branch query does not."""
     location, separator, query = target.partition("?")
     return location.casefold() + separator + query if location.startswith("github://") else target
+
+
+def _matches_target(recorded: str, requested: str) -> bool:
+    """An unqualified inbox target may inherit one recorded base; explicit bases stay exact."""
+    if _canonical_target(recorded) == _canonical_target(requested):
+        return True
+    return (
+        requested.startswith("github://")
+        and "?" not in requested
+        and _canonical_target(recorded).partition("?")[0] == _canonical_target(requested)
+    )

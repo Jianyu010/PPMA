@@ -104,3 +104,40 @@ def test_ready_tool_always_requires_confirmation() -> None:
 
     tool = next(t for t in MANIFEST.tools if t.name == "code.ready_for_review")
     assert tool.requires_confirmation
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_status_reads_checks_once_and_brackets_them_with_pr_snapshots(
+    github: Any, monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    github.hit(7)
+    github.checks["sha7"] = [
+        {
+            "id": 1,
+            "name": "check",
+            "head_sha": "sha7",
+            "app": {"id": 1},
+            "status": "completed",
+            "conclusion": "success",
+        }
+    ]
+    client = github.client()
+    original = client._call
+    paths: list[str] = []
+
+    async def counted(method: str, path: str, **kwargs: Any) -> Any:
+        paths.append(path)
+        result = await original(method, path, **kwargs)
+        if changed and path.endswith("/pulls/7") and paths.count(path) == 2:
+            result["head"]["sha"] = "changed-head"
+        return result
+
+    monkeypatch.setattr(client, "_call", counted)
+    status, result = await Tools(client).run(
+        "pr_status", {"repo": "o/r", "number": 7, "required_checks": ["check"]}
+    )
+    assert status == "executed"
+    assert paths.count("/repos/o/r/commits/sha7/check-runs") == 1
+    assert paths.count("/repos/o/r/pulls/7") == 2
+    assert result["gate"]["passed"] is (not changed)

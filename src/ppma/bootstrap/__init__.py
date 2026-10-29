@@ -388,7 +388,7 @@ def _wire(
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
     activity = ActivityBoard(clock=clock, state=state)
-    repair_checkout = RepairCheckout(repositories, enabled=code_missions)
+    repair_checkout = RepairCheckout(repositories, enabled=code_missions, state=state)
     runtime = Runtime(
         wired.core,
         wired.router,

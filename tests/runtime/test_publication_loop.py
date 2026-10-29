@@ -1,7 +1,11 @@
 """Publication progression must retain evidence and refuse stale repair targets (#2003)."""
 
+from collections.abc import Sequence
+
 import pytest
 
+from ppma.api.inbox_delivery import DeliveryArgs
+from ppma.storage.ports.read import StateRecord
 from tests.runtime.test_outbound import _DISPATCH, _SPACE, _TARGET, _Wired
 
 
@@ -34,3 +38,35 @@ async def test_discovery_and_retry_adopt_a_legacy_mixed_case_repository_uri() ->
     candidates = await wired.service.candidates(_SPACE)
     assert candidates[0]["url"] == first.url
     assert candidates[0]["delivery_id"] == first.delivery_id
+
+
+@pytest.mark.anyio
+async def test_inbox_discovery_adopts_base_qualified_publication_without_losing_base() -> None:
+    wired = _Wired()
+    first = await wired.request(target="github://owner/repo?base=Release")
+    candidate = (await wired.service.candidates(_SPACE))[0]
+    assert candidate["url"] == first.url
+    assert candidate["delivery_id"] == first.delivery_id
+    # Native inbox arguments remain query-free; the old receipt is still discoverable.
+    DeliveryArgs(dispatch_id=_DISPATCH, target=candidate["target"], title="Publish")
+    again = await wired.request()
+    assert again.target == "github://owner/repo?base=Release"
+    assert len(wired.target.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_discovery_reads_the_delivery_history_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    wired = _Wired()
+    await wired.add_dispatch()
+    original = wired.state.list
+    scans = 0
+
+    async def counted(space: str, prefix: str = "") -> Sequence[StateRecord]:
+        nonlocal scans
+        if prefix == "deliveries/":
+            scans += 1
+        return await original(space, prefix=prefix)
+
+    monkeypatch.setattr(wired.state, "list", counted)
+    assert await wired.service.candidates(_SPACE)
+    assert scans == 1

@@ -373,7 +373,14 @@ class GitHub:
         """One issue or PR in the search-hit shape."""
         return dict(await self._call("GET", f"/repos/{repo}/issues/{number}"))
 
-    async def item(self, hit: dict[str, Any], *, detail: bool = False) -> Item:
+    async def item(
+        self,
+        hit: dict[str, Any],
+        *,
+        detail: bool = False,
+        pr_snapshot: dict[str, Any] | None = None,
+        check_snapshot: tuple[str | None, tuple[str, ...]] | None = None,
+    ) -> Item:
         """The view of one search hit. An open PR (or any with ``detail``) also gets its head,
         checks and reviews; a closed one is read from the hit alone, which keeps history cheap."""
         repo = "/".join(hit["repository_url"].split("/")[-2:])
@@ -395,10 +402,16 @@ class GitHub:
         if hit["state"] != "open" and not detail:
             merged = hit["pull_request"].get("merged_at") is not None
             return Item(kind="pr", state="merged" if merged else "closed", **base)
-        pr = await self._call("GET", f"/repos/{repo}/pulls/{base['number']}")
+        pr = (
+            pr_snapshot
+            if pr_snapshot is not None
+            else await self._call("GET", f"/repos/{repo}/pulls/{base['number']}")
+        )
         reviews = await self._reviews(repo, base["number"])
         head = str(pr["head"]["sha"])
-        checks, failing = await self.checks(repo, head)
+        checks, failing = (
+            check_snapshot if check_snapshot is not None else await self.checks(repo, head)
+        )
         submitted = [r for r in reviews if r.get("state") != "PENDING"]
         return Item(
             kind="pr",

@@ -12,6 +12,7 @@ from ppma.missions.checkout import CheckoutHarness
 from ppma.runtime import repair_checkout as preparation
 from ppma.runtime.outbound_github import GitHubPullRequestTarget, _git
 from tests.missions.test_checkout import _envelope, _RecordingHarness
+from tests.runtime.test_outbound import _Wired
 from tests.runtime.test_outbound_github import _PR_URL, _Api, _request
 from tests.runtime.test_publication_updates import UpdateApi
 
@@ -56,19 +57,23 @@ async def test_repair_gets_pr_head_and_appends_on_the_same_remote_branch(
     ).deliver(initial_request)
     assert initial.ok, initial.message
     assert initial.commit
+    wired = _Wired()
+    wired.target.receipt = initial
+    recorded = await wired.request()
+    assert recorded.branch == initial_request.branch
     # PPMA prepares that published PR head, not the approved source's older main.
     api = UpdateApi(head=initial.commit, branch=initial_request.branch)
     monkeypatch.setenv("PPMA_GITHUB_TOKEN", "fake")
     monkeypatch.setattr(preparation, "_git", local_git)
     monkeypatch.setattr(preparation, "_github_api", api)
     inner = _RecordingHarness()
-    envelope = replace(_envelope(workspace), work="code://github/owner/repo/pulls/9")
+    envelope = replace(_envelope(workspace), work="code://github/owner/repo/pulls/9", space="me")
     repositories = {"owner/repo": source}
     harness = CheckoutHarness(
         inner,
         repositories,
         code=True,
-        prepare=preparation.RepairCheckout(repositories, enabled=True),
+        prepare=preparation.RepairCheckout(repositories, enabled=True, state=wired.state),
     )
     await harness.run(envelope)
     repo = workspace / "repo"
@@ -123,3 +128,36 @@ def test_unmarked_existing_work_is_never_overwritten(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="refusing to overwrite"):
         preparation.prepare_pr_checkout(envelope, "owner/repo", "9")
     assert (repo / "keep.txt").read_text(encoding="utf-8") == "my uncommitted repair"
+
+
+def test_branch_prefix_without_recorded_publication_never_fetches_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PPMA_GITHUB_TOKEN", "fake")
+    monkeypatch.setattr(preparation, "_github_api", UpdateApi())
+
+    def forbidden(*args: Any) -> str:
+        raise AssertionError("git must not run")
+
+    monkeypatch.setattr(preparation, "_git", forbidden)
+    envelope = replace(_envelope(tmp_path), work="code://github/owner/repo/pulls/9", space="me")
+    with pytest.raises(ValueError, match="recorded delivery"):
+        preparation.prepare_pr_checkout(envelope, "owner/repo", "9")
+
+
+def test_changed_remote_head_is_not_authorized_by_an_older_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PPMA_GITHUB_TOKEN", "fake")
+    api = UpdateApi(head="c" * 40)
+    monkeypatch.setattr(preparation, "_github_api", api)
+
+    def forbidden(*args: Any) -> str:
+        raise AssertionError("git must not run")
+
+    monkeypatch.setattr(preparation, "_git", forbidden)
+    envelope = replace(_envelope(tmp_path), work="code://github/owner/repo/pulls/9", space="me")
+    known = ((_PR_URL, api.branch, "a" * 40),)
+    with pytest.raises(ValueError, match="recorded delivery"):
+        preparation.prepare_pr_checkout(envelope, "owner/repo", "9", known)
+    assert not (tmp_path / "repo").exists()

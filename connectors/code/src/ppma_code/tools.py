@@ -15,7 +15,7 @@ from typing import Any, Literal
 from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ppma_code.changes import payload
-from ppma_code.checks import gate_evidence
+from ppma_code.checks import gate_evidence, summarize
 from ppma_code.claiming import Claimer, Refused
 from ppma_code.github import GitHub, GitHubError, issue_body, text
 from ppma_code.holders import Claim
@@ -269,10 +269,15 @@ class Tools:
             raise Refused(str(exc)) from exc
         if "pull_request" not in hit:
             raise Refused(f"{args.key} is an issue, not a pull request.")
-        item = await self.github.item(hit, detail=True)
+        pr = dict(await self.github._call("GET", f"/repos/{args.repo}/pulls/{args.number}"))
+        runs, complete = await self.github.gate_runs(args.repo, str(pr["head"]["sha"]))
+        item = await self.github.item(
+            hit, detail=True, pr_snapshot=pr, check_snapshot=summarize(runs, complete=complete)
+        )
         login = await self.github.me()
         bodies = dict(item.review_text)
-        runs, complete = await self.github.gate_runs(args.repo, item.head or "")
+        # This second PR read brackets all paginated checks/statuses and review reads. It is
+        # intentional: a changed head must invalidate the evidence gathered for the old SHA.
         fresh = await self.github._call("GET", f"/repos/{args.repo}/pulls/{args.number}")
         return {
             **payload(item, login),

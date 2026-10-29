@@ -1106,7 +1106,8 @@ PR, repository, PPMA branch and expected head; the patch base must match. GitHub
 open PR and the remote head, then accepts only a normal fast-forward push. In code-enabled approved
 repositories, work bound to a PR is prepared at its verified same-repository PPMA head before the
 agent starts (`runtime/repair_checkout.py`); the shallow checkout retains no credentials/remotes and
-is preserved on resume. Commander never hands a publishing token to Missions.
+is preserved on resume. Preparation and resume require the PR URL, repository, branch and SHA to
+match a successful delivery in the same space. Commander never hands a publishing token to Missions.
 
 Draft creation and ready-for-review stay separate. The code connector's `ready_for_review` requires
 owner confirmation and an expected SHA. `pr_status(required_checks=[...])` reports the named gates'

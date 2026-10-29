@@ -816,7 +816,8 @@ the Feed shows these details and requires a new confirmation. The target verifie
 and remote head, uses a normal fast-forward push, and never opens a replacement PR for an update.
 Repairs should bind their work to `code://github/<owner>/<repo>/pulls/<number>`: when code execution
 is enabled and the repository is approved, PPMA prepares that open same-repository PPMA PR's exact
-head before the agent runs, without giving it credentials. Resuming preserves its edits.
+head before the agent runs, without giving it credentials. Preparation and resume require the PR
+URL, repository, branch and SHA to match a successful same-space delivery. Resuming preserves edits.
 
 Delivery records add `requested_via` (`owner_api`, `feed_confirmation`, or `unknown` for old records),
 `command_id`, `decision_id`, `patch_sha256`, `update_of`, `expected_head`, and `update_url`. These

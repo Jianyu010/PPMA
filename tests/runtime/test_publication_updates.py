@@ -79,9 +79,10 @@ async def test_lost_receipt_reuses_the_already_advanced_pr_head() -> None:
 
 
 @pytest.mark.anyio
-async def test_runtime_binds_a_later_dispatch_to_a_recorded_publication() -> None:
+@pytest.mark.parametrize("target", [_TARGET, "github://owner/repo?base=Release"])
+async def test_runtime_binds_a_later_dispatch_to_a_recorded_publication(target: str) -> None:
     wired = _Wired()
-    prior = await wired.request()
+    prior = await wired.request(target=target)
     # A later reviewed mission was built against the published head.
     wired.base = prior.commit or ""
     await wired.add_dispatch()
