@@ -244,7 +244,7 @@ jobs:
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
           printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
-            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 \
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
               -H "Accept: application/vnd.github+json" \
               -o "$RUNNER_TEMP/stable-tree.tar.gz" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$sha"
@@ -254,15 +254,19 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
           case "$(uname -m)" in aarch64 | arm64) arch=arm64 ;; *) arch=x64 ;; esac
           zip="electron-v$version-linux-$arch.zip"
-          curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 -o "$RUNNER_TEMP/SHASUMS256.txt" \
+          # #1922: plain --retry does not retry a dropped TLS stream. On 2026-10-29 this fetch
+          # died with "OpenSSL SSL_read: unexpected eof" after all three attempts, which left
+          # the install case with no release.json and the receipt unable to say why.
+          curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
+            -o "$RUNNER_TEMP/SHASUMS256.txt" \
             "https://github.com/electron/electron/releases/download/v$version/SHASUMS256.txt"
           want=$(grep " \*\{0,1\}$zip\$" "$RUNNER_TEMP/SHASUMS256.txt" | cut -d' ' -f1)
           [[ "$want" =~ ^[0-9a-f]{64}$ ]] || exit 2
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma"
           mkdir -p "$cache"
           if [ ! -f "$cache/$zip" ] || [ "$(sha256sum "$cache/$zip" | cut -d' ' -f1)" != "$want" ]; then
-            curl -fsSL --connect-timeout 10 --max-time 600 --retry 2 -o "$RUNNER_TEMP/$zip" \
-              "${ELECTRON_MIRROR%/}/v$version/$zip"
+            curl -fsSL --connect-timeout 10 --max-time 600 --retry 2 --retry-all-errors \
+              -o "$RUNNER_TEMP/$zip" "${ELECTRON_MIRROR%/}/v$version/$zip"
             [ "$(sha256sum "$RUNNER_TEMP/$zip" | cut -d' ' -f1)" = "$want" ] || {
               echo "::error::$zip does not match Electron's SHASUMS256.txt"; exit 2; }
             mv "$RUNNER_TEMP/$zip" "$cache/$zip"

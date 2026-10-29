@@ -563,3 +563,22 @@ def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "stable ppma-v0.1.0"
+
+
+def test_the_install_prefetch_retries_a_dropped_tls_stream() -> None:
+    """#1922: a plain --retry gave up on "OpenSSL SSL_read: unexpected eof" after three tries.
+
+    The install case gets no release.json when this fetch fails, so the lane spends the install
+    window and reports nothing. Every fetch that feeds it must retry transport errors too.
+    """
+    weekly = _jobs()["weekly"]
+    stable = next(step for step in weekly["steps"] if step.get("id") == "stable")
+    for need in (
+        '"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$sha"',
+        "SHASUMS256.txt",
+        '"${ELECTRON_MIRROR%/}/v$version/$zip"',
+    ):
+        assert need in stable["run"]
+    # One per fetch that feeds the install case: the stable tree, Electron's SHASUMS256.txt
+    # (the one that failed) and the Electron zip from the mirror.
+    assert stable["run"].count("--retry-all-errors") == 3

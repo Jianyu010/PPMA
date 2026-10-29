@@ -596,3 +596,20 @@ def test_the_installer_says_how_to_reach_ppma_from_a_new_terminal(tmp_path: Path
     assert "To run 'ppma' from a new terminal" in fresh
     assert "uv tool update-shell" in fresh
     assert hint(f"{bindir}:/usr/bin:/bin", bindir) == ""  # already on PATH: nothing to say
+
+
+def test_every_installer_download_gives_up_on_a_stalled_transfer() -> None:
+    """#1922: a Weekly clean install burned its whole window on a fetch that never moved.
+
+    The installer's own downloads must bound the *wait*, not the throughput: a transfer that
+    stops making progress aborts within the stall window, while a slow link that keeps moving
+    still gets the full attempt. uv's installer is downloaded first, so a refused fetch is this
+    script's error rather than a piped installer's silent no-op.
+    """
+    text = INSTALL.read_text(encoding="utf-8")
+    stall = "--speed-limit 1024 --speed-time 30"
+    assert f"{stall} https://astral.sh/uv/install.sh" in text
+    assert '-o "$WORK/uv-install.sh"' in text
+    assert 'sh "$WORK/uv-install.sh"' in text
+    assert f'{stall} "$BASE/$ZIP"' in text
+    assert f'{stall} "$BASE/SHASUMS256.txt"' in text

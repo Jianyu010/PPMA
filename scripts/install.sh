@@ -254,7 +254,14 @@ if ! command -v uv >/dev/null 2>&1; then
     PATH="$HOME/.local/bin:$PATH"
   else
     say "Installing uv (Python package manager)"
-    curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null
+    # #1922: download first (a stalled or refused fetch is this script's error, not a piped
+    # installer's silent no-op), with the same stall bound as the desktop runtime download.
+    curl -LsSf --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 \
+      --speed-limit 1024 --speed-time 30 https://astral.sh/uv/install.sh \
+      -o "$WORK/uv-install.sh" ||
+      die "installing uv failed (a stalled or refused download; see the curl error above)"
+    env UV_NO_MODIFY_PATH=1 sh "$WORK/uv-install.sh" >/dev/null ||
+      die "the uv installer failed"
     PATH="$HOME/.local/bin:$PATH"
   fi
 fi
@@ -374,8 +381,15 @@ BASE="https://github.com/electron/electron/releases/download/v$ELECTRON_VERSION"
 mkdir -p "$CACHE_DIR"
 if [ ! -f "$CACHE_DIR/$ZIP" ]; then
   say "Downloading the desktop runtime (Electron $ELECTRON_VERSION)"
-  curl -fL --progress-bar "$BASE/$ZIP" -o "$WORK/$ZIP"
-  curl -fsSL "$BASE/SHASUMS256.txt" -o "$WORK/SHASUMS256.txt"
+  # #1922: bound the wait, not the throughput. --speed-limit/--speed-time abort a transfer that
+  # has stopped making progress (a stalled TLS stream) within 30 s, while a slow link that keeps
+  # moving still gets the whole window; --retry-all-errors keeps a dropped stream retryable.
+  curl -fL --progress-bar --connect-timeout 15 --retry 3 --retry-delay 2 \
+    --speed-limit 1024 --speed-time 30 "$BASE/$ZIP" -o "$WORK/$ZIP" ||
+    die "downloading the desktop runtime failed (a stalled or refused download)"
+  curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 2 \
+    --speed-limit 1024 --speed-time 30 "$BASE/SHASUMS256.txt" -o "$WORK/SHASUMS256.txt" ||
+    die "fetching Electron's checksum list failed (a stalled or refused download)"
   expected="$(grep " \*\{0,1\}$ZIP\$" "$WORK/SHASUMS256.txt" | cut -d' ' -f1)"
   if command -v shasum >/dev/null 2>&1; then
     actual="$(shasum -a 256 "$WORK/$ZIP" | cut -d' ' -f1)"
