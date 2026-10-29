@@ -103,6 +103,7 @@ jobs:
     # `UV_LOCK_TIMEOUT` keeps a lock left by a killed run from holding a step for five minutes.
     steps:
       - name: Fetch exact main tree via GitHub API
+        id: tree
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,17 +166,29 @@ jobs:
         # `if-no-files-found: error` upload had nothing to publish and the red run carried no
         # receipt at all — the reader could not tell a broken lane from a broken GUI (#1921).
         # This runs before the case steps so the receipt exists even if they are then cut short.
-        if: ${{ !cancelled() && (steps.install.outcome != 'success' || steps.browser.outcome != 'success') }}
+        if: ${{ always() && (steps.install.outcome != 'success' || steps.browser.outcome != 'success') }}
         shell: bash
         env:
+          TREE_OUTCOME: ${{ steps.tree.outcome }}
           INSTALL_OUTCOME: ${{ steps.install.outcome }}
           BROWSER_OUTCOME: ${{ steps.browser.outcome }}
         run: |
           set -euo pipefail
           mkdir -p .ppma/gui-results
-          printf '{"candidate_sha":"%s","state":"NOT_RUN","reason":"install=%s browser=%s"}\n' \
-            "$GITHUB_SHA" "$INSTALL_OUTCOME" "$BROWSER_OUTCOME" \
-            > .ppma/gui-results/not-run.json
+          # Name the step that actually broke the lane: when the tree fetch fails, the install and
+          # the browser are `skipped`, and "install=skipped browser=skipped" would name nothing.
+          reason=""
+          for pair in "tree=$TREE_OUTCOME" "install=$INSTALL_OUTCOME" "browser=$BROWSER_OUTCOME"; do
+            name=${pair%%=*}
+            outcome=${pair#*=}
+            case "$outcome" in
+              failure | cancelled) reason="${reason:+$reason,}$name=$outcome" ;;
+            esac
+          done
+          [ -n "$reason" ] ||
+            reason="tree=$TREE_OUTCOME,install=$INSTALL_OUTCOME,browser=$BROWSER_OUTCOME"
+          printf '{"candidate_sha":"%s","state":"NOT_RUN","reason":"%s"}\n' \
+            "$GITHUB_SHA" "$reason" > .ppma/gui-results/not-run.json
           cat .ppma/gui-results/not-run.json
 
       - name: Execute isolated EN/ZH request-box and Settings control cases

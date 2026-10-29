@@ -323,7 +323,8 @@ Chromium is provisioned. The canonical `tests.scenarios` run starts only when
 both the install and the browser step succeeded: otherwise every case fails at
 `BrowserType.launch` and the receipt reports the GUI controls as broken when the
 cause is a missing browser (#1921). A failed install or browser step also writes
-`.ppma/gui-results/not-run.json` — the SHA and which of the two steps failed — because the
+`.ppma/gui-results/not-run.json` — the SHA and which step failed (`tree`, `install` or `browser`,
+with all three outcomes when none failed outright) — because the
 upload keeps `if-no-files-found: error`: without it a lane that never reached a GUI case
 publishes no artifact at all, and the red run cannot be told apart from a broken GUI (#1921).
 The job has a **100-minute** outer cap, including headroom for evidence upload

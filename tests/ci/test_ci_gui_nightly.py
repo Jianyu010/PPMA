@@ -173,12 +173,18 @@ def test_a_failed_install_or_browser_leaves_a_receipt_for_the_red_run() -> None:
     steps = _workflow(GUI)["jobs"]["report"]["steps"]
     blocked = next(step for step in steps if step.get("id") == "blocked")
     assert (
-        blocked["if"] == "${{ !cancelled() && (steps.install.outcome != 'success' "
+        blocked["if"] == "${{ always() && (steps.install.outcome != 'success' "
         "|| steps.browser.outcome != 'success') }}"
     )
     assert ".ppma/gui-results/not-run.json" in blocked["run"]
     assert '"candidate_sha"' in blocked["run"]
     assert '"state":"NOT_RUN"' in blocked["run"]
+    # F1: with the tree fetch failed, install and browser are `skipped`; the receipt must name the
+    # step that actually broke the lane, not repeat two skips.
+    assert "TREE_OUTCOME" in blocked["env"]
+    assert "failure | cancelled" in blocked["run"]
+    tree = next(step for step in steps if step.get("id") == "tree")
+    assert tree["name"] == "Fetch exact main tree via GitHub API"
     # It must run before the case steps, so a later cut-short step cannot remove the receipt.
     order = [step.get("id") for step in steps]
     assert order.index("browser") < order.index("blocked") < order.index("execute")
