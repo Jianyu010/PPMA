@@ -85,7 +85,12 @@ async def _take(root: Path, events: int) -> tuple[list[tuple[str, str]], list[st
             v0.event("notes.page_saved", payload={"title": f"note {index}"})
             for index in range(events)
         ]
-        await v0.post(app, *posted)
+        # Compare the same trace, including Commander wake boundaries. Posting all three
+        # together lets shadow I/O alter burst coalescing, so one take can legitimately have
+        # an extra semantic silence decision (#1882). Do not filter that decision out.
+        for message in posted:
+            await v0.post(app, message)
+            assert await app.state.runtime.settle(timeout=10), "each event must finish its wake"
         return await _decisions(app, expected=events), [message.id for message in posted]
 
 
