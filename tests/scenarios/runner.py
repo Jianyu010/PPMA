@@ -25,6 +25,7 @@ from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from tests.scenarios import case_checks, invariants
 from tests.scenarios.child_usage import wait_with_child_usage
+from tests.scenarios.observed_usage import observed_inference_usage
 from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -620,6 +621,11 @@ def _case_result(
         d9, hard_failure = _d9_attempt(scenario, artifact_dir, secrets=handed + endpoint_secrets)
         result["d9_invariants"] = d9
         result["case_invariants"] = _case_invariants(artifact_dir)
+        # Only allowlisted numeric counters; never promote a local status snapshot
+        # to a trusted vote or invent missing provider/cost measurements.
+        observed = observed_inference_usage(artifact_dir)
+        if observed is not None:
+            result["observed_inference"] = observed
 
     # These assertions come from checked-in test code, not independently
     # authenticated Actions or physical-model cost accounting. They can only
