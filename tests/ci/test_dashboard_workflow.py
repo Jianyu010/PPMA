@@ -35,6 +35,33 @@ def test_the_board_watches_this_repository_only() -> None:
         assert any(re.search(pattern, name) for name in names), f"{pattern} matches no workflow"
 
 
+WEEKLY_WORKFLOWS = (
+    "Weekly proof (read-only)",
+    "Weekly checkpoint (create-only)",
+    "Weekly manual rollback (attested)",
+    "Cadence evidence (report-only)",
+)
+
+
+def test_the_weekly_lane_pin_keeps_every_weekly_workflow() -> None:
+    """A configured lane kind replaces the collector's defaults instead of extending them (#2015).
+
+    Pinning one extra name is what draws `Cadence evidence`; forgetting the default `weekly` word
+    in the same key would take the three `Weekly*` workflows off the calendar at the same time, so
+    both halves are asserted here rather than left to the collector's merge order.
+    """
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    weekly = config["workflows"]["weekly"]
+    assert any(re.search("weekly", pattern, re.I) for pattern in weekly), (
+        "the pin must repeat the default word it replaces"
+    )
+    names = workflow_names()
+    drawn = {name for name in names if any(re.search(p, name, re.I) for p in weekly)}
+    for name in WEEKLY_WORKFLOWS:
+        assert name in names, f"{name} is no longer a workflow name"
+        assert name in drawn, f"{name} would fall out of the weekly lane"
+
+
 def test_the_workflow_collects_with_read_only_permissions() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     block = re.search(r"(?ms)^permissions:\n(.*?)^\S", source)

@@ -152,6 +152,15 @@ in front of the loopback server. [`dashboard/deploy/`](../dashboard/deploy/READM
 units, the nginx site and the install steps. Anyone with the URL and the shared password can read
 the board; no one can write to the repository through it.
 
+### Which copy to read
+
+The team copy on `ppma-ci-cn` is the one to read for "what happened today": its 30-minute timer
+re-collects, so it is never more than half an hour old. The `Dashboard` workflow's artifact is a
+snapshot built once a day (03:17 UTC, retained 30 days); it answers what the board looked like at
+that hour, not what it looks like now, so a run from the same afternoon is simply absent from it.
+Both copies read `dashboard/board-config.ppma.json`, so a workflow outside the configured lanes is
+missing from both — its absence on one copy never means the other draws it.
+
 The publisher path stays closed:
 
 - `dashboard/publish.py` is only run with `GSB_ALLOW_PRIVATE=1` and without `--publish-repo`; the
@@ -198,15 +207,21 @@ It counts days, not runs, it never compares against the cron's exact date, and t
 the expectation because its slot may not have fired yet, so it is an estimate of a missing layer,
 not a slot audit; a lane with no run at all prints "窗口内没有 run（还没有匹配的定时工作流跑过）"
 instead of a shortfall. All three layers are read from the `schedule` list, so one read sets the
-same coverage for each; a workflow joins its lane by name — `weekly` / `每周` for the weekly lane,
-`bi-weekly` / `biweekly` / `双周` / `每两周` for the bi-weekly one, with the longer name matched
-first. The board therefore shows a layer the day its workflow starts running, and an increasing
-`估算缺 K` is what surfaces a layer that stopped firing.
+same coverage for each. A workflow joins its lane by name: the collector's defaults look for
+`weekly` / `每周` in the weekly lane and `bi-weekly` / `biweekly` / `双周` / `每两周` in the
+bi-weekly one, the longer name first — and a configured lane key **replaces** those defaults rather
+than extending them, so the Configuration section below, not this list, says which names PPMA
+actually uses. The board therefore shows a layer the day its workflow starts running, and an
+increasing `估算缺 K` is what surfaces a layer that stopped firing.
 
-PPMA has no weekly or bi-weekly workflow yet, so both rows read "窗口内没有 run" until one exists;
-the names are recognised by the collector's defaults rather than by `board-config.ppma.json`,
-because `tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a real
-workflow. Pin the name in the config once the workflow is there.
+PPMA has three weekly workflows — `Weekly proof`, `Weekly checkpoint` and `Weekly manual rollback`
+— recognised by the collector's default `weekly` word, and the weekly lane also covers
+`Cadence evidence (report-only)`, which `board-config.ppma.json` pins because its name carries no
+`weekly`. A configured lane key replaces the collector's defaults for that kind, so the pin repeats
+the default word — and the defaults' `每周` / `每週` spellings are therefore not active while the
+lane is pinned; `tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a
+real workflow name, so a lane can be pinned but never invented. `biweekly` stays unpinned: PPMA has
+no such workflow yet, and its row reads "窗口内没有 run".
 
 ### History between collections
 
@@ -253,7 +268,7 @@ names to the lanes:
 | --- | --- |
 | `gate` | `CI`, `Gate`, `Gate queue` |
 | `daily` | `Nightly` |
-| `weekly` | by name from the collector's defaults: `weekly` / `每周` / `每週` |
+| `weekly` | pinned here: `(?i)weekly` (the collector's default word, repeated because the pin replaces the defaults) and `(?i)cadence evidence` — `Weekly proof`, `Weekly checkpoint`, `Weekly manual rollback`, `Cadence evidence (report-only)` |
 | `biweekly` | likewise: `bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週` |
 | `release` | `Release PPMA`, `Release contracts` |
 
