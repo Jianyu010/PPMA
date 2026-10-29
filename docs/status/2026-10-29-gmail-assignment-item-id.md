@@ -44,3 +44,17 @@
   task. When a mail's task words, with the course out, are the stored ones, the assignment keeps
   the task and its evidence text it already has, so the mail takes the restatement path and emits
   nothing.
+- 2026-10-30 — **A course-less notice that fits two courses folds onto neither (#1279 review F7)**:
+  with "CS 101 Problem Set 3" and "MATH 2140 Problem Set 3" both stored for one thread, a later
+  "Re: Problem Set 3" matched both after each course was stripped, and the fold took whichever row
+  SQLite returned first, so the reply's moved deadline landed on the other course's assignment.
+  `_same_task` now collects every stored task it could fold onto and, when those tasks name more
+  than one course, folds onto none: the reply is reported as its own assignment with its own id
+  instead of overwriting a deadline it cannot be shown to name.
+- 2026-10-30 — **A restatement that adds a non-numeric modifier reports nothing (#1279 review F8)**:
+  `_same_task` folds "Problem Set 3" and "Problem Set 3 draft" into one assignment, but
+  `_keeps_identity` restored the stored task only when the course-less word sets were equal, so
+  such a reply kept the longer wording, `_restates` compared two different task strings and the
+  connector queued a `changed` event that replaced the entry's task and moved nothing. The restore
+  now uses the fold's own containment rule (`_same_words`), so a modifier that carries no number
+  leaves the stored task and evidence in place and the mail takes the restatement path.

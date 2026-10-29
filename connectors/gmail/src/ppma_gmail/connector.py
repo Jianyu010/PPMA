@@ -224,6 +224,9 @@ def _keeps_identity(previous: dict[str, Any], content: dict[str, Any]) -> dict[s
     rewrite the task to its shorter wording, which would report a change that changed nothing and
     lose the course from the task's text (#1279 review F6): a mail whose task words, once the
     course is out, are the stored ones keeps the task and evidence the assignment already has.
+    The same holds for a restatement that adds a non-numeric modifier ("— revised", "reminder"):
+    the fold reads it as the same assignment, so the stored task stays and the mail reports
+    nothing (#1279 review F8).
     """
     stored_course = previous.get("course")
     course = stored_course if isinstance(stored_course, str) else None
@@ -231,7 +234,7 @@ def _keeps_identity(previous: dict[str, Any], content: dict[str, Any]) -> dict[s
         content = {**content, "course": course}
     mine = _task_words(education.task_slug(str(content.get("task") or "")), course)
     theirs = _task_words(education.task_slug(str(previous.get("task") or "")), course)
-    if mine and mine == theirs and content.get("task") != previous.get("task"):
+    if mine and content.get("task") != previous.get("task") and _same_words(mine, theirs):
         return {
             **content,
             "task": previous.get("task"),
@@ -546,11 +549,12 @@ class GmailConnector:
         "Homework 4", "CS 101 Problem Set 3" and "CS 101 Problem Set 4", and "CS 101 Quiz" and
         "CS 101 Quiz 2" stay two. Two courses' tasks that share a task name are two as well, so
         when both sides name a course and the courses differ, nothing folds (#1279 review F1, F2,
-        F3, F4).
+        F3, F4). A notice that names no course and fits two courses' tasks fits neither, so it
+        folds onto no stored assignment rather than whichever came first (#1279 review F7).
         """
         wanted = _task_words(notice.slug, notice.course)
         wanted_course = education.task_slug(notice.course) if notice.course else None
-        best: tuple[int, tuple[Any, ...]] | None = None
+        found: list[tuple[int, tuple[Any, ...], str | None]] = []
         for key, slug, payload in conn.execute(
             "SELECT key, slug, payload FROM gmail_assignments WHERE thread_id=?",
             (notice.thread_id,),
@@ -564,10 +568,11 @@ class GmailConnector:
             other = _task_words(str(slug), raw_course)
             if not _same_words(wanted, other):
                 continue
-            shared = len(wanted & other)
-            if best is None or shared > best[0]:
-                best = (shared, (key, payload))
-        return best[1] if best is not None else None
+            found.append((len(wanted & other), (key, payload), stored_course))
+        courses = {course for _, _, course in found if course is not None}
+        if len(courses) > 1:
+            return None
+        return max(found, key=lambda match: match[0])[1] if found else None
 
     async def sync(self) -> bool:
         async with self._lock:

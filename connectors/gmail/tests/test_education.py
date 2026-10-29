@@ -1118,6 +1118,64 @@ async def test_a_course_less_restatement_reports_nothing(tmp_path: Path) -> None
 
 
 @pytest.mark.anyio
+async def test_a_course_less_reply_to_two_courses_tasks_names_neither(tmp_path: Path) -> None:
+    """#1279 review F7: with "Problem Set 3" stored for two courses in one thread, a reply that
+    names the task alone fits either, so it folds onto neither and both deadlines stand."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(upstream, "cs", "CS 101 Problem Set 3 due November 3, 2026", "", thread="joint-ps3")
+    receive(
+        upstream, "math", "MATH 2140 Problem Set 3 due November 5, 2026", "", thread="joint-ps3"
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        receive(
+            upstream,
+            "reply",
+            "Re: Problem Set 3",
+            "Now due November 7, 2026.",
+            thread="joint-ps3",
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 3
+    first, second, reply = found
+    assert reply["payload"]["change"] == "new", "the reply fits neither course's assignment"
+    assert reply["payload"]["id"] not in (first["payload"]["id"], second["payload"]["id"])
+    assert reply["payload"]["due"]["at"] == "2026-11-07"
+
+
+@pytest.mark.anyio
+async def test_a_restatement_that_adds_a_modifier_reports_nothing(tmp_path: Path) -> None:
+    """#1279 review F8: "draft" adds a word but no number, so the fold reads the reply as the same
+    assignment and the same deadline, and nothing is reported."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(upstream, "hw1", "CS 101 Problem Set 3 due November 3, 2026", "", thread="cs-ps3")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        receive(
+            upstream,
+            "hw2",
+            "Re: CS 101 Problem Set 3 draft",
+            "Still due November 3, 2026.",
+            thread="cs-ps3",
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    assert len(assignments(messages)) == 1, "the reply restates the assignment and reports nothing"
+
+
+@pytest.mark.anyio
 async def test_a_reminder_with_the_same_deadline_is_not_a_change(tmp_path: Path) -> None:
     upstream = FakeGmail()
     messages: dict[str, Any] = {}
