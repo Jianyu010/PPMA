@@ -846,7 +846,13 @@ class LocalRouterAgent:
                         add_known(spent_usage, terminal.usage) if own_calls else spent_usage,
                         unmeasured or (own_calls > 0 and terminal.usage is None),
                     )
-                self._record(first, None, reason_for(terminal), latency_ms=self._since(started))
+                self._record(
+                    first,
+                    None,
+                    reason_for(terminal),
+                    not_asked=dropped is not None,
+                    latency_ms=self._since(started),
+                )
                 raise
             if index:
                 logger.info("routing: %s answered %s after one switch", target, request.task)

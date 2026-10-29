@@ -2021,6 +2021,22 @@ def test_a_filter_is_counted_even_when_the_api_then_fails() -> None:
     assert counts.last_reason == "error"
 
 
+def test_a_filter_is_counted_when_the_api_refuses_the_ask_outright() -> None:
+    """#2072: a permanent refusal stops the route where the loop's own exit is never reached.
+
+    The count describes the same set of asks either way: the local model was dropped by the step-2
+    filter, so it was never handed this ask, and the API's refusal does not change that.
+    """
+    api = Leg("api", error=PermanentInferenceError("the request is not acceptable"))
+    local, stats = Leg("local"), SwitchStats()
+    router = _router(api, local, _view(room=8192), stats=stats)
+    with pytest.raises(PermanentInferenceError, match="not acceptable"):
+        _run(router, _with_text(4 * 262_144))
+    assert local.seen == [], "the filter fires before anything is sent to the local engine"
+    counts = stats.snapshot()
+    assert counts.not_asked == 1, "the local leg was never sent the ask, and the count says so"
+
+
 def test_a_local_failure_is_not_counted_as_an_ask_it_was_not_given() -> None:
     """The ordinary switch: the local engine was asked and did not answer, so nothing is a skip."""
     api = ApiLeg("api")
