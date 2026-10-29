@@ -73,7 +73,8 @@ release checks. A gray *skipped* job does not mean a passing end-to-end test.
   `E2E_NIGHTLY_ENABLED=true` and a valid `E2E_NIGHTLY_ISSUE` in repository
   variables. The Stage-A inventory, exact fingerprint, issue eligibility,
   per-target cap, and execution receipt remain mandatory.
-- Manual diagnostic: repository owner `Jianyu010` can use
+- Manual diagnostic: the two explicitly authorized PPMA operators
+  `Jianyu010` and `lh913137941` can use
   **Actions → Nightly → Run workflow**, branch `main`, `night=true`,
   `e2e_issue=<Stage-A-eligible Issue number>`, `e2e_route=offline-check`,
   `e2e_max_calls=10`, and `e2e_allow_live=false`. This runs a
