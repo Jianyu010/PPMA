@@ -61,7 +61,11 @@ def observed_inference_usage(artifact_dir: Path) -> dict[str, Any] | None:
     """
     path = artifact_dir / "status.json"
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_STATUS_BYTES:
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or path.stat().st_size > MAX_STATUS_BYTES
+        ):
             return None
         status = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError):
