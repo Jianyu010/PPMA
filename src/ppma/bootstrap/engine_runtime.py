@@ -2271,6 +2271,33 @@ class EngineManager:
             view = self._routing_view()
             return view, (binding or {}).get("base_url")
 
+    def _restore_local(
+        self,
+        settings: RoutingSettings,
+        mode: DeploymentMode,
+        binding: dict[str, Any] | None,
+        selection: CatalogSelection | None,
+    ) -> None:
+        """Put the local binding and the switch back as they were before a failed delete (§8.2).
+
+        A delete that removes nothing has to leave the owner where they started. The release it runs
+        first is what makes the delete safe, not a change they asked for, so routing off and the
+        binding gone would be a move back to the API that the "nothing was removed" answer never
+        mentions. Only the routing state is restored: a migration flag the release resolved stays
+        resolved, because the saved switch is still written in today's semantics (A09).
+        """
+        with self._guard, self._update_lock:
+            self._persist(
+                self._config,
+                self._dispatch,
+                routing=settings,
+                local=_local_payload(mode, binding, self._local_trust, selection),
+            )
+            self._local_mode, self._local_binding = mode, binding
+            self._local_selection = selection
+            self._routing = settings
+            self._bind_local()
+
     async def detach_local(self) -> RoutingView:
         """Forget the local engine, switch routing off and stop a runtime PPMA started (§8.1).
 
@@ -2295,6 +2322,9 @@ class EngineManager:
         its files are going away, but the service itself is deliberately *not* stopped yet: the same
         daemon that holds the model is the only thing that can delete it. Only a successful delete
         ends the runtime PPMA started, and the owner's API configuration is never part of this.
+        The release is not a move the owner asked for, so a delete that removes nothing (the reply
+        bound passed, or the runtime refused) puts the binding and the switch back exactly as they
+        were before answering (§8.2).
 
         Two refusals carry the whole safety story, and both are answers rather than best efforts: a
         model the owner already held before PPMA pulled it, and one whose origin was never recorded,
@@ -2311,22 +2341,30 @@ class EngineManager:
                 "this model was already on the machine before PPMA asked for it, so it is not "
                 "PPMA's to delete; remove it with the local runtime the owner uses"
             )
+        # What the release below overwrites, kept so a delete that removes nothing can put it back.
+        state = (self._routing, self._local_mode, self._local_binding, self._local_selection)
         _, endpoint = self._release()
-        # The binding is gone, so no new send can start; the ones already writing hold the binding
-        # they froze, and cutting them off would fail a reply the owner is waiting for. They get the
-        # same bound a reply has, and a send that outlives its own deadline is reported rather than
-        # deleted out from under (§8.2, D15).
-        if not await self.local_sends.wait_idle(REPLY_DRAIN_SECONDS):
-            raise ValueError(
-                "a local reply is still being written, so the model was not deleted; try again "
-                "when it finishes"
-            )
         try:
-            await asyncio.to_thread(self._install_runtime.remove, job.model)
-        except LocalRuntimeError as exc:
-            raise ValueError(
-                f"the local runtime could not delete {job.model} ({exc}); nothing was removed"
-            ) from exc
+            # The binding is gone, so no new send can start; the ones already writing hold the
+            # binding they froze, and cutting them off would fail a reply the owner is waiting for.
+            # They get the same bound a reply has, and a send that outlives its own deadline is
+            # reported rather than deleted out from under (§8.2, D15).
+            if not await self.local_sends.wait_idle(REPLY_DRAIN_SECONDS):
+                raise ValueError(
+                    "a local reply is still being written, so the model was not deleted; try again "
+                    "when it finishes"
+                )
+            try:
+                await asyncio.to_thread(self._install_runtime.remove, job.model)
+            except LocalRuntimeError as exc:
+                raise ValueError(
+                    f"the local runtime could not delete {job.model} ({exc}); nothing was removed"
+                ) from exc
+        except BaseException:
+            # Nothing was removed, so nothing may be left changed. A cancellation lands here too:
+            # the owner's own interrupt has to leave them bound to the model they still have.
+            self._restore_local(*state)
+            raise
         self.install_jobs.mark_removed(job.job_id)
         stopped = await asyncio.to_thread(self._stop_managed, endpoint)
         if stopped is not None:

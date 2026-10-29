@@ -3099,6 +3099,61 @@ def test_a_reply_that_outlives_its_own_bound_is_reported_rather_than_cut(
         assert client.get("/_local/routing").json()["local"]["installed_model"] == PINNED.model
 
 
+def test_a_delete_that_times_out_puts_the_engine_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete that removes nothing leaves the owner where they were: bound, and still switched on.
+
+    The release that runs before the wait is what makes the delete safe, but it is not a change the
+    owner asked for. Leaving routing off and the binding gone turned "nothing was removed" into a
+    move back to the API that no answer mentioned, after a refusal that said it changed nothing.
+    """
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        _installed(client, runtime)
+        manager.local_sends.begin()
+        monkeypatch.setattr("ppma.bootstrap.engine_runtime.REPLY_DRAIN_SECONDS", 0.0)
+        refused = client.delete("/_local/routing/local/model")
+        assert refused.status_code == 409
+        body = client.get("/_local/routing").json()
+        assert (body["settings"]["enabled"], body["local"]["model"]) == (True, PINNED.model)
+        saved = json.loads((tmp_path / "engines.json").read_text(encoding="utf-8"))
+        assert saved["routing"]["enabled"] is True
+        assert saved["local"]["binding"]["model"] == PINNED.model
+
+
+def test_a_delete_the_runtime_refuses_puts_the_engine_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other refusal after the release: the runtime could not remove the files."""
+
+    class _Stuck(_FakeRuntime):
+        """Refuses the delete the way a daemon with the model still loaded would."""
+
+        def remove(self, model: str) -> None:
+            raise LocalRuntimeError("the store is busy")
+
+    _fixed_machine(monkeypatch)
+    runtime = _Stuck()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        _installed(client, runtime)
+        refused = client.delete("/_local/routing/local/model")
+        assert refused.status_code == 409
+        assert "nothing was removed" in refused.json()["detail"]
+        body = client.get("/_local/routing").json()
+        assert (body["settings"]["enabled"], body["local"]["model"]) == (True, PINNED.model)
+        assert any(held.model == PINNED.model for held in runtime.models())
+
+
 # --- deleting is newest-first, and the model before it comes back (D12, §8.2) ---------------
 
 
