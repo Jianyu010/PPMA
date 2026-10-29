@@ -1929,6 +1929,28 @@ def test_unknown_media_classes_never_block_the_local_model() -> None:
     assert (answer.provenance.adapter, answer.text) == ("local", "from local")
 
 
+def test_a_background_ask_is_not_refused_for_a_class_nobody_declared() -> None:
+    """A gate ask carrying a picture is still work: unknown is not a refusal for it either.
+
+    The stricter reading refused this one on the strength of a declaration nobody made, so a
+    local-only install answered it with budget exhaustion instead of the model it installed.
+    """
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(media=None, room=32768))
+    answer = _run(router, replace(_with_file(), task="ingest.gate"))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert len(local.seen[0].attachments) == 1, "the file is what the gate ask carries"
+
+
+def test_a_background_ask_is_refused_a_class_the_model_declares_not_reading() -> None:
+    """A declared set still filters: the widening is about unknown, not about every background."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(media=("text",), room=32768))
+    answer = _run(router, replace(_with_file(), task="ingest.gate"))
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == []
+
+
 def test_a_text_file_is_not_a_media_refusal() -> None:
     """A text attachment is what every model reads, so it is not filtered out by the class."""
     api, local = ApiLeg("api"), Leg("local")

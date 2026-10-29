@@ -581,11 +581,13 @@ class LocalRouterAgent:
         and a vision model the owner brought themselves declares nothing here at all. A mixed ask is
         judged by its whole set, not by :func:`media_class`'s single hardest class: a picture beside
         a PDF still needs a model that reads both.
+
+        Unknown is not a refusal for a background ask either: a gate, extract, intake or decide ask
+        that carries a file is still work this install can do, and refusing it on the strength of a
+        declaration nobody made turned into budget exhaustion when no API peer was attached.
         """
         wanted = media_classes(request) - {TEXT}
         declared = view.local.media
-        if wanted and declared is None and request.task.partition("@")[0] in BACKGROUND_TASKS:
-            return sorted(wanted)[0]
         if not wanted or declared is None:
             return None
         missing = sorted(wanted - set(declared))
