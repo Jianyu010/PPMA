@@ -857,11 +857,18 @@ regression and replacement scope/bound before promotion. All artifact expiry,
 reset and reference revisions remain auditable.
 
 Budget is a hard admission limit, not a reason to omit required anchors. Existing 300 live calls /
-45 minutes and weekly 1,500 calls include reserves, retained soak/live and the small nightly
-three-repeat performance pack. The 2026-10-26 173-case/1,350-call estimate in §4 is historical;
-it excludes additions and full retained-lane reserves. #2039/#2054 consume #2061's workload inventory to generate a combined
-admission report from actual manifests before enabling assurance. Use exact in-suite/fake proofs
-and reduce redundant live variants before proposing any explicit owner budget change.
+45 minutes and weekly 1,500 calls include reserves, retained soak/live and the nightly
+three-repeat performance pack. The pack is exactly the reviewed coverage manifest's
+`short-task-performance-pack` case binding authored by #2061; an unbound nightly case runs one
+repeat. Admission reserves `2 × max(1, repeats) × budget` per nightly case (one attempt plus one
+soft-retry reserve for every declared repeat), including all remaining nightly anchors, inside
+the same combined cap; an unaffordable pack is reduced or moved to the weekly, never fitted by
+raising a cap or dropping an anchor. Retried attempts stay in cost accounting but cannot seed a
+qualified cohort. The 2026-10-26 173-case/1,350-call estimate in §4 is historical; it excludes
+additions and full retained-lane reserves. #2039/#2054 consume #2061's workload inventory to
+generate a combined admission report from actual manifests before enabling assurance. Use exact
+in-suite/fake proofs and reduce redundant live variants before proposing any explicit owner budget
+change.
 
 ### 8.6 Started work and dispatch boundary
 

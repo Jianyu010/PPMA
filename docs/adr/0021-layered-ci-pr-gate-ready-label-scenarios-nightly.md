@@ -1226,11 +1226,13 @@ and re-running the installer upgrades within it, so a stable release is one
 
 The owner approved the 2026-10-29 coverage audit and asked to update the existing catalogue and
 cadence policy, then split delivery between M4 mechanism issues and M6 scenario-content issues.
-This **supersedes Amendment 16 point
-3's aggregate ≥1 weekly / ≥2/3 biweekly acceptance**, its advisory per-task performance policy
-in point 5, and Amendment 17's advisory-only GUI status **for the required product journey**.
-Standard §3.0/§4.1 and regression-scenarios §17 specify the approved target. Existing deployed
-gates change only through their linked implementation PRs; this amendment itself enables none.
+This **supersedes Amendment 16 point 3's aggregate ≥1 weekly / ≥2/3 biweekly acceptance** and
+**point 7's advisory per-task performance policy**. It **leaves Amendment 16 point 5 unchanged:
+findings remain advisory**. It also supersedes the advisory-only GUI status recorded in
+`docs/specs/regression-scenarios.md` §15 and D12 **for the required product journey**; Amendment
+17 (the GUI lane's CN runner pool) is unchanged. Standard §3.0/§4.1 and regression-scenarios §17
+specify the approved target. Existing deployed gates change only through their linked
+implementation PRs; this amendment itself enables none.
 
 1. **Required capability proof.** Each critical capability has a daily automated anchor in an
    independently reviewed coverage manifest. Every required behaviour and deterministic edge
@@ -1262,10 +1264,15 @@ gates change only through their linked implementation PRs; this amendment itself
    its recent-night physical-ask evidence with per-task global-best comparisons.
 4. **Nested scope and budgets.** Nightly proves daily usefulness on its pinned row; weekly adds
    known edge/recovery confidence; biweekly adds duration, required platform/backend rows and
-   current manual sign-offs on the frozen SHA. The small nightly performance pack has three
-   repeats inside 300 calls/45 minutes; other nightly cases keep one attempt plus allowed soft
-   retry. Weekly keeps three repeats and its 1,500-call cap. Reserve combined cost before
-   execution. Reuse fake/in-suite proof instead of silently dropping coverage or raising caps.
+   current manual sign-offs on the frozen SHA. The nightly performance pack is exactly the
+   reviewed coverage manifest's `short-task-performance-pack` case binding, not any case that
+   happens to report a metric; an unbound nightly case runs one repeat, a bound case its declared
+   three. Reservation is `2 × max(1, repeats) × budget` per nightly case, so every repeat and its
+   allowed soft-retry reserve plus all remaining nightly cases fit the same hard 300-call/45-minute
+   combined cap. The soft retry may decide a pack repeat's functional verdict, but a retried
+   attempt cannot seed a qualified cohort. An unaffordable pack is reduced or moved to the weekly;
+   never raise a cap or drop a required anchor. Weekly keeps three repeats and its 1,500-call cap.
+   Reuse fake/in-suite proof instead of silently dropping coverage or raising caps.
 5. **Honest rollout.** Report functionality, coverage, recovery and performance separately.
    Bootstrap exceptions cannot be called full cadence PASS. D9's report-only window remains as
    recorded, but full required safety proof is prerequisite to the stronger claim. D10 remains
