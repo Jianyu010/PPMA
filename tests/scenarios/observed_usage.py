@@ -68,7 +68,7 @@ def observed_inference_usage(artifact_dir: Path) -> dict[str, Any] | None:
         ):
             return None
         status = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError, RecursionError):
         return None
     if not isinstance(status, dict):
         return None
