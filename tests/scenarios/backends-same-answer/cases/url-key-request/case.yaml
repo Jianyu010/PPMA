@@ -9,8 +9,10 @@ backends: [openai-compat]
 # 4 calls is what a fresh request already spends, so the first extra turn was refused:
 # `within_cap` false with `model_call_refused` in repeats 1 and 2 of run 40810347167
 # (and in repeat 2 of 40697349987 before it), which vetoes every Weekly checkpoint
-# (#1284). 6 leaves a turn of headroom, inside the catalogue's ~6-call live average.
-budget: {calls: 6, minutes: 3}
+# (#1284). 6 was still the edge: repeat 2 of run 40826365962 spent all six and settled
+# on the last one, so a seventh turn would have vetoed that run too. 10 keeps daylight
+# past the observed spread of 3 to 6.
+budget: {calls: 10, minutes: 3}
 setup: {profile: fresh, engine: configured-openai-compat}
 steps:
   - request: "Summarize fictional project Atlas."
