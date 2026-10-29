@@ -41,7 +41,10 @@ def _known_cost(classes: Any) -> float | None:
         if asks == 0:
             continue
         cost = row.get("cost_usd")
-        if type(cost) not in (int, float) or not math.isfinite(cost) or not 0 <= cost <= 1e12:
+        # `bool` is an `int`, so it is refused before the numeric guard narrows the type.
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+            return None
+        if not math.isfinite(cost) or not 0 <= cost <= 1e12:
             return None
         values.append(float(cost))
     total = sum(values)
