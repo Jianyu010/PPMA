@@ -121,13 +121,11 @@ class OutboundDelivery:
         """
         adapter = self._adapter(target)
         delivery = make_delivery_id(dispatch_id, target)
-        async with self._lock(delivery):
-            stored = await self._state.get(space, delivery_key(delivery))
-            existing = (
-                parse_delivery_record(delivery_key(delivery), stored.value)
-                if stored is not None
-                else None
-            )
+        async with self._lock(make_delivery_id(dispatch_id, _canonical_target(target))):
+            existing = await self._existing(space, dispatch_id, target)
+            if existing is not None:
+                delivery = existing.delivery_id
+                target = existing.target  # retries preserve the originally recorded request
             if existing is not None and existing.state is DeliveryState.SUCCEEDED:
                 if existing.update_of != update_of:
                     raise ValueError("this dispatch was already delivered to another publication")
@@ -308,7 +306,7 @@ class OutboundDelivery:
             or not prior.commit
             or not prior.url
             or prior.repository != repository
-            or prior.target != target
+            or _canonical_target(prior.target) != _canonical_target(target)
             or not prior.branch.startswith(BRANCH_PREFIX)
         ):
             raise ValueError("only a succeeded publication in the same repository can be updated")
@@ -363,7 +361,22 @@ class OutboundDelivery:
     async def _existing(self, space: str, dispatch_id: str, target: str) -> DeliveryRecord | None:
         key = delivery_key(make_delivery_id(dispatch_id, target))
         stored = await self._state.get(space, key)
-        return parse_delivery_record(key, stored.value) if stored is not None else None
+        if stored is not None:
+            return parse_delivery_record(key, stored.value)
+        # Older owner API calls stored mixed-case GitHub URIs. Discovery lowercases the repo;
+        # adopt its existing receipt instead of opening a duplicate PR under a new hash.
+        matches = []
+        for row in await self._state.list(space, prefix=DELIVERY_PREFIX):
+            prior_target = row.value.get("target")
+            if (
+                row.value.get("dispatch_id") == dispatch_id
+                and isinstance(prior_target, str)
+                and _canonical_target(prior_target) == _canonical_target(target)
+            ):
+                matches.append(parse_delivery_record(row.key, row.value))
+        if len(matches) > 1:
+            raise ValueError("multiple previous publications match; inspect their exact targets")
+        return matches[0] if matches else None
 
     async def list(self, space: str) -> list[DeliveryRecord]:
         """Every committed delivery in ``space``, newest first; unreadable rows are skipped."""
@@ -487,3 +500,9 @@ def delivery_branch(dispatch_id: str) -> str:
     """The remote branch one dispatch owns: stable, valid, and namespaced under PPMA."""
     safe = re.sub(r"[^A-Za-z0-9_-]", "-", dispatch_id).strip("-")[:64]
     return f"{BRANCH_PREFIX}{safe or 'workspace'}"
+
+
+def _canonical_target(target: str) -> str:
+    """GitHub repository names ignore case; an optional base-branch query does not."""
+    location, separator, query = target.partition("?")
+    return location.casefold() + separator + query if location.startswith("github://") else target

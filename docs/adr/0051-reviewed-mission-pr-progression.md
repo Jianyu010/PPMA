@@ -11,6 +11,8 @@ Keep the existing Commander → inbox publication proposal → explicit owner co
 OutboundDelivery path. Missions neither publish nor receive publication credentials. Publication
 records retain the originating command and decision for Feed confirmations; direct owner API calls
 are marked separately. Old records have unknown origin, never retrospectively autonomous origin.
+GitHub repository-case aliases adopt an existing receipt, including historical mixed-case owner
+API targets. This preserves discovery/retry idempotence without changing case-sensitive base refs.
 
 A later completed dispatch may name `update_of`, the id of a successful delivery in the same space
 and repository. The old receipt fixes the PR URL, branch and expected head; no arbitrary branch or
