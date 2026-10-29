@@ -540,6 +540,32 @@ class TestRegressionMetrics(unittest.TestCase):
             repeat["metrics"]["peak_rss_bytes"] = 400_000
         assert self._compare(candidate)["metrics"]["peak_rss_bytes"]["state"] == "OK"
 
+    def test_signed_rss_growth_delta_keeps_its_direction_with_a_negative_baseline(self) -> None:
+        # Negative growth means memory shrank; a less-negative candidate is a regression.
+        for i in range(1, 6):
+            baseline = run(i)
+            for attempt in baseline["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["rss_growth_bytes"] = -1000
+            self._ingest(baseline)
+
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["rss_growth_bytes"] = -500
+        increase = self._compare(candidate)["metrics"]["rss_growth_bytes"]
+        assert increase["baseline"]["median"] == -1000
+        assert increase["delta"] == 500
+        assert increase["delta_percent"] == 50
+        assert increase["direction"] == "increase"
+        assert increase["state"] == "CRITICAL"
+
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["rss_growth_bytes"] = -1500
+        decrease = self._compare(candidate)["metrics"]["rss_growth_bytes"]
+        assert decrease["delta"] == -500
+        assert decrease["delta_percent"] == -50
+        assert decrease["direction"] == "decrease"
+        assert decrease["state"] == "OK"
+
     def test_latency_noise_is_judged_by_a_threshold_tuned_from_its_variance(self) -> None:
         for i, value in enumerate((70, 80, 100, 120, 130), 1):
             self._ingest(run(i, value))
