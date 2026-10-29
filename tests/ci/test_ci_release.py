@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import re
 import urllib.error
 from datetime import date
 from email.message import Message
@@ -11,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from scripts import ci_cadence
+from scripts.ci_cadence import CANDIDATE_PINS
 from scripts.ci_gate import LABEL, GitHub
 from scripts.ci_release import (
     Release,
@@ -210,6 +214,11 @@ def test_a_proof_reads_every_attempt_of_the_run() -> None:
     assert not proved(first + rerun)  # a later failure is not masked by the earlier success
 
 
+def _tag_sha(name: str) -> str:
+    """A stable 40-hex object SHA for a fake annotated tag."""
+    return hashlib.sha1(name.encode()).hexdigest()
+
+
 class FakeGitHub(GitHub):
     """Canned repository state; records every write."""
 
@@ -222,6 +231,7 @@ class FakeGitHub(GitHub):
         pulls: list[dict[str, Any]] | None = None,
         closed: list[dict[str, Any]] | None = None,
         parents: dict[str, list[str]] | None = None,
+        frozen: dict[str, tuple[str, str]] | None = None,
     ) -> None:
         super().__init__("o/r", "t")
         self.runs = runs or []
@@ -230,6 +240,7 @@ class FakeGitHub(GitHub):
         self.open = pulls or []
         self.closed = closed or []
         self.parents = parents or {}
+        self.frozen = frozen or {}
         self.compare_status = "ahead"
         self.compared: list[dict[str, Any]] = [
             {"sha": "c" * 40, "commit": {"message": "feat: x (#7)"}, "parents": [{}]}
@@ -259,14 +270,39 @@ class FakeGitHub(GitHub):
                 raise urllib.error.HTTPError(path, 404, "missing", Message(), io.BytesIO(b""))
             return {"content": base64.b64encode(self.contents[(name, ref)].encode()).decode()}
         if path.startswith("/git/matching-refs/tags/"):
-            return [
-                {"ref": f"refs/tags/{t}", "object": {"sha": s}} for t, s in self.tag_refs.items()
+            prefix = path.removeprefix("/git/matching-refs/tags/")
+            refs = [
+                {"ref": f"refs/tags/{t}", "object": {"sha": s}}
+                for t, s in self.tag_refs.items()
+                if t.startswith(prefix)
             ]
+            refs += [
+                {"ref": f"refs/tags/{name}", "object": {"sha": _tag_sha(name)}}
+                for name in self.frozen
+                if name.startswith(prefix)
+            ]
+            return refs
+        if path.startswith("/git/ref/tags/"):
+            name = path.removeprefix("/git/ref/tags/")
+            if name not in self.frozen:
+                raise urllib.error.HTTPError(path, 404, "missing", Message(), io.BytesIO(b""))
+            return {"ref": f"refs/tags/{name}", "object": {"type": "tag", "sha": _tag_sha(name)}}
+        if path.startswith("/git/tags/"):
+            object_sha = path.removeprefix("/git/tags/")
+            name = next(n for n in self.frozen if _tag_sha(n) == object_sha)
+            sha, message = self.frozen[name]
+            return {"tag": name, "object": {"type": "commit", "sha": sha}, "message": message}
         if path.startswith("/actions/workflows/nightly.yml/runs"):
+            asked = re.search(r"[?&]head_sha=([0-9a-f]+)", path)
+            found = [
+                (i, run)
+                for i, run in enumerate(self.runs)
+                if asked is None or run[0] == asked.group(1)
+            ]
             return {
                 "workflow_runs": [
                     {"id": i, "head_sha": sha, "html_url": f"run/{i}", "created_at": "t"}
-                    for i, (sha, _) in enumerate(self.runs)
+                    for i, (sha, _) in found
                 ]
             }
         if path.startswith("/actions/runs/"):
@@ -302,8 +338,50 @@ class FakeGitHub(GitHub):
 
 
 FRIDAY = date(2026, 10, 23)
+TUESDAY = "2026-10-20"  # the freeze the first release names
+NEXT_TUESDAY = "2026-10-27"  # the freeze the 2026-11-06 release names
 OURS = {"full_name": "o/r"}
 ASKED: list[tuple[str | None, str, str]] = []
+PINS = {pin: hashlib.sha256(pin.encode()).hexdigest() for pin in CANDIDATE_PINS}
+
+
+def _frozen(sha: str = "c" * 40, day: str = TUESDAY) -> dict[str, tuple[str, str]]:
+    """A frozen candidate tag: the annotated message is the canonical manifest (#1284)."""
+    message = ci_cadence.candidate_manifest(sha=sha, cutoff_at=f"{day}T00:00:00+00:00", pins=PINS)
+    return {f"biweekly-candidate-{day}": (sha, (message or "") + "\n")}
+
+
+def _row(frozen: Any, **over: Any) -> dict[str, Any]:
+    return {
+        "id": "matrix-1",
+        "sha": frozen.sha,
+        "manifest_sha256": frozen.digest,
+        "verified": True,
+        "artifact_sha256": "a" * 64,
+        "result": "PASS",
+        "native_gui_required": False,
+        **over,
+    }
+
+
+def _signoff(frozen: Any, **over: Any) -> dict[str, Any]:
+    return {
+        "verified": True,
+        "sha": frozen.sha,
+        "manifest_sha256": frozen.digest,
+        "result": "PASS",
+        **over,
+    }
+
+
+def FULL(frozen: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """The matrix and manual sign-off that authenticate ``frozen`` (#1288's reader, faked)."""
+    return [_row(frozen)], _signoff(frozen)
+
+
+def NOTHING(frozen: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """What #1288's reader returns today: no matrix row and no sign-off."""
+    return [], None
 
 
 def PASS(previous: str | None, sha: str, version: str) -> Result:
@@ -313,8 +391,17 @@ def PASS(previous: str | None, sha: str, version: str) -> Result:
     return Result(True, True, "Every space recovered.", ["0.1.0 seeded me"])
 
 
-def _prepare(gh: FakeGitHub, today: date, *, dry_run: bool = False, upgrade: Any = PASS) -> str:
-    return prepare(Release(gh), today, force=False, dry_run=dry_run, upgrade=upgrade)
+def _prepare(
+    gh: FakeGitHub,
+    today: date,
+    *,
+    dry_run: bool = False,
+    upgrade: Any = PASS,
+    evidence: Any = FULL,
+) -> str:
+    return prepare(
+        Release(gh), today, force=False, dry_run=dry_run, upgrade=upgrade, evidence=evidence
+    )
 
 
 def FAIL(previous: str | None, sha: str, version: str) -> Result:
@@ -325,11 +412,24 @@ def _files() -> dict[tuple[str, str], str]:
     return {("pyproject.toml", "c" * 40): PYPROJECT}
 
 
-def test_prepare_opens_the_first_release_pr_on_the_newest_proved_commit() -> None:
-    off: list[dict[str, Any]] = [
-        {"name": "soak", "steps": [{"name": "The soak is off", "conclusion": "success"}]}
-    ]
-    gh = FakeGitHub(runs=[("d" * 40, off), ("c" * 40, PROOF)], files=_files())
+def _first(
+    *,
+    files: dict[tuple[str, str], str] | None = None,
+    runs: list[tuple[str, list[dict[str, Any]]]] | None = None,
+    **over: Any,
+) -> FakeGitHub:
+    """A release owed on 2026-10-23, before the first tag, on the Tuesday's frozen candidate."""
+    return FakeGitHub(
+        runs=[("c" * 40, PROOF)] if runs is None else runs,
+        files=_files() if files is None else files,
+        frozen=_frozen(),
+        **over,
+    )
+
+
+def test_prepare_opens_the_first_release_pr_on_the_frozen_candidate() -> None:
+    """#1284: the freeze decides, not the newest green Nightly (``d`` is proved and newer)."""
+    gh = _first(runs=[("d" * 40, PROOF), ("c" * 40, PROOF)])
     assert "#900 releases ppma-v0.1.0" in _prepare(gh, FRIDAY)
     paths = [(m, p) for m, p, _ in gh.writes]
     assert ("POST", "/git/refs") in paths
@@ -344,6 +444,7 @@ def test_prepare_opens_the_first_release_pr_on_the_newest_proved_commit() -> Non
     pull = next(body for _, p, body in gh.writes if p == "/pulls")
     assert pull["title"] == "chore(release): ppma-v0.1.0"
     assert "Part of #527" in pull["body"]
+    assert "Tuesday's freeze `biweekly-candidate-2026-10-20`" in pull["body"]
     assert "run/1" in pull["body"]
     assert "Upgrade test: skipped. No earlier tag." in pull["body"]
 
@@ -365,9 +466,7 @@ def test_prepare_leaves_a_release_pr_already_on_the_candidate() -> None:
         "labels": [],
         "head": {"ref": "release-pr/ppma-v0.1.0", "sha": "h" * 40, "repo": OURS},
     }
-    gh = FakeGitHub(
-        runs=[("c" * 40, PROOF)], files=_files(), pulls=[open_pull], parents={"h" * 40: ["c" * 40]}
-    )
+    gh = _first(pulls=[open_pull], parents={"h" * 40: ["c" * 40]})
     assert "already on" in _prepare(gh, FRIDAY)
     assert gh.writes == []
 
@@ -379,17 +478,14 @@ def test_a_forks_release_named_branch_is_not_the_release_pr() -> None:
         "labels": [],
         "head": {"ref": "release-pr/ppma-v0.1.0", "sha": "h" * 40, "repo": {"full_name": "x/r"}},
     }
-    gh = FakeGitHub(
-        runs=[("c" * 40, PROOF)], files=_files(), pulls=[fork], parents={"h" * 40: ["c" * 40]}
-    )
+    gh = _first(pulls=[fork], parents={"h" * 40: ["c" * 40]})
     assert Release(gh).open_release_pull() is None
     assert "#900 releases ppma-v0.1.0" in _prepare(gh, FRIDAY)
     assert ("PATCH", "/pulls/6") not in [(m, p) for m, p, _ in gh.writes]
 
 
 def test_the_release_commit_bumps_the_lock_too() -> None:
-    files = {**_files(), ("uv.lock", "c" * 40): LOCK}
-    gh = FakeGitHub(runs=[("c" * 40, PROOF)], files=files)
+    gh = _first(files={**_files(), ("uv.lock", "c" * 40): LOCK})
     _prepare(gh, FRIDAY)
     tree = next(body for _, p, body in gh.writes if p == "/git/trees")
     paths = [entry["path"] for entry in tree["tree"]]
@@ -448,10 +544,121 @@ def test_a_candidate_behind_the_tag_opens_the_owed_issue() -> None:
     assert "adds nothing to `ppma-v0.1.0`" in gh.writes[0][2]["body"]
 
 
-def test_prepare_opens_an_issue_with_no_proved_candidate() -> None:
-    gh = FakeGitHub(runs=[], files=_files())
-    assert "no proved candidate; opened" in _prepare(gh, FRIDAY)
+def test_prepare_opens_an_issue_with_no_frozen_candidate() -> None:
+    """#1284: no Tuesday freeze, no release -- the newest green Nightly is not a candidate."""
+    gh = FakeGitHub(runs=[("c" * 40, PROOF)], files=_files())
+    assert "no frozen candidate for this cycle; opened" in _prepare(gh, FRIDAY)
     assert [(m, p) for m, p, _ in gh.writes] == [("POST", "/issues")]
+    issue = gh.writes[0][2]
+    assert issue["title"] == "Stable release owed: no frozen candidate"
+    assert "`biweekly-candidate-YYYY-MM-DD` tag froze a candidate" in issue["body"]
+
+
+def test_prepare_opens_an_issue_when_the_frozen_candidate_has_no_proved_nightly() -> None:
+    gh = _first(runs=[])
+    assert "has no proved Nightly; opened" in _prepare(gh, FRIDAY)
+    assert [(m, p) for m, p, _ in gh.writes] == [("POST", "/issues")]
+    assert gh.writes[0][2]["title"] == (
+        "Stable release owed: the frozen candidate has no proved Nightly"
+    )
+
+
+def test_prepare_reports_blocked_when_the_matrix_is_missing() -> None:
+    """#1284/#1288: no matrix and no sign-off means no release PR and no tag."""
+    gh = _first()
+    assert "BLOCKED: mandatory matrix missing or invalid" in _prepare(gh, FRIDAY, evidence=NOTHING)
+    assert [(m, p) for m, p, _ in gh.writes] == [("POST", "/issues")]
+    issue = gh.writes[0][2]
+    assert issue["title"] == "Stable release owed: release evidence BLOCKED"
+    assert "`biweekly-candidate-2026-10-20` froze" in issue["body"]
+    assert "No release PR is opened and nothing is tagged" in issue["body"]
+
+
+def test_prepare_reports_stale_when_the_matrix_belongs_to_another_candidate() -> None:
+    other = type("F", (), {"sha": "e" * 40, "digest": "f" * 64})()
+
+    def stale(frozen: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        return [_row(frozen, sha=other.sha)], _signoff(frozen)
+
+    gh = _first()
+    assert "STALE: matrix evidence belongs to another candidate" in _prepare(
+        gh, FRIDAY, evidence=stale
+    )
+    assert gh.writes[0][2]["title"] == "Stable release owed: release evidence STALE"
+    assert not any(path in ("/pulls", "/git/refs") for _, path, _ in gh.writes)
+
+
+def test_prepare_reports_failed_when_a_matrix_row_failed() -> None:
+    def failed(frozen: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        return [_row(frozen, result="FAIL")], _signoff(frozen)
+
+    gh = _first()
+    assert "FAIL: mandatory matrix row failed" in _prepare(gh, FRIDAY, evidence=failed)
+    assert gh.writes[0][2]["title"] == "Stable release owed: release evidence FAIL"
+
+
+def test_prepare_reports_an_unauthenticated_signoff() -> None:
+    def unsigned(frozen: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        return [_row(frozen)], {**_signoff(frozen), "verified": False}
+
+    gh = _first()
+    assert "BLOCKED: authenticated manual sign-off missing" in _prepare(
+        gh, FRIDAY, evidence=unsigned
+    )
+    assert gh.writes[0][2]["title"] == "Stable release owed: release evidence BLOCKED"
+
+
+def test_prepare_reports_a_signoff_that_is_not_the_candidates() -> None:
+    def elsewhere(frozen: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        return [_row(frozen)], {**_signoff(frozen), "sha": "e" * 40}
+
+    gh = _first()
+    assert "STALE: manual sign-off is for another candidate" in _prepare(
+        gh, FRIDAY, evidence=elsewhere
+    )
+
+
+def test_prepare_refuses_a_freeze_from_an_earlier_cycle() -> None:
+    """A freeze older than the last release cannot be released again."""
+    done = {**_files(), ("CHANGELOG.md", "main"): "## 0.1.0 — 2026-10-23\n"}
+    gh = FakeGitHub(
+        runs=[("c" * 40, PROOF)], files=done, frozen=_frozen(), tags={"ppma-v0.1.0": "t" * 40}
+    )
+    assert "no frozen candidate for this cycle" in _prepare(gh, date(2026, 11, 6))
+    issue = gh.writes[0][2]
+    assert "was frozen on or before `2026-10-23`" in issue["body"]
+    assert not any(path == "/pulls" for _, path, _ in gh.writes)
+
+
+def test_prepare_refuses_a_future_cycle_freeze_for_an_overdue_release() -> None:
+    """#1284 F3: a skipped Friday cannot borrow the next cycle's Tuesday freeze."""
+    gh = _second()
+    gh.frozen = _frozen(day="2026-11-17")
+    result = _prepare(gh, date(2026, 11, 19))
+    assert "no frozen candidate for this cycle" in result
+    assert [(method, path) for method, path, _ in gh.writes] == [("POST", "/issues")]
+    assert "after the owed release day" in gh.writes[0][2]["body"]
+
+
+def test_prepare_refuses_a_candidate_tag_whose_manifest_is_not_canonical() -> None:
+    """Only the exact canonical bytes are a freeze; a hand-written tag is unknown provenance."""
+    gh = FakeGitHub(
+        runs=[("c" * 40, PROOF)],
+        files=_files(),
+        frozen={"biweekly-candidate-2026-10-20": ("c" * 40, '{"sha": "c"}\n')},
+    )
+    assert "the frozen candidate is unreadable; opened" in _prepare(gh, FRIDAY)
+    issue = gh.writes[0][2]
+    assert issue["title"] == "Stable release owed: the frozen candidate is unreadable"
+    assert "canonical frozen candidate" in issue["body"]
+    assert not any(path == "/pulls" for _, path, _ in gh.writes)
+
+
+def test_a_dry_run_reads_the_freeze_and_writes_nothing() -> None:
+    ASKED.clear()
+    gh = _first()
+    assert "would test the upgrade" in _prepare(gh, FRIDAY, dry_run=True)
+    assert gh.writes == []
 
 
 def test_publish_tags_the_merged_release_prs_head() -> None:
@@ -460,8 +667,10 @@ def test_publish_tags_the_merged_release_prs_head() -> None:
         ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
     }
     merged = {"merged_at": "t", "head": {"sha": "h" * 40}}
-    gh = FakeGitHub(files=main_files, closed=[merged])
-    assert "released ppma-v0.1.0" in publish(Release(gh), dry_run=False)
+    gh = FakeGitHub(
+        files=main_files, closed=[merged], parents={"h" * 40: ["c" * 40]}, frozen=_frozen()
+    )
+    assert "released ppma-v0.1.0" in publish(Release(gh), dry_run=False, evidence=FULL)
     assert gh.writes == [
         (
             "POST",
@@ -474,6 +683,62 @@ def test_publish_tags_the_merged_release_prs_head() -> None:
             },
         )
     ]
+
+
+def test_publish_refuses_a_release_pr_that_is_not_a_frozen_candidate_plus_one_commit() -> None:
+    """#1284: the tag names the proved candidate; a hand-made release branch is not one."""
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.0"),
+        ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
+    }
+    merged = {"merged_at": "t", "head": {"sha": "h" * 40}}
+
+    unfrozen = FakeGitHub(
+        files=files, closed=[merged], parents={"h" * 40: ["z" * 40]}, frozen=_frozen()
+    )
+    with pytest.raises(ValueError, match="not a frozen candidate plus one commit"):
+        publish(Release(unfrozen), dry_run=False)
+    assert unfrozen.writes == []
+
+    unfrozen_tags = FakeGitHub(files=files, closed=[merged], parents={"h" * 40: ["z" * 40]})
+    with pytest.raises(ValueError, match="not a frozen candidate plus one commit"):
+        publish(Release(unfrozen_tags), dry_run=False)
+    assert unfrozen_tags.writes == []
+
+
+def test_publish_refuses_a_merge_commit_with_a_frozen_first_parent() -> None:
+    """#1284 F2: extra merge parents cannot be tagged as a frozen release."""
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.0"),
+        ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
+    }
+    gh = FakeGitHub(
+        files=files,
+        closed=[{"merged_at": "t", "head": {"sha": "h" * 40}}],
+        parents={"h" * 40: ["c" * 40, "z" * 40]},
+        frozen=_frozen(),
+    )
+    with pytest.raises(ValueError, match="not a frozen candidate plus one commit"):
+        publish(Release(gh), dry_run=False, evidence=FULL)
+    assert gh.writes == []
+
+
+def test_publish_refuses_a_frozen_candidate_without_its_release_evidence() -> None:
+    """#1284 F1: the tag runs the gate the PR was opened on, not just the shape of the head."""
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.0"),
+        ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
+    }
+    gh = FakeGitHub(
+        files=files,
+        closed=[{"merged_at": "t", "head": {"sha": "h" * 40}}],
+        parents={"h" * 40: ["c" * 40]},
+        frozen=_frozen(),
+    )
+
+    with pytest.raises(ValueError, match="is blocked: release evidence BLOCKED"):
+        publish(Release(gh), dry_run=False, evidence=NOTHING)
+    assert gh.writes == []
 
 
 def test_publish_refuses_a_version_with_no_merged_release_pr() -> None:
@@ -506,12 +771,17 @@ def test_publish_does_nothing_for_a_released_or_unversioned_main() -> None:
 
 
 def _second() -> FakeGitHub:
-    """A release owed on 2026-11-06, with ppma-v0.1.0 tagged and a proved candidate."""
+    """A release owed on 2026-11-06, with ppma-v0.1.0 tagged and a frozen proved candidate."""
     files = {
         ("pyproject.toml", "c" * 40): set_version(PYPROJECT, "0.1.0"),
         ("CHANGELOG.md", "main"): "## 0.1.0 — 2026-10-23\n",
     }
-    return FakeGitHub(runs=[("c" * 40, PROOF)], files=files, tags={"ppma-v0.1.0": "t" * 40})
+    return FakeGitHub(
+        runs=[("c" * 40, PROOF)],
+        files=files,
+        tags={"ppma-v0.1.0": "t" * 40},
+        frozen=_frozen(day=NEXT_TUESDAY),
+    )
 
 
 def test_prepare_tests_the_upgrade_from_the_newest_tag_and_cites_it() -> None:

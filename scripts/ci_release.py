@@ -14,12 +14,17 @@ fetched scripts' root, through the REST API only (git to github.com stalls on hp
   tag goes on the head of the merged release PR (the proved candidate plus the version bump, not
   whatever else reached ``main`` meanwhile). A version with no merged release PR fails closed
   instead of tagging ``main``: only a merged release PR authorizes a stable tag (#527). An
-  already released version does nothing.
+  already released version does nothing. The same evidence gate ``prepare`` opened the PR on runs
+  again before the tag: a candidate whose matrix or sign-off is not PASS fails closed, so a
+  hand-made or ``ready``-pinned release branch cannot be tagged (#1284).
 - ``python3 -m scripts.ci_release prepare [--force]`` opens the release PR. A release is owed from
   each release Friday (``ANCHOR`` and every ``PERIOD`` days after, in Asia/Shanghai) until
   ``main``'s CHANGELOG has a section dated on or after it; ``--force`` (a dispatch) owes one today.
-  While a release is owed, the candidate is the newest ``main`` commit whose ``Nightly`` run
-  succeeded with the soak and the live tests actually run. The job then opens a PR from
+  While a release is owed, the candidate is the commit Tuesday's ``biweekly-candidate-YYYY-MM-DD``
+  tag froze (``scripts.ci_cadence_refs``, ADR-0021 Amendment 16), and it must have the full matrix
+  evidence and the authenticated manual sign-off (``scripts.ci_cadence.release_evidence``, #1284).
+  A missing freeze, or evidence that is missing, stale or failed, opens the owed issue with the
+  decision and opens no PR and no tag. The job then opens a PR from
   ``release-pr/ppma-vX.Y.Z``: that candidate plus one commit, which sets the version (in
   ``pyproject.toml`` and ``uv.lock``) and adds the dated section listing the PRs merged since the
   last tag. If a release PR is already open, it is
@@ -48,11 +53,14 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
-from scripts import ci_upgrade
+from scripts import ci_cadence, ci_upgrade
+from scripts.ci_cadence_refs import read_candidate
 from scripts.ci_gate import API, LABEL, GitHub
 
 BASE = "main"
 TAG_PREFIX = "ppma-v"
+CANDIDATE_PREFIX = "biweekly-candidate-"
+CANDIDATE_REF = "biweekly/candidate"
 BRANCH_PREFIX = "release-pr/"
 ANCHOR = date(2026, 10, 23)
 PERIOD = timedelta(days=14)
@@ -68,6 +76,10 @@ HEADER = (
     "(`scripts/ci_release.py`).\n"
 )
 SECTION = re.compile(r"^## (\d+\.\d+\.\d+) — (\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
+CANDIDATE_TAG = re.compile(r"biweekly-candidate-(\d{4}-\d{2}-\d{2})\Z")
+# ADR-0021 Amendment 16 is policy now (the owner approved the freeze and the evidence gate), so
+# both `ci_cadence` decisions run with their flag on; the evidence they read is what decides.
+RELEASE_POLICY = True
 VERSION_LINE = re.compile(r'^version\s*=\s*"([^"]*)"\s*$', re.MULTILINE)
 TABLE = re.compile(r"^\[", re.MULTILINE)
 PROJECT_TABLE = re.compile(r"^\[project\]\s*$", re.MULTILINE)
@@ -335,6 +347,46 @@ class IncompleteComparison(Exception):
     """The compare API listed fewer commits than it reported ahead (#1269 F2)."""
 
 
+@dataclass(frozen=True)
+class Frozen:
+    """Tuesday's frozen candidate: its tag, the commit it names and its input digest."""
+
+    ref: str
+    sha: str
+    digest: str
+    day: date
+
+
+Evidence = Callable[[Frozen], tuple[list[dict[str, Any]], dict[str, Any] | None]]
+"""The candidate's matrix rows and manual sign-off: ``ci_cadence.release_evidence``'s input."""
+
+
+def collected_evidence(_frozen: Frozen) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """The authenticated evidence that releases ``_frozen``, which nothing reads yet (#1288).
+
+    ``ci_cadence.release_evidence`` accepts only rows authenticated from the Actions API for this
+    candidate's SHA and manifest digest, plus an authenticated manual sign-off. #1288 builds that
+    reader. Until it lands this returns nothing and every release reports BLOCKED instead of
+    opening a PR -- fail-closed, never a release on partial evidence.
+    """
+    return [], None
+
+
+def evidence_decision(frozen: Frozen, evidence: Evidence) -> ci_cadence.Decision:
+    """The release-evidence verdict for ``frozen``, for ``prepare`` and for ``publish``."""
+    rows, signoff = evidence(frozen)
+    return ci_cadence.release_evidence(
+        frozen=ci_cadence.Decision(
+            "PASS", f"frozen as {frozen.ref}", frozen.sha, CANDIDATE_REF, frozen.digest
+        ),
+        release_parent_sha=frozen.sha,
+        manifest_digest=frozen.digest,
+        required_rows=rows,
+        manual_signoff=signoff,
+        policy_approved=RELEASE_POLICY,
+    )
+
+
 class Release:
     """The API calls of both commands, on one repository."""
 
@@ -358,10 +410,9 @@ class Release:
             str(ref["ref"]).removeprefix("refs/tags/"): str(ref["object"]["sha"]) for ref in refs
         }
 
-    def candidate(self) -> Candidate | None:
-        """The newest ``main`` commit whose Nightly run succeeded with its proof steps run."""
-        path = f"/actions/workflows/{NIGHTLY}/runs?branch={BASE}&status=success"
-        for run in self.gh.pages(path, key="workflow_runs", limit=1):
+    def _proved(self, runs: list[dict[str, Any]]) -> Candidate | None:
+        """The first run of ``runs`` whose soak and live tests ran and passed."""
+        for run in runs:
             # Every attempt: a re-run of only a failed job keeps the proof in an older one.
             jobs = self.gh.pages(f"/actions/runs/{run['id']}/jobs?filter=all", key="jobs", limit=1)
             if proved(jobs):
@@ -374,6 +425,48 @@ class Release:
                     ),
                 )
         return None
+
+    def nightly(self, sha: str) -> Candidate | None:
+        """The proved Nightly run of ``sha`` (``None`` when a run of it ran no full proof)."""
+        path = f"/actions/workflows/{NIGHTLY}/runs?head_sha={sha}&status=success"
+        return self._proved(self.gh.pages(path, key="workflow_runs", limit=1))
+
+    def candidates(self) -> list[tuple[str, str]]:
+        """Every ``biweekly-candidate-YYYY-MM-DD`` tag as ``(day, name)``, oldest first."""
+        refs = self.gh.call("GET", f"/git/matching-refs/tags/{CANDIDATE_PREFIX}") or []
+        found = []
+        for ref in refs:
+            name = str(ref["ref"]).removeprefix("refs/tags/")
+            match = CANDIDATE_TAG.fullmatch(name)
+            if match is not None:
+                found.append((match.group(1), name))
+        return sorted(found)
+
+    def frozen_of(self, sha: str) -> Frozen | None:
+        """The freeze that names ``sha``, from the newest candidate tag, or ``None``.
+
+        The tag is annotated and its message is the canonical manifest, so the cutoff and the
+        seven pinned inputs are read from the ref alone, and the digest is recomputed from those
+        bytes rather than trusted (#1284). A later ``main`` merge cannot alter them.
+        """
+        for day, name in reversed(self.candidates()):
+            read = read_candidate(self.gh, name)
+            if read is None:
+                raise ValueError(f"{name} is listed but absent (a concurrent delete)")
+            if read[0] == sha:
+                return Frozen(name, read[0], read[1], date.fromisoformat(day))
+        return None
+
+    def frozen_candidate(self) -> Frozen | None:
+        """The newest frozen candidate, whatever commit it names (``None`` before the first)."""
+        names = self.candidates()
+        if not names:
+            return None
+        day, name = names[-1]
+        read = read_candidate(self.gh, name)
+        if read is None:
+            raise ValueError(f"{name} is listed but absent (a concurrent delete)")
+        return Frozen(name, read[0], read[1], date.fromisoformat(day))
 
     def commits_since(self, tag_sha: str | None, sha: str) -> list[dict[str, Any]] | None:
         """The commits ``sha`` adds to ``tag_sha`` (``None`` when it adds nothing).
@@ -431,7 +524,7 @@ class Release:
                 raise
             self.gh.call("POST", "/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
 
-    def owed_issue(self, text: str | None, title: str = "no proved candidate") -> None:
+    def owed_issue(self, text: str | None, title: str = "the release is blocked") -> None:
         """Open or update the "release owed" issue with ``text``, or close it (``None``)."""
         issues = [
             i
@@ -457,13 +550,17 @@ Upgrade = Callable[[str | None, str, str], ci_upgrade.Result]
 """The upgrade test: (previous tag or ``None``, candidate sha, release version) → its result."""
 
 
-def pr_body(candidate: Candidate, version: str, body: str, upgraded: ci_upgrade.Result) -> str:
+def pr_body(
+    candidate: Candidate, version: str, body: str, upgraded: ci_upgrade.Result, frozen: Frozen
+) -> str:
     """The release PR's description: what it releases and the evidence."""
     jobs = "\n".join(f"- `{name}`: {conclusion}" for name, conclusion in candidate.jobs)
     return (
         f"Part of {ISSUE}\n\n"
         f"Releases `{TAG_PREFIX}{version}` (ADR-0021 Amendment 4). The head is the candidate "
         f"`{candidate.sha[:12]}` plus one commit that sets the version and dates the CHANGELOG.\n"
+        f"The candidate is Tuesday's freeze `{frozen.ref}` (inputs `{frozen.digest}`), with the "
+        f"full matrix and the manual sign-off in (ADR-0021 Amendment 16, #1284).\n"
         f"It merges once `merge-gate` is green (tier 1 and a clean review; ADR-0021 Amendment 6), "
         f"and the release job then tags this head. `{LABEL}` keeps it on this candidate; `pr/hold` "
         f"stops it.\n\n### Evidence\n\nNightly run {candidate.run_url} ({candidate.run_at}), with "
@@ -472,7 +569,15 @@ def pr_body(candidate: Candidate, version: str, body: str, upgraded: ci_upgrade.
     )
 
 
-def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: Upgrade) -> str:
+def prepare(
+    rel: Release,
+    today: date,
+    *,
+    force: bool,
+    dry_run: bool,
+    upgrade: Upgrade,
+    evidence: Evidence,
+) -> str:
     """Open or move the release PR when a release is owed; returns what it did."""
     changelog = rel.file("CHANGELOG.md", BASE) or ""
     day = owed(today, changelog, force=force)
@@ -481,15 +586,71 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
     open_pull = rel.open_release_pull()
     if open_pull is not None and LABEL in {label["name"] for label in open_pull["labels"]}:
         return f"prepare: #{open_pull['number']} carries `{LABEL}`; left as it is"
-    found = rel.candidate()
+    try:
+        frozen = rel.frozen_candidate()
+    except ValueError as exc:
+        if not dry_run:
+            rel.owed_issue(
+                f"A stable release is owed since {day.isoformat()}, but the newest "
+                f"`{CANDIDATE_PREFIX}*` tag does not carry a canonical frozen candidate: {exc}. "
+                "A release names a frozen candidate only (ADR-0021 Amendment 16, #1284). The "
+                "release job tries again every day.",
+                title="the frozen candidate is unreadable",
+            )
+        return (
+            "prepare: the frozen candidate is unreadable; "
+            f"{'would open' if dry_run else 'opened'} the issue"
+        )
+    last = last_release_date(changelog)
+    if frozen is None or frozen.day > day or (last is not None and frozen.day <= last):
+        if frozen is not None and frozen.day > day:
+            stale = f" (the newest, `{frozen.ref}`, was frozen after the owed release day `{day}`)"
+        elif frozen is not None:
+            stale = f" (the newest, `{frozen.ref}`, was frozen on or before `{last}`)"
+        else:
+            stale = ""
+        if not dry_run:
+            rel.owed_issue(
+                f"A stable release is owed since {day.isoformat()}, but no "
+                f"`{CANDIDATE_PREFIX}YYYY-MM-DD` tag froze a candidate for this cycle{stale}. A "
+                "release names Tuesday's frozen candidate only (ADR-0021 Amendment 16, #1284); "
+                "the release job tries again every day.",
+                title="no frozen candidate",
+            )
+        return (
+            "prepare: no frozen candidate for this cycle; "
+            f"{'would open' if dry_run else 'opened'} the issue"
+        )
+    decision = evidence_decision(frozen, evidence)
+    print(f"release evidence: {decision.state}: {decision.reason}")
+    if decision.state != "PASS" or decision.sha != frozen.sha:
+        if not dry_run:
+            rel.owed_issue(
+                f"A stable release is owed since {day.isoformat()}, and `{frozen.ref}` froze "
+                f"`{frozen.sha[:12]}`, but the release evidence is {decision.state}: "
+                f"{decision.reason}. No release PR is opened and nothing is tagged until the "
+                "matrix and the manual sign-off for this candidate are in (ADR-0021 Amendment "
+                "16, #1284/#1288). The release job tries again every day.",
+                title=f"release evidence {decision.state}",
+            )
+        return (
+            f"prepare: {frozen.sha[:7]} {decision.state}: {decision.reason}; "
+            f"{'would open' if dry_run else 'opened'} the issue"
+        )
+    found = rel.nightly(frozen.sha)
     if found is None:
         if not dry_run:
             rel.owed_issue(
-                f"A stable release is owed since {day.isoformat()}, but no `main` commit has a "
-                "successful Nightly run with the soak and the live tests. The release job tries "
-                "again every day."
+                f"A stable release is owed since {day.isoformat()}, and `{frozen.ref}` froze "
+                f"`{frozen.sha[:12]}`, but no successful Nightly run of that commit ran the soak "
+                "and the live tests. A frozen candidate is a proved one; the release job tries "
+                "again every day.",
+                title="the frozen candidate has no proved Nightly",
             )
-        return f"prepare: no proved candidate; {'would open' if dry_run else 'opened'} the issue"
+        return (
+            f"prepare: {frozen.sha[:7]} has no proved Nightly; "
+            f"{'would open' if dry_run else 'opened'} the issue"
+        )
     if open_pull is not None:
         head = rel.gh.call("GET", f"/git/commits/{open_pull['head']['sha']}")
         if [p["sha"] for p in head.get("parents") or []] == [found.sha]:
@@ -504,7 +665,7 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
         if not dry_run:
             rel.owed_issue(
                 f"A stable release is owed since {day.isoformat()}, but the comparison from "
-                f"`{latest}` to the newest proved `main` commit `{found.sha[:12]}` "
+                f"`{latest}` to the frozen candidate `{found.sha[:12]}` "
                 f"(Nightly {found.run_url}) was incomplete: {exc}. The release notes' build "
                 "range cannot be trusted, so the release job tries again every day.",
                 title="the compare was truncated",
@@ -516,10 +677,9 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
     if commits is None:
         if not dry_run:
             rel.owed_issue(
-                f"A stable release is owed since {day.isoformat()}, but the newest proved `main` "
-                f"commit `{found.sha[:12]}` (Nightly {found.run_url}) adds nothing to `{latest}`: "
-                "no Nightly run since the last release has passed with the soak and the live "
-                "tests. The release job tries again every day."
+                f"A stable release is owed since {day.isoformat()}, but the frozen candidate "
+                f"`{found.sha[:12]}` (Nightly {found.run_url}) adds nothing to `{latest}`: it is "
+                "the last release or an ancestor of it. The release job tries again every day."
             )
         return f"prepare: {found.sha[:7]} adds nothing to {latest}; opened the issue"
     pyproject = rel.file("pyproject.toml", found.sha)
@@ -558,7 +718,7 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
         rel.gh.call("PATCH", f"/pulls/{open_pull['number']}", {"state": "closed"})
         open_pull = None
     rel.point(branch, sha)
-    description = pr_body(found, version, body, upgraded)
+    description = pr_body(found, version, body, upgraded, frozen)
     if open_pull is None:
         made = rel.gh.call(
             "POST", "/pulls", {"title": title, "head": branch, "base": BASE, "body": description}
@@ -584,7 +744,7 @@ def release_head(rel: Release, tag: str) -> str | None:
     return None
 
 
-def publish(rel: Release, *, dry_run: bool) -> str:
+def publish(rel: Release, *, dry_run: bool, evidence: Evidence = collected_evidence) -> str:
     """Tag and release ``main``'s version when it is untagged; returns what it did."""
     pyproject = rel.file("pyproject.toml", BASE) or ""
     version = project_version(pyproject)
@@ -601,6 +761,23 @@ def publish(rel: Release, *, dry_run: bool) -> str:
     target = release_head(rel, tag)
     if target is None:
         raise ValueError(f"{tag} has no merged release PR; refusing to publish")
+    parents = rel.gh.call("GET", f"/git/commits/{target}").get("parents") or []
+    if len(parents) != 1:
+        raise ValueError(
+            f"{tag}'s release PR is not a frozen candidate plus one commit; refusing to publish"
+        )
+    frozen = rel.frozen_of(str(parents[0].get("sha")))
+    if frozen is None:
+        raise ValueError(
+            f"{tag}'s release PR is not a frozen candidate plus one commit; refusing to publish"
+        )
+    # Being a merged release PR is not enough: the tag cannot be taken back, so it names a
+    # candidate whose matrix and manual sign-off are in -- the gate `prepare` opened it on. A
+    # hand-made `release-pr/` branch, or one pinned `ready` past that gate, is refused here too.
+    decision = evidence_decision(frozen, evidence)
+    print(f"release evidence: {decision.state}: {decision.reason}")
+    if decision.state != "PASS" or decision.sha != frozen.sha:
+        raise ValueError(f"{tag} is blocked: release evidence {decision.state}: {decision.reason}")
     if dry_run:
         return f"publish: would tag {tag} at {target[:7]}"
     rel.gh.call(
@@ -629,7 +806,16 @@ def main(argv: list[str] | None = None) -> int:
             def upgrade(previous: str | None, sha: str, version: str) -> ci_upgrade.Result:
                 return ci_upgrade.run(gh.repo, gh.token, previous, sha, version, api=API)
 
-            print(prepare(rel, today, force=args.force, dry_run=args.dry_run, upgrade=upgrade))
+            print(
+                prepare(
+                    rel,
+                    today,
+                    force=args.force,
+                    dry_run=args.dry_run,
+                    upgrade=upgrade,
+                    evidence=collected_evidence,
+                )
+            )
     except (ValueError, urllib.error.HTTPError) as exc:
         print(f"::error::{args.command}: {exc}", file=sys.stderr)
         return 1

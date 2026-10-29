@@ -1028,7 +1028,7 @@ jobs:
     needs: [check, soak, live, missions-fake]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
-    timeout-minutes: 6
+    timeout-minutes: 10 # six-minute fetch, two-minute tagging, plus runner setup
     continue-on-error: true
     concurrency:
       group: nightly-tag
@@ -1038,13 +1038,15 @@ jobs:
       contents: write # the tag and its prerelease
     steps:
       - name: Fetch main's tag scripts (contents API, not git)
-        timeout-minutes: 4 # four files of at most 55 s each
+        timeout-minutes: 6 # six files of at most 55 s each
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/tag/scripts"
-          for f in ci_gate.py ci_release.py ci_upgrade.py ci_nightly_tag.py; do
+          # ci_release imports the cadence reader that names a release's candidate (#1284).
+          for f in ci_gate.py ci_release.py ci_upgrade.py ci_nightly_tag.py \
+            ci_cadence.py ci_cadence_refs.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/tag/scripts/$f" \

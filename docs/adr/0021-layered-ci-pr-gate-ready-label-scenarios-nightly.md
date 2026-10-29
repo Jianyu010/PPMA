@@ -1008,8 +1008,14 @@ changes before any linked implementation starts.
    the Windows sign-offs; Thursday stamps PASS or FAIL; Friday's release PR cuts `X.(Y+1).0`, or
    the release is skipped. This **amends Amendment 4 point 2's candidate choice for a release
    week**: the candidate is not "the newest `main` commit whose nightly passed" on the release
-   day, but the Tuesday candidate. `scripts/ci_release.py` keeps its current newest-green-nightly
-   search until #1284 implements the freeze; this paragraph is policy, not a code change.
+   day, but the Tuesday candidate. `scripts/ci_release.py` reads that freeze since #1284:
+   `prepare` takes the SHA from the newest `biweekly-candidate-YYYY-MM-DD` tag (its annotated
+   message is the canonical manifest, so the SHA, cutoff and pins are read from the ref alone),
+   requires `ci_cadence.release_evidence` to PASS for it, and otherwise reports the decision on
+   the owed issue and opens no PR and no tag. The newest-green-nightly search is gone, and
+   `publish` refuses a release PR whose head is not a frozen candidate plus one commit. The
+   freeze writer itself still has no production caller (#1283 approves the namespace), and the
+   matrix rows and sign-off reader is #1288's, so a release reports BLOCKED until both land.
 2. **Immutable checkpoints and the frozen candidate.** A weekly green tags
    `weekly-YYYY-MM-DD`; a green biweekly replaces that week's weekly and also tags the checkpoint.
    A release-week candidate has an immutable freeze record (SHA, case, fixture and model pins,
@@ -1056,6 +1062,9 @@ changes before any linked implementation starts.
    from warning into a block. Performance thresholds remain undecided and report-only until
    #1287 supplies comparable baselines; a later owner-approved threshold may block, but nothing
    blocks now.
+   The one exception is the release job: since 2026-10-29 `prepare` names only the frozen
+   candidate and needs its evidence (#1284), so a release week with no freeze or no matrix
+   skips the Friday instead of releasing the newest green build.
 
 **Consequences.**
 - A release week no longer picks up a green merge made after the Tuesday freeze; that merge waits
