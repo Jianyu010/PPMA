@@ -14,7 +14,9 @@ fetched scripts' root, through the REST API only (git to github.com stalls on hp
   tag goes on the head of the merged release PR (the proved candidate plus the version bump, not
   whatever else reached ``main`` meanwhile). A version with no merged release PR fails closed
   instead of tagging ``main``: only a merged release PR authorizes a stable tag (#527). An
-  already released version does nothing.
+  already released version does nothing. The same evidence gate ``prepare`` opened the PR on runs
+  again before the tag: a candidate whose matrix or sign-off is not PASS fails closed, so a
+  hand-made or ``ready``-pinned release branch cannot be tagged (#1284).
 - ``python3 -m scripts.ci_release prepare [--force]`` opens the release PR. A release is owed from
   each release Friday (``ANCHOR`` and every ``PERIOD`` days after, in Asia/Shanghai) until
   ``main``'s CHANGELOG has a section dated on or after it; ``--force`` (a dispatch) owes one today.
@@ -370,6 +372,21 @@ def collected_evidence(_frozen: Frozen) -> tuple[list[dict[str, Any]], dict[str,
     return [], None
 
 
+def evidence_decision(frozen: Frozen, evidence: Evidence) -> ci_cadence.Decision:
+    """The release-evidence verdict for ``frozen``, for ``prepare`` and for ``publish``."""
+    rows, signoff = evidence(frozen)
+    return ci_cadence.release_evidence(
+        frozen=ci_cadence.Decision(
+            "PASS", f"frozen as {frozen.ref}", frozen.sha, CANDIDATE_REF, frozen.digest
+        ),
+        release_parent_sha=frozen.sha,
+        manifest_digest=frozen.digest,
+        required_rows=rows,
+        manual_signoff=signoff,
+        policy_approved=RELEASE_POLICY,
+    )
+
+
 class Release:
     """The API calls of both commands, on one repository."""
 
@@ -603,17 +620,7 @@ def prepare(
             "prepare: no frozen candidate for this cycle; "
             f"{'would open' if dry_run else 'opened'} the issue"
         )
-    rows, signoff = evidence(frozen)
-    decision = ci_cadence.release_evidence(
-        frozen=ci_cadence.Decision(
-            "PASS", f"frozen as {frozen.ref}", frozen.sha, CANDIDATE_REF, frozen.digest
-        ),
-        release_parent_sha=frozen.sha,
-        manifest_digest=frozen.digest,
-        required_rows=rows,
-        manual_signoff=signoff,
-        policy_approved=RELEASE_POLICY,
-    )
+    decision = evidence_decision(frozen, evidence)
     print(f"release evidence: {decision.state}: {decision.reason}")
     if decision.state != "PASS" or decision.sha != frozen.sha:
         if not dry_run:
@@ -736,7 +743,7 @@ def release_head(rel: Release, tag: str) -> str | None:
     return None
 
 
-def publish(rel: Release, *, dry_run: bool) -> str:
+def publish(rel: Release, *, dry_run: bool, evidence: Evidence = collected_evidence) -> str:
     """Tag and release ``main``'s version when it is untagged; returns what it did."""
     pyproject = rel.file("pyproject.toml", BASE) or ""
     version = project_version(pyproject)
@@ -759,6 +766,13 @@ def publish(rel: Release, *, dry_run: bool) -> str:
         raise ValueError(
             f"{tag}'s release PR is not a frozen candidate plus one commit; refusing to publish"
         )
+    # Being a merged release PR is not enough: the tag cannot be taken back, so it names a
+    # candidate whose matrix and manual sign-off are in -- the gate `prepare` opened it on. A
+    # hand-made `release-pr/` branch, or one pinned `ready` past that gate, is refused here too.
+    decision = evidence_decision(frozen, evidence)
+    print(f"release evidence: {decision.state}: {decision.reason}")
+    if decision.state != "PASS" or decision.sha != frozen.sha:
+        raise ValueError(f"{tag} is blocked: release evidence {decision.state}: {decision.reason}")
     if dry_run:
         return f"publish: would tag {tag} at {target[:7]}"
     rel.gh.call(

@@ -660,7 +660,7 @@ def test_publish_tags_the_merged_release_prs_head() -> None:
     gh = FakeGitHub(
         files=main_files, closed=[merged], parents={"h" * 40: ["c" * 40]}, frozen=_frozen()
     )
-    assert "released ppma-v0.1.0" in publish(Release(gh), dry_run=False)
+    assert "released ppma-v0.1.0" in publish(Release(gh), dry_run=False, evidence=FULL)
     assert gh.writes == [
         (
             "POST",
@@ -694,6 +694,24 @@ def test_publish_refuses_a_release_pr_that_is_not_a_frozen_candidate_plus_one_co
     with pytest.raises(ValueError, match="not a frozen candidate plus one commit"):
         publish(Release(unfrozen_tags), dry_run=False)
     assert unfrozen_tags.writes == []
+
+
+def test_publish_refuses_a_frozen_candidate_without_its_release_evidence() -> None:
+    """#1284 F1: the tag runs the gate the PR was opened on, not just the shape of the head."""
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.0"),
+        ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
+    }
+    gh = FakeGitHub(
+        files=files,
+        closed=[{"merged_at": "t", "head": {"sha": "h" * 40}}],
+        parents={"h" * 40: ["c" * 40]},
+        frozen=_frozen(),
+    )
+
+    with pytest.raises(ValueError, match="is blocked: release evidence BLOCKED"):
+        publish(Release(gh), dry_run=False, evidence=NOTHING)
+    assert gh.writes == []
 
 
 def test_publish_refuses_a_version_with_no_merged_release_pr() -> None:
