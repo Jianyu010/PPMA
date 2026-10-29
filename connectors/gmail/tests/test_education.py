@@ -1042,6 +1042,45 @@ async def test_two_courses_tasks_that_share_a_name_are_two_items(tmp_path: Path)
 
 
 @pytest.mark.anyio
+async def test_a_course_less_reply_keeps_the_course_the_fold_reads(tmp_path: Path) -> None:
+    """#1279 review F5: a reply that leaves the course out is the same assignment and keeps the
+    course it was reported with, so a later task of another course in the thread stays apart."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(upstream, "cs", "CS 101 Problem Set 3 due November 3, 2026", "", thread="mixed-ps3")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        # The reminder reply names the task alone; its deadline really moved, so the connector
+        # rewrites the stored assignment from this mail.
+        receive(
+            upstream,
+            "reply",
+            "Re: Problem Set 3",
+            "Actually due November 4, 2026.",
+            thread="mixed-ps3",
+        )
+        assert await connector.sync()
+        receive(
+            upstream, "math", "MATH 2140 Problem Set 3 due November 5, 2026", "", thread="mixed-ps3"
+        )
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 3
+    first, reply, math = found
+    assert reply["payload"]["course"] == "CS 101", "the reply keeps the course it was reported with"
+    assert reply["payload"]["id"] == first["payload"]["id"]
+    assert reply["payload"]["change"] == "changed"
+    assert math["payload"]["change"] == "new", "another course's task is its own assignment"
+    assert math["payload"]["id"] != first["payload"]["id"]
+    assert math["payload"]["due"]["at"] == "2026-11-05"
+
+
+@pytest.mark.anyio
 async def test_a_reminder_with_the_same_deadline_is_not_a_change(tmp_path: Path) -> None:
     upstream = FakeGmail()
     messages: dict[str, Any] = {}

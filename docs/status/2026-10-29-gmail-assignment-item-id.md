@@ -33,3 +33,8 @@
   assignment and the second deadline replaced the first's entry. When both notices name a course
   and the two differ, nothing folds; a side that names no course still folds on the task's words
   alone.
+- 2026-10-29 — **A course-less reply keeps the course the fold reads (#1279 review F5)**: the guard
+  above read the stored payload's course, and a reminder reply that named the task alone ("Re:
+  Problem Set 3") rewrote that payload with `course: null`, so a later task of another course in the
+  same thread folded onto the first assignment again. A mail that names no course now keeps the one
+  the thread's assignment was first reported with (`_keeps_course`), so the guard stays armed.

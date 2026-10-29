@@ -214,6 +214,19 @@ def _task_words(slug: str, course: str | None) -> set[str]:
     return words
 
 
+def _keeps_course(previous: dict[str, Any], content: dict[str, Any]) -> dict[str, Any]:
+    """``content`` with the course the thread's assignment already has, when the mail names none.
+
+    A reply that repeats the task without the course ("Re: Problem Set 3") is the same
+    assignment, so it must not erase the course it was first reported with (#1279 review F5):
+    the stored course is what tells a later task of another course in the same thread apart, and
+    a course-less reply that dropped it would let that task fold onto this one again.
+    """
+    if content.get("course") is None and isinstance(previous.get("course"), str):
+        return {**content, "course": previous["course"]}
+    return content
+
+
 class _InstallChanged(Exception):
     """A move to another PPMA install reset sensing while this sync was running."""
 
@@ -454,6 +467,8 @@ class GmailConnector:
             row = self._same_task(conn, notice)
         previous = _stored(row[1]) if row is not None else None
         content = notice.fact()
+        if previous is not None:
+            content = _keeps_course(previous, content)
         if previous is not None:
             sent = _when(previous)
             arrived = notice.received_at
