@@ -2202,3 +2202,44 @@ def test_a_cancelled_nightly_run_does_not_buy_the_retry(
     # Nightly has one planned slot, so the cancelled retry leaves it decided — and a run
     # stopped after its only planned slot is still not a completed run.
     assert report["reason"] == "run cancelled after every planned attempt; not a completed run"
+
+
+def test_a_signal_after_the_last_poll_still_never_exits_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2028 F4: main() overrides a success the runner wrote just before the stop arrived."""
+
+    from tests.scenarios import __main__ as cli
+
+    state = {"cancelled": False}
+    monkeypatch.setattr(cli, "_install_cancel_handlers", lambda: (lambda: state["cancelled"]))
+
+    def finished_just_in_time(**kwargs: Any) -> int:
+        # The runner returns 0; the stop request arrives right after its last poll.
+        state["cancelled"] = True
+        assert kwargs["cancelled"]() is True
+        return 0
+
+    monkeypatch.setattr(cli, "run", finished_just_in_time)
+    code = cli.main(
+        [
+            "run",
+            "--root",
+            str(tmp_path),
+            "--tier",
+            "weekly",
+            "--agent",
+            "fake",
+            "--agent-model",
+            "fake",
+            "--backend",
+            "fake",
+            "--platform",
+            "linux",
+            "--max-calls",
+            "0",
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert code == 2

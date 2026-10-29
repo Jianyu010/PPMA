@@ -111,7 +111,8 @@ def main(argv: list[str] | None = None) -> int:
                 "run requires --tier, --agent, --agent-model, --backend, "
                 "--platform, --max-calls and --out"
             )
-        return run(
+        cancelled = _install_cancel_handlers()
+        code = run(
             root=Path(__file__).resolve().parents[2],
             scenario_root=args.root.resolve(),
             tier=args.tier,
@@ -124,8 +125,11 @@ def main(argv: list[str] | None = None) -> int:
             sha=os.environ.get("CANDIDATE_SHA", ""),
             gui=args.gui,
             verify_runner=args.verify_runner,
-            cancelled=_install_cancel_handlers(),
+            cancelled=cancelled,
         )
+        # A signal that lands after the runner's last poll (during its final fsync, say) is
+        # still a stop request: the caller must never read a cancelled run as a success.
+        return 2 if cancelled() else code
     try:
         entries = load_reservoir(args.root)
         manuals = load_manual_cases(args.root)
