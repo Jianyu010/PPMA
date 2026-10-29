@@ -516,17 +516,24 @@ class GmailConnector:
         reply that drops the course prefix ("CS 101 Problem Set 3" then "Problem Set 3"). A word
         only one side has that carries a number names a different task, so "Homework 3" and
         "Homework 4", "CS 101 Problem Set 3" and "CS 101 Problem Set 4", and "CS 101 Quiz" and
-        "CS 101 Quiz 2" stay two (#1279 review F1, F2, F3).
+        "CS 101 Quiz 2" stay two. Two courses' tasks that share a task name are two as well, so
+        when both sides name a course and the courses differ, nothing folds (#1279 review F1, F2,
+        F3, F4).
         """
         wanted = _task_words(notice.slug, notice.course)
+        wanted_course = education.task_slug(notice.course) if notice.course else None
         best: tuple[int, tuple[Any, ...]] | None = None
         for key, slug, payload in conn.execute(
             "SELECT key, slug, payload FROM gmail_assignments WHERE thread_id=?",
             (notice.thread_id,),
         ).fetchall():
             stored = _stored(payload) or {}
-            course = stored.get("course")
-            other = _task_words(str(slug), course if isinstance(course, str) else None)
+            raw_course = stored.get("course")
+            raw_course = raw_course if isinstance(raw_course, str) else None
+            stored_course = education.task_slug(raw_course) if raw_course else None
+            if wanted_course and stored_course and wanted_course != stored_course:
+                continue
+            other = _task_words(str(slug), raw_course)
             if not _same_words(wanted, other):
                 continue
             shared = len(wanted & other)

@@ -1018,6 +1018,30 @@ async def test_a_task_numbered_later_in_one_thread_is_its_own_item(tmp_path: Pat
 
 
 @pytest.mark.anyio
+async def test_two_courses_tasks_that_share_a_name_are_two_items(tmp_path: Path) -> None:
+    """#1279 review F4: taking the course out never lets a fold cross courses, so one thread
+    naming "Problem Set 3" for two courses stays two assignments with their own ids."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(upstream, "cs", "CS 101 Problem Set 3 due November 3, 2026", "", thread="joint-ps3")
+    receive(
+        upstream, "math", "MATH 2140 Problem Set 3 due November 5, 2026", "", thread="joint-ps3"
+    )
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 2
+    first, second = found
+    assert first["payload"]["change"] == second["payload"]["change"] == "new"
+    assert first["payload"]["id"] != second["payload"]["id"]
+
+
+@pytest.mark.anyio
 async def test_a_reminder_with_the_same_deadline_is_not_a_change(tmp_path: Path) -> None:
     upstream = FakeGmail()
     messages: dict[str, Any] = {}

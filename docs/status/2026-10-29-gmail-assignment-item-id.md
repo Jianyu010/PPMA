@@ -27,3 +27,9 @@
   Quiz 2" in one thread folded, and the second deadline replaced the first assignment's entry. Both
   slugs now lose their course's words first (`_task_words`), so the course never decides a fold and
   a task that adds its own number is a second assignment.
+- 2026-10-29 — **Taking the course out never folds across courses (#1279 review F4)**: with the
+  course gone from both slugs, two courses' tasks that share a task name reduced to the same words,
+  so "CS 101 Problem Set 3" followed by "MATH 2140 Problem Set 3" in one thread folded onto one
+  assignment and the second deadline replaced the first's entry. When both notices name a course
+  and the two differ, nothing folds; a side that names no course still folds on the task's words
+  alone.
