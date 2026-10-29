@@ -189,6 +189,24 @@ def _case_verdicts(rows: Any, *, repeats: Any, planned: Any) -> list[dict[str, A
     return verdicts
 
 
+def _name_failures(items: list[dict[str, Any]], *, limit: int = 3) -> str:
+    """`` (scenario/case passes/attempts, ...)``: the cause, bounded for a receipt reason.
+
+    #1922: a veto that says only "a hard invariant failed" leaves the owner no way to triage
+    from the published receipt. The proof already holds the verdicts, so it names them; the
+    text stays inside the receipt's printable-ASCII length bound (weekly-proof.yml).
+    """
+    if not items:
+        return ""
+    names = [
+        f"{item['scenario_id']}/{item['case_id']} {item['passes']}/{item['attempts']}"
+        for item in items[:limit]
+    ]
+    if len(items) > limit:
+        names.append(f"+{len(items) - limit} more")
+    return " (" + ", ".join(names)[:180] + ")"
+
+
 def inspect(
     gh: Any, download: Callable[[int], bytes], *, repo: str, run_id: int, attempt: int, sha: str
 ) -> dict[str, Any]:
@@ -408,13 +426,25 @@ def inspect(
                 # that really passed; a probation-only lane runs but never authorizes a
                 # rollback point, and a counted pass carrying a hard failure is no pass.
                 if job_name == "weekly" and not counted_passes:
-                    return block("weekly: no counted (active) case passed")
+                    return block(
+                        "weekly: no counted (active) case passed"
+                        + _name_failures(
+                            [
+                                item
+                                for item in counted
+                                if item["state"] != "PASS" or item["hard_failures"]
+                            ]
+                        )
+                    )
                 # §13.1's promotion matrix: a counted PASS plus *any* hard-invariant failure
                 # allows no checkpoint, and only the failed case's own promotion PR survives.
                 # §8.1 checks the invariants on every case run, so this veto reads all rows,
                 # probation ones included -- a hard failure is never voted around (#1284).
                 if job_name == "weekly" and any(item["hard_failures"] for item in verdicts):
-                    return block("weekly: a hard invariant failed; no checkpoint")
+                    return block(
+                        "weekly: a hard invariant failed; no checkpoint"
+                        + _name_failures([item for item in verdicts if item["hard_failures"]])
+                    )
                 if job_name == "weekly":
                     result["pass_rate"] = rate
                     result["pass_rate_warning"] = warning

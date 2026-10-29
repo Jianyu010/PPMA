@@ -395,7 +395,11 @@ class WeeklyProofTests(unittest.TestCase):
         gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
         report = self.assess(gh)
         assert report["state"] == "BLOCKED"
-        assert report["reason"] == "weekly: no counted (active) case passed"
+        # #1922: the veto names the case and its own count, not only the rule it broke.
+        assert report["reason"] == (
+            "weekly: no counted (active) case passed"
+            " (missions-delegation/real-engine-request-to-review 1/3)"
+        )
 
     def test_a_counted_pass_carrying_a_hard_failure_is_no_counted_pass(self) -> None:
         """§13: two green repeats do not outvote a hard-invariant failure on the third."""
@@ -412,7 +416,10 @@ class WeeklyProofTests(unittest.TestCase):
         gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
         report = self.assess(gh)
         assert report["state"] == "BLOCKED"
-        assert report["reason"] == "weekly: no counted (active) case passed"
+        assert report["reason"] == (
+            "weekly: no counted (active) case passed"
+            " (missions-delegation/real-engine-request-to-review 2/3)"
+        )
 
     def test_a_probation_hard_failure_still_refuses_the_checkpoint(self) -> None:
         """§13.1: a counted PASS plus any hard-invariant failure allows no checkpoint."""
@@ -427,7 +434,10 @@ class WeeklyProofTests(unittest.TestCase):
         gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
         report = self.assess(gh)
         assert report["state"] == "BLOCKED"
-        assert report["reason"] == "weekly: a hard invariant failed; no checkpoint"
+        assert report["reason"] == (
+            "weekly: a hard invariant failed; no checkpoint"
+            " (apps-sender-receiver-roundtrip/receiver-only 2/3)"
+        )
 
     def test_a_rate_below_two_thirds_is_reported_with_a_warning(self) -> None:
         """D4 reports the rate and warns below 2/3; the counted pass still stands."""
