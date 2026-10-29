@@ -1888,3 +1888,40 @@ def test_dotted_jwt_in_username_only_userinfo_is_screened() -> None:
     assert not invariants.no_secrets(
         invariants.Observation(logs=[f"provider rejected {token}"], secrets=secrets)
     ).ok
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "0123456789abcdef0123456789abcdef",
+        "ABCDEFGHJKLMNPQRSTUV234567234567",
+    ],
+)
+def test_single_case_userinfo_keys_are_screened(token: str) -> None:
+    """#1931 F7: lowercase hex and uppercase base32 credentials remain D9 needles."""
+    secrets = runner._endpoint_secret_values(f"https://{token}@gateway.example/v1")
+    assert token in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=[f"provider rejected {token}"], secrets=secrets)
+    ).ok
+
+
+def test_mixed_case_descriptive_userinfo_is_not_a_secret() -> None:
+    """#1931 F5: a named human/service account must not poison normal logs."""
+    assert runner._endpoint_secret_values("https://DeployBotProduction2024@gateway.example/v1") == ()
+
+
+@pytest.mark.parametrize("query", ["debug=", "format=", "v=", "x==", "format=="])
+def test_empty_or_short_padded_routing_query_is_not_a_secret(query: str) -> None:
+    """#1931 F8: empty routing flags and short names cannot block Weekly."""
+    assert runner._endpoint_secret_values(f"https://gateway.example/v1?{query}") == ()
+
+
+def test_named_padded_key_screens_unpadded_echo() -> None:
+    """#1931 F9: a provider may strip padding from a named key."""
+    secrets = runner._endpoint_secret_values("https://gateway.example/v1?key=BASE64==")
+    assert "BASE64==" in secrets
+    assert "BASE64" in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=["provider rejected BASE64"], secrets=secrets)
+    ).ok
