@@ -44,7 +44,10 @@ def _known_cost(classes: Any) -> float | None:
         # `bool` is an `int`, so it is refused before the numeric guard narrows the type.
         if isinstance(cost, bool) or not isinstance(cost, (int, float)):
             return None
-        if not math.isfinite(cost) or not 0 <= cost <= 1e12:
+        # The range test comes first: `math.isfinite` converts to a C double, so an
+        # int beyond float range raises OverflowError instead of returning False, and
+        # that error is not caught by the status.json reader (#1287 F1).
+        if not 0 <= cost <= 1e12 or not math.isfinite(cost):
             return None
         values.append(float(cost))
     total = sum(values)

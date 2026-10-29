@@ -86,6 +86,29 @@ def test_missing_or_invalid_provider_counters_are_not_zero(tmp_path: Path) -> No
     assert observed_inference_usage(tmp_path) is None
 
 
+def test_a_cost_beyond_float_range_is_an_unknown_not_a_crash(tmp_path: Path) -> None:
+    """#1287 F1: a huge int overflows `math.isfinite`; it must stay an unknown cost."""
+    _status(
+        tmp_path,
+        {
+            "inference": {
+                "live": {
+                    "calls": 1,
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "cache_unreported": {"read": 0, "write": 0},
+                },
+                "classes": {"interactive": {"asks": 1, "cost_usd": 10**400}},
+            }
+        },
+    )
+    observed = observed_inference_usage(tmp_path)
+    assert observed is not None
+    assert observed["cost_usd"] is None
+
+
 def test_symlinked_status_is_never_read(tmp_path: Path) -> None:
     secret = tmp_path / "private.json"
     secret.write_text(
