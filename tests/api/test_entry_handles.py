@@ -7,6 +7,7 @@ carries both apps' ids and changeability, the read-only sentence leaves the clai
 Commander sees which app may move the item.
 """
 
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ EVENTKIT = "eventkit.event_added"
 GCAL_ITEM = {"id": "gcal-tennis-1", "writable": False, "calendar": "jianyu010@gmail.com"}
 EVENTKIT_ITEM = {"id": "7A0F6AF9:1DD99D71", "writable": True, "calendar": "Home"}
 READ_ONLY = "PPMA can read it but not change it"
+PR_ID = "o/r#7"
 
 
 def _event_type(request: AskRequest) -> str:
@@ -115,3 +117,79 @@ async def test_two_apps_reporting_one_event_leave_one_entry_with_both_handles(
             )
 
         await v0.wait_for(decided_with_handles)
+
+
+def _payload(request: AskRequest) -> dict[str, Any]:
+    event = v0.block(request, "EVENT")
+    payload = event.get("payload") if isinstance(event, dict) else None
+    return payload if isinstance(payload, dict) else {}
+
+
+def _pr_extract(request: AskRequest) -> dict[str, Any]:
+    """One episode per event, carrying the state it reports: two reports of one PR differ."""
+    payload = _payload(request)
+    return v0.extract(
+        v0.record(
+            f"{payload.get('title')} ({payload.get('state')})",
+            category="episode",
+            asserted=True,
+            state=payload.get("state"),
+        )
+    )
+
+
+def _pull_request(**changes: Any) -> dict[str, Any]:
+    """A GitHub item payload as the ``code`` connector emits it (``ITEM``, #1279)."""
+    return {
+        "id": PR_ID,
+        "repo": "o/r",
+        "number": 7,
+        "kind": "pr",
+        "title": "Fix the parser",
+        "url": "https://github.com/o/r/pull/7",
+        "state": "open",
+        "author": "someone",
+        **changes,
+    }
+
+
+@pytest.mark.anyio
+async def test_a_pull_requests_events_keep_one_entry(tmp_path: Path) -> None:
+    """#1279: the item's own id folds its events onto the entry its first report made.
+
+    The connector names the pull request in every event (``payload["id"]``), so the Core's
+    ADR-0046 handle rule sees the second report as the item it already holds: a changed report
+    is the app's own update, ``replace``, and the item keeps one line instead of one per event.
+    """
+    agent = FakeAgent(
+        {
+            "ingest.extract": _pr_extract,
+            "ingest.jurisdiction": lambda request: v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest("code"))
+
+        async def sole_entry(text: str | None = None) -> dict[str, Any] | None:
+            entries = list((await v0.records(app, "surface/entries/")).values())
+            if len(entries) != 1:
+                return None
+            return entries[0] if text in (None, entries[0]["claim"]["text"]) else None
+
+        await v0.post(app, v0.event("code.pr_opened", app="code", payload=_pull_request()))
+        opened = await v0.wait_for(sole_entry)
+        [handle] = opened["handles"]
+        assert (handle["app"], handle["item_id"]) == ("code", PR_ID)
+        assert opened["claim"]["text"] == "Fix the parser (open)"
+
+        merged = v0.event("code.pr_merged", app="code", payload=_pull_request(state="closed"))
+        await v0.post(app, merged)
+
+        entry = await v0.wait_for(partial(sole_entry, "Fix the parser (closed)"))
+        assert entry["entry_id"] == opened["entry_id"], "the item's own entry, updated in place"
+        [handle] = entry["handles"]
+        assert (handle["app"], handle["item_id"]) == ("code", PR_ID)
+        assert handle["event_id"] == merged.id, "the newest report is the item's evidence"
+        assert len(await v0.records(app, "surface/entries/")) == 1, "one item, one entry"

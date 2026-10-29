@@ -109,6 +109,13 @@ LOCAL = _object(
 )
 ITEM = _object(
     {
+        "id": {
+            **_S,
+            "description": (
+                "The item's own id, '<owner/name>#<number>'. PPMA keeps one entry per item and "
+                "updates it as the item moves (ADR-0046 point 2, #1279)."
+            ),
+        },
         "repo": _REPO,
         "number": _N,
         "kind": {"enum": ["pr", "issue"]},
