@@ -959,3 +959,92 @@ async def test_an_ask_of_another_partition_never_pushes_a_task_off_its_warm_slot
     warm_cwd, again_cwd, other_cwd = (call.cwd for call in codex.calls)
     assert warm_cwd == again_cwd
     assert other_cwd != warm_cwd, "the other ask ran in its own slots"
+
+
+MENU = (
+    '{"menu": {"visible_total": 400, "details_shown": 1}, '
+    '"entries": [{"id": "e399", "preview": "entry 399"}]}'
+)
+"""A menu block's shape: the Core's own label and JSON, not a render of the real surface."""
+
+DETAILS = '{"entries": [{"id": "e399", "text": "entry 399"}]}'
+"""The details block that follows a menu block, carrying exactly the ids it expanded."""
+
+
+def _menu_request(*, menu: str = MENU, details: str = DETAILS) -> AskRequest:
+    """The same ask in the menu representation, whose two blocks replace the full surface's one.
+
+    The labels are the Core's (``SURFACE_MENU_EXTERNAL`` and ``SURFACE_DETAILS_EXTERNAL`` beside
+    ``NOW``); what a session partitions on is the block set, so the text is that shape rather than
+    a render of it (#1767 A18/ID15)."""
+    return AskRequest(
+        task="ingest.jurisdiction",
+        instructions="PPMA instructions",
+        question="Which verb applies?",
+        shape=TextShape(),
+        context=(
+            ContextBlock("SURFACE_MENU_EXTERNAL", menu),
+            ContextBlock("SURFACE_DETAILS_EXTERNAL", details),
+            ContextBlock("NOW", json.dumps({"time": "2026-10-22T12:00:00+00:00"})),
+        ),
+        budget=AskBudget(max_seconds=30, effort="low"),
+        sensitivity=frozenset({"general"}),
+    )
+
+
+@pytest.mark.anyio
+async def test_a_representation_switch_retires_the_session_and_a_repeat_reuses_it(
+    tmp_path: Path,
+) -> None:
+    """#1767 A18/ID15: the two halves of "no incompatible session is reused" that do hold.
+
+    Menu, menu, full, full. The repeat of one representation resumes the session it just opened
+    and re-sends only what changed, so a compatible version is not cold-started every time - what
+    handoff §8.2 asks for ("对同一兼容菜单版本连续请求保持既有会话复用") and the opposite of forcing
+    a cold start on every ask to escape an old history.
+    The switch to the other representation retires it, and the fresh prompt holds none of the old
+    representation's blocks.
+
+    Only one direction of the switch is pinned here, because only one direction holds. Going from
+    the full surface *to* the menu resumes the session today, and the menu ask then carries the
+    whole old surface in its input - 3 929 tokens against the full ask's 3 694, on the base below.
+    That is the direction §8.2 warns about, and it is filed as #1979 rather than asserted here;
+    this test would pin a defect if it asserted what the code does. It is also why no assertion
+    here says the decision ignores the current message's length: the ratio it uses
+    (``new_chars >= delta_ratio * len(prompt)``) is a function of the current ask, so that clause
+    of ID15 is part of the same issue.
+
+    The growth bound is lifted because it, not the representation, is what would otherwise retire
+    the menu session here: that session's base is a few hundred tokens, so a second ask doubles it
+    and ``GROWTH`` fires on its own. A mutant with ``delta_ratio`` at 10.0 - the delta rule dead -
+    still passed the un-lifted version of this test. With growth out of reach only the delta rule
+    can send the full surface to a new thread, which is what the switch assertion is about.
+    """
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path, policy=SessionPolicy(growth_ratio=100.0))
+    change = '{"id": "e1", "text": "a"}'
+
+    await agent.ask(_menu_request())
+    assert "resume" not in codex.argv(0)
+    assert '"entry 250"' not in codex.stdin(0), "a menu ask is not the full surface"
+
+    await agent.ask(_menu_request())
+    argv = list(codex.argv(1))
+    assert argv[argv.index("resume") + 1] == "thread-1", (
+        "a compatible menu version was cold-started instead of resumed"
+    )
+    assert codex.stdin(1).startswith(NEW_ASK)
+    assert "### SURFACE_MENU_EXTERNAL: unchanged" in codex.stdin(1)
+    assert MENU not in codex.stdin(1), "the resumed ask re-sent the menu's text"
+
+    await agent.ask(_request(_surface(change)))
+    assert "resume" not in codex.argv(2), "the full surface continued the menu's session"
+    assert "SURFACE_MENU_EXTERNAL" not in codex.stdin(2), (
+        "the menu's block was carried into the full surface's new session"
+    )
+    assert '"entry 250"' in codex.stdin(2)
+
+    await agent.ask(_request(_surface(change)))
+    argv = list(codex.argv(3))
+    assert argv[argv.index("resume") + 1] == "thread-2"
+    assert '"entry 250"' not in codex.stdin(3), "a resumed ask re-sent the whole surface"
