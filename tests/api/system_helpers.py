@@ -25,7 +25,7 @@ from ppma.core.calibration import Calibrator, FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.fake import block_value as _block
-from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.hyper_agent.ports.ask import Agent, AskRequest
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.service import Runtime
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
@@ -220,7 +220,7 @@ def _title_text(request: AskRequest) -> str:
 
 # ------------------------------------------------------------------ the app
 @asynccontextmanager
-async def v0_backend(tmp_path: Path, agent: FakeAgent) -> AsyncIterator[FastAPI]:
+async def v0_backend(tmp_path: Path, agent: Agent) -> AsyncIterator[FastAPI]:
     """Build the default-path app (SQLite in a temp data dir) with ``agent``; run its lifespan."""
     app = build("default", data_dir=tmp_path / "data", agent_instance=agent)
     async with app.router.lifespan_context(app):
@@ -230,7 +230,7 @@ async def v0_backend(tmp_path: Path, agent: FakeAgent) -> AsyncIterator[FastAPI]
 @asynccontextmanager
 async def v0_backend_tuned(
     tmp_path: Path,
-    agent: FakeAgent,
+    agent: Agent,
     *,
     trim_threshold: int | None = None,
     calibrator: Calibrator | None = None,
