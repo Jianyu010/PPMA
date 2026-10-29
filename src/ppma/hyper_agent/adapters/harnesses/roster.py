@@ -32,7 +32,13 @@ from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, Effort
-from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult, Harness
+from ppma.hyper_agent.ports.harness import (
+    DispatchEnvelope,
+    DispatchResult,
+    Harness,
+    LiveInput,
+    live_input_of,
+)
 from ppma.hyper_agent.ports.money import MoneyPolicy
 from ppma.hyper_agent.ports.trust import SENSITIVE, EngineTrust
 
@@ -376,6 +382,7 @@ class RosterHarness:
         repos: Sequence[str] = (),
         code: bool = False,
         money: MoneyPolicy | None = None,
+        live: bool = False,
     ) -> None:
         """``claude`` builds the bare tool-using Claude Code agent of a workspace and model
         (``wiring.mission_agent_for``); ``cli_sandbox`` the mission sandbox of a codex or
@@ -390,7 +397,10 @@ class RosterHarness:
         ``.git`` and grants Bash, so the mission can run commands and commit locally; it still
         holds no credentials and cannot push. ``money`` is the owner's admission policy, handed
         to the harness this one makes for a dispatch so its ask carries the ledger's terms
-        (#157)."""
+        (#157). ``live`` declares the deployment's live input (#279): a dispatch on a streaming
+        engine (Claude Code) takes a message while it runs, and one on an engine that streams
+        nothing refuses it, so the Core keeps the input for the mission's next turn (ADR-0044
+        §6.2)."""
         self._source = source
         self._fallback = fallback
         if isinstance(fallback_engine, FallbackEngine):
@@ -406,11 +416,32 @@ class RosterHarness:
         self._repos = tuple(repos)
         self._code = code
         self._money = money
+        self._live = live
+        self._running: dict[str, Harness] = {}
 
     @property
     def name(self) -> str:
         """The harness id recorded in provenance."""
         return "roster"
+
+    @property
+    def supports_live_input(self) -> bool:
+        """Whether this deployment offers live input while a dispatch runs (#279).
+
+        Declared for the deployment rather than read from the engine, because the roster picks
+        the engine per dispatch and the owner's check-ins change at runtime: an input is offered
+        to whatever engine is running. A dispatch on an engine that streams (Claude Code) takes
+        it; one on a codex or opencode CLI, a text-only slot or the fallback refuses it, and the
+        Core keeps the input pending for the mission's next turn (ADR-0044 §6.2).
+        """
+        return self._live
+
+    async def deliver(self, dispatch_id: str, message: LiveInput) -> bool:
+        """Forward one live input to the harness running that dispatch, if it takes one."""
+        target = live_input_of(self._running.get(dispatch_id))
+        if target is None:
+            return False
+        return await target.deliver(dispatch_id, message)
 
     async def capabilities(self, sensitivity: frozenset[str]) -> str:
         """Describe possible tools without assuming the decide and dispatch labels agree.
@@ -542,13 +573,21 @@ class RosterHarness:
         candidate = next((item for item in candidates if item.id == choice.id), None)
         if candidate is None:
             return await self._fallback_run(envelope)
-        result = await self._harness_for(choice, candidate, envelope).run(envelope)
+        result = await self._ran(self._harness_for(choice, candidate, envelope), envelope)
         return replace(
             result,
             engine=engine_of(choice),
             model=choice.model,
             trust_generation=choice.trust_generation,
         )
+
+    async def _ran(self, harness: Harness, envelope: DispatchEnvelope) -> DispatchResult:
+        """Run this dispatch's harness, reachable by ``deliver`` while it runs (#279)."""
+        self._running[envelope.dispatch_id] = harness
+        try:
+            return await harness.run(envelope)
+        finally:
+            self._running.pop(envelope.dispatch_id, None)
 
     async def _fallback_run(self, envelope: DispatchEnvelope) -> DispatchResult:
         """The fallback's answer, with the engine it ran on recorded (#1054).
@@ -560,7 +599,7 @@ class RosterHarness:
         # Read before the run, not after: a live settings change landing during a minutes-long
         # mission must not rename the engine that actually answered (#1054 F3).
         named = self._fallback_engine()
-        result = await self._fallback.run(envelope)
+        result = await self._ran(self._fallback, envelope)
         if result.engine is not None:
             return result
         return replace(
@@ -580,7 +619,14 @@ class RosterHarness:
         agent = self._agent_for(choice, candidate, envelope)
         if candidate.kind == "openai":
             return AskHarness(agent, clock=self._clock, money=self._money)
-        return WorkspaceHarness(lambda workspace: agent, clock=self._clock, money=self._money)
+        # Only Claude Code streams input into a running turn (#279); a codex or opencode CLI
+        # declares nothing, so its input waits for the mission's next turn (ADR-0044 §6.2).
+        return WorkspaceHarness(
+            lambda workspace: agent,
+            clock=self._clock,
+            money=self._money,
+            live=self._live and candidate.kind == "claude-code",
+        )
 
     def _agent_for(self, choice: Choice, candidate: Candidate, envelope: DispatchEnvelope) -> Agent:
         """The chosen engine as one agent: built for this dispatch, behind its trust check."""
