@@ -393,7 +393,9 @@ scenario has more than one, all run. The nightly does not rotate cases.
   cancelled run (`SIGTERM`/`SIGINT`, or the job's own cancellation) starts no further attempt,
   keeps the attempts it already observed, records `cancelled: true` and the slots it skipped, and
   exits non-zero even when every planned slot had been decided — a receipt completed under a stop
-  request is not a completed run.
+  request is not a completed run. A lane opts into `--verify-runner` only after the nightly it runs
+  carries the flag: a cadence job executes the proven tarball with main's command line, so an older
+  candidate would reject the flag before writing any receipt.
 
 ### 7.3 Results
 

@@ -57,10 +57,31 @@ def _capabilities() -> dict[str, Any]:
     release matrix read the same evidence: an interactive desktop needs an attached display,
     and every unconfirmed answer stays ``headless``. Probing here only records; whether a
     mismatch refuses the run is ``--verify-runner``'s decision.
-    """
-    from scripts.ci_capability_probe import capability
 
-    return capability()
+    The probe is called while the receipt is being built, before the runner's own error
+    boundary, so a probe that cannot run must still leave a JSON record: the fallback names
+    no platform, which ``--verify-runner`` refuses. A probe failure is never a pass.
+    """
+    fallback = {
+        "schema": 0,
+        "platform": None,
+        "session": "headless",
+        "display": False,
+        "method": "session probe unavailable",
+        "probed_at": datetime.now(UTC).isoformat(),
+    }
+    try:
+        from scripts.ci_capability_probe import capability
+
+        record = capability()
+    except Exception as exc:
+        # Any probe failure proves nothing, so it becomes a refusal, never a pass.
+        fallback["method"] = f"session probe failed ({type(exc).__name__})"
+        return fallback
+    if not isinstance(record, Mapping):
+        fallback["method"] = "session probe returned no record"
+        return fallback
+    return dict(record)
 
 
 def _runner_mismatch(platform: str, capabilities: Mapping[str, Any]) -> str | None:
@@ -1014,22 +1035,28 @@ def run(
                     retry=0,
                 )
                 if _nightly_retry_is_allowed(tier, observation):
-                    # The second attempt decides, but the failed first one is never erased.
-                    observation = _record_attempt(
-                        root=root,
-                        out=out,
-                        report=report,
-                        evidence_root=evidence_root,
-                        scenario=scenario,
-                        case=case,
-                        digest=digest,
-                        agent=agent,
-                        model=model,
-                        backend=backend,
-                        platform=platform,
-                        repeat=repeat,
-                        retry=1,
-                    )
+                    if stop():
+                        # The retry is its own paid attempt, so a stop request that arrived
+                        # during the first one ends the run instead of buying a second; the
+                        # first attempt keeps the accounting every observation gets below.
+                        report["cancelled"] = True
+                    else:
+                        # The second attempt decides, but the failed first one is never erased.
+                        observation = _record_attempt(
+                            root=root,
+                            out=out,
+                            report=report,
+                            evidence_root=evidence_root,
+                            scenario=scenario,
+                            case=case,
+                            digest=digest,
+                            agent=agent,
+                            model=model,
+                            backend=backend,
+                            platform=platform,
+                            repeat=repeat,
+                            retry=1,
+                        )
                 decisions.append(observation)
                 decided += 1
                 if observation["state"] == "OBSERVED_PASS":

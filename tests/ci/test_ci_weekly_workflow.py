@@ -337,8 +337,7 @@ def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
     )
     assert '--tier "$CADENCE_TIER"' in command
     assert "--agent fake --agent-model fake" in command
-    # #1286 §13: the fake row proves the host it claims too, before any case is selected.
-    assert "--backend fake --platform linux --verify-runner --max-calls 0" in command
+    assert "--backend fake --platform linux --max-calls 0" in command
     install = next(
         step["run"] for step in fake["steps"] if "Install pinned fake" in step.get("name", "")
     )

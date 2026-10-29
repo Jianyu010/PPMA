@@ -2134,3 +2134,71 @@ def test_cancellation_after_the_last_attempt_is_never_a_pass(
     )
     assert report["cancelled"] is True
     assert report["reason"] == "run cancelled after every planned attempt; not a completed run"
+
+
+def test_a_probe_that_cannot_run_still_writes_a_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#2028 F1: the probe runs outside the runner's error boundary, so it must not raise."""
+
+    import scripts.ci_capability_probe as probe
+
+    def broken() -> dict[str, Any]:
+        raise OSError("display state unreadable")
+
+    monkeypatch.setattr(probe, "capability", broken)
+    report = _invoke(tmp_path, monkeypatch, [_case()])
+    assert report["capabilities"]["platform"] is None
+    assert report["capabilities"]["session"] == "headless"
+    assert report["capabilities"]["method"] == "session probe failed (OSError)"
+    assert report["runner_verified"] is False
+
+
+def test_a_probe_record_that_is_not_a_mapping_still_writes_a_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.ci_capability_probe as probe
+
+    monkeypatch.setattr(probe, "capability", lambda: "headless")
+    report = _invoke(tmp_path, monkeypatch, [_case()])
+    assert report["capabilities"]["method"] == "session probe returned no record"
+    assert report["capabilities"]["platform"] is None
+
+
+def test_a_cancelled_nightly_run_does_not_buy_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2028 F2: the retry is its own paid attempt and must respect the stop request."""
+    attempts: list[int] = []
+    original = runner._record_attempt
+
+    def spy(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        attempts.append(cast(int, kwargs["retry"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "_record_attempt", spy)
+    monkeypatch.setattr(
+        runner,
+        "_case_result",
+        lambda *args, **kwargs: {"state": "FAIL", "reason": "predicate failed", "calls_used": 1},
+    )
+    monkeypatch.setattr(runner, "_nightly_retry_is_allowed", lambda tier, observation: True)
+    calls = {"count": 0}
+
+    def stop_after_the_first_attempt() -> bool:
+        calls["count"] += 1
+        return calls["count"] > 2
+
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite", tier="nightly")],
+        tier="nightly",
+        cancelled=stop_after_the_first_attempt,
+    )
+    assert attempts == [0]
+    assert report["cancelled"] is True
+    assert len(report["cases"]) == 1
+    # Nightly has one planned slot, so the cancelled retry leaves it decided — and a run
+    # stopped after its only planned slot is still not a completed run.
+    assert report["reason"] == "run cancelled after every planned attempt; not a completed run"
