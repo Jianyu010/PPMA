@@ -23,7 +23,7 @@ checkout in this environment, and the full CI gate still must run remotely.
 | `weekly` | Propose `weekly-YYYY-MM-DD` on a proven Nightly SHA, only after full automated evidence and artifact hashes | Approved scenario runner (#1285), full retained artifacts, live budget, scheduling |
 | `immutable_ref` | Plan create-if-absent or identical-ref no-op; reject tag conflict | Server-side atomic GitHub ref creation and collision re-read |
 | `plan_latest_weekly_pass` | Read-only, strict candidate selection; no write without real cross-writer atomic CAS | Authenticated complete Weekly PASS, existing checkpoint and owner-approved serialization/CAS |
-| `freeze_candidate` | Freeze SHA and all 6 input digests before cutoff | Explicit #1283 decision; immutable on-server manifest and cutoff schedule |
+| `freeze_candidate`, `candidate_manifest` | Freeze SHA and all 7 input digests (six surfaces plus the test specification revision) before the cutoff | Explicit #1283 decision; scheduled activation of the create-only candidate tag |
 | `release_evidence` | Refuse stale, partial, failed or unauthenticated required matrix/manual proof | #1288 physical GUI matrix, authorized human signers, current release PR and merge-gate |
 
 `Decision(PASS)` means only that this **isolated local predicate** is satisfied;
