@@ -1839,6 +1839,7 @@ def test_padded_bare_query_token_is_screened_not_treated_as_configuration() -> N
     "token",
     [
         "opaqueQueryValue==",
+        "abcd1234==",
         "abcdefghijklmnopqrstuvwx==",
         "opaqueTokenA1B2C3D4E5F6G7H8==",
     ],
