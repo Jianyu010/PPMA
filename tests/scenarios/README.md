@@ -137,10 +137,13 @@ spend. Credential-named query parameters (e.g. `api_key`, `access_token`,
 `signature`, `subscription-key`, `x-functions-key`), long token-shaped
 `code` values, bare query tokens (including Base64-padded and unpadded
 spellings), userinfo passwords, and strongly token-shaped username-only
-userinfo (including JWTs) become D9 needles. Ordinary routing/version/model
-query values, short `code` configuration, and descriptive basic-auth usernames
-are not secret needles merely because they appear in the URL. Unknown named
-query parameters with padded values are not confused with nameless tokens.
+userinfo (including JWTs and long single-case hex/base32 keys) become D9
+needles. Ordinary routing/version/model query values, short `code`
+configuration, empty routing flags, and descriptive basic-auth usernames
+(including mixed-case service names) are not secret needles merely because
+they appear in the URL. Named padded credentials are screened both with
+and without Base64 padding. Unknown named query parameters with padded
+values are not confused with nameless tokens.
 Ambiguous long userinfo/query tokens are recognized conservatively; unknown short
 query configuration is not classified as a secret by length alone. Configured, decoded, canonical and lower-case
 percent-escape spellings of credential values are screened. The complete URL remains
