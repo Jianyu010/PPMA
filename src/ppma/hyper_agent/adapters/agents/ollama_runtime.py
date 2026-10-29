@@ -371,7 +371,10 @@ class OllamaRuntime:
                 f"the local runtime refused the pull with HTTP {response.status}", transient=True
             )
         for _ in range(MAX_EVENTS):
-            line = response.readline()
+            # Read *with* the bound, not past it (#2023): a daemon that never emits a newline would
+            # otherwise have its whole line allocated before the length check could refuse it, so
+            # the capped-line claim held for well-formed streams only.
+            line = response.readline(MAX_LINE_BYTES + 1)
             if not line:
                 return
             if len(line) > MAX_LINE_BYTES:

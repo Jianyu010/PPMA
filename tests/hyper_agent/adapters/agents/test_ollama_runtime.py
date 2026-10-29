@@ -39,9 +39,13 @@ class FakeResponse:
         self._lines = list(lines or [])
         self._body = body
         self.closed = False
+        self.limits: list[int] = []
+        """Every bound the reader passed to ``readline``, so a test can see it was bounded."""
 
-    def readline(self) -> bytes:
-        return self._lines.pop(0) if self._lines else b""
+    def readline(self, limit: int = -1) -> bytes:
+        self.limits.append(limit)
+        line = self._lines.pop(0) if self._lines else b""
+        return line[:limit] if 0 <= limit < len(line) else line
 
     def read(self, amount: int = -1) -> bytes:
         return self._body
@@ -432,9 +436,31 @@ class _Raising:
 
 
 def test_an_oversized_progress_line_is_refused_instead_of_buffered() -> None:
-    runtime, _ = _runtime(FakeResponse(lines=[b"x" * (MAX_LINE_BYTES + 1)]))
+    response = FakeResponse(lines=[b"x" * (MAX_LINE_BYTES + 1)])
+    runtime, _ = _runtime(response)
     with pytest.raises(LocalRuntimeError, match="oversized"):
         runtime.pull("qwen3:4b")
+    assert response.limits == [MAX_LINE_BYTES + 1], "the line was read with the cap, not after it"
+
+
+def test_the_progress_reader_never_asks_for_an_unbounded_line() -> None:
+    """#2023: a daemon that never emits a newline cannot make the reader allocate its whole line."""
+    response = FakeResponse(lines=[b"y" * (MAX_LINE_BYTES * 8)])
+    runtime, _ = _runtime(response)
+    with pytest.raises(LocalRuntimeError, match="oversized"):
+        runtime.pull("qwen3:4b")
+    assert response.limits == [MAX_LINE_BYTES + 1], "one capped read, then the refusal"
+    assert response.limits[0] > 0, "an unbounded read would be -1 and allocate everything"
+
+
+def test_an_ordinary_progress_line_is_read_with_the_same_cap() -> None:
+    response = FakeResponse(lines=[b'{"status":"pulling manifest"}\n', b'{"status":"success"}\n'])
+    runtime, _ = _runtime(
+        response,
+        _json_response({"models": [{"model": "qwen3:4b", "digest": "sha256:abc", "size": 100}]}),
+    )
+    runtime.pull("qwen3:4b")
+    assert response.limits == [MAX_LINE_BYTES + 1, MAX_LINE_BYTES + 1]
 
 
 def test_a_progress_line_that_is_not_json_is_refused() -> None:
