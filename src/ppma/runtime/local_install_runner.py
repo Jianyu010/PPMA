@@ -111,11 +111,11 @@ class InstallRunner:
     async def _step(self, job: InstallJob) -> InstallJob:
         try:
             if job.phase is InstallPhase.PREPARING_RUNTIME:
-                return self._prepare(job)
+                return await self._prepare(job)
             if job.phase is InstallPhase.DOWNLOADING:
                 return await self._download(job)
             if job.phase is InstallPhase.VERIFYING:
-                return self._verify(job)
+                return await self._verify(job)
             if job.phase is InstallPhase.STARTING:
                 return await self._start(job)
             if job.phase is InstallPhase.BENCHMARKING:
@@ -124,8 +124,8 @@ class InstallRunner:
             return self._fail(job, _error_for(job.phase), _sentence(exc))
         return job
 
-    def _prepare(self, job: InstallJob) -> InstallJob:
-        version = self._runtime.version()
+    async def _prepare(self, job: InstallJob) -> InstallJob:
+        version = await asyncio.to_thread(self._runtime.version)
         if not _is_new_enough(version, self._minimum_version):
             return self._fail(
                 job,
@@ -177,8 +177,8 @@ class InstallRunner:
         )
         return self._jobs.record_origin(job.job_id, present)
 
-    def _verify(self, job: InstallJob) -> InstallJob:
-        landed = self._landed(job)
+    async def _verify(self, job: InstallJob) -> InstallJob:
+        landed = await asyncio.to_thread(self._landed, job)
         if landed is None:
             return self._fail(
                 job,
@@ -213,11 +213,11 @@ class InstallRunner:
                     "Nothing is running there and this build cannot start a local runtime.",
                 )
             return await self._launch(job)
-        return self._started(job)
+        return await self._started(job)
 
-    def _started(self, job: InstallJob) -> InstallJob:
+    async def _started(self, job: InstallJob) -> InstallJob:
         """The service answers: check it actually holds the model this job pinned."""
-        if self._landed(job) is None:
+        if await asyncio.to_thread(self._landed, job) is None:
             return self._fail(
                 job,
                 InstallError.START_FAILED,
@@ -249,7 +249,7 @@ class InstallRunner:
                 f"The runtime PPMA started (pid {handle.pid}) did not answer within "
                 f"{self._ready_seconds:.0f} s.",
             )
-        return self._started(job)
+        return await self._started(job)
 
     async def _wait_for_service(self) -> str | None:
         """Poll the version endpoint until it answers, or the wait runs out; its answer or None."""

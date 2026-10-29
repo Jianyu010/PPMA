@@ -13,6 +13,7 @@ already in the store is not mistaken for the owner's own copy).
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -257,6 +258,34 @@ async def test_a_working_runtime_walks_the_whole_job_to_ready() -> None:
     assert runtime.asks[0][1].prompt == PROBE_PROMPT
     assert done.profile is not None
     assert done.profile.verdict is BenchmarkVerdict.READY
+
+
+@pytest.mark.anyio
+async def test_the_runtime_probes_never_run_on_the_event_loop() -> None:
+    """A runtime call is HTTP with a timeout, so a walk must not make one on the loop itself.
+
+    ``version()`` and ``models()`` are the two calls the walk makes directly rather than inside a
+    pull or a measure. A blocking one freezes every other reply, health poll and request for the
+    runtime's whole timeout while an install verifies or starts (F2 of the #2009 review), so each
+    records the thread it was called on and none may be the event loop's.
+    """
+    on_loop: list[bool] = []
+
+    class Recording(FakeRuntime):
+        def version(self) -> str:
+            on_loop.append(threading.current_thread() is threading.main_thread())
+            return super().version()
+
+        def models(self) -> tuple[PulledModel, ...]:
+            on_loop.append(threading.current_thread() is threading.main_thread())
+            return super().models()
+
+    jobs = _jobs()
+    job = jobs.start(_request())
+    done = await InstallRunner(jobs, Recording(pulled=_landed())).run(job.job_id)
+    assert done.phase is InstallPhase.READY_UNPROFILED, "the walk still finished"
+    assert on_loop, "the walk asks the runtime for a version and a model list"
+    assert True not in on_loop, "no runtime probe may block the event loop"
 
 
 @pytest.mark.anyio
