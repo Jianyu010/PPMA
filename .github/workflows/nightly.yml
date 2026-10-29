@@ -82,6 +82,23 @@ on:
         description: Also run the live-model soak and the live tests (spends model calls)
         type: boolean
         default: false
+      e2e_issue:
+        description: Optional Issue number for owner-only Stage-B diagnosis (requires night=true)
+        required: false
+        type: string
+      e2e_route:
+        description: Stage-B route for an explicit Issue; offline is free
+        type: choice
+        default: offline-check
+        options: [offline-check, synthetic-soak]
+      e2e_max_calls:
+        description: Per-target call ceiling (1-60; live route also requires authorization)
+        type: string
+        default: '10'
+      e2e_allow_live:
+        description: Explicitly authorize bounded model spending for synthetic-soak only
+        type: boolean
+        default: false
 
 concurrency:
   group: nightly
@@ -234,12 +251,13 @@ jobs:
           retention-days: 30
 
   #988 Stage B: only a real trusted Nightly may plan and call bounded E2E evidence.
-  # Off until the owner selects one Issue with E2E_NIGHTLY_ENABLED=true and
-  # E2E_NIGHTLY_ISSUE=N. The planner computes the current Stage-A fingerprint;
+  # Scheduled nights stay off until the owner configures E2E_NIGHTLY_ENABLED=true
+  # and E2E_NIGHTLY_ISSUE=N; an owner may instead choose one Issue on a manually
+  # dispatched *night:true* run. Both paths use the same planner and physical caps. The planner computes the current Stage-A fingerprint;
   # no human-supplied digest or untrusted PR content can authorize a receipt.
   e2e-plan:
     needs: [night]
-    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) && vars.E2E_NIGHTLY_ENABLED == 'true' }}
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) && (vars.E2E_NIGHTLY_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '')) }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 20
     permissions:
@@ -295,10 +313,10 @@ jobs:
         timeout-minutes: 2
         continue-on-error: true
         env:
-          E2E_NIGHTLY_ISSUE: ${{ vars.E2E_NIGHTLY_ISSUE }}
-          E2E_NIGHTLY_ROUTE: ${{ vars.E2E_NIGHTLY_ROUTE || 'offline-check' }}
-          E2E_NIGHTLY_MAX_CALLS: ${{ vars.E2E_NIGHTLY_MAX_CALLS || '60' }}
-          E2E_NIGHTLY_ALLOW_LIVE: ${{ vars.E2E_NIGHTLY_ALLOW_LIVE || 'false' }}
+          E2E_NIGHTLY_ISSUE: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '' && inputs.e2e_issue) || vars.E2E_NIGHTLY_ISSUE }}
+          E2E_NIGHTLY_ROUTE: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '' && inputs.e2e_route) || vars.E2E_NIGHTLY_ROUTE || 'offline-check' }}
+          E2E_NIGHTLY_MAX_CALLS: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '' && inputs.e2e_max_calls) || vars.E2E_NIGHTLY_MAX_CALLS || '60' }}
+          E2E_NIGHTLY_ALLOW_LIVE: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '' && (inputs.e2e_allow_live && 'true' || 'false')) || vars.E2E_NIGHTLY_ALLOW_LIVE || 'false' }}
         run: |
           if [ -n "${E2E_PLAN_SOURCE:-}" ] && [ -f "$E2E_PLAN_SOURCE/scripts/ci_e2e_nightly.py" ]; then
             cd "$E2E_PLAN_SOURCE"
