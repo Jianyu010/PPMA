@@ -613,3 +613,19 @@ def test_every_installer_download_gives_up_on_a_stalled_transfer() -> None:
     assert 'sh "$WORK/uv-install.sh"' in text
     assert f'{stall} "$BASE/$ZIP"' in text
     assert f'{stall} "$BASE/SHASUMS256.txt"' in text
+
+
+def test_every_installer_download_retries_a_dropped_stream() -> None:
+    """#1922 F1: `--retry` retries a timeout, not a dropped stream, which is what the Weekly hit.
+
+    `--retry-all-errors` needs curl >= 7.71 and end users install on macOS images older than that,
+    so it is probed once and passed only where the local curl accepts it — an empty value must
+    expand to no argument, not to an empty one curl would read as a URL.
+    """
+    text = INSTALL.read_text(encoding="utf-8")
+    assert "RETRY_ALL=''" in text  # empty by default, so an old curl is never handed the flag
+    probe = text.index("if curl --retry-all-errors --version")  # parses options, no transfer
+    assert "RETRY_ALL=--retry-all-errors" in text
+    assert probe < text.index("Installing uv (Python package manager)")
+    # uv installer, Electron zip, SHASUMS256.txt — every download the script makes itself.
+    assert text.count("curl $RETRY_ALL") == 3

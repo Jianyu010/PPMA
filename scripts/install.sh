@@ -242,6 +242,17 @@ fi
 need curl
 need unzip
 
+# `--retry` retries a timeout, not a dropped stream (CURLE_RECV_ERROR, the `SSL_read: unexpected
+# eof` that cost the Weekly its `release.json` on 2026-10-29, #1922). `--retry-all-errors` covers
+# that, but only curl >= 7.71 knows the flag and the macOS an end user installs on can be older,
+# so it is added only where the local curl accepts it. `--version` parses the options and then
+# exits without a transfer, which makes it the capability probe. Unquoted on purpose, so an empty
+# value expands to no argument at all rather than an empty (URL-shaped) one.
+RETRY_ALL=''
+if curl --retry-all-errors --version >/dev/null 2>&1; then
+  RETRY_ALL=--retry-all-errors
+fi
+
 # ------------------------------------------------------------------ 2. uv
 
 # The PATH this shell started with. uv is set up here without touching shell startup files, so
@@ -255,8 +266,9 @@ if ! command -v uv >/dev/null 2>&1; then
   else
     say "Installing uv (Python package manager)"
     # #1922: download first (a stalled or refused fetch is this script's error, not a piped
-    # installer's silent no-op), with the same stall bound as the desktop runtime download.
-    curl -LsSf --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 \
+    # installer's silent no-op), with the same stall bound and dropped-stream retry as the desktop
+    # runtime download.
+    curl $RETRY_ALL -LsSf --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 \
       --speed-limit 1024 --speed-time 30 https://astral.sh/uv/install.sh \
       -o "$WORK/uv-install.sh" ||
       die "installing uv failed (a stalled or refused download; see the curl error above)"
@@ -383,11 +395,11 @@ if [ ! -f "$CACHE_DIR/$ZIP" ]; then
   say "Downloading the desktop runtime (Electron $ELECTRON_VERSION)"
   # #1922: bound the wait, not the throughput. --speed-limit/--speed-time abort a transfer that
   # has stopped making progress (a stalled TLS stream) within 30 s, while a slow link that keeps
-  # moving still gets the whole window; --retry-all-errors keeps a dropped stream retryable.
-  curl -fL --progress-bar --connect-timeout 15 --retry 3 --retry-delay 2 \
+  # moving still gets the whole window; $RETRY_ALL keeps a dropped stream retryable.
+  curl $RETRY_ALL -fL --progress-bar --connect-timeout 15 --retry 3 --retry-delay 2 \
     --speed-limit 1024 --speed-time 30 "$BASE/$ZIP" -o "$WORK/$ZIP" ||
     die "downloading the desktop runtime failed (a stalled or refused download)"
-  curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 2 \
+  curl $RETRY_ALL -fsSL --connect-timeout 15 --retry 3 --retry-delay 2 \
     --speed-limit 1024 --speed-time 30 "$BASE/SHASUMS256.txt" -o "$WORK/SHASUMS256.txt" ||
     die "fetching Electron's checksum list failed (a stalled or refused download)"
   expected="$(grep " \*\{0,1\}$ZIP\$" "$WORK/SHASUMS256.txt" | cut -d' ' -f1)"
