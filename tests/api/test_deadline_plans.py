@@ -1,0 +1,380 @@
+"""The deadline planner behind the façade (#1946): one notice, one read, one confirmed proposal.
+
+A ``gmail.assignment_notice`` with a settled deadline becomes one bounded availability read of
+``gcal`` and, from its answer, one ``gcal.add_block`` proposal whose confidence sits below the
+calendar's own threshold — so the write is asked, never automatic. An unresolved deadline
+becomes one "waiting on the date" state, a declined proposal writes nothing, and a restated
+notice or a restart converges on the plan already stored. The default path with the fake agent.
+"""
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+
+from ppma.bootstrap import build
+from ppma.core.facade.deadline import state_key
+from ppma.core.planner import deadline as planner
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma_contracts.manifest import AppManifest, EventTypeDecl, ResourceDecl, ToolDecl
+from tests.api import system_helpers as v0
+
+pytestmark = pytest.mark.anyio
+
+NOTICE = "gmail.assignment_notice"
+CREATE = "gcal.add_block"
+MOVE = "gcal.move_block"
+
+
+def _calendar() -> AppManifest:
+    return AppManifest(
+        app="gcal",
+        version="1.0.0",
+        display_name="Calendar",
+        emits=(
+            EventTypeDecl(
+                type="gcal.event_changed",
+                description="A calendar event changed.",
+                payload_schema={"type": "object"},
+            ),
+        ),
+        tools=(
+            ToolDecl(
+                name=CREATE,
+                description="Create a calendar block.",
+                input_schema={"type": "object"},
+                effect="create",
+                reversible=True,
+                default_threshold=0.5,
+            ),
+            ToolDecl(
+                name=MOVE,
+                description="Move a calendar block PPMA created.",
+                input_schema={"type": "object"},
+                effect="update",
+                reversible=True,
+                default_threshold=0.5,
+            ),
+        ),
+        resources=(
+            ResourceDecl(
+                uri_template="gcal://freebusy/{start}/{end}",
+                name="Free/busy",
+                description="Busy windows inside a bounded range.",
+            ),
+        ),
+    )
+
+
+def _agent() -> FakeAgent:
+    return FakeAgent({"command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow)
+
+
+@asynccontextmanager
+async def serving(data: Path, agent: FakeAgent) -> AsyncIterator[FastAPI]:
+    app = build("default", data_dir=data, agent_instance=agent)
+    async with app.router.lifespan_context(app):
+        yield app
+
+
+def _notice(
+    *,
+    due: datetime | None,
+    previous_due: datetime | None = None,
+    reason: str | None = None,
+    task: str = "essay",
+    thread: str = "t1",
+) -> Any:
+    payload: dict[str, Any] = {
+        "upstream_id": f"gmail-{thread}",
+        "thread_id": thread,
+        "work": f"gmail://thread/{thread}",
+        "received_at": v0.utcnow().isoformat(),
+        "sender": "prof@example.edu",
+        "course": "CS 101",
+        "task": task,
+        "task_evidence": "the syllabus says so",
+        "due": {
+            "text": "Nov 5" if due is None else due.date().isoformat(),
+            "evidence": "due Nov 5",
+            "at": due.isoformat() if due is not None else None,
+            "precision": "day",
+            "timezone": "UTC",
+            "reason": reason,
+        },
+        "due_candidates": [],
+        "ambiguous": {"reason": reason} if reason is not None else None,
+        "change": "changed" if previous_due is not None else "new",
+        "previous_due": previous_due.isoformat() if previous_due is not None else None,
+    }
+    return v0.event(NOTICE, app="gmail", payload=payload)
+
+
+def _answered(command_id: str, fact: dict[str, Any] | None) -> Any:
+    result = {"text": json.dumps(fact)} if fact is not None else None
+    return v0.event(
+        "command.outcome",
+        app="gcal",
+        payload={"status": "executed", "path": "auto", "result": result},
+        causation_id=command_id,
+    )
+
+
+def _declined(command_id: str, status: str = "rejected") -> Any:
+    return v0.event(
+        "command.outcome",
+        app="gcal",
+        payload={"status": status, "path": "asked", "detail": "not now"},
+        causation_id=command_id,
+    )
+
+
+def _failed(command_id: str) -> Any:
+    return v0.event(
+        "command.outcome",
+        app="gcal",
+        payload={"status": "failed", "path": "auto", "detail": "rate limited"},
+        causation_id=command_id,
+    )
+
+
+def _created(command_id: str, upstream: str) -> Any:
+    return v0.event(
+        "command.outcome",
+        app="gcal",
+        payload={
+            "status": "executed",
+            "path": "asked",
+            "result": {"upstream_id": upstream, "revision": "1"},
+        },
+        causation_id=command_id,
+    )
+
+
+def _free(available: tuple[datetime, datetime], busy: bool = True) -> dict[str, Any]:
+    start, end = available
+    return {
+        "calendar_id": "primary",
+        "free_is_inferred": True,
+        "busy": (
+            [{"start": (start - timedelta(hours=1)).isoformat(), "end": start.isoformat()}]
+            if busy
+            else []
+        ),
+        "free": [{"start": start.isoformat(), "end": end.isoformat()}],
+        "source": "google.freebusy",
+        "updated_at": v0.utcnow().isoformat(),
+    }
+
+
+async def _of_type(app: FastAPI, type_: str) -> dict[str, dict[str, Any]] | None:
+    """Every command of ``type_`` so far, or ``None`` while there is none (``wait_for``)."""
+    commands = await v0.records(app, "commands/")
+    found = {key: value for key, value in commands.items() if value["type"] == type_}
+    return found or None
+
+
+async def _count(app: FastAPI, type_: str) -> int:
+    """How many commands of ``type_`` the space issued."""
+    return len(await _of_type(app, type_) or {})
+
+
+def _id_of(key: str) -> str:
+    return key.removeprefix("commands/")
+
+
+async def _plan(app: FastAPI, notice: Any) -> dict[str, Any]:
+    record = await v0.state_of(app).get(v0.SPACE, state_key(planner.key_of(dict(notice.payload))))
+    assert record is not None, "the notice left no plan"
+    return dict(record.value)
+
+
+async def test_a_settled_deadline_reads_one_window_and_proposes_one_confirmed_block(
+    tmp_path: Path,
+) -> None:
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    free = (now + timedelta(hours=2), now + timedelta(hours=5))
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        assert await app.state.runtime.settle(10.0)
+
+        reads = await v0.wait_for(lambda: _of_type(app, "resources.read"))
+        ((read_key, read),) = reads.items()
+        assert read["target"] == "gcal"
+        assert read["args"]["uri"].startswith("gcal://freebusy/")
+        assert read["confidence"] == 1.0
+        plan = await _plan(app, notice)
+        assert plan["state"] == "reading"
+        assert plan["read_id"] == _id_of(read_key)
+        assert not v0.requests_for(agent, "ingest.gate"), "no model reads a settled deadline"
+
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        assert await app.state.runtime.settle(10.0)
+
+        proposals = await v0.wait_for(lambda: _of_type(app, CREATE))
+        ((proposal_key, proposal),) = proposals.items()
+        assert proposal["confidence"] == planner.PROPOSAL_CONFIDENCE
+        assert proposal["calibrated"] is True
+        assert proposal["args"]["title"] == f"Study CS 101: essay (due {due.date().isoformat()})"
+        assert proposal["args"]["start"] == free[0].isoformat()
+        assert proposal["args"]["end"] == (free[0] + planner.BLOCK).isoformat()
+        assert "1 busy window avoided" in proposal["rationale"]
+        plan = await _plan(app, notice)
+        assert plan["state"] == "proposed"
+        assert plan["proposal_id"] == _id_of(proposal_key)
+        assert plan["conflicts_avoided"] == 1
+        timer = await v0.state_of(app).get(v0.SPACE, f"scheduler/timers/expiry:{_id_of(read_key)}")
+        assert timer is not None
+        assert timer.value["status"] == "discarded"
+
+
+async def test_an_unresolved_deadline_waits_on_the_date_and_reads_nothing(tmp_path: Path) -> None:
+    agent = _agent()
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=None, reason="conflicting")
+        await v0.post(app, notice)
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "waiting"
+        assert plan["reason"] == "conflicting"
+        assert await _of_type(app, "resources.read") is None
+
+        # The same unresolved report again is not a second state and not a second question.
+        await v0.post(app, _notice(due=None, reason="conflicting"))
+        assert await app.state.runtime.settle(10.0)
+        assert (await _plan(app, notice))["updated_at"] == plan["updated_at"]
+        assert await _of_type(app, "resources.read") is None
+
+
+async def test_a_notice_without_a_calendar_proposes_into_nothing(tmp_path: Path) -> None:
+    agent = _agent()
+    async with serving(tmp_path / "data", agent) as app:
+        notice = _notice(due=v0.utcnow() + timedelta(days=3))
+        await v0.post(app, notice)
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "no_proposal"
+        assert plan["detail"] == "no calendar is connected"
+        assert await _of_type(app, "resources.read") is None
+        assert await _of_type(app, CREATE) is None
+
+
+async def test_a_declined_proposal_writes_nothing_and_is_not_asked_again(tmp_path: Path) -> None:
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        window = (now + timedelta(hours=2), now + timedelta(hours=4))
+        await v0.post(app, _answered(_id_of(read_key), _free(window)))
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+
+        await v0.post(app, _declined(_id_of(proposal_key)))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "no_proposal"
+        assert plan["detail"] == "the proposal was rejected"
+
+        await v0.post(app, _notice(due=due))
+        assert await app.state.runtime.settle(10.0)
+        assert await _count(app, "resources.read") == 1
+        assert await _count(app, CREATE) == 1
+
+
+async def test_a_failed_read_is_explained_and_retried_only_after_its_cooldown(
+    tmp_path: Path,
+) -> None:
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        await v0.post(app, _failed(_id_of(read_key)))
+        assert await app.state.runtime.settle(10.0)
+
+        plan = await _plan(app, notice)
+        assert plan["state"] == "no_proposal"
+        assert plan["detail"] == "availability could not be read (failed)"
+        assert plan["retry_after"] is not None
+        assert await _of_type(app, CREATE) is None
+
+        await v0.post(app, _notice(due=due))
+        assert await app.state.runtime.settle(10.0)
+        assert await _count(app, "resources.read") == 1, "still inside the cooldown"
+
+
+async def test_a_changed_deadline_moves_the_block_it_created(tmp_path: Path) -> None:
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    earlier = now + timedelta(days=3)
+    later = now + timedelta(days=6)
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=earlier)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        free = (now + timedelta(hours=2), now + timedelta(hours=4))
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+        await v0.post(app, _created(_id_of(proposal_key), "ppma-block"))
+        assert await app.state.runtime.settle(10.0)
+        assert (await _plan(app, notice))["block"]["upstream_id"] == "ppma-block"
+
+        # The deadline moves later: one fresh read, then a move of the same block.
+        await v0.post(app, _notice(due=later, previous_due=earlier))
+        assert await app.state.runtime.settle(10.0)
+        reads = await v0.wait_for(lambda: _of_type(app, "resources.read"))
+        assert len(reads) == 2
+        moved_free = (now + timedelta(days=1), now + timedelta(days=1, hours=4))
+        ((second_key, _),) = [(key, value) for key, value in reads.items() if key != read_key]
+        await v0.post(app, _answered(_id_of(second_key), _free(moved_free)))
+        assert await app.state.runtime.settle(10.0)
+
+        moves = await v0.wait_for(lambda: _of_type(app, MOVE))
+        ((_, move),) = moves.items()
+        assert move["args"]["upstream_id"] == "ppma-block"
+        assert move["args"]["start"] == moved_free[0].isoformat()
+        assert move["confidence"] == planner.PROPOSAL_CONFIDENCE
+        assert await _count(app, CREATE) == 1, "no second block"
+
+
+async def test_a_restated_notice_and_a_restart_converge_on_one_plan(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    free = (now + timedelta(hours=2), now + timedelta(hours=4))
+    first = _agent()
+    async with serving(data, first) as app:
+        await v0.register(app, _calendar())
+        await v0.post(app, _notice(due=due))
+        await v0.post(app, _notice(due=due))
+        assert await app.state.runtime.settle(10.0)
+        reads = await v0.wait_for(lambda: _of_type(app, "resources.read"))
+        assert len(reads) == 1, "a restatement is not a second read"
+        ((read_key, _),) = reads.items()
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        assert await app.state.runtime.settle(10.0)
+        assert await _count(app, CREATE) == 1
+
+    second = _agent()
+    async with serving(data, second) as app:
+        await v0.post(app, _notice(due=due))
+        assert await app.state.runtime.settle(10.0)
+        assert await _count(app, "resources.read") == 1
+        assert await _count(app, CREATE) == 1, "a restart is not a second block"

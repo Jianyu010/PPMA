@@ -35,6 +35,7 @@ from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delt
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.bursts import TAKEN, Bursts, Member
 from ppma.core.facade.commits import Commit, decision, decision_kind, label_delta
+from ppma.core.facade.deadline import DeadlinePlans
 from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.policy_learning import enrich as learn_policy
@@ -53,6 +54,7 @@ from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import load_open_work, wake_key
 from ppma.core.liveness import StreamStatus, stream_status
+from ppma.core.planner import deadline as planner
 from ppma.core.records import (
     COULD_NOT_ANSWER,
     INBOX_APP,
@@ -351,6 +353,7 @@ class Events:
         bursts: Bursts,
         lock: Callable[[str], UrgentFirstLock],
         reads: IntakeReads | None = None,
+        plans: DeadlinePlans | None = None,
         files: FileReader | None = None,
         missions_enabled: bool = False,
         fast: bool = False,
@@ -369,6 +372,8 @@ class Events:
         self._artifacts = MissionArtifacts(commit.state, files)
         self._missions_enabled = missions_enabled
         self._reads = reads if reads is not None else IntakeReads(commit, ingestor)
+        self._plans = plans if plans is not None else DeadlinePlans(commit, ingestor)
+        """The deadline planner of #1946: a settled deadline becomes one confirmed proposal."""
         self._asks = Asks(agent, clock=commit.clock, profiling=profiling)
         self._ids = ids
         self._trim_threshold = trim_threshold
@@ -425,6 +430,11 @@ class Events:
                 summary=f"First command stream observed for {status.app}.",
             )
         else:
+            # #1946: a deadline notice is planned before any model reads it; its own plan says
+            # whether PPMA is waiting on a date, on availability, or has a proposal out.
+            planned = await self._plans.start(space, message, decision_id=self._ids())
+            if planned is not None:
+                return planned
             # ADR-0036: a picture of the event's own app is read first; intake resumes later.
             held = await self._reads.start(space, message, decision_id=self._ids())
             if held is not None:
@@ -461,6 +471,7 @@ class Events:
             and message.type != APP_HOLDER
             and not policy_signal(message)
             and message.type != COMMAND_OUTCOME
+            and message.type != planner.NOTICE
             and message.type not in (IMPORT_STARTED, IMPORT_FINISHED)
             and not message.type.startswith(USER_NAMESPACE)
         )
@@ -943,6 +954,9 @@ class Events:
         read = await self._reads.answer(space, message, decision_id=self._ids())
         if read is not None:
             return read
+        planned = await self._plans.answer(space, message, decision_id=self._ids())
+        if planned is not None:
+            return planned
         command_id = message.causation_id or ""
         payload = CommandOutcomePayload.model_validate(message.payload)
         decision_id = self._ids()
