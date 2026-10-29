@@ -860,11 +860,15 @@ A single reviewed cycle does not complete the continuing task. Commander may ext
 continue analysis after a confirmed stop, or end authorization through revoke. No new app-facing
 command or route is introduced. See ADR-0044 and the prompts spec's Adaptive watches section.
 
-A Mission start takes the space-wide lock an unresolvable resource implies. A lock record whose
-owning task can no longer be running — no task record, or a terminal lifecycle, even when its
-execution was never confirmed stopped — does not block the start and is released by it (#1994).
-A lock held by a non-terminal task still blocks, exactly as before. A lock, attempt or grant record
-the Core cannot parse is not evidence of retirement: the start waits with a warning instead of
-failing the prepare, and the block names the unreadable record so its owner can repair it. A
-dispatch the start commits is no longer marked as waiting and carries no block summary, on the
-prepare and the resume path alike.
+A Mission start takes the space-wide lock an unresolvable resource implies. The owner's terminal
+lifecycle is authoritative: a lock record whose owning task is gone, or is `revoked`, `completed`
+or `failed`, does not block the start and is released by it, even when that task's execution was
+never confirmed stopped (#1994). A revoke whose peer has not acknowledged the stop can leave an
+execution that is still winding down; the Core accepts that overlap rather than let one
+unreconciled revoke freeze the space, and every later cleanup of a task's locks matches on the
+record's `task_id`, so a key another task has since taken is never deleted with it. A lock held by
+a non-terminal task still blocks, exactly as before. A lock, attempt or grant record the Core
+cannot parse is not evidence of retirement: the start waits with a warning instead of failing the
+prepare, and the block names the unreadable record so its owner can repair it. A dispatch the
+start commits is no longer marked as waiting and carries no block summary, on the prepare and the
+resume path alike.

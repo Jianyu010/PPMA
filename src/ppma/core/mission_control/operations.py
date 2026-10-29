@@ -826,7 +826,10 @@ class MissionOperations:
                 logger.warning(
                     "unreadable mission grant %s blocks the start", keys.scope_key(scope_id)
                 )
-                raise MissionBlocked("mission grant expired or was revoked") from None
+                raise MissionBlocked(
+                    "mission grant expired or was revoked; "
+                    f"unreadable grant {keys.scope_key(scope_id)}"
+                ) from None
             if (
                 grant is None
                 or not grant.live

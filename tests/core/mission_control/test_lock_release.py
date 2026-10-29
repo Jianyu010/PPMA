@@ -351,10 +351,11 @@ async def test_an_unreadable_grant_blocks_the_start(caplog: pytest.LogCaptureFix
 
     with (
         caplog.at_level(logging.WARNING, logger="ppma.core.mission_control.operations"),
-        pytest.raises(MissionBlocked, match="mission grant expired or was revoked"),
+        pytest.raises(MissionBlocked) as blocked,
     ):
         await operations._start(SPACE, task, wire.ControlOperation.RESUME, new_ulid(), extra=())
 
+    assert keys.scope_key(scope_id) in str(blocked.value), "the block names the record to repair"
     assert any("unreadable mission grant" in row.getMessage() for row in caplog.records)
 
 
