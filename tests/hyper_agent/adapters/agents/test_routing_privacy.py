@@ -88,7 +88,7 @@ class Answering:
 def _view(*, enabled: bool = True) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
-            enabled=True,
+            enabled=enabled,
             max_target_switches=1,
             interactive_deadline_seconds=30.0,
         ),
@@ -257,6 +257,26 @@ def test_a_broken_engine_is_named_and_never_quoted(caplog: pytest.LogCaptureFixt
     assert not [message for message in messages if MARKER in message], (
         "a log line quoted the failing engine's error text"
     )
+
+
+def test_the_helper_sets_the_routing_state_it_is_handed() -> None:
+    # #2035: `_view` wrote `enabled=True` whatever it was given, so a case that said
+    # `enabled=False` to exercise the off path would have run with routing on and passed for the
+    # wrong reason. Off is the legacy path (§17.1) rather than a quieter local-first: the local
+    # engine is nowhere in the order and nothing is measured, so this case really is the state it
+    # names and the helper can no longer claim one it does not set.
+    async def scenario() -> tuple[AskAnswer, RoutingCounts]:
+        api = Answering("api", API_TEXT)
+        local = Answering("local", LOCAL_TEXT)
+        stats = SwitchStats(clock=lambda: NOW)
+        router = _router(api, local, _view(enabled=False), stats=stats)
+        answer = await router.ask(_ask())
+        assert local.seen == [], "routing is off, so the local engine is never asked"
+        return answer, stats.snapshot()
+
+    answer, counts = asyncio.run(scenario())
+    assert answer.text == API_TEXT
+    assert counts.asks == 0, "the legacy path is not counted (#8.3.4)"
 
 
 # --- the shape of the report ----------------------------------------------------------------
