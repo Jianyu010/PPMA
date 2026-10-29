@@ -277,6 +277,22 @@ def test_held_changes_survive_a_dump() -> None:
     assert [f.report for f in again.due(T0 + QUIET)] == [f.report for f in settler.due(T0 + QUIET)]
 
 
+def test_a_change_held_before_the_item_id_still_reports_one() -> None:
+    """F3: a change the settler held before #1279 dump names no id; load backfills it, so the
+    report still satisfies ``ITEM`` instead of losing the held activity."""
+    settler = Settler()
+    settler.add([pr("pr_updated", 0)], T0)
+    stored = settler.dump()
+    for entry in stored.values():
+        for change in entry["changes"]:
+            del change["payload"]["id"]
+    again = Settler()
+    again.load(stored)
+    [folded] = again.due(T0 + QUIET)
+    assert folded.report.payload["id"] == "o/r#7"
+    jsonschema.validate(folded.report.payload, declared(folded.report.type))
+
+
 def build(tmp_path: Path, repos: list[Path], github: GitHub | None, clock: ManualClock) -> Any:
     north = North()
     client = ContractClient(
