@@ -1,0 +1,3 @@
+# 2026-10-29 — Nightly skipped E2E diagnosis and on-demand Stage-B admission
+
+- [2026-10-29] Issue #988: traced Nightly 40741085397. `night` is a scheduled-only duplicate guard (skipped during manual dispatch); `e2e-plan` had no scheduled `E2E_NIGHTLY_ENABLED=true` admission; `e2e-evidence` correctly depended on an eligible target. Added owner-only manual `night=true` + `e2e_issue` opt-in for `offline-check`, with paid `synthetic-soak` retaining explicit 1–60 call budget and approval; dashboard now describes skipped Stage-B jobs as unrun instead of presenting an ambiguous dash. All actual receipts remain fail-closed. GUI fake lane failure in this historic run is tracked by #1921 / merged PR #1948, pending real Nightly retest.
