@@ -19,8 +19,11 @@
   after the same cooldown, while a declined one stands. One proposal is outstanding at a time: a
   deadline that moves while the create is still awaiting an answer is kept on the plan as its
   pending report and planned as soon as that answer lands, so the change is deferred and not
-  dropped; the slot a proposal names is stored beside the block the calendar already holds, and
-  only a landed write moves it. The plan of one assignment lives at `planner/deadline/<key>`,
+  dropped, and a later report that only restates a deadline the plan already holds never
+  displaces it; the slot a proposal names is stored beside the block the calendar already holds,
+  and only a landed write moves it. A write the calendar executes without reporting the event id
+  is kept as the plan's unconfirmed block — it can no longer be moved by id, so no second block
+  is ever proposed beside it. The plan of one assignment lives at `planner/deadline/<key>`,
   keyed by thread and task, so a restated notice, a replay, a read that is already out and a
   restart all converge on the one plan and one block rather than issuing a second read or a
   second command.

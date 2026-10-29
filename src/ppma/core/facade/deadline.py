@@ -160,12 +160,16 @@ class DeadlinePlans:
         not thrown away — what it reports is kept as the plan's pending report, and planned as
         soon as the open proposal is answered, rather than waiting for yet another mail.
         """
-        pending = _report_of(planned)
+        pending = _report_of(planned, message.id)
+        # A report that only restates a deadline the plan already holds — the one it planned, or
+        # the change it deferred — says nothing new, and must not displace a deferred change
+        # (#1946 F10). A moved-back deadline names its own previous due, so it is a real report.
+        known = (current.get("due"), _pending_due(current.get("pending")))
         restated = (
-            current.get("pending") is None
+            current.get("state") != "waiting"
             and isinstance(planned, planner.Deadline)
-            and current.get("state") != "waiting"
-            and current.get("due") == planned.due.isoformat()
+            and planned.previous_due is None
+            and planned.due.isoformat() in known
         )
         if pending == current.get("pending") or restated:
             # Nothing the open proposal does not already plan.
@@ -191,12 +195,16 @@ class DeadlinePlans:
         message: Message,
         decision_id: str,
         now: datetime,
+        *,
+        notice_id: str | None = None,
     ) -> _Step:
         """One step for a settled deadline: a bounded availability read, or the reason for none.
 
         Nothing is committed here: the caller decides whether the step answers the notice itself
-        or follows the block a proposal just made (#1946 F7).
+        or follows the block a proposal just made (#1946 F7). ``notice_id`` is the notice this
+        deadline came from — its own, or the one deferred past an open proposal (#1946 F12).
         """
+        notice = notice_id or message.id
         manifests = await load_manifests(self._commit.state)
         if CALENDAR not in manifests:
             return _Step(
@@ -206,7 +214,7 @@ class DeadlinePlans:
                     state="no_proposal",
                     detail="no calendar is connected",
                     retry_after=(now + RETRY).isoformat(),
-                    notice_id=message.id,
+                    notice_id=notice,
                 ),
                 summary=f"{planned.task}: deadline noted, no calendar to propose into",
             )
@@ -218,7 +226,7 @@ class DeadlinePlans:
                     current,
                     state="no_proposal",
                     detail="the deadline is too close or already past to plan a block",
-                    notice_id=message.id,
+                    notice_id=notice,
                 ),
                 summary=f"{planned.task}: deadline too close",
             )
@@ -249,7 +257,7 @@ class DeadlinePlans:
                     current,
                     state="no_proposal",
                     detail=f"the availability read was withheld ({'; '.join(issued.withheld)})",
-                    notice_id=message.id,
+                    notice_id=notice,
                 ),
                 summary=f"{planned.task}: nothing to read",
             )
@@ -263,7 +271,7 @@ class DeadlinePlans:
             uri=uri,
             window={"start": start.isoformat(), "end": end.isoformat()},
             detail="reading availability before the deadline",
-            notice_id=message.id,
+            notice_id=notice,
         )
         timers = (
             (self._commit.expiry_timer(read_id, read.expires_at),)
@@ -330,6 +338,20 @@ class DeadlinePlans:
                 retry_at=now + RETRY,
                 extra=extra,
             )
+        block = dict(value.get("block") or {})
+        if block.get("unconfirmed"):
+            # The calendar wrote a block for this assignment but reported no event id, so this
+            # plan cannot move it and must not write a second one beside it (#1946 F13).
+            return await self._settle(
+                space,
+                message,
+                decision_id,
+                value,
+                command,
+                state="no_proposal",
+                reason="the block the calendar wrote was never identified, so it cannot be moved",
+                extra=extra,
+            )
         free = fact.get("free")
         slot = planner.choose(free, not_before=now + planner.LEAD, deadline=deadline.due)
         if slot is None:
@@ -346,7 +368,6 @@ class DeadlinePlans:
         busy = fact.get("busy")
         conflicts = len(busy) if isinstance(busy, list) else 0
         detail = planner.rationale(deadline, slot, conflicts)
-        block = dict(value.get("block") or {})
         moving = bool(block.get("upstream_id"))
         if moving:
             # A move keeps the event's title as the calendar has it (#1001, #1946 F6), so the
@@ -440,22 +461,30 @@ class DeadlinePlans:
         pending = value.get("pending")
         extra = await self._bookkeeping(space, message, proposal_id)
         upstream = _upstream(payload)
-        if upstream is not None:
+        if payload.status in (OutcomeStatus.EXECUTED, OutcomeStatus.MODIFIED):
             proposed = dict(value.get("proposal") or {})
             block = {
                 **dict(value.get("block") or {}),
                 **{name: text for name, text in proposed.items() if isinstance(text, str)},
-                "upstream_id": upstream,
             }
             for field in ("start", "end", "title"):
                 changed = (payload.modified_args or {}).get(field)
                 if isinstance(changed, str):
                     block[field] = changed
+            detail = "the block is in the calendar"
+            if upstream is not None:
+                block["upstream_id"] = upstream
+            elif block.get("upstream_id") is None:
+                # The write landed but the calendar reported no event id (#1946 F13): the block
+                # is kept as unconfirmed, which is what keeps a second one from being proposed.
+                block["unconfirmed"] = True
+                detail = "the block is in the calendar; the calendar reported no event id"
             written = {name: held for name, held in value.items() if name != "proposal"}
             written.update(
                 {
+                    "state": "written",
                     "block": block,
-                    "detail": "the block is in the calendar",
+                    "detail": detail,
                     "updated_at": now.isoformat(),
                 }
             )
@@ -514,6 +543,8 @@ class DeadlinePlans:
                 space, message, decision_id, answered, summary=summary, deltas=extra
             )
         task = str(answered.get("task") or "assignment")
+        notice = pending.get("notice")
+        notice_id = notice if isinstance(notice, str) and notice else message.id
         if pending.get("due") is None:
             reason = str(pending.get("reason") or "no_settled_date")
             waiting = self._value(
@@ -524,7 +555,7 @@ class DeadlinePlans:
                 state="waiting",
                 reason=reason,
                 detail=f"waiting on the date ({reason})",
-                notice_id=message.id,
+                notice_id=notice_id,
             )
             return await self._record(
                 space,
@@ -541,7 +572,9 @@ class DeadlinePlans:
             return await self._record(
                 space, message, decision_id, answered, summary=summary, deltas=extra
             )
-        step = await self._settled(planned, answered, message, decision_id, now)
+        step = await self._settled(
+            planned, answered, message, decision_id, now, notice_id=notice_id
+        )
         return await self._record_step(
             space,
             message,
@@ -769,15 +802,27 @@ class DeadlinePlans:
         ]
 
 
-def _report_of(planned: planner.Waiting | planner.Deadline) -> dict[str, str | None]:
-    """What one notice reports, as the plan's pending field holds it."""
+def _report_of(
+    planned: planner.Waiting | planner.Deadline, notice_id: str
+) -> dict[str, str | None]:
+    """What one notice reports, as the plan's pending field holds it.
+
+    The notice's own id is part of the report, so the step planned from it says which mail it
+    came from rather than whichever answer happened to unblock it (#1946 F12).
+    """
     if isinstance(planned, planner.Waiting):
-        return {"due": None, "previous_due": None, "reason": planned.reason}
+        return {"due": None, "previous_due": None, "reason": planned.reason, "notice": notice_id}
     return {
         "due": planned.due.isoformat(),
         "previous_due": planned.previous_due.isoformat() if planned.previous_due else None,
         "reason": None,
+        "notice": notice_id,
     }
+
+
+def _pending_due(pending: Any) -> Any:
+    """The deadline a deferred report names, if the plan holds one."""
+    return pending.get("due") if isinstance(pending, dict) else None
 
 
 def _drop(value: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:

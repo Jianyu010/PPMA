@@ -156,6 +156,16 @@ def _created(command_id: str, upstream: str) -> Any:
     )
 
 
+def _wrote(command_id: str) -> Any:
+    """An executed write whose answer reports no event id: the calendar says it wrote."""
+    return v0.event(
+        "command.outcome",
+        app="gcal",
+        payload={"status": "executed", "path": "asked", "result": {"revision": "1"}},
+        causation_id=command_id,
+    )
+
+
 def _free(available: tuple[datetime, datetime], busy: bool = True) -> dict[str, Any]:
     start, end = available
     return {
@@ -235,6 +245,12 @@ async def test_a_settled_deadline_reads_one_window_and_proposes_one_confirmed_bl
         timer = await v0.state_of(app).get(v0.SPACE, f"scheduler/timers/expiry:{_id_of(read_key)}")
         assert timer is not None
         assert timer.value["status"] == "discarded"
+
+        await v0.post(app, _created(_id_of(proposal_key), "ppma-block"))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "written", "a landed write is its own state (#1946 F11)"
+        assert plan["block"]["upstream_id"] == "ppma-block"
 
 
 async def test_an_unresolved_deadline_waits_on_the_date_and_reads_nothing(tmp_path: Path) -> None:
@@ -415,7 +431,8 @@ async def test_an_unanswered_proposal_blocks_a_second_block_and_defers_the_chang
 
         # The deadline moves before the owner answers the create: one block at a time, and the
         # report is kept on the plan rather than consumed without effect (#1946 F1, F7).
-        await v0.post(app, _notice(due=later, previous_due=earlier))
+        changed = _notice(due=later, previous_due=earlier)
+        await v0.post(app, changed)
         assert await app.state.runtime.settle(10.0)
         assert await _count(app, "resources.read") == 1, "no read while the create is open"
         assert await _count(app, CREATE) == 1, "no second block"
@@ -432,6 +449,7 @@ async def test_an_unanswered_proposal_blocks_a_second_block_and_defers_the_chang
         assert plan["block"]["upstream_id"] == "ppma-block"
         assert plan["due"] == later.isoformat()
         assert plan["state"] == "reading"
+        assert plan["notice_id"] == changed.id, "the step names the deferred notice (#1946 F12)"
         assert "pending" not in plan
         reads = await v0.wait_for(lambda: _of_type(app, "resources.read"))
         assert len(reads) == 2, "the deferred deadline is planned once the answer lands"
@@ -612,3 +630,83 @@ async def test_a_new_step_does_not_carry_the_last_steps_explanation(tmp_path: Pa
         plan = await _plan(app, notice)
         assert plan["state"] == "reading"
         assert plan["detail"] == "reading availability before the deadline"
+
+
+async def test_a_restatement_does_not_displace_a_deferred_change(tmp_path: Path) -> None:
+    """A replay of the planned deadline leaves the change deferred beside it (#1946 F10)."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    earlier = now + timedelta(days=3)
+    later = now + timedelta(days=6)
+    free = (now + timedelta(hours=2), now + timedelta(hours=4))
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=earlier)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+        await v0.post(app, _notice(due=later, previous_due=earlier))
+        assert await app.state.runtime.settle(10.0)
+        assert (await _plan(app, notice))["pending"]["due"] == later.isoformat()
+
+        # The deadline the open proposal already plans is reported again: that report says
+        # nothing new, and the deferred change keeps its place.
+        await v0.post(app, _notice(due=earlier))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["due"] == earlier.isoformat()
+        assert plan["pending"]["due"] == later.isoformat()
+        assert await _count(app, "resources.read") == 1
+
+        # A deadline that moves back names its own previous due, so it is a real report.
+        await v0.post(app, _notice(due=earlier, previous_due=later))
+        assert await app.state.runtime.settle(10.0)
+        assert (await _plan(app, notice))["pending"]["due"] == earlier.isoformat()
+
+        await v0.post(app, _created(_id_of(proposal_key), "ppma-block"))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["due"] == earlier.isoformat()
+        assert plan["block"]["upstream_id"] == "ppma-block"
+        assert await _count(app, CREATE) == 1, "the block it owns is moved, not duplicated"
+
+
+async def test_a_write_without_an_id_is_never_duplicated(tmp_path: Path) -> None:
+    """A block the calendar wrote but cannot be named is kept, and never added again (#1946 F13)."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    later = now + timedelta(days=6)
+    free = (now + timedelta(hours=2), now + timedelta(hours=4))
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+
+        await v0.post(app, _wrote(_id_of(proposal_key)))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "written"
+        assert plan["block"]["unconfirmed"] is True
+        assert "upstream_id" not in plan["block"]
+
+        # A changed deadline is read, but the block it cannot name is not written a second time.
+        await v0.post(app, _notice(due=later, previous_due=due))
+        assert await app.state.runtime.settle(10.0)
+        reads = await v0.wait_for(lambda: _of_type(app, "resources.read"))
+        assert len(reads) == 2
+        second = next(key for key in reads if key != read_key)
+        moved = (now + timedelta(days=4), now + timedelta(days=4, hours=3))
+        await v0.post(app, _answered(_id_of(second), _free(moved)))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "no_proposal"
+        assert plan["detail"] == (
+            "the block the calendar wrote was never identified, so it cannot be moved"
+        )
+        assert await _count(app, CREATE) == 1
+        assert await _of_type(app, MOVE) is None
