@@ -305,25 +305,26 @@ that calls it.
 Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the CN
 tier-1 self-hosted pool (see "Runner platform" below) and install the locked
 optional `gui` dependency group (Playwright `1.57.0`) and matching Chromium
-**only in this workflow**. `UV_CACHE_DIR` is one lane-private directory for the
-whole pool (`$HOME/.cache/ppma-gui-uv` on the runner user), written to
-`$GITHUB_ENV` by a step before the install because `$HOME` is not an allowed
-expression context and job-level `env` may not use the `runner` context (doing
-so makes GitHub reject the workflow file with no job at all). It is not under
-`runner.temp`, which is wiped between jobs, and it is not per runner either: the
-six `ppma-ci-cn-check` runners are one host and one user, so a
-`runner.tool_cache` path made the lane fetch the whole lock six times, cold each
-time, over a link measured at ~29 KB/s to `files.pythonhosted.org` on
-2026-10-29 (dispatch `40810200310` unpacked ~50 MB in thirty minutes on the cold
-`actions-runner-06`). Other soak/live jobs use the default cache, and
-`concurrency` already serialises this lane, so the warm copy has no other user
-and the shared-cache lock that once stalled a trusted Nightly for about 55
-minutes cannot recur. `UV_LOCK_TIMEOUT` is 120 seconds, so a lock left by a step
-killed at its cap fails the next step in two minutes instead of holding it for
-five. The 75-minute sync and 15-minute browser step caps remain fail-closed
-bounds for the one cold fetch the pool pays, not proof that Chromium is
-provisioned: at 29 KB/s a ~90 MB lock needs ~53 minutes, which is why 15
-(dispatch `40806366483`) and then 30 (`40810200310`) both fired mid-download.
+**only in this workflow**. `UV_CACHE_DIR` is uv's own default for the runner
+user (`$HOME/.cache/uv`), written to `$GITHUB_ENV` by a step before the install
+because `$HOME` is not an allowed expression context and job-level `env` may not
+use the `runner` context (doing so makes GitHub reject the workflow file with no
+job at all). That one directory is the whole pool's cache: the six
+`ppma-ci-cn-check` runners are one host and one user (`ppma-ci`), and every
+other lane's `uv sync` keeps it warm. Both earlier choices re-fetched from
+scratch instead — a `runner.tool_cache` path made the lane fetch the whole lock
+six times, once per runner, and the lane-private `$HOME/.cache/ppma-gui-uv` of
+#1978/#1984 started empty, so on 2026-10-29 dispatch `40816388356` spent its
+entire 75-minute install cap over a link measured at ~29 KB/s to
+`files.pythonhosted.org` and still had not fetched the 43.8 MiB playwright wheel,
+while `$HOME/.cache/uv` already held
+`playwright/1.57.0-py3-none-manylinux1_x86_64` from 2026-10-27.
+`UV_LOCK_TIMEOUT` is 120 seconds, so a lock held by another lane's `uv`, or left
+by a step killed at its cap, fails this step in two minutes instead of holding
+it for five. The 75-minute sync and 15-minute browser step caps remain
+fail-closed bounds, not proof that Chromium is provisioned: at 29 KB/s a cold
+~90 MB lock needs ~53 minutes, which is why 15 (dispatch `40806366483`) and then
+30 (`40810200310`) both fired mid-download.
 The canonical `tests.scenarios` run starts only when
 both the install and the browser step succeeded: otherwise every case fails at
 `BrowserType.launch` and the receipt reports the GUI controls as broken when the

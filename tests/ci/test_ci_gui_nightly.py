@@ -280,9 +280,10 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
         assert step["timeout-minutes"] == 5
 
 
-def test_gui_uv_cache_is_lane_private_and_shared_by_the_pool() -> None:
-    """#1921: a run-scoped cache re-downloaded the whole lock nightly and timed out; a per-runner
-    one made the pool pay six cold fetches of a ~29 KB/s link."""
+def test_gui_uv_cache_is_the_pool_shared_default() -> None:
+    """#1921: a run-scoped cache re-downloaded the whole lock nightly and timed out, a per-runner
+    one made the pool pay six cold fetches of a ~29 KB/s link, and a lane-private directory
+    (#1978/#1984) started empty even though the pool's default cache already held the wheels."""
     job = _workflow(GUI)["jobs"]["report"]
     steps = job["steps"]
     # `runner` is not an allowed context in job-level `env`; GitHub would reject the whole
@@ -295,10 +296,12 @@ def test_gui_uv_cache_is_lane_private_and_shared_by_the_pool() -> None:
         assert "UV_CACHE_DIR" not in step.get("env", {})
         # A lock left by a step killed at its cap must not hold the next step's uv for 300 s.
         assert step["env"]["UV_LOCK_TIMEOUT"] == "120"
-    # The cache step runs before the first uv step and writes one pool-wide directory.
+    # The cache step runs before the first uv step and names uv's own default directory, so the
+    # lane shares the cache every other lane keeps warm instead of starting a private one empty.
     cache = next(step for step in steps if step.get("id") == "cache")
-    assert 'cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma-gui-uv"' in cache["run"]
+    assert 'cache="${XDG_CACHE_HOME:-$HOME/.cache}/uv"' in cache["run"]
     assert 'echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"' in cache["run"]
+    assert "ppma-gui-uv" not in cache["run"]
     assert steps.index(cache) < steps.index(uv_steps[0])
 
 

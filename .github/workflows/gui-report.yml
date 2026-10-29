@@ -127,19 +127,22 @@ jobs:
         with:
           enable-cache: false
 
-      # One cache for the whole pool, not one per runner (#1921). The six `ppma-ci-cn-check`
-      # runners are one host and one user (`ppma-ci`), so a `runner.tool_cache` path made this
-      # lane fetch the entire lock six times — once per runner, cold each time — over a link
-      # measured today at ~29 KB/s to `files.pythonhosted.org`: dispatch 40810200310 unpacked
-      # only ~50 MB in thirty minutes on the cold `actions-runner-06`. `$HOME` is not an allowed
-      # expression context (and job-level `env` may not use `runner`), so the path is written to
-      # `$GITHUB_ENV` here and every `uv` step below inherits it.
-      - name: Point the lane's uv cache at one pool-wide directory
+      # uv's own default cache, which the whole pool already shares (#1921). The six
+      # `ppma-ci-cn-check` runners are one host and one user (`ppma-ci`), so `$HOME/.cache/uv` is
+      # one directory for all of them — and every other lane's `uv sync` keeps it warm. #1978/#1984
+      # pointed this lane at a lane-private `$HOME/.cache/ppma-gui-uv` instead: that directory
+      # started empty, so the night re-fetched the entire lock over a link measured at ~29 KB/s to
+      # `files.pythonhosted.org` (30 minutes unpacked ~50 MB of ~90 MB in 40810200310; 75 minutes
+      # had still not fetched the 43.8 MiB playwright wheel in 40816388356) while `$HOME/.cache/uv`
+      # already held `playwright/1.57.0-py3-none-manylinux1_x86_64` from 2026-10-27. `$HOME` is
+      # not an allowed expression context (and job-level `env` may not use `runner`), so the path
+      # is written to `$GITHUB_ENV` here and every `uv` step below inherits it.
+      - name: Point the lane's uv cache at the pool's shared default directory
         id: cache
         shell: bash
         run: |
           set -euo pipefail
-          cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma-gui-uv"
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/uv"
           mkdir -p "$cache"
           [[ -w "$cache" ]] || { echo "::error::uv cache $cache is not writable"; exit 2; }
           echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"
