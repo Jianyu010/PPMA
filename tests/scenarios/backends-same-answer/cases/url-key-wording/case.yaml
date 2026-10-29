@@ -1,0 +1,22 @@
+id: url-key-wording
+title: The same URL-and-key row answers a differently worded request
+tier: weekly
+status: probation
+implementation: automated
+# Same row and route as url-key-request; what differs is the owner's wording, so a prompt
+# rewrite cannot turn this backend's answer into a refusal (#1286 §7).
+differs_by: wording
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+# The same cap as url-key-request, because the shape is the same: a fresh request spends 4 calls,
+# the observed spread was 3 to 6 turns (run 40826365962) and 10 keeps daylight past it
+# (#1986 F1, #1998 F1).
+budget: {calls: 10, minutes: 5}
+setup: {profile: fresh, engine: configured-openai-compat}
+steps:
+  - request: "Write one sentence describing the fictional project Atlas."
+  - wait: settled
+predicates:
+  - ledger: {kind: decision, count: ">=1"}
+source_tests: [tests/api/test_engine_wiring.py]
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

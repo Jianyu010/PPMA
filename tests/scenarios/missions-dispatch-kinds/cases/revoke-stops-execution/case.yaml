@@ -1,0 +1,38 @@
+id: revoke-stops-execution
+title: Revoking a running mission stops its execution and fences the stale epoch
+# Weekly, not nightly: the nightly fake minute budget is already at 44 of its 45 minutes (retry
+# included), and the generic zero-model weekly runner selects this case at no model cost.
+tier: weekly
+status: probation
+implementation: in-suite
+# A different route from dispatch-with-review and stop-and-defer: the owner revokes a running
+# mission, the attempt is confirmed stopped and a late message from the old epoch is rejected
+# (#1286 §7).
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget:
+  calls: 1
+  minutes: 4
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: real Core, Host and Missions peers with fake models; confirmed revoke and epoch fence
+  pytest_entrypoint: tests/api/test_missions_integration_loop.py::test_owner_revoke_fences_epoch_and_stops_the_actual_execution
+steps:
+- request: Investigate a synthetic project risk.
+- wait: settled
+predicates:
+- missions:
+    path: lifecycle
+    value: revoked
+- missions:
+    path: stop_confirmed
+    value: true
+- missions:
+    path: stale_epoch_rejected
+    value: true
+source_tests:
+- tests/api/test_missions_integration_loop.py
+entrypoint: tests/scenarios/missions_run.py::run

@@ -1,0 +1,21 @@
+id: native-sender-wording
+title: A differently worded note still links and lands
+tier: weekly
+status: probation
+implementation: automated
+entrypoint: tests/scenarios/link_entrypoint.py::run_case
+# The same link route as native-sender with different owner words in the note, so a note that
+# only lands for one phrasing is caught (#1286 §7).
+differs_by: wording
+platforms: [linux, macos, windows]
+backends: [any]
+# One note costs 4 asks on the fake agent (gate, extract, decisions) and the engine's cap holds
+# one re-ask per attempt in flight, so 8 covers a single intake (as native-sender records).
+budget: {calls: 8, minutes: 5}
+setup: {apps: [{id: native_app, native: true}]}
+steps:
+  - link: {app: native_app}
+  - event: {app: native_app, type: fake.note, payload: {text: "an invented reminder to water the plants"}}
+predicates:
+  - ledger: {kind: event, type: fake.note, count: ">=1"}
+source_tests: [tests/test_conformance_linking.py, tests/native_app/__main__.py, tests/scenarios/test_link_entrypoint.py]
