@@ -88,12 +88,19 @@ jobs:
     # generic `chromium-linux.zip` there, and the host provides the browser's shared libraries
     # (see docs/specs/gui-browser-checks.md, "Runner platform").
     runs-on: [self-hosted, ppma-ci-cn-check] # six-runner stage pool on the CN host (#1163)
-    # The step caps already sum to 76 minutes; the outer cap keeps its 20-minute headroom for
+    # The step caps already sum to 74 minutes; the outer cap keeps its 26-minute headroom for
     # validation, receipts and the artifact upload on top of them.
     timeout-minutes: 100
     # `runner` is not an allowed context in job-level `env`, and GitHub rejects the whole
-    # workflow file for it (no job at all). The run/attempt-scoped uv cache therefore goes in
-    # each uv step's own `env` below, so the job's uv commands still share one private cache.
+    # workflow file for it (no job at all). The lane's own uv and browser caches therefore go in
+    # each step's `env` below, so every step shares them without reading another workflow's cache.
+    #
+    # Both caches live under `runner.tool_cache`, not `runner.temp`: the temp directory is wiped
+    # between jobs, so a run-scoped path made every night a cold download of the whole locked
+    # workspace (~1 MB/s on the CN host) that timed out at the 12-minute sync cap and produced no
+    # GUI evidence at all for a week (#1921). The tool cache survives across jobs on one runner,
+    # and `concurrency` above already serialises this lane, so its warm copy has no other user;
+    # `UV_LOCK_TIMEOUT` keeps a lock left by a killed run from holding a step for five minutes.
     steps:
       - name: Fetch exact main tree via GitHub API
         timeout-minutes: 5
@@ -119,11 +126,14 @@ jobs:
           enable-cache: false
 
       - name: Install locked PPMA workspace with the opt-in browser test group
+        id: install
         # Bounded: an unbounded sync waiting on the runner's shared uv cache lock once held the
-        # whole 90-minute budget and never reached a browser step (#1293).
-        timeout-minutes: 12
+        # whole 90-minute budget and never reached a browser step (#1293). The lane's own cache is
+        # warm after its first run on a runner, so this cap is a stall guard, not the normal path.
+        timeout-minutes: 15
         env:
-          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
+          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
+          UV_LOCK_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
@@ -132,12 +142,15 @@ jobs:
           uv sync ${PPMA_UV_LOCK:---locked} --group gui
 
       - name: Provision the locked Playwright's matching Chromium
-        # ~170 MB from the Playwright CDN; the CN host measured ~1 MB/s, so allow more than the
-        # old 12 minutes without letting a stalled download hold the whole lane.
-        timeout-minutes: 20
+        id: browser
+        # ~170 MB from the Playwright CDN; the CN host measured ~1 MB/s. The browser directory is
+        # kept in the tool cache, so this download happens once per runner, not once per night,
+        # and the cap only has to outlast a slow first fetch without letting a stall hold the lane.
+        timeout-minutes: 15
         env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
-          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
+          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
+          UV_LOCK_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
@@ -150,8 +163,9 @@ jobs:
         id: execute
         timeout-minutes: 24
         env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
-          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
+          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
+          UV_LOCK_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
@@ -171,11 +185,13 @@ jobs:
         # Still validate whichever case produced a report when the other could not be executed.
         if: always()
         env:
-          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
+          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
+          UV_LOCK_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
-          # Pinned interpreter; explicit checks stay active under python -O.
+          # Pinned interpreter; explicit checks stay active under python -O. No `--group gui`:
+          # the validator must not import a browser, and this step proves it runs without one.
           status=0
           for case in web-request-box settings-controls; do
             uv run ${PPMA_UV_LOCK:---locked} python scripts/ci/validate_gui_report.py \
@@ -188,12 +204,17 @@ jobs:
         id: canonical
         # Separate from the existing manifest-bound positive/negative report. This exercises
         # the #1284 worker path, not merely the stand-alone GUI driver.
-        if: ${{ !cancelled() }}
+        # Only after the install and the browser actually succeeded: without them every case
+        # fails at `BrowserType.launch ... Executable doesn't exist` and the receipt blames the
+        # GUI controls for a missing browser, which is how a timed-out install read as a
+        # product regression (#1921).
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.browser.outcome == 'success' }}
         timeout-minutes: 15
         env:
           CANDIDATE_SHA: ${{ github.sha }}
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
-          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
+          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
+          UV_LOCK_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
@@ -209,9 +230,13 @@ jobs:
         shell: bash
         env:
           CANDIDATE_SHA: ${{ github.sha }}
-          UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
+          UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
+          UV_LOCK_TIMEOUT: "120"
         run: |
           set -euo pipefail
+          # Like the validator, the receipt verifier is plain locked Python: with no receipt at
+          # all it fails closed on the missing file, which is the honest outcome when the install
+          # never produced a browser.
           uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios.gui_evidence \
             .ppma/gui-results/scenario-runner
 
