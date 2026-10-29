@@ -1797,3 +1797,165 @@ def test_an_unscreenable_endpoint_is_refused_before_starting_a_child(
     assert result["state"] == "BLOCKED"
     assert result["reason"] == "endpoint configuration could not be screened"
     assert endpoint not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["code", "subscription-key", "x-functions-key", "authkey"],
+)
+def test_cloud_provider_query_credentials_are_screened(name: str) -> None:
+    """#1918 F9: cloud-specific credential names cannot bypass D9."""
+    secret = "opaque-cloud-credential-123456"
+    secrets = runner._endpoint_secret_values(f"https://gateway.example/v1?{name}={secret}")
+    assert secret in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=[f"provider rejected {secret}"], secrets=secrets)
+    ).ok
+
+
+def test_username_only_opaque_userinfo_is_screened_without_poisoning_plain_users() -> None:
+    """#1918 F8: long opaque userinfo is a secret, but a normal username is not."""
+    token = "opaqueTokenA1B2C3D4E5F6G7H8"
+    secrets = runner._endpoint_secret_values(f"https://{token}@gateway.example/v1")
+    assert token in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=[f"provider rejected {token}"], secrets=secrets)
+    ).ok
+    assert runner._endpoint_secret_values("https://normaluser@gateway.example/v1") == ()
+
+
+def test_padded_bare_query_token_is_screened_not_treated_as_configuration() -> None:
+    """#1918 F10: base64 padding does not turn an opaque token into a query name."""
+    token = "opaqueTokenA1B2C3D4E5F6G7H8=="
+    secrets = runner._endpoint_secret_values(f"https://gateway.example/v1?{token}")
+    assert token in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=[f"provider rejected {token}"], secrets=secrets)
+    ).ok
+    assert runner._endpoint_secret_values("https://gateway.example/v1?format=json") == ()
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "opaqueQueryValue==",
+        "abcd1234==",
+        "abcdefghijklmnopqrstuvwx==",
+        "opaqueTokenA1B2C3D4E5F6G7H8==",
+    ],
+)
+def test_bare_padded_query_credentials_screen_both_spellings(token: str) -> None:
+    """#1931 F1/F3: short/all-letter padded tokens and stripped echoes are protected."""
+    secrets = runner._endpoint_secret_values(f"https://gateway.example/v1?{token}")
+    for spelling in (token, token.rstrip("=")):
+        assert spelling in secrets
+        assert not invariants.no_secrets(
+            invariants.Observation(logs=[f"provider rejected {spelling}"], secrets=secrets)
+        ).ok
+
+
+def test_named_padded_query_is_not_mistaken_for_a_bare_token() -> None:
+    """#1931 F2: named routing parameters must not poison the D9 evidence."""
+    assert runner._endpoint_secret_values("https://gateway.example/v1?t=BASE64==") == ()
+    assert (
+        runner._endpoint_secret_values("https://gateway.example/v1?state=LongStateValueA1B2C3D4==")
+        == ()
+    )
+    secrets = runner._endpoint_secret_values("https://gateway.example/v1?key=BASE64==")
+    assert "BASE64==" in secrets
+    assert "key=BASE64==" not in secrets
+
+
+@pytest.mark.parametrize("code", ["json", "2024", "x"])
+def test_plain_code_query_does_not_refuse_or_poison_a_run(code: str) -> None:
+    """#1931 F4: code is ambiguous; plain configuration is not a secret."""
+    assert runner._endpoint_secret_values(f"https://gateway.example/v1?code={code}") == ()
+
+
+@pytest.mark.parametrize(
+    "username",
+    ["deploy_bot_production_2024", "some-long-basic-auth-user"],
+)
+def test_descriptive_usernames_are_not_opaque_credentials(username: str) -> None:
+    """#1931 F5: long descriptive user names are not D9 needles."""
+    assert runner._endpoint_secret_values(f"https://{username}@gateway.example/v1") == ()
+
+
+def test_dotted_jwt_in_username_only_userinfo_is_screened() -> None:
+    """#1931 F6: JWT-shaped gateway bearer userinfo must not leak."""
+    token = ".".join(("headerSeg123", "payloadSeg456", "signatureSeg789"))
+    secrets = runner._endpoint_secret_values(f"https://{token}@gateway.example/v1")
+    assert token in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=[f"provider rejected {token}"], secrets=secrets)
+    ).ok
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "0123456789abcdef0123456789abcdef",
+        "ABCDEFGHJKLMNPQRSTUV234567234567",
+    ],
+)
+def test_single_case_userinfo_keys_are_screened(token: str) -> None:
+    """#1931 F7: lowercase hex and uppercase base32 credentials remain D9 needles."""
+    secrets = runner._endpoint_secret_values(f"https://{token}@gateway.example/v1")
+    assert token in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=[f"provider rejected {token}"], secrets=secrets)
+    ).ok
+
+
+def test_single_case_opaque_userinfo_key_is_screened() -> None:
+    """#1931 F7: an all-lowercase alphanumeric key is still an opaque credential."""
+    token = "abcdefghijklmnopqrstuvwxyz0123"
+    secrets = runner._endpoint_secret_values(f"https://{token}@gateway.example/v1")
+    assert token in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=[f"provider rejected {token}"], secrets=secrets)
+    ).ok
+    assert (
+        runner._endpoint_secret_values("https://deploymentbotproduction@gateway.example/v1") == ()
+    )
+
+
+def test_percent_encoded_padded_bare_token_is_screened() -> None:
+    """#1931 F10: base64 ``+``/``/`` arrive percent-encoded but stay a credential."""
+    endpoint = "https://gateway.example/v1?abcd%2Befg%2Fhij=="
+    secrets = runner._endpoint_secret_values(endpoint)
+    for spelling in ("abcd+efg/hij==", "abcd+efg/hij"):
+        assert spelling in secrets
+        assert not invariants.no_secrets(
+            invariants.Observation(logs=[f"provider rejected {spelling}"], secrets=secrets)
+        ).ok
+
+
+def test_jwt_shaped_code_query_is_screened() -> None:
+    """#1931 F11: a dotted authorization code is a credential, not configuration."""
+    token = ".".join(("headerSeg123", "payloadSeg456", "signatureSeg789"))
+    secrets = runner._endpoint_secret_values(f"https://gateway.example/v1?code={token}")
+    assert token in secrets
+
+
+def test_mixed_case_descriptive_userinfo_is_not_a_secret() -> None:
+    """#1931 F5: a named human/service account must not poison normal logs."""
+    assert (
+        runner._endpoint_secret_values("https://DeployBotProduction2024@gateway.example/v1") == ()
+    )
+
+
+@pytest.mark.parametrize("query", ["debug=", "format=", "v=", "x==", "format=="])
+def test_empty_or_short_padded_routing_query_is_not_a_secret(query: str) -> None:
+    """#1931 F8: empty routing flags and short names cannot block Weekly."""
+    assert runner._endpoint_secret_values(f"https://gateway.example/v1?{query}") == ()
+
+
+def test_named_padded_key_screens_unpadded_echo() -> None:
+    """#1931 F9: a provider may strip padding from a named key."""
+    secrets = runner._endpoint_secret_values("https://gateway.example/v1?key=BASE64==")
+    assert "BASE64==" in secrets
+    assert "BASE64" in secrets
+    assert not invariants.no_secrets(
+        invariants.Observation(logs=["provider rejected BASE64"], secrets=secrets)
+    ).ok
