@@ -45,7 +45,12 @@ Four constraints shape the answer:
 3. **Only the owner starts a delivery.** `POST /_local/deliveries` on the owner-authenticated
    loopback router asks for one delivery; `GET /_local/deliveries` lists the space's records.
    Nothing in the Runtime scans for work to deliver: no timer, no model proposal, no event turns
-   into an external write. The route is also the only place the title and body come from.
+   into an external write. The inbox may also propose an immutable Feed confirmation through `inbox.deliver_mission`
+   (#1952), after reading `inbox.list_deliverable_missions`. Its owner-authenticated confirmation
+   route invokes the same service only after an explicit Allow bound to the complete preview.
+   Model proposals, app events, free-text answers and timers cannot approve that confirmation.
+   Both entry points supply owner-confirmed title/body; the app records the resulting URL/error
+   through normal command outcomes.
 
 4. **The record is the idempotency key.** `core/delivery.py` derives a delivery id from
    `(dispatch_id, target)`, so the same confirmed request always names the same record. A
@@ -89,9 +94,8 @@ Four constraints shape the answer:
    command-line limit, and the API request declares `Content-Type: application/json` so GitHub
    parses the payload.
 
-7. **What is deliberately absent.** There is no GUI control yet (the route is callable by the
-   desktop's local owner), no automatic recovery scan for `requested` records after a restart (a
-   repeated request is the recovery), no merge, and no delivery kind other than a code change.
+7. **What is deliberately absent.** There is no automatic recovery scan for `requested`
+   records after a restart (a repeated request is the recovery), no merge, and no delivery kind other than a code change.
 
 ## Consequences
 
@@ -110,3 +114,22 @@ Four constraints shape the answer:
   `.env.example` documents `PPMA_GITHUB_TOKEN` next to `PPMA_MISSION_CODE`.
 - An interrupted delivery leaves a `requested` record; the retry is safe by decision 4, but the
   GUI does not yet show it, and no background job completes it.
+
+
+## Owner-local publication proposals (#1952)
+
+This extends ADR-0033 Amendment 2's owner-local UI classification to exactly
+`inbox.list_deliverable_missions` and `inbox.deliver_mission`, only targeting native `inbox` in
+owner space `me`. These commands read retained results or prepare an immutable confirmation;
+receiving either command never invokes an external target. Treating preparation as egress would
+ask the owner to clear PPMA's own Feed before the owner could inspect what publication means.
+No wildcard `inbox.*` exemption is introduced. Every other app, inbox tool, space and engine
+clearance continues to use the existing flow policy; no pinned clearance is overwritten.
+
+The subsequent external write is a one-result owner decision, just as with the existing local
+delivery API. The card shows the exact repository, task, title/body, base, patch digest and a
+patch download. Its digest binds these server-held values and its command id. Only the existing
+owner-authenticated confirmation endpoint accepts Allow; neither model text nor a normal
+`ui.ask` answer can approve publication. Stale/expired cards and changed artifacts fail closed.
+The target receives no credential through the model command; it reads the owner's existing
+publication credential at execution time. This does not grant a reusable egress clearance.

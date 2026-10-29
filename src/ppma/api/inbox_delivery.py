@@ -1,0 +1,277 @@
+"""Native inbox tools: discover mission results and ask the owner before publishing (#1952)."""
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from ppma.core.feed import confirmation_item
+from ppma.runtime.outbound import OutboundDelivery
+from ppma_contracts.envelope import Message
+from ppma_contracts.ids import Ulid
+from ppma_contracts.manifest import ToolDecl, ToolEffect
+from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeStatus
+
+LIST = "inbox.list_deliverable_missions"
+DELIVER = "inbox.deliver_mission"
+
+
+class DeliveryArgs(BaseModel):
+    """Exactly the publication proposed by the Commander; credentials are never arguments."""
+
+    model_config = ConfigDict(extra="forbid")
+    dispatch_id: Ulid
+    target: str = Field(pattern=r"^github://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=512)
+    title: str = Field(min_length=1, max_length=240)
+    body: str = Field(default="", max_length=20000)
+
+    @field_validator("target")
+    @classmethod
+    def canonical_target(cls, value: str) -> str:
+        """Native discovery uses one repository spelling and never a query/base variant."""
+        return value.casefold()
+
+
+TOOLS = (
+    ToolDecl(
+        name=LIST,
+        description=(
+            "List completed code missions with persisted patches and prior publication URLs. "
+            "Use this before publishing existing work; missing workspace remotes "
+            "are not a blocker. "
+            "Do not choose between ambiguous tasks without asking the owner."
+        ),
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        effect=ToolEffect.NONE,
+        reversible=True,
+    ),
+    ToolDecl(
+        name=DELIVER,
+        description=(
+            "Prepare an owner confirmation card for publishing one completed mission as a GitHub "
+            "draft PR. Use the exact dispatch_id and target from list_deliverable_missions. "
+            "This proposal alone never publishes. Only the owner's confirmation publishes; "
+            "command.outcome then returns the real PR URL or error. Never claim a PR exists before "
+            "that successful outcome. Reuse an existing URL instead of creating duplicate work."
+        ),
+        input_schema=DeliveryArgs.model_json_schema(),
+        effect=ToolEffect.EXTERNAL,
+        reversible=False,
+        requires_confirmation=True,
+    ),
+)
+
+
+class InboxDelivery:
+    """App-owned confirmation state; only the owner HTTP handler calls ``confirm``."""
+
+    def __init__(
+        self,
+        outbound: OutboundDelivery | None,
+        space: str,
+        report: Callable[[Message, CommandOutcomePayload], Awaitable[None]],
+    ) -> None:
+        self.outbound = outbound
+        self.space = space
+        self.report = report
+        self.pending: dict[str, tuple[Message, dict[str, Any]]] = {}
+        self.closed: dict[str, dict[str, Any]] = {}
+        self.locks: dict[str, asyncio.Lock] = {}
+
+    async def receive(self, command: Message) -> None:
+        """Accept a Core-issued tool command, with no external write on this path."""
+        if command.id in self.pending or command.id in self.closed:
+            return
+        try:
+            if self.outbound is None:
+                raise ValueError("mission publishing is not configured on this backend")
+            if command.type == LIST:
+                if command.payload:
+                    raise ValueError("list_deliverable_missions takes no arguments")
+                result = {"missions": await self.outbound.candidates(self.space)}
+                await self.report(
+                    command,
+                    CommandOutcomePayload(
+                        status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result=result
+                    ),
+                )
+                return
+            args = DeliveryArgs.model_validate(command.payload)
+            preview = await self.outbound.preview(self.space, **args.model_dump())
+        except ValueError as exc:
+            # Never echo model/user payloads through Pydantic's input_value diagnostics.
+            await self.report(
+                command,
+                CommandOutcomePayload(
+                    status=OutcomeStatus.REJECTED,
+                    path=OutcomePath.AUTO,
+                    detail=(
+                        "Cannot prepare publication: invalid tool arguments."
+                        if isinstance(exc, ValidationError)
+                        else f"Cannot prepare publication: {exc}"
+                    ),
+                ),
+            )
+            return
+        if preview["url"]:
+            await self.report(
+                command,
+                CommandOutcomePayload(
+                    status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result=preview
+                ),
+            )
+            return
+        self.pending[command.id] = (command, preview)
+
+    async def items(self) -> list[dict[str, Any]]:
+        """Pending confirmations and durable actual publication results for the Feed."""
+        items = []
+        for command, preview in list(self.pending.values()):
+            if self._expired(command) and not self._lock(command.id).locked():
+                await self.expire(command.id)
+                continue
+            items.append(self._card(command, preview))
+        # Delivery records survive restarts; pending commands are replayed by Inbox._follow.
+        if self.outbound is not None:
+            for record in await self.outbound.recent(self.space):
+                items.append(
+                    {
+                        "id": "delivery." + record.delivery_id,
+                        "kind": "notification",
+                        "app": "inbox",
+                        "tool": DELIVER,
+                        "decision_id": None,
+                        "created_at": record.updated_at.isoformat(),
+                        "status": "delivered",
+                        "severity": "info" if record.url else "warning",
+                        "title": "Mission publication",
+                        "body": record.url or record.error or "Publishing…",
+                        "delivery_url": record.url,
+                        "options": None,
+                        "allow_free_text": False,
+                        "link": None,
+                        "answer": None,
+                    }
+                )
+        return items
+
+    async def expire(self, command_id: str) -> None:
+        """Settle an expired proposal even when no owner is watching the Feed."""
+        async with self._lock(command_id):
+            pending = self.pending.get(command_id)
+            if pending is not None and self._expired(pending[0]):
+                await self._finish(*pending, OutcomeStatus.EXPIRED)
+
+    def owns(self, command_id: str) -> bool:
+        """Whether a confirmation id belongs to this native app."""
+        return command_id in self.pending or command_id in self.closed
+
+    async def confirm(self, command_id: str, action: str, digest: str) -> dict[str, Any]:
+        """Publish only the immutable preview that the authenticated owner approved."""
+        async with self._lock(command_id):
+            if command_id in self.closed:
+                done = self.closed[command_id]
+                if done["digest"] != digest:
+                    raise ValueError("The request changed. Look at it again.")
+                return done
+            waiting = self.pending.get(command_id)
+            if waiting is None:
+                raise ValueError("Nothing waits for that answer any more.")
+            command, preview = waiting
+            card = self._card(command, preview)
+            if digest != card["digest"]:
+                raise ValueError("The request changed. Look at it again.")
+            if self._expired(command):
+                return await self._finish(command, preview, OutcomeStatus.EXPIRED)
+            if action != "allow":
+                status = OutcomeStatus.DISMISSED if action == "dismiss" else OutcomeStatus.REJECTED
+                return await self._finish(command, preview, status)
+            assert self.outbound is not None
+            try:
+                record = await self.outbound.request(
+                    self.space,
+                    preview["dispatch_id"],
+                    preview["target"],
+                    title=preview["title"],
+                    body=preview["body"],
+                    expected=(preview["base"], preview["patch_sha256"]),
+                )
+            except ValueError as exc:
+                return await self._finish(command, preview, OutcomeStatus.FAILED, error=str(exc))
+            result = record.model_dump(mode="json")
+            status = OutcomeStatus.EXECUTED if record.url else OutcomeStatus.FAILED
+            return await self._finish(command, preview, status, result=result, error=record.error)
+
+    async def _finish(
+        self,
+        command: Message,
+        preview: dict[str, Any],
+        status: OutcomeStatus,
+        *,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        await self.report(
+            command,
+            CommandOutcomePayload(
+                status=status, path=OutcomePath.ASKED, result=result, detail=error
+            ),
+        )
+        done = self._card(command, preview) | {
+            "status": status.value,
+            "result": result,
+            "detail": error,
+        }
+        self.closed[command.id] = done
+        self.pending.pop(command.id, None)
+        while len(self.closed) > 200:
+            oldest = next(iter(self.closed))
+            del self.closed[oldest]
+            self.locks.pop(oldest, None)
+        return done
+
+    def _lock(self, command_id: str) -> asyncio.Lock:
+        """Serialize one proposal without blocking other cards or Feed reads."""
+        return self.locks.setdefault(command_id, asyncio.Lock())
+
+    @staticmethod
+    def deadline(command: Message) -> datetime:
+        """Message validation requires an expiry on every command (events alone may omit it)."""
+        assert command.expires_at is not None
+        return command.expires_at
+
+    def _expired(self, command: Message) -> bool:
+        return self.deadline(command) <= datetime.now(UTC)
+
+    def _card(self, command: Message, preview: dict[str, Any]) -> dict[str, Any]:
+        digest = hashlib.sha256(
+            json.dumps(
+                {"command_id": command.id, **preview}, sort_keys=True, separators=(",", ":")
+            ).encode()
+        ).hexdigest()
+        prompt = (
+            f"{preview['target']}\n{preview['title']}\n{preview['body']}\n"
+            f"Mission: {preview['dispatch_id']}\nBase: {preview['base']}\n"
+            f"SHA-256: {preview['patch_sha256']} ({preview['patch_bytes']} bytes)\n"
+            f"[mission.patch]({preview['patch_url']})"
+        )
+        return confirmation_item(
+            app="inbox",
+            command_id=command.id,
+            tool=DELIVER,
+            heading="Publish mission as draft PR?",
+            prompt=prompt,
+            choices=[
+                {"label": "Allow", "effect": "Publish this patch as a draft PR"},
+                {"label": "Don't allow", "effect": "Do not publish"},
+            ],
+            decision_id=command.decision_id,
+            occurred_at=command.occurred_at,
+            expires_at=self.deadline(command),
+            digest=digest,
+            now=datetime.now(UTC),
+        )

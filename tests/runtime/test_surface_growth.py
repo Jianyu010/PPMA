@@ -129,7 +129,7 @@ async def test_daily_size_levels_trims_and_trigger() -> None:
     assert current["level"] == 1  # 750 passed 50% of the base, not 100%
     assert current["sticks"] == [500, 1000]
     assert current["last_trim_after"] == 700
-    assert current["trigger"] == 1000  # 700 * 1.25 = 875 is below the base
+    assert current["trigger"] == 1400  # #1279: twice what the trim left, over the base
     assert report["malformed"] == 0
     assert "entry-1" not in str(report)
 
@@ -184,7 +184,7 @@ async def test_trigger_moves_and_skipped_trim() -> None:
     ]
     # The skipped trim left the surface at what it measured.
     assert (today["last_size"], today["max_size"]) == (2000, 2000)
-    assert report["current"]["trigger"] == 2500
+    assert report["current"]["trigger"] == 4000  # #1279: twice what the trim left
     assert report["current"]["size"] == 2000
     assert report["current"]["level"] == 2
 

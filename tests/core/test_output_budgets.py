@@ -8,6 +8,8 @@ import pytest
 from ppma.core.commander import prompts as commander_prompts
 from ppma.core.ingestor import prompts as ingestor_prompts
 from ppma.core.ingestor import trim_slices
+from ppma.core.ingestor.surfaces import load as load_surfaces
+from ppma.core.surface.render import DEFAULT_THRESHOLD
 from ppma.hyper_agent.adapters.agents._render import TRUNCATED
 from ppma.hyper_agent.ports.ask import AskBudget
 from ppma.hyper_agent.ports.errors import AnswerShapeError
@@ -17,7 +19,9 @@ from tests.core.commander.test_wake import _wake
 from tests.core.ingestor.helpers import (
     DECISION,
     SPACE,
+    at,
     build,
+    entry,
     extract,
     gate,
     intake,
@@ -25,6 +29,7 @@ from tests.core.ingestor.helpers import (
     message,
     observe,
     record,
+    seed,
     user_request,
 )
 
@@ -102,8 +107,11 @@ async def test_gate_and_trim_ask_with_their_budgets() -> None:
     budgets = {request.task: request.budget for request in agent.requests}
     assert budgets["ingest.gate"] == ingestor_prompts.GATE_BUDGET
 
-    ingestor, agent, _ = build({"ingest.trim": jurisdiction()})
-    await ingestor.trim(SPACE, measured=70_000, threshold=64_000, decision_id=DECISION)
+    ingestor, agent, state = build({"ingest.trim": jurisdiction()})
+    await seed(state, entry("s1", until=at(5)))
+    # #1279 F5: a surface above its trigger, so the trim asks rather than only running its rules.
+    measured = (await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)).size()
+    await ingestor.trim(SPACE, measured=measured, threshold=measured - 1, decision_id=DECISION)
     assert agent.requests[0].task == "ingest.trim"
     # The trim's own budget, its wall time bounded by what is left of the pass (#1148 F1); the
     # pass, not a constant, is the bound, since ``TRIM_BUDGET`` names none (#564).

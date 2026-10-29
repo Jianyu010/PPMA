@@ -7,6 +7,7 @@ import pytest
 
 from ppma.common.delivery import DeliveryReceipt, DeliveryRequest, DeliveryTarget
 from ppma.core import records
+from ppma.core.artifacts import MissionArtifacts
 from ppma.core.commit import MissionCommitted
 from ppma.core.delivery import DeliveryRecord, DeliveryState, delivery_id, delivery_key
 from ppma.core.mission_control.plan import MissionCommit
@@ -303,3 +304,62 @@ def test_the_port_is_structural() -> None:
     """The Runtime depends on the port, not on the GitHub adapter (AGENTS.md invariant 6)."""
     target: DeliveryTarget = _Target()
     assert target.name == "github"
+
+
+@pytest.mark.anyio
+async def test_preview_does_not_publish_and_binds_the_actual_patch() -> None:
+    wired = _Wired()
+    await wired.add_dispatch()
+    preview = await wired.service.preview(_SPACE, _DISPATCH, _TARGET, title="Fix lock")
+    assert preview["base"] == _BASE
+    assert preview["patch_bytes"] == len(_PATCH)
+    assert wired.target.requests == []
+    assert wired.committer.plans == []
+    with pytest.raises(ValueError, match="changed"):
+        await wired.service.request(
+            _SPACE,
+            _DISPATCH,
+            _TARGET,
+            title="Fix lock",
+            expected=("b" * 40, preview["patch_sha256"]),
+        )
+    assert wired.target.requests == []
+    assert wired.committer.plans == []
+    candidates = await wired.service.candidates(_SPACE)
+    assert candidates[0]["dispatch_id"] == _DISPATCH
+    assert candidates[0]["target"] == _TARGET
+
+
+@pytest.mark.anyio
+async def test_a_published_url_does_not_depend_on_retained_patch_bytes() -> None:
+    wired = _Wired()
+    first = await wired.request()
+    wired.service._artifacts = MissionArtifacts(wired.state, None)
+    preview = await wired.service.preview(_SPACE, _DISPATCH, _TARGET, title="Another title")
+    assert preview["url"] == first.url
+    assert preview["title"] == first.title
+    assert (await wired.service.candidates(_SPACE))[0]["url"] == first.url
+    assert len(wired.target.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_feed_receipts_are_cached_and_publication_invalidates_the_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wired = _Wired()
+    reads = 0
+    original = wired.service.list
+
+    async def counted(space: str) -> list[DeliveryRecord]:
+        nonlocal reads
+        reads += 1
+        return await original(space)
+
+    monkeypatch.setattr(wired.service, "list", counted)
+    assert await wired.service.recent(_SPACE) == []
+    assert await wired.service.recent(_SPACE) == []
+    assert reads == 1
+    first = await wired.request()
+    assert (await wired.service.recent(_SPACE))[0].url == first.url
+    assert len(await wired.service.recent(_SPACE)) == 1
+    assert reads == 2

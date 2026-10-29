@@ -330,7 +330,7 @@ TRIM_FRAMING = """\
 The surface has grown large, and every call PPMA makes carries it whole. Compress it as much as
 you can without losing what matters: retire situations that no longer matter, merge entries that
 say the same thing, replace many narrow entries with one broader one that keeps their meaning,
-and bring `until` forward where the content allows. There is no size to reach: stop where
+and bring `until` forward where the content allows. Aim for about the `aim` size; stop earlier if
 compressing further would lose something that matters. Do not retire what the user or an app
 stated and still holds. An app's own record (`origin: app`) stays until its `until` has passed,
 and only its app moves that `until`: leave one with a later `until`, or with none, untouched.
@@ -490,9 +490,9 @@ def stable_surface_blocks(
     )
 
 
-def size_block(measured: int) -> ContextBlock:
-    """``SIZE``: the surface's measured size (trim). No threshold: a trim has no size to reach."""
-    return json_block("SIZE", {"tokens": measured})
+def size_block(measured: int, aim: int) -> ContextBlock:
+    """``SIZE``: the surface's measured size and the size its trim aims for (#1279)."""
+    return json_block("SIZE", {"tokens": measured, "aim": aim})
 
 
 def slice_block(part: int, of: int) -> ContextBlock:

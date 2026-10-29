@@ -674,7 +674,13 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   repo-bound target names the repository the work named, and hands one
   `common/delivery.DeliveryRequest` to a `DeliveryTarget` wired in `bootstrap`; it then commits a
   `deliveries/<id>` record through the Core. Nothing delivers on a timer or from a model
-  proposal — only the owner-authenticated `POST /_local/deliveries` starts one. The id is derived
+  proposal. The inbox's `list_deliverable_missions` tool reads completed patches and existing
+  receipts; `deliver_mission` prepares an immutable Feed confirmation (#1952). Only the owner-
+  authenticated `POST /_local/feed/{id}/confirm` (or direct `POST /_local/deliveries`) starts a
+  write. Only these two native owner-local preparation tools share the owner-UI flow
+  classification (ADR-0049); arbitrary inbox tools and other spaces do not. Confirmation binds the dispatch, repository, base, patch hash, title and body; changed
+  artifacts require another confirmation. The inbox reports the actual URL/error as a normal
+  `command.outcome`, and the Feed reads durable delivery records after a restart. The id is derived
   from the dispatch and target, so a repeated request returns the recorded success and a retry
   reuses the same branch: the record is the idempotency key. The first target,
   `runtime/outbound_github.py`, applies the patch to its base, pushes `ppma/mission/<dispatch>`

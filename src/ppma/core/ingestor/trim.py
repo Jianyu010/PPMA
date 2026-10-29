@@ -5,16 +5,22 @@ are applied as the Core actor (it may retire any situation and move its ``until`
 what the user or an app stated: plan §12 deviation 2). The proposal's basis records the size
 before and after (``BasisRef("size", ...)``).
 
-A surface within ``TRIM_SLICE_TOKENS`` is shown whole in one ask. A larger one is cut into slices
-(``trim_slices``, #953: the surface has no size limit, one ask does) and each slice gets its own
-ask, at most ``TRIM_CONCURRENCY`` at a time; every answer is applied to the one working copy. A
-slice whose ask fails is noted and the others still apply. Whatever the asks did, the Core then
-lets go of the overdue situations itself (``shrink``, #835). The pass is skipped only when every
-ask failed and nothing changed. The whole pass has ``TRIM_PASS_SECONDS``, since it holds the
-space's ingest lock (#1148 F1): each ask gets what is left, and a slice not asked in time fails.
+The rules run first (#1279): ``shrink`` lets go of what has run its course without a model, so the
+asks see a smaller surface, and a surface that now loads at or under the trigger gets no model ask
+— whether the rules brought it there or it was already there (F5). Only then is the surface, if
+still over the trigger, shown whole (within
+``TRIM_SLICE_TOKENS``) or cut into slices (``trim_slices``, #953: the surface has no size limit,
+one ask does), each slice getting its own ask, at most ``TRIM_CONCURRENCY`` at a time; every
+answer is applied to the one working copy. A slice whose ask fails is noted and the others still
+apply. Whatever the asks did, the Core then lets go of what their answers freed too (``shrink``,
+#835). The pass is skipped only when every ask failed and nothing changed. The whole pass has
+``TRIM_PASS_SECONDS``, since it holds the space's ingest lock (#1148 F1): each ask gets what is
+left, and a slice not asked in time fails.
 
-Only a trim whose every ask answered records the size it left, which moves the next trigger
-(#953). A trim with a failed ask records the last complete trim's result unchanged and a retry
+A trim aims for half its trigger (``size.aim_of``, #1279), a target every ask is told. Only a trim
+whose every ask answered records the size it left, which moves the next trigger (#953); a pass
+that could not reach its aim records a retry time like a failure, so it does not run every
+commit. A trim with a failed ask records the last complete trim's result unchanged and a retry
 time instead (``size.failed_record``, #1148), so failures never ratchet the trigger up.
 """
 
@@ -33,11 +39,12 @@ from ppma.core.ingestor.applying import Pending, core_actor
 from ppma.core.ingestor.jurisdiction import run_trim
 from ppma.core.ingestor.proposal import SurfaceProposal, skipped
 from ppma.core.ingestor.runner import Registered, Runner
+from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.ingestor.trim_slices import TRIM_CONCURRENCY, TRIM_SLICE_TOKENS, slice_ids
 from ppma.core.surface.entry import EventSource
 from ppma.core.surface.render import on_surface
-from ppma.core.surface.size import SIZE_KEY, failed_record, resume_slice
+from ppma.core.surface.size import SIZE_KEY, aim_of, failed_record, resume_slice
 from ppma.hyper_agent.ports.errors import InferenceError
 
 
@@ -78,7 +85,47 @@ async def trim(
     answers = await runner.work_answers(space)
     previous = await runner.state.get(space, SIZE_KEY)
     last = previous.value if previous is not None else None
-    asker = _Asker(runner, space, labeller, answers, surfaces, registered, now, measured)
+
+    def size_basis(after: Surfaces) -> tuple[BasisRef, ...]:
+        return (BasisRef("size", f"before={measured} after={after.size()} threshold={threshold}"),)
+
+    # #1279: deterministic rules first. It retires what has run its course without a model, so
+    # the asks see a smaller surface; when it alone brings the surface under the trigger, the
+    # pass asks nothing at all. Measured again after the rules, so an ask is told the size of the
+    # surface it is shown, not the size measured before the rules let anything go.
+    rules = shrink(surfaces, core_actor(trigger, at=now), now=now)
+    current = surfaces.size()
+    # #1279 F5: keyed on the size, not on the rules. A surface that loads at or under the trigger
+    # (a stale `measured`, a pass replayed after the surface shrank) needs no model ask even when
+    # the rules found nothing to let go.
+    if current <= threshold:
+        brought = (
+            f"the rules brought the surface under the {threshold} trigger"
+            if rules
+            else f"the surface loads at {current}, under the {threshold} trigger"
+        )
+        head = (
+            f"trim: {measured} tokens over the {threshold} threshold"
+            if measured > threshold
+            else f"trim: {measured} tokens, not over the {threshold} threshold"
+        )
+        return await runner.finish(
+            surfaces,
+            registered,
+            space=space,
+            decision_id=decision_id,
+            caused_by=trigger,
+            cost=Cost(),
+            notes=[head, *rules, f"trim: {brought}; no model ask"],
+            extra_basis=size_basis,
+            trim_threshold=threshold,
+            # #1279 F4: the rules did shrink it, for free. Keep the aim (so the trigger cannot
+            # ratchet up) but no retry time: the cheap rules must not throttle themselves.
+            trim_waits=False,
+        )
+
+    aim = aim_of(threshold)
+    asker = _Asker(runner, space, labeller, answers, surfaces, registered, now, current, aim)
     asked, resume = await asker.all(resume_slice(last))
     cost = Cost()
     for item in asked:
@@ -96,9 +143,6 @@ async def trim(
     # #1158 F2: a pass that ran out of time starts its retry at the first slice it never asked.
     failed = failed_record(last, now, resume=resume) if failures else None
 
-    def size_basis(after: Surfaces) -> tuple[BasisRef, ...]:
-        return (BasisRef("size", f"before={measured} after={after.size()} threshold={threshold}"),)
-
     proposal = await runner.finish(
         surfaces,
         registered,
@@ -109,6 +153,7 @@ async def trim(
         cost=cost,
         notes=[
             f"trim: {measured} tokens over the {threshold} threshold",
+            *rules,
             *failures,
             *(f"deviation: {line}" for line in deviations),
         ],
@@ -116,7 +161,8 @@ async def trim(
         trim_threshold=threshold,
         trim_failed=failed,
     )
-    if len(failures) == len(asked) and not proposal.changed:
+    # A pass with no ask (the rules were enough) is never "every ask failed".
+    if asked and len(failures) == len(asked) and not proposal.changed:
         # A skipped proposal commits none of its deltas: the facade records this one beside the
         # failure, so the trigger stays and the retry starts where this pass stopped (#1158 F2).
         return replace(
@@ -143,6 +189,10 @@ class _Asker:
     registered: Registered
     now: datetime
     measured: int
+    """The surface's size once the rule pass let go of what it could (#1279): what every ask is
+    told it carries, never the size measured before those rules ran."""
+    aim: int
+    """The size the pass aims for (half its trigger, #1279), told to every ask."""
     deadline: float = field(
         default_factory=lambda: time.monotonic() + trim_slices.TRIM_PASS_SECONDS
     )
@@ -216,6 +266,7 @@ class _Asker:
                 verbs=self.registered.verbs,
                 part=part,
                 max_seconds=left,
+                aim=self.aim,
             )
         except InferenceError as exc:
             # The Core still trims without the model; the failure goes on record either way.

@@ -856,8 +856,9 @@ model's hidden reasoning, not the one-word answer.
 
 ## 7. Trimming (`ingest.trim`)
 
-Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size (no threshold: a trim has
-no size to reach, #953), then `NOW`.
+Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size and the `aim` it aims for
+(half the trigger; #953, #1279), then `NOW`. The pass runs the Core's own rules first and asks
+nothing when they alone bring the surface under the trigger (spec §10).
 
 A surface larger than `TRIM_SLICE_TOKENS` is trimmed in slices (spec §10): each ask's two
 surface blocks hold only its slice's entries, `SIZE` stays the whole surface's size, a `SLICE`
@@ -870,7 +871,7 @@ block (`{"part": n, "of": m}`) follows it, and the framing gains:
 > The surface has grown large, and every call PPMA makes carries it whole. Compress it as much as
 > you can without losing what matters: retire situations that no longer matter, merge entries that
 > say the same thing, replace many narrow entries with one broader one that keeps their meaning,
-> and bring `until` forward where the content allows. There is no size to reach: stop where
+> and bring `until` forward where the content allows. Aim for about the `aim` size; stop earlier if
 > compressing further would lose something that matters. Do not retire what the user or an app
 > stated and still holds. An app's own record (`origin: app`) stays until its `until` has passed,
 > and only its app moves that `until`: leave one with a later `until`, or with none, untouched.
