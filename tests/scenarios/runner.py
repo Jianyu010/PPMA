@@ -299,7 +299,7 @@ def _endpoint_secret_values(base_url: str) -> tuple[str, ...]:
             raw_value
             and raw_value.strip("=") == ""
             and part.rstrip("=") == raw_name
-            and re.fullmatch(r"[A-Za-z0-9_+/-]{12,}", raw_name) is not None
+            and re.fullmatch(r"[A-Za-z0-9_+/-]{8,}", raw_name) is not None
         ):
             # Padded nameless bearer, not an empty routing flag such as ?debug=
             # or ?v==. Screen padded and stripped spellings (F8).
