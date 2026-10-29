@@ -218,6 +218,7 @@ Steps run in order. Each is one key:
 | `restart: true` or `restart: {signal: term \| kill}` | stops the server and starts it again on the same data directory; `term` (the default, and `true`) is a graceful stop, `kill` a crash (`SIGKILL`) | the runner's own process control, never an HTTP route |
 | `engine: {set: <kind> \| dead_url \| restore}` | switches the main engine to `openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm` or `fake`; `dead_url` points it at an address nothing answers (an outage); `restore` puts back the engine saved before the case's first `engine` step | `PUT /_local/engines/main` |
 | `wait: {until: <predicate>, seconds?: n}` | polls one predicate (§8.2) until it holds; fails `FAIL` with reason `wait_timeout` after `seconds` (default: the case's remaining `budget.minutes`) | the predicate's own read |
+| `sync: true` | runs one connector sync against the case's stub upstream — the webhook notification's offline equivalent (#2050); a connector-case step only | the connector entrypoint's own run |
 | `gui: {action, role, name, value?}` | one control in `/app/`, by ARIA role and **exact** accessible name; `action` is `click`, `fill` (a `textbox` plus `value`), `select` (a `combobox` plus the option's visible label), `check` (a `checkbox` or `radio`) or `expect` (waits for it to be visible). `role` is one of `button`, `menuitem`, `textbox`, `heading`, `dialog`, `checkbox`, `radio`, `combobox`, `slider`, `spinbutton`, `link`, `status`; `name` and a `select`'s `value` are one string or `{en, zh}` | the case's browser run (`tests/scenarios/gui_browser.py`), never an HTTP route |
 
 A case ends with an implicit `wait: settled`. A step the server rejects (non-2xx) makes the case
@@ -573,6 +574,7 @@ Predicates read state, never prose. Each is one key and a matcher:
 | `order` | ledger order | `before: <predicate>`, `after: <predicate>` |
 | `status` | `/_local/status` | `path` (dotted path, e.g. `backup.last.state`), `value` (scalar, `null` or `~regex`); both required |
 | `artifact` | the run's artifact directory (ledger export, logs, report), as a regex grep | `pattern` (regex, required), `files` (glob inside the artifact directory; default every file), `count`. `artifact: {pattern: …, count: 0}` is the shape of `no_secrets`-style checks |
+| `upstream` | the stub upstream a connector case ran against (#2050): counted provider calls, or its stored records | exactly one of `calls` (`method`, `path` as /literal or `~regex`) or `events` (`where`: dotted field → scalar or `~regex`), plus `count` |
 | `absent` | any of the above | wraps one predicate; passes when it matches nothing |
 
 `count` is an integer or a comparison string (`">=1"`, `"0"`, `"<=2"`); default `">=1"`.

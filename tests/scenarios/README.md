@@ -42,9 +42,11 @@ a case that lists `linux` and either a live-row backend (`any`, `openai-compat`)
 |---|---|---|
 | step `restart` | `true` or `{signal: term\|kill}` | stop and start the server on the same data directory; `kill` is a crash |
 | step `engine` | `{set: <kind>\|dead_url\|restore}` | switch the main engine (`openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm`, `fake`), break it, or put the saved one back |
+| step `sync` | `true` | run one connector sync against the case's stub upstream — the webhook notification's offline equivalent (#2050) |
 | step `wait` | `settled`, `{seconds: n}` or `{until: <predicate>, seconds?: n}` | settle barrier, wall wait, or poll one predicate until it holds |
 | predicate `status` | `{path: a.b.c, value: <scalar\|null\|~regex>}` | a dotted path into `/_local/status` |
 | predicate `artifact` | `{pattern: <regex>, files?: <glob>, count?: n}` | grep of the run's artifacts; `count: 0` is a `no_secrets`-style check |
+| predicate `upstream` | `{calls: {method?, path?}, count?}` or `{events: {where?}, count?}` | the stub upstream a connector case ran against: counted provider calls, or stored records matched by field values (#2050) |
 
 Nested `absent` and `order` predicates get the same shape checks.
 
@@ -118,6 +120,26 @@ exhausted`) without failing a hard invariant, while an attempt that reports *mor
 cap does fail `within_cap` (the cap was not enforced). Offline tests:
 `test_live_entrypoint.py`; its one `@pytest.mark.live` smoke runs `core-confidence/clear-command`
 by hand.
+
+## The connector entrypoint (#2050)
+
+`connector_entrypoint.py::run_case` runs a connector-calendar case through the real connector
+code with zero model calls (#2050, the first M6 connector slice). One attempt serves a fresh
+strict-auth PPMA on loopback (the fake engine), provisions the real `ppma_gcal` connector the
+way calendar conformance provisions its driver app (real manifest, minted app token, the
+`user.request` flow label set to `general`), and runs the connector's own SDK runtime
+in-process against the `FakeCalendar` stub upstream — transport-injected, no provider
+credential or network. The case's one `request` step makes the scripted fake engine issue
+exactly one `gcal.add_block`; a `sync` step is the upstream webhook's offline equivalent.
+Admission is narrow and refuses everything else before any build: `setup.connector` is `gcal`
+with an optional `grant` (`valid`, or `revoked` — a provider that answers `401`, asked twice
+by GoogleHTTP's one refresh), steps are `request`/`wait: settled`/`sync: true`, predicates are
+`ledger`/`feed`/`upstream`/`artifact`. `upstream` predicates count the stub upstream's provider
+calls or match its stored records, so a case proves an effect landed — or that a refused write
+left none — and `artifact` greps the attempt directory for leaks such as the fake upstream's
+token. The four §7.3 files plus `manifests.json`, `flow.json` and the `upstream.json` snapshot
+are written before predicates are evaluated; unreadable or unwritable evidence returns the
+declined form (BLOCKED). Offline tests: `test_connector_entrypoint.py`.
 
 ## Weekly execution adapter (#1284; report-only)
 
