@@ -2,7 +2,8 @@
 
 The spec says every situation carries an ``until`` and that only ``until`` lets it leave the
 surfaces (§2, §9); a model that leaves it out would otherwise add an entry nothing can retire.
-Held work (rule 9) and an app's own record (rule 10) keep their own end.
+Held work (rule 9), an app's own record (rule 10) and a commitment the user stated (whose
+``until`` rule 16 reads as the user's own deadline) keep their own end.
 """
 
 from datetime import timedelta
@@ -13,7 +14,7 @@ from ppma.core.surface.entry import Entries, Origin, Tier
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 from ppma.core.surface.verbs import BUILTIN_VERBS
-from tests.core.surface.helpers import T0, app_actor, counter_ids
+from tests.core.surface.helpers import T0, app_actor, counter_ids, user_actor
 
 VERBS = {verb.name: verb for verb in BUILTIN_VERBS}
 CATEGORIES = by_name(BUILTIN_CATEGORIES)
@@ -76,6 +77,39 @@ def test_an_apps_own_record_keeps_its_end_to_its_app() -> None:
     [created] = entries.values()
     assert created.origin is Origin.APP
     assert created.until is None
+
+
+def test_a_commitment_the_user_stated_is_left_open() -> None:
+    """Rule 16 reads a commitment's ``until`` as the deadline the user gave, so the Core's
+    default would invent one the user never said — and the plan check would report that
+    commitment uncovered on every wake after it."""
+    entries: Entries = {}
+    apply_all(
+        entries,
+        [
+            Pending(
+                user_actor(),
+                VerbApplication(
+                    verb="observe", args={"record": 0, "confidence": 0.9}, reason="said"
+                ),
+                (
+                    ExtractRecord(
+                        category="commitment",
+                        text="Ships the release on Friday",
+                        data={"id": "7A2B", "due": "2026-10-17"},
+                        asserted=True,
+                    ),
+                ),
+            )
+        ],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+    )
+    [created] = entries.values()
+    assert created.origin is Origin.USER
+    assert created.tier is Tier.SITUATION
+    assert created.until is None, "the user named a due date; the Core may not add one of its own"
 
 
 def test_a_profile_entry_promoted_to_a_situation_gets_the_default_end() -> None:

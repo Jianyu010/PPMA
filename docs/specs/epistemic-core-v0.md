@@ -80,7 +80,7 @@ origin          user | app | extracted | inferred
 confidence      0..1, set by the model; 1 for what the user or an app actually stated
 tier            profile | situation (category default; the model may override with a reason)
 until           situation only: when it is expected to leave the surfaces (the model's, else the
-                Core's default of a week, §9)
+                Core's default of a week, §9; never the Core's on a commitment the user stated)
 links[]         typed: evidence_for, derived_from, about, contradicts, part_of
 open_work       commands and plans that hang on this entry (situations only)
 lifecycle       active | retired (with the replacing entry, if any)
@@ -629,7 +629,10 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 - Jurisdiction sets a situation's `until` when it creates or changes it. New evidence may move it.
   A situation a pass leaves without one gets the Core's default end, a week on
   (`DEFAULT_SITUATION_TTL`, #1279): only `until` lets a situation go, so one with none would never
-  leave, and held work (rule 9) and an app's own record (rule 10) keep their own end.
+  leave, and held work (rule 9) and an app's own record (rule 10) keep their own end. A
+  commitment the user stated keeps its own end too: rule 16 reads such a commitment's `until` as
+  the deadline the user gave, so the Core never puts one there — its plan check is what brings
+  the model back to it.
 - When `until` passes, the Commander gets a short **exit check** with the entry and the
   neighbourhood of the surface closest to it (§5, `EXIT_SLICE_TOKENS`, #1169):
   keep (a new `until`), act (a normal Commander pass), or let go (the entry leaves the surfaces).
