@@ -325,10 +325,16 @@ class CandidateTests(unittest.TestCase):
             {"pins": {"fixtures": "d" * 64}},
             {"pins": None},
             {"cutoff_at": "2026-11-03T15:00:00+08:00"},
+            {"nightly_completed_at": "2026-11-03T13:00:00+08:00"},
+            {"nightly_completed_at": "not-a-time"},
         )
         for variant in variants:
             with self.subTest(variant=sorted(variant)):
                 assert self.apply(**variant).state == "BLOCKED"
+        assert self.gh.calls == []
+
+    def test_late_nightly_is_stale_before_any_read(self) -> None:
+        assert self.apply(nightly_completed_at="2026-11-04T13:00:00Z").state == "STALE"
         assert self.gh.calls == []
 
     def test_tag_object_without_a_ref_is_unconfirmed(self) -> None:

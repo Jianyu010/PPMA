@@ -236,13 +236,18 @@ def create_biweekly_candidate(
             policy_approved=True,
         )
 
+    # Every input is checked before any network call, so an invalid time can never
+    # be reported as an unavailable API or a malformed remote tag.
+    planned = frozen(None)
+    if planned.state != "PASS":
+        return planned
+    if planned.manifest_digest != hashlib.sha256(payload.encode("utf-8")).hexdigest():
+        return Decision("BLOCKED", "candidate manifest is not the frozen one", desired_sha)
     try:
         existing = _read_candidate(gh, name)
         decision = frozen(existing)
         if decision.state != "PASS":
             return decision
-        if decision.manifest_digest != hashlib.sha256(payload.encode("utf-8")).hexdigest():
-            return Decision("BLOCKED", "candidate manifest is not the frozen one", desired_sha)
         if existing is not None:
             return decision
 
