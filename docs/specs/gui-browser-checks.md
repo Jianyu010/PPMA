@@ -305,23 +305,29 @@ that calls it.
 Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the CN
 tier-1 self-hosted pool (see "Runner platform" below) and install the locked
 optional `gui` dependency group (Playwright `1.57.0`) and matching Chromium
-**only in this workflow**. `UV_CACHE_DIR` is uv's own default for the runner
-user (`$HOME/.cache/uv`), written to `$GITHUB_ENV` by a step before the install
-because `$HOME` is not an allowed expression context and job-level `env` may not
-use the `runner` context (doing so makes GitHub reject the workflow file with no
-job at all). That one directory is the whole pool's cache: the six
-`ppma-ci-cn-check` runners are one host and one user (`ppma-ci`), and every
-other lane's `uv sync` keeps it warm. Both earlier choices re-fetched from
-scratch instead — a `runner.tool_cache` path made the lane fetch the whole lock
-six times, once per runner, and the lane-private `$HOME/.cache/ppma-gui-uv` of
-#1978/#1984 started empty, so on 2026-10-29 dispatch `40816388356` spent its
-entire 75-minute install cap over a link measured at ~29 KB/s to
-`files.pythonhosted.org` and still had not fetched the 43.8 MiB playwright wheel,
-while `$HOME/.cache/uv` already held
+**only in this workflow**. `UV_CACHE_DIR` is one lane-private directory for the
+pool (`$HOME/.cache/ppma-gui-uv` on the runner user), written to `$GITHUB_ENV`
+by a step before the install because `$HOME` is not an allowed expression
+context and job-level `env` may not use the `runner` context (doing so makes
+GitHub reject the workflow file with no job at all). It is not under
+`runner.temp`, which is wiped between jobs, and it is not per runner either: the
+six `ppma-ci-cn-check` runners are one host and one user. It is also not uv's
+default `$HOME/.cache/uv`, which the pool does share, because uv locks a cache
+it writes to: one shared directory would let another lane's download fail this
+install after `UV_LOCK_TIMEOUT`, and let a 75-minute GUI fetch stall the night's
+check, soak and live jobs on their own lock timeout.
+
+The private directory is filled once from the pool's warm cache by hardlink
+(`cp -al` — no bytes copied, no extra disk, and uv's relative `wheels-v7` links
+resolve inside the copy), so it never starts empty. Both earlier choices did:
+`runner.tool_cache` made the lane fetch the whole lock six times, once per
+runner, and #1978/#1984 introduced the private directory without seeding it, so
+on 2026-10-29 dispatch `40816388356` spent its entire 75-minute install cap over
+a link measured at ~29 KB/s to `files.pythonhosted.org` and still had not
+fetched the 43.8 MiB playwright wheel, while `$HOME/.cache/uv` already held
 `playwright/1.57.0-py3-none-manylinux1_x86_64` from 2026-10-27.
-`UV_LOCK_TIMEOUT` is 120 seconds, so a lock held by another lane's `uv`, or left
-by a step killed at its cap, fails this step in two minutes instead of holding
-it for five. The 75-minute sync and 15-minute browser step caps remain
+`UV_LOCK_TIMEOUT` is 120 seconds, so a lock left by a step killed at its cap
+fails the next step in two minutes instead of holding it for five. The 75-minute sync and 15-minute browser step caps remain
 fail-closed bounds, not proof that Chromium is provisioned: at 29 KB/s a cold
 ~90 MB lock needs ~53 minutes, which is why 15 (dispatch `40806366483`) and then
 30 (`40810200310`) both fired mid-download.

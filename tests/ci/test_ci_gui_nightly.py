@@ -280,10 +280,11 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
         assert step["timeout-minutes"] == 5
 
 
-def test_gui_uv_cache_is_the_pool_shared_default() -> None:
+def test_gui_uv_cache_is_lane_private_and_seeded_from_the_pool() -> None:
     """#1921: a run-scoped cache re-downloaded the whole lock nightly and timed out, a per-runner
     one made the pool pay six cold fetches of a ~29 KB/s link, and a lane-private directory
-    (#1978/#1984) started empty even though the pool's default cache already held the wheels."""
+    (#1978/#1984) started empty even though the pool's default cache already held the wheels. It
+    stays private so uv's write lock stays private, and is seeded by hardlink instead."""
     job = _workflow(GUI)["jobs"]["report"]
     steps = job["steps"]
     # `runner` is not an allowed context in job-level `env`; GitHub would reject the whole
@@ -296,12 +297,17 @@ def test_gui_uv_cache_is_the_pool_shared_default() -> None:
         assert "UV_CACHE_DIR" not in step.get("env", {})
         # A lock left by a step killed at its cap must not hold the next step's uv for 300 s.
         assert step["env"]["UV_LOCK_TIMEOUT"] == "120"
-    # The cache step runs before the first uv step and names uv's own default directory, so the
-    # lane shares the cache every other lane keeps warm instead of starting a private one empty.
+    # The cache step runs before the first uv step, keeps the directory lane-private (uv locks a
+    # cache it writes to, so the night's other lanes must not share it) and seeds it by hardlink
+    # from the pool's warm cache so it never starts empty.
     cache = next(step for step in steps if step.get("id") == "cache")
-    assert 'cache="${XDG_CACHE_HOME:-$HOME/.cache}/uv"' in cache["run"]
+    assert 'cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma-gui-uv"' in cache["run"]
+    assert 'shared="${XDG_CACHE_HOME:-$HOME/.cache}/uv"' in cache["run"]
+    assert 'if [ ! -d "$cache/wheels-v7" ]' in cache["run"]
+    assert 'cp -al "$shared/." "$cache/"' in cache["run"]
+    # A copied lock file is the shared cache's inode, so a flock on it would wait on another lane.
+    assert "find \"$cache\" -name '*.lock' -delete" in cache["run"]
     assert 'echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"' in cache["run"]
-    assert "ppma-gui-uv" not in cache["run"]
     assert steps.index(cache) < steps.index(uv_steps[0])
 
 

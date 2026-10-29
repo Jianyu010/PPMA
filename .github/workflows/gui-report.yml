@@ -127,26 +127,45 @@ jobs:
         with:
           enable-cache: false
 
-      # uv's own default cache, which the whole pool already shares (#1921). The six
-      # `ppma-ci-cn-check` runners are one host and one user (`ppma-ci`), so `$HOME/.cache/uv` is
-      # one directory for all of them — and every other lane's `uv sync` keeps it warm. #1978/#1984
-      # pointed this lane at a lane-private `$HOME/.cache/ppma-gui-uv` instead: that directory
-      # started empty, so the night re-fetched the entire lock over a link measured at ~29 KB/s to
-      # `files.pythonhosted.org` (30 minutes unpacked ~50 MB of ~90 MB in 40810200310; 75 minutes
-      # had still not fetched the 43.8 MiB playwright wheel in 40816388356) while `$HOME/.cache/uv`
-      # already held `playwright/1.57.0-py3-none-manylinux1_x86_64` from 2026-10-27. `$HOME` is
-      # not an allowed expression context (and job-level `env` may not use `runner`), so the path
-      # is written to `$GITHUB_ENV` here and every `uv` step below inherits it.
-      - name: Point the lane's uv cache at the pool's shared default directory
+      # A lane-private uv cache that starts *warm*, seeded from the pool's own (#1921). The six
+      # `ppma-ci-cn-check` runners are one host and one user (`ppma-ci`), so uv's default
+      # `$HOME/.cache/uv` is already one cache for the pool and every other lane's `uv sync` keeps
+      # it full — on 2026-10-29 it held `playwright/1.57.0-py3-none-manylinux1_x86_64` from the
+      # 2026-10-27 runs. #1978/#1984 gave this lane its own directory but never seeded it, so the
+      # night re-fetched the entire lock over a link measured at ~29 KB/s to
+      # `files.pythonhosted.org`: 30 minutes unpacked ~50 MB of ~90 MB (40810200310) and 75 minutes
+      # still had not fetched the 43.8 MiB playwright wheel (40816388356).
+      #
+      # The directory stays private rather than pointing at the shared one because uv locks a cache
+      # it writes to: pointing at `$HOME/.cache/uv` would let a lane holding that lock fail this
+      # install after `UV_LOCK_TIMEOUT`, and let a 75-minute GUI fetch stall the night's check,
+      # soak and live jobs on their own default lock timeout (review F1/F2). Seeding by hardlink
+      # costs no bytes and no extra disk, and uv's relative `wheels-v7` links resolve inside the
+      # copy. Only an empty lane cache is seeded, so later runs add just what a new pin needs.
+      #
+      # `$HOME` is not an allowed expression context (and job-level `env` may not use `runner`), so
+      # the path is written to `$GITHUB_ENV` here and every `uv` step below inherits it.
+      - name: Point the lane's uv cache at a seeded lane-private directory
         id: cache
         shell: bash
         run: |
           set -euo pipefail
-          cache="${XDG_CACHE_HOME:-$HOME/.cache}/uv"
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma-gui-uv"
+          shared="${XDG_CACHE_HOME:-$HOME/.cache}/uv"
           mkdir -p "$cache"
           [[ -w "$cache" ]] || { echo "::error::uv cache $cache is not writable"; exit 2; }
+          if [ ! -d "$cache/wheels-v7" ] && [ -d "$shared/wheels-v7" ]; then
+            # Hardlinks, not copies: the same filesystem, no bytes moved, and pruning either cache
+            # only drops a link. A partial seed is harmless — the install fetches the rest.
+            cp -al "$shared/." "$cache/" ||
+              echo "::warning::could not seed $cache from $shared; the install will fetch what it needs"
+            # A copied lock file is the same inode as the shared cache's, so a flock here would
+            # wait on the other lane. Drop them; uv recreates one per entry it writes.
+            find "$cache" -name '*.lock' -delete 2>/dev/null || true
+          fi
           echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"
-          echo "Lane uv cache: $cache"
+          echo "Lane uv cache: $cache (seeded from $shared)"
+
 
       - name: Install locked PPMA workspace with the opt-in browser test group
         id: install
