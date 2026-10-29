@@ -6,6 +6,28 @@ runner is #1285; cadence wiring and artifact collection are #1284/#1288. Objecti
 `docs/standards/release-and-regression-testing.md` §4 and the runner contract at
 `docs/specs/regression-scenarios.md` §5.4/§7.3.
 
+## Per-attempt observed inference counters (2026-10-29)
+
+The Weekly runner now projects a bounded numeric `observed_inference` block
+from each isolated attempt's `status.json.inference.live`, when the source
+contains complete integer `calls`, `input_tokens`, and `output_tokens`.
+It never copies a status payload, provider URL, prompt, or transcript.
+Missing/invalid counters omit the block rather than turning unknown values
+into zero. Cache read/write tokens are nullable unless the corresponding
+`cache_unreported` count is explicitly zero; cost is nullable unless every
+active service class reports a finite cost. The source is labeled
+`status_inference_live` and is **an observation, not authenticated proof**.
+
+The observed model-call counter is not automatically interchangeable with
+the cap's sent-call count or the provider's physical-request billing. In
+particular, a non-null cost is not yet a pinned price-table revision.
+The existing `scenario-execution.json` remains `BLOCKED` for promotion.
+A trusted per-attempt join still has to verify the original attempt directory,
+D9 and case invariants, budget, model/fixture/runner pins, repeat identity and
+cost-model revision before `vote.Attempt` and `render_scenario` may produce
+a publisher-eligible `run.json`. No `regression-metrics-*` upload or
+five-run baseline is claimed by this incremental observation.
+
 ## Current real-run measurement boundary (2026-10-26)
 
 The Weekly scenario executor (`tests/scenarios/runner.py`) now writes
