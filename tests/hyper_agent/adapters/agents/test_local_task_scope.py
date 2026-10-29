@@ -230,6 +230,10 @@ def test_an_unqualified_core_task_is_counted_in_the_real_api_share() -> None:
     assert stats.snapshot().asks == 1
     assert stats.snapshot().answered_api == 1
     assert stats.snapshot().reasons == {"not-qualified": 1}
+    # The local engine was never a candidate for this task, so nothing switched and nothing was
+    # first aimed at it: the counters describe an API ask, not a routing decision (#2082).
+    assert stats.snapshot().first_local == 0
+    assert stats.snapshot().switched == 0
 
 
 def test_the_local_background_wait_is_explicit_and_cannot_extend_a_caller_bound() -> None:

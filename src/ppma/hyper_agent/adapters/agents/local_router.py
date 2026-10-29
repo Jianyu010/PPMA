@@ -657,7 +657,11 @@ class LocalRouterAgent:
             # before this module existed.
             if request.task.partition("@")[0] in CORE_TASKS:
                 began = self._clock()
-                first: Target = "local" if view.settings.enabled else "api"
+                # The local engine is not a candidate for this task, so it is not a target that
+                # lost: recording the ask as local-first would count a switch that never happened
+                # and skew the local/API share (#2082). Off is answered above, so this is the
+                # API's own ask in either state.
+                first: Target = "api"
                 try:
                     answer = await self._inner.ask(request)
                 except InferenceError:
