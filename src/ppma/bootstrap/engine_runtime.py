@@ -2794,9 +2794,12 @@ class EngineManager:
         the owner connected is a change they did not ask for, so it is refused with the endpoint
         named and they can disconnect it first.
 
-        The deployment mode is ``external`` on purpose. This build pulls a model into a runtime the
-        owner already runs and never launches one, so claiming ``managed`` would claim a process
-        PPMA does not own (§8.5). The model is PPMA's; the service is theirs.
+        The deployment mode follows the record, because the record is what knows. An install that
+        found nothing listening started the runtime itself and kept the process handle, so the
+        binding is ``managed`` and the card may offer to start it again when it stops (§8.1). One
+        that found a service already answering started nothing: the model is PPMA's and the service
+        is the owner's, so the binding stays ``external`` rather than claiming a process PPMA does
+        not own (§8.5, #2059).
         """
         job = self.install(job_id)
         if job.phase != InstallPhase.READY_UNPROFILED:
@@ -2827,7 +2830,7 @@ class EngineManager:
             )
         view = self.attach_local(
             LocalAttach(
-                mode="external",
+                mode="managed" if job.managed is not None else "external",
                 base_url=runtime_url,
                 model=job.model,
                 provider=self._install_runtime.provider,

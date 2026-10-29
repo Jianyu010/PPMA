@@ -2203,6 +2203,43 @@ def test_what_was_attached_survives_a_restart(
     assert view.settings.enabled is True
 
 
+def test_a_runtime_this_install_started_is_attached_as_managed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2059 F24: PPMA launched it, so the card may offer to start it again.
+
+    ``attach_install`` recorded ``external`` for every install, so a runtime PPMA had started was
+    described as one the owner runs. The card offers "Start it again" only for ``managed`` when the
+    state is ``stopped``, so the one runtime PPMA could restart got no button: the owner had to
+    restart PPMA itself or start the service by hand.
+    """
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime(digest="sha256:" + "b" * 64)
+    runtime.pull("qwen3:4b")
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    job = _ready_job(manager.install_jobs, managed=True)
+    view = manager.attach_install(job.job_id)
+    assert (view.local.deployment_mode, view.local.model) == ("managed", "qwen3:4b")
+    assert manager.routing().local.deployment_mode == "managed"
+
+
+def test_a_runtime_that_was_already_answering_stays_the_owners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other half: an install that started nothing may not claim the service it found.
+
+    ``managed`` is the card's word for "PPMA has this process", and the record is the proof: no
+    handle means nothing to start, so the binding stays ``external`` and the card offers no button.
+    """
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime(digest="sha256:" + "b" * 64)
+    runtime.pull("qwen3:4b")
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    job = _ready_job(manager.install_jobs, managed=False)
+    view = manager.attach_install(job.job_id)
+    assert (view.local.deployment_mode, view.local.model) == ("external", "qwen3:4b")
+
+
 def test_a_job_that_has_not_finished_cannot_be_attached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
