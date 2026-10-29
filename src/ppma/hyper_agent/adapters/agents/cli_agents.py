@@ -22,6 +22,12 @@ from pathlib import Path
 from typing import Literal
 
 from ppma.common.space import ASK_SPACE
+from ppma.hyper_agent.adapters.agents._codex_appserver import (
+    LiveAnswer,
+    LiveRunner,
+    LiveTurn,
+    run_live_turn,
+)
 from ppma.hyper_agent.adapters.agents._codex_session import (
     BUSY,
     COMPACTED,
@@ -75,6 +81,7 @@ from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
 )
+from ppma.hyper_agent.ports.ask import LiveInputSource
 from ppma.hyper_agent.ports.errors import BudgetExhaustedError, ProviderUnavailableError
 
 CliKind = Literal["codex", "opencode"]
@@ -386,6 +393,7 @@ class CliAgent:
         workdir_root: Path | None = None,
         session: bool = False,
         session_policy: SessionPolicy | None = None,
+        live_run: LiveRunner = run_live_turn,
     ) -> None:
         self.kind = kind
         self._clock = clock
@@ -404,6 +412,8 @@ class CliAgent:
         )
         self._window: int | None = None
         """The model's largest context window for sessions, once found (``None``: not yet)."""
+        self._live_run = live_run
+        """How a live mission ask runs its session: the app-server client, or a stub in tests."""
 
     @property
     def name(self) -> str:
@@ -581,6 +591,8 @@ class CliAgent:
                 assert index is not None
                 assert space is not None
                 return await self._in_session(request, space, workdir, remaining, index)
+            if request.live is not None and self.kind == "codex":
+                return await self._live(request, workdir, remaining)
             argv = self._wrapped(self._argv(request))
             prompt = render_prompt(request)
 
@@ -603,6 +615,87 @@ class CliAgent:
             return self._sandbox(argv, self._hidden, environ=os.environ)
         except SandboxUnavailable as exc:
             raise PermanentInferenceError(f"{self.kind}: {exc}") from exc
+
+    def _live_argv(self) -> tuple[str, ...]:
+        """The app server's argv: the transport a mission's turn takes input over (#279).
+
+        ``codex exec`` takes one prompt and exits, so it has no channel for input that arrives
+        mid-run. The app server keeps a turn open and ``turn/steer`` adds input to it while it
+        runs (``codex app-server generate-json-schema`` names both). Only codex live asks take
+        this path; every other ask keeps the one-shot ``exec``.
+        """
+        return (self._command, "app-server", "--listen", "stdio://")
+
+    async def _live(
+        self, request: AskRequest, workdir: Path, remaining: Callable[[], float]
+    ) -> AskAnswer:
+        """``request`` answered in a codex session whose turn takes input while it runs (#279).
+
+        The turn's last agent message is the answer to everything the turn was given, the prompt
+        and each steer alike. A session that fails is asked again as a new one and replays what
+        the failed one had already taken from the mailbox; a re-ask after a shape failure replays
+        nothing, that input having already run in the answer being corrected.
+        """
+        inbox = request.live
+        assert inbox is not None
+        prompt = render_prompt(request)
+
+        async def call(reask: ReAsk | None) -> RawAnswer:
+            text = prompt
+            if reask is not None:
+                text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+            if len(text) > MAX_INPUT_CHARS:
+                # The whole turn's input, the correction it carries included, is what codex
+                # refuses; the prompt alone fitting is not enough (#279 review F3).
+                raise BudgetExhaustedError(
+                    f"codex: the turn's input is {len(text):,} characters; codex accepts at "
+                    f"most {MAX_INPUT_CHARS:,} in one turn"
+                )
+            return await self._live_once(
+                text,
+                workdir,
+                remaining(),
+                inbox,
+                effort=request.budget.effort,
+                replay=inbox.taken() if reask is None else (),
+            )
+
+        return await answer_with_reask(request, call)
+
+    async def _live_once(
+        self,
+        text: str,
+        workdir: Path,
+        timeout: float,
+        inbox: LiveInputSource,
+        *,
+        effort: str | None,
+        replay: tuple[str, ...],
+    ) -> RawAnswer:
+        """One app-server turn of ``text``, and the input the mailbox hands over while it runs."""
+        turn = LiveTurn(
+            argv=self._wrapped(self._live_argv()),
+            prompt=text,
+            timeout=timeout,
+            env=child_env(os.environ),
+            cwd=workdir,
+            inbox=inbox,
+            model=self._model,
+            effort=effort,
+            sandbox="workspace-write" if self._workspace else "read-only",
+            replay=replay,
+        )
+        try:
+            answer: LiveAnswer = await self._live_run(turn)
+        except TimeoutError as exc:
+            raise TransientInferenceError(f"{self.kind}: timeout") from exc
+        except OSError as exc:
+            raise ProviderUnavailableError(f"{self.kind}: CLI unavailable") from exc
+        return RawAnswer(
+            text=answer.text,
+            usage=answer.usage,
+            provenance=answer.provenance(clock=self._clock, model=self._model),
+        )
 
     def retire_sessions(self) -> None:
         """Retire every codex session this agent holds; it is being replaced (review F4)."""

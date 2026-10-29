@@ -112,9 +112,9 @@ def _factory(agent: Agent):  # type: ignore[no-untyped-def]
 
 
 class _PlainCodex:
-    """An engine that runs the dispatch but streams nothing (codex, opencode)."""
+    """An engine that runs the dispatch but streams nothing (opencode)."""
 
-    name = "codex"
+    name = "opencode"
 
     def __init__(self) -> None:
         self.started = asyncio.Event()
@@ -124,6 +124,22 @@ class _PlainCodex:
         assert request.live is None, "an engine that cannot stream is handed no mailbox"
         self.started.set()
         await self.release.wait()
+        return _answer()
+
+
+class _CodexDispatch:
+    """A codex dispatch: its app server's ``turn/steer`` reads the mailbox while it runs (#279)."""
+
+    name = "codex"
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.took: list[str | None] = []
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        assert request.live is not None, "a codex dispatch takes live input"
+        self.started.set()
+        self.took.append(await request.live.take())
         return _answer()
 
 
@@ -261,11 +277,11 @@ async def test_a_roster_dispatch_on_a_streaming_engine_takes_the_input(tmp_path:
 async def test_a_roster_dispatch_on_an_engine_that_cannot_stream_refuses_the_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A codex or opencode dispatch declares nothing itself, so the Core keeps the input pending
-    for the mission's next turn (ADR-0044 §6.2) instead of losing it."""
+    """An opencode dispatch declares nothing itself, so the Core keeps the input pending for the
+    mission's next turn (ADR-0044 §6.2) instead of losing it."""
     agent = _PlainCodex()
     monkeypatch.setattr(roster_module, "CliAgent", lambda *args, **kwargs: agent)
-    harness = _roster("codex", agent, live=True)
+    harness = _roster("opencode", agent, live=True)
     running = asyncio.create_task(harness.run(_envelope(tmp_path)))
     await asyncio.wait_for(agent.started.wait(), 10)
 
@@ -275,6 +291,26 @@ async def test_a_roster_dispatch_on_an_engine_that_cannot_stream_refuses_the_inp
 
     assert harness.supports_live_input is True, "the deployment takes live input on some engines"
     assert delivered is False, "this dispatch's engine cannot"
+
+
+@pytest.mark.anyio
+async def test_a_roster_dispatch_on_codex_is_handed_the_mailbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex takes input through its app server's ``turn/steer`` (#279), so its dispatch declares
+    the mailbox and an input delivered while it runs is taken rather than kept pending."""
+    agent = _CodexDispatch()
+    monkeypatch.setattr(roster_module, "CliAgent", lambda *args, **kwargs: agent)
+    harness = _roster("codex", agent, live=True)
+    running = asyncio.create_task(harness.run(_envelope(tmp_path)))
+    await asyncio.wait_for(agent.started.wait(), 10)
+
+    delivered = await harness.deliver(DISPATCH, _message())
+    result = await running
+
+    assert delivered is True
+    assert agent.took == ["the build is green again"]
+    assert result.outcome is DispatchOutcome.COMPLETED
 
 
 @pytest.mark.anyio
