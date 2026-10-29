@@ -12,7 +12,7 @@ def _status(tmp_path: Path, value: object) -> None:
     (tmp_path / "status.json").write_text(json.dumps(value), encoding="utf-8")
 
 
-def test_real_counters_are_allowlisted_without_promoting_unknown_cache(tmp_path: Path) -> None:
+def test_allowlisted_counters_preserve_unknown_cache(tmp_path: Path) -> None:
     _status(
         tmp_path,
         {
