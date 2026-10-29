@@ -24,8 +24,8 @@ from typing import Any
 from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from tests.scenarios import case_checks, invariants
-from tests.scenarios.observed_usage import observed_inference_usage
 from tests.scenarios.child_usage import wait_with_child_usage
+from tests.scenarios.observed_usage import observed_inference_usage
 from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
