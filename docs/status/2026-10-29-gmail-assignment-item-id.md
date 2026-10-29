@@ -22,3 +22,8 @@
   one side adds now tells tasks apart only when the two subjects share no number at all: "CS 101
   Problem Set 3" and "Problem Set 3" share `3`, so the added `101` names the course, while "CS 101
   Problem Set 3" and "CS 101 Problem Set 4" share no number and stay two.
+- 2026-10-29 — **The course is taken out before the match (#1279 review F3)**: the shared-number
+  rule above could not tell a course number from a task number, so "CS 101 Quiz" followed by "CS 101
+  Quiz 2" in one thread folded, and the second deadline replaced the first assignment's entry. Both
+  slugs now lose their course's words first (`_task_words`), so the course never decides a fold and
+  a task that adds its own number is a second assignment.

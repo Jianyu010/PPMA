@@ -186,12 +186,10 @@ def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
 
 def _same_words(wanted: set[str], other: set[str]) -> bool:
     """Whether two task slugs name one assignment: one contains the other's words, and what the
-    longer adds is not a number that tells two tasks apart.
+    longer adds is not a number that tells two tasks apart ("Problem Set 3" vs "Problem Set 4").
 
-    "Problem Set 3" and "Problem Set 3 revised" stay one assignment, and so do "CS 101 Problem
-    Set 3" and "Problem Set 3": the added "101" names the course, not another task, because the
-    shorter slug keeps a number of its own that both share. "Problem Set 3" and "Problem Set 4"
-    share no such number, so they stay two (#1279 review F1, F2).
+    Course words are taken out before this (#1279 review F3): a course number names the course,
+    and "CS 101 Quiz" and "CS 101 Quiz 2" are two assignments.
     """
     if not wanted or not other:
         return False
@@ -201,9 +199,19 @@ def _same_words(wanted: set[str], other: set[str]) -> bool:
         differing = wanted - other
     else:
         return False
-    if not any(char.isdigit() for word in differing for char in word):
-        return True
-    return any(char.isdigit() for word in wanted & other for char in word)
+    return not any(char.isdigit() for word in differing for char in word)
+
+
+def _task_words(slug: str, course: str | None) -> set[str]:
+    """A task slug without its course's words, so the course never decides a fold.
+
+    "CS 101 Problem Set 3" and a reply's "Problem Set 3" name one assignment, and the added "101"
+    names the course rather than another task (#1279 review F2, F3).
+    """
+    words = set(slug.split())
+    if course:
+        words -= set(education.task_slug(course).split())
+    return words
 
 
 class _InstallChanged(Exception):
@@ -502,21 +510,23 @@ class GmailConnector:
     ) -> tuple[Any, ...] | None:
         """The stored assignment ``notice`` extends, when one thread holds the same task.
 
-        A reply keeps the thread and usually most of the subject; the task's words decide. A
-        reword adds or drops modifiers, so one slug's words contain the other's: "Problem Set 3"
-        and "Problem set 3 — revised" stay one assignment, and so does a reply that drops the
-        course prefix ("CS 101 Problem Set 3" then "Problem Set 3"). A word only one side has
-        that carries a number names a different task when the two share no other number, so
-        "Homework 3" and "Homework 4", or "CS 101 Problem Set 3" and "CS 101 Problem Set 4", stay
-        two (#1279 review F1, F2).
+        A reply keeps the thread and usually most of the subject; the task's words decide, with
+        the course's taken out. A reword adds or drops modifiers, so one slug's words contain the
+        other's: "Problem Set 3" and "Problem set 3 — revised" stay one assignment, and so does a
+        reply that drops the course prefix ("CS 101 Problem Set 3" then "Problem Set 3"). A word
+        only one side has that carries a number names a different task, so "Homework 3" and
+        "Homework 4", "CS 101 Problem Set 3" and "CS 101 Problem Set 4", and "CS 101 Quiz" and
+        "CS 101 Quiz 2" stay two (#1279 review F1, F2, F3).
         """
-        wanted = set(notice.slug.split())
+        wanted = _task_words(notice.slug, notice.course)
         best: tuple[int, tuple[Any, ...]] | None = None
         for key, slug, payload in conn.execute(
             "SELECT key, slug, payload FROM gmail_assignments WHERE thread_id=?",
             (notice.thread_id,),
         ).fetchall():
-            other = set(str(slug).split())
+            stored = _stored(payload) or {}
+            course = stored.get("course")
+            other = _task_words(str(slug), course if isinstance(course, str) else None)
             if not _same_words(wanted, other):
                 continue
             shared = len(wanted & other)

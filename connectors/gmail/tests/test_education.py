@@ -996,6 +996,28 @@ async def test_a_reply_that_drops_the_course_prefix_is_the_same_assignment(tmp_p
 
 
 @pytest.mark.anyio
+async def test_a_task_numbered_later_in_one_thread_is_its_own_item(tmp_path: Path) -> None:
+    """#1279 review F3: the course is not the task, so a task that adds its own number ("Quiz" then
+    "Quiz 2") is a second assignment even though the two slugs share the course's number."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    receive(upstream, "q1", "CS 101 Quiz due November 3, 2026", "", thread="cs101-quizzes")
+    receive(upstream, "q2", "CS 101 Quiz 2 due November 10, 2026", "", thread="cs101-quizzes")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+    finally:
+        runtime.close()
+        await client.aclose()
+    found = assignments(messages)
+    assert len(found) == 2
+    first, second = found
+    assert first["payload"]["change"] == second["payload"]["change"] == "new"
+    assert first["payload"]["id"] != second["payload"]["id"]
+
+
+@pytest.mark.anyio
 async def test_a_reminder_with_the_same_deadline_is_not_a_change(tmp_path: Path) -> None:
     upstream = FakeGmail()
     messages: dict[str, Any] = {}
