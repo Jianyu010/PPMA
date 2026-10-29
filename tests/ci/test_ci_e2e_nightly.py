@@ -7,6 +7,7 @@ import yaml  # type: ignore[import-untyped]
 from scripts.ci_e2e_nightly import select_target
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/nightly.yml"
+DASHBOARD = Path(__file__).resolve().parents[2] / "dashboard/static/app.js"
 
 FP = "a" * 64
 ROWS = [{"number": 7, "routes": ["offline", "soak"], "fingerprint": FP, "state": "E2E_NOT_RUN"}]
@@ -90,3 +91,51 @@ def test_nightly_planner_fetch_is_advisory() -> None:
     fetch = _e2e_plan_steps()[0]
     assert fetch["name"] == "Fetch trusted Stage-A and Nightly target planner"
     assert fetch["continue-on-error"] is True
+
+
+def test_stage_b_manual_target_is_trusted_operator_only_and_nightly_only() -> None:
+    """Manual diagnostics never turn an ordinary PR or ad-hoc run into Stage-B."""
+    parsed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    trigger = parsed.get("on", parsed.get(True))
+    assert set(trigger) == {"schedule", "workflow_dispatch"}
+    inputs = trigger["workflow_dispatch"]["inputs"]
+    assert set(inputs) >= {"night", "e2e_issue", "e2e_route", "e2e_max_calls", "e2e_allow_live"}
+    assert inputs["e2e_allow_live"]["default"] is False
+    assert inputs["e2e_route"]["default"] == "offline-check"
+    jobs = parsed["jobs"]
+    gate = jobs["e2e-plan"]["if"]
+    for guard in (
+        "github.ref == 'refs/heads/main'",
+        "github.actor == 'Jianyu010'",
+        "github.actor == 'lh913137941'",
+        "github.event_name == 'workflow_dispatch'",
+        "inputs.night",
+        "inputs.e2e_issue != ''",
+        "vars.E2E_NIGHTLY_ENABLED == 'true'",
+    ):
+        assert guard in gate
+    selected = next(step for step in jobs["e2e-plan"]["steps"] if step.get("id") == "target")
+    env = selected["env"]
+    for name in (
+        "E2E_NIGHTLY_ISSUE",
+        "E2E_NIGHTLY_ROUTE",
+        "E2E_NIGHTLY_MAX_CALLS",
+        "E2E_NIGHTLY_ALLOW_LIVE",
+    ):
+        assert "github.actor == 'Jianyu010'" in env[name]
+        assert "github.actor == 'lh913137941'" in env[name]
+        assert "inputs.e2e_issue != ''" in env[name]
+    assert "inputs.e2e_allow_live && 'true' || 'false'" in env["E2E_NIGHTLY_ALLOW_LIVE"]
+    executor = jobs["e2e-evidence"]
+    assert "needs.e2e-plan.outputs.ready == 'true'" in executor["if"]
+    assert "night" in executor["needs"]
+
+
+def test_morning_chips_never_present_unrun_e2e_as_success() -> None:
+    ui = DASHBOARD.read_text(encoding="utf-8")
+    assert "job.conclusion === 'skipped'" in ui
+    assert "job.name === 'e2e-plan'" in ui
+    assert "job.name === 'e2e-evidence'" in ui
+    assert "未准入" in ui
+    assert "未执行" in ui
+    assert "e2e-plan 校验 Issue 指纹" in ui
