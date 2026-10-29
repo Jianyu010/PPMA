@@ -298,13 +298,15 @@ def test_gui_uv_cache_is_lane_private_and_seeded_from_the_pool() -> None:
         # A lock left by a step killed at its cap must not hold the next step's uv for 300 s.
         assert step["env"]["UV_LOCK_TIMEOUT"] == "120"
     # The cache step runs before the first uv step, keeps the directory lane-private (uv locks a
-    # cache it writes to, so the night's other lanes must not share it) and seeds it by hardlink
-    # from the pool's warm cache so it never starts empty.
+    # cache it writes to, so the night's other lanes must not share it) and tops it up by hardlink
+    # from the pool's warm cache.
     cache = next(step for step in steps if step.get("id") == "cache")
     assert 'cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma-gui-uv"' in cache["run"]
     assert 'shared="${XDG_CACHE_HOME:-$HOME/.cache}/uv"' in cache["run"]
-    assert 'if [ ! -d "$cache/wheels-v7" ]' in cache["run"]
-    assert 'cp -al "$shared/$part" "$cache/"' in cache["run"]
+    # Seed into a *partial* cache too. A cancelled install leaves one, and a "only if empty" guard
+    # would read it as seeded and never fetch the gap, which is the state the host was left in.
+    assert 'if [ ! -d "$cache/wheels-v7" ]' not in cache["run"]
+    assert 'cp -aln "$shared/$part" "$cache/"' in cache["run"]
     # Source archives are the expensive part of the seed (70k entries) and the gui group never
     # builds from them, so they are deliberately not linked.
     parts = next(line for line in cache["run"].splitlines() if "for part in" in line)

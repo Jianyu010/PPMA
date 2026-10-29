@@ -143,8 +143,14 @@ jobs:
       # copies no wheel bytes and keeps one copy of them on disk, and uv's relative `wheels-v7`
       # links resolve inside the copy (verified on the host: the playwright link still reaches its
       # archive and `driver/node`). The entries themselves are not free — the five parts below cost
-      # ~134 MB of directory metadata once, measured on the host for 121k entries. Only an empty
-      # lane cache is seeded, so later runs add just what a new pin needs.
+      # ~134 MB of directory metadata once, measured on the host for 121k entries.
+      #
+      # The seed tops up on every run (`cp -aln`) rather than only into an empty directory. A
+      # cancelled install leaves a partial lane cache, and an emptiness guard reads that as
+      # "already seeded" and never fills the gap — which is exactly the state #1978/#1984 and the
+      # cancelled 75-minute installs left on this host. `-n` links only what the lane lacks, so a
+      # warm run is a walk of 121k entries (~7 s, measured) and later pins are picked up from
+      # whatever the pool has fetched since.
       #
       # `$HOME` is not an allowed expression context (and job-level `env` may not use `runner`), so
       # the path is written to `$GITHUB_ENV` here and every `uv` step below inherits it.
@@ -157,13 +163,14 @@ jobs:
           shared="${XDG_CACHE_HOME:-$HOME/.cache}/uv"
           mkdir -p "$cache"
           [[ -w "$cache" ]] || { echo "::error::uv cache $cache is not writable"; exit 2; }
-          if [ ! -d "$cache/wheels-v7" ] && [ -d "$shared/wheels-v7" ]; then
+          if [ -d "$shared/wheels-v7" ]; then
             # Hardlinks, not copies: the same filesystem, one copy of every payload, and pruning
-            # either cache only drops a link. `sdists-v10` is left out on purpose — 70k source
-            # archives the `gui` group never builds from, whose entries alone would cost ~100 MB.
+            # either cache only drops a link. `-n` keeps what the lane already has; `sdists-v10` is
+            # left out on purpose — 70k source archives the `gui` group never builds from, whose
+            # entries alone would cost ~100 MB.
             for part in archive-v0 wheels-v7 interpreter-v4 simple-v27 builds-v0; do
               if [ -e "$shared/$part" ]; then
-                cp -al "$shared/$part" "$cache/" ||
+                cp -aln "$shared/$part" "$cache/" ||
                   echo "::warning::could not seed $part; the install will fetch what it needs"
               fi
             done
@@ -172,7 +179,7 @@ jobs:
             find "$cache" -name '*.lock' -delete 2>/dev/null || true
           fi
           echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"
-          echo "Lane uv cache: $cache (seeded from $shared)"
+          echo "Lane uv cache: $cache (topped up from $shared)"
 
       - name: Install locked PPMA workspace with the opt-in browser test group
         id: install

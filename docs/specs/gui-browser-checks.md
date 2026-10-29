@@ -317,10 +317,15 @@ it writes to: one shared directory would let another lane's download fail this
 install after `UV_LOCK_TIMEOUT`, and let a 75-minute GUI fetch stall the night's
 check, soak and live jobs on their own lock timeout.
 
-The private directory is filled once from the pool's warm cache by hardlink —
+The private directory is filled from the pool's warm cache by hardlink —
 `archive-v0`, `wheels-v7`, `interpreter-v4`, `simple-v27` and `builds-v0`, but not
 the `sdists-v10` source archives the `gui` group never builds from — so it never
-starts empty. No wheel bytes are copied and both caches share one copy of them;
+starts empty. The step tops up on every run (`cp -aln`), not only into an empty
+directory: a cancelled install leaves a partial cache, and an "only if empty"
+guard would read that as already seeded and never fill the gap. `-n` links only
+what the lane lacks, so a warm run costs a walk of 121k entries (~7 s on the
+host) and picks up whatever the pool fetched since, including new pins. No wheel
+bytes are copied and both caches share one copy of them;
 uv's relative `wheels-v7` links resolve inside the copy (checked on the host), and
 the 121k entries cost ~134 MB of directory metadata once. Both earlier choices
 started empty:
