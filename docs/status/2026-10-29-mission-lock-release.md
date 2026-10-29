@@ -1,0 +1,1 @@
+- 2026-10-29 — **A revoked Mission no longer blocks every later one (#1994)**: a lock record whose owning task is gone or terminal is released when the next Mission starts, even when that task's stop was never confirmed, so one unreconciled revoke can no longer freeze Missions for the whole space.

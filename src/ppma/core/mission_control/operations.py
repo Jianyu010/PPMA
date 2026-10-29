@@ -18,6 +18,7 @@ from ppma.core.mission_control.assignment import assign_context
 from ppma.core.mission_control.backlog import return_backlog
 from ppma.core.mission_control.decision_requests import refresh_decisions
 from ppma.core.mission_control.evidence import MissionEvidence
+from ppma.core.mission_control.locks import release_allowed
 from ppma.core.mission_control.models import (
     ControlState,
     MissionAttempt,
@@ -818,12 +819,22 @@ class MissionOperations:
             attempt = MissionAttempt.model_validate(record.value)
             if attempt.task_id == task.task_id and attempt.live:
                 raise MissionBlocked("previous execution has not been reconciled")
+        released: list[str] = []
+        new_lock_key = keys.lock_key(keys.UNKNOWN_RESOURCE)
         for record in await self.state.list(space, prefix=keys.LOCKS_PREFIX):
             held = MissionResourceLock.model_validate(record.value)
-            if held.task_id != task.task_id and keys.locks_conflict(
+            if held.task_id == task.task_id or not keys.locks_conflict(
                 held.canonical_key, keys.UNKNOWN_RESOURCE
             ):
+                continue
+            if not await self._lock_releasable(space, held.task_id):
                 raise MissionBlocked("mission resources are still held by another task")
+            # A task that can no longer be running may not keep the space-wide lock: a revoke
+            # whose stop was never confirmed would otherwise block every later mission forever
+            # (#1994). The new task's own lock replaces one at the same key, so that key is not
+            # deleted alongside the write.
+            if record.key != new_lock_key:
+                released.append(record.key)
         attempt_id, control_id = self.ids(), self.ids()
         revision = task.task_revision + (operation is wire.ControlOperation.RESUME)
         binding = wire.ExecutionBinding(
@@ -884,6 +895,26 @@ class MissionOperations:
             records=(task, attempt, control, lock),
             extra=extra,
             intents=(control_intent(control, task, now),),
+            deletes=tuple(released),
+        )
+
+    async def _lock_releasable(self, space: str, task_id: str) -> bool:
+        """Whether the task that took a lock can no longer be running (handoff §13.3).
+
+        A record that is gone or unreadable cannot hold a resource, and a terminal lifecycle
+        may release even when its execution was never confirmed stopped — the rule
+        :func:`locks.release_allowed` states (#1994).
+        """
+        found = await self.state.get(space, keys.task_key(task_id))
+        if found is None:
+            return True
+        try:
+            owner = MissionTask.model_validate(found.value)
+        except ValidationError:
+            return True
+        return release_allowed(
+            owner.lifecycle,
+            execution_confirmed_stopped=owner.execution == wire.ExecutionCondition.STOPPED,
         )
 
     async def _stage(

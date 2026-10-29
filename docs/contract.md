@@ -859,3 +859,8 @@ linked-app event matcher). Core alone commits and revises it. App facts continue
 A single reviewed cycle does not complete the continuing task. Commander may extend its time,
 continue analysis after a confirmed stop, or end authorization through revoke. No new app-facing
 command or route is introduced. See ADR-0044 and the prompts spec's Adaptive watches section.
+
+A Mission start takes the space-wide lock an unresolvable resource implies. A lock record whose
+owning task can no longer be running — no task record, or a terminal lifecycle, even when its
+execution was never confirmed stopped — does not block the start and is released by it (#1994).
+A lock held by a non-terminal task still blocks, exactly as before.
