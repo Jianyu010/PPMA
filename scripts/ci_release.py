@@ -602,12 +602,16 @@ def prepare(
             f"{'would open' if dry_run else 'opened'} the issue"
         )
     last = last_release_date(changelog)
-    if frozen is None or (last is not None and frozen.day <= last):
-        stale = (
-            f" (the newest, `{frozen.ref}`, was frozen on or before `{last}`)"
-            if frozen is not None
-            else ""
-        )
+    if frozen is None or frozen.day > day or (last is not None and frozen.day <= last):
+        if frozen is not None and frozen.day > day:
+            stale = (
+                f" (the newest, `{frozen.ref}`, was frozen after the owed release day "
+                f"`{day}`)"
+            )
+        elif frozen is not None:
+            stale = f" (the newest, `{frozen.ref}`, was frozen on or before `{last}`)"
+        else:
+            stale = ""
         if not dry_run:
             rel.owed_issue(
                 f"A stable release is owed since {day.isoformat()}, but no "
@@ -760,8 +764,12 @@ def publish(rel: Release, *, dry_run: bool, evidence: Evidence = collected_evide
     target = release_head(rel, tag)
     if target is None:
         raise ValueError(f"{tag} has no merged release PR; refusing to publish")
-    parent = (rel.gh.call("GET", f"/git/commits/{target}").get("parents") or [{}])[0]
-    frozen = rel.frozen_of(str(parent.get("sha")))
+    parents = rel.gh.call("GET", f"/git/commits/{target}").get("parents") or []
+    if len(parents) != 1:
+        raise ValueError(
+            f"{tag}'s release PR is not a frozen candidate plus one commit; refusing to publish"
+        )
+    frozen = rel.frozen_of(str(parents[0].get("sha")))
     if frozen is None:
         raise ValueError(
             f"{tag}'s release PR is not a frozen candidate plus one commit; refusing to publish"
