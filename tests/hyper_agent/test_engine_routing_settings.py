@@ -237,6 +237,21 @@ def test_the_same_endpoint_with_another_model_is_another_engine(
     assert manager.routing().shared_engine is False
 
 
+def test_a_local_root_and_a_main_v1_mount_are_the_same_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E05/#2022: Ollama's root and the ``/v1`` mount one segment down are one server.
+
+    The local binding is naturally recorded at the daemon's root while an ``openai`` main slot names
+    the OpenAI-shaped mount of the same daemon. Comparing the stored spellings reported two targets
+    and promised a fallback that was the same server, which is the overlap E05 exists to warn about.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update("main", EngineUpdate(kind="openai", base_url=LOCAL_URL, model="qwen3:4b"))
+    manager.attach_local(_attach(base_url="http://127.0.0.1:11434"))
+    assert manager.routing().shared_engine is True
+
+
 def test_the_gateway_answering_at_the_same_url_is_not_this_local_engine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

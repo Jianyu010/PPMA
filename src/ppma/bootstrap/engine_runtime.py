@@ -2150,24 +2150,32 @@ class EngineManager:
         """Whether the local binding is the main API slot's own endpoint and model (#773 E05).
 
         §7 forbids passing one engine off as two independent backups. The comparison is the one the
-        owner would make: the same endpoint spelling (their whitespace and trailing slash are not a
-        difference) and the same model name. Only an ``openai`` main can match — a CLI or the A2A
-        gateway is never this local engine — and an unbound or model-less local side matches
-        nothing, so an install that has not attached a model is never accused of sharing one.
+        owner would make: the same address (their whitespace, a trailing slash and the ``/v1``
+        segment Ollama mounts its OpenAI-shaped API on are not a difference) and the same model
+        name. Only an ``openai`` main can match — a CLI or the A2A gateway is never this local
+        engine — and an unbound or model-less local side matches nothing, so an install that has not
+        attached a model is never accused of sharing one.
+
+        Both sides are compared where they are spoken to (``_local_client_url``), because a binding
+        recorded at a daemon's root and a main slot recorded at its ``/v1`` mount are one engine:
+        comparing the stored spellings reported them as two targets and promised a fallback that
+        was the same server (#2022).
 
         Read from the saved slots rather than from ``views()``: this answers "what is configured",
         and the readiness check calls it on a config this build may have just loaded, where building
         every view would add parsing (and a way to fail) that a routing answer never had.
         """
         binding = self._local_binding or {}
-        local_url = str(binding.get("base_url") or "").strip().rstrip("/")
+        local_url = str(binding.get("base_url") or "")
         local_model = str(binding.get("model") or "").strip()
-        if not local_url or not local_model:
+        if not local_url.strip() or not local_model:
             return False
         main = self._config["main"]
         if main.get("kind") != "openai":
             return False
-        same_url = str(main.get("base_url") or "").strip().rstrip("/") == local_url
+        same_url = _local_client_url(str(main.get("base_url") or "")) == _local_client_url(
+            local_url
+        )
         same_model = str(main.get("model") or "").strip() == local_model
         return same_url and same_model
 
