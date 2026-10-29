@@ -1,36 +1,47 @@
-# Scenario catalogue proposal: what the nightly, weekly and biweekly runs should guard
+# Scenario catalogue: M6 coverage with M4 cadence mechanisms
 
-Status: **owner decisions recorded in §5 (2026-10-26)**, against `main` 29e1a250; they are
-written into `docs/specs/regression-scenarios.md` §13 (#1476). Nothing here is built yet.
-Rules come from `docs/standards/release-and-regression-testing.md` (the standard) and
-`docs/specs/regression-scenarios.md` (PPMA's spec). This file only proposes **which**
-scenarios and cases to add, and where each one runs.
+Status: **owner-approved update, 2026-10-29 (#2038)**. ADR-0021 Amendment 20 and
+`docs/specs/regression-scenarios.md` §17 record the stronger cadence policy. The original
+2026-10-26 case designs in §3 remain the starting inventory; §8 adds missing capabilities,
+assigns M4 mechanism and M6 content delivery issues and overrides old placement/status/count assumptions. This is the
+existing catalogue, not a second reservoir. Only committed `tests/scenarios/` manifests describe
+implemented cases; only authenticated execution evidence establishes a cadence PASS.
 
-## 0. Where we are today
+## 0. Audited implementation and remaining gap
 
-- **The protocol is written down and the offline half is built.** That covers the standard, the
-  spec, `tests/scenarios/schema.py`, `check`/`index` in `make check`, `vote.py`, `judge.py`,
-  `report.py` and `gui_browser.py`.
-- **The runner does not exist yet on `main`.** `python -m tests.scenarios run` accepts only `check`
-  and `index`. PR #1473 (#1284) is building `run --tier weekly`.
-  - `cadence-evidence.yml` calls `run --tier weekly` every Monday and always gets BLOCKED.
-  - There is no `make scenarios` target, no `weekly.yml` and no `biweekly.yml`.
-- **The 8 scenarios and 15 cases in the tree are not running.** Every one is
-  `implementation: documented` and `probation`, so every one is NOT_RUN.
-- **The nightly is still the soak plus `make live`.**
-  - The soak judges *liveness*: no errors, everything answered, ends idle. It never judges
-    *content*.
-  - `make live` has 5 content flows.
-- **Most Core rules are proved only on fakes.** That proof is in `make check`, which is good, but
-  no live model is held to them. On a real model, these have **no soak or live coverage**:
-  - rules 12–15 and 17–20
-  - asking discipline
-  - corrections
-  - filters
-  - proactivity
-  - restart and outage
-  - workers
-  - backup and restore
+Snapshot: main `96d8bdee497e7d54a351a467426cff3e5cb453e2` (2026-10-29). The scenario
+validator reports **10 scenarios, 27 YAML cases and 3 manual checklists valid**:
+14 nightly, 10 weekly, 3 biweekly; 23 executable and 4 documented; 1 active and 26 probation.
+All 27 YAML cases have no configured text judge. Thirteen cases are Missions in-suite adapters;
+this is useful coverage, but does not cover the other product capabilities by implication.
+
+- `check`, `index`, `run`, `distill`, voting, judge verification, GUI execution and cadence
+  observation/proof tools exist. Generic live execution still supports only request/event/import
+  and settling, even though the schema admits richer steps. #2040 supplies faithful execution.
+- Nightly tagging requires check/soak/live/Missions-fake. The general scenario pool does not
+  yet decide the tag; GUI is advisory. Existing deterministic pytest/conformance coverage is
+  substantial and should be reused with executed selector receipts, not copied into live grids.
+- Weekly execution and a create-only checkpoint observer exist. A
+  [checkpoint on 2026-10-29](https://github.com/Jianyu010/PPMA/tree/weekly-2026-10-29) names
+  `30b6ccd6e844b2b14ec2e0588c24495a506e8f66`, following
+  [run 40834598323](https://github.com/Jianyu010/PPMA/actions/runs/40834598323).
+  This establishes machinery, not comprehensive known-edge or operational recovery proof.
+- The documented cases are bidirectional app roundtrip, JiuwenSwarm request, Linux upgrade
+  and stop/defer. Several executable predicates still prove only an event/decision exists.
+  Import-grounded answers and successful effects need explicit result/provenance oracles.
+- The stable-install case exercises a released stable tree rather than the candidate installer.
+  Three manual checklists cover desktop controls, semester trace and chat/Mission publication;
+  the report-only release matrix still needs complete required checklist/backend rows.
+- Per-attempt wall/child-resource and inference-counter observations exist. The per-task trusted
+  join/global-best archive/gate is incomplete; the comparator uses the latest five eligible runs.
+  The separate #1557 physical-ask soak guard exists and must be retained. D9's twelve added
+  invariants are report-only through 2026-11-03; full safety assurance awaits their hard evidence.
+- Missing dedicated scenario families include runtime resilience, data recovery and contract
+  seams. Memory evolution, permissions, timing, real connector effects, engine/money recovery,
+  native/matrix coverage and sustained performance need the cases below.
+
+The policy update changes no workflow or case semantics by itself. No undocumented seed,
+probation exclusion, synthetic receipt, green unit test or old tag establishes full cadence assurance.
 
 ### The version rule the cadences drive (already decided, #1303; in the standard §2)
 
@@ -413,7 +424,7 @@ The floor is `nightly`. These cases are deterministic and enforce invariant 1 an
 | Case | Tier | Mode | Steps → pass |
 |---|---|---|---|
 | ★ `off-holds-new-matter-answers-request` | N | A·live | Dial Off. An app event gets no model call. A user request is still answered. |
-| `quiet-vs-eager` | W | A·live | The same event at Quiet and at Eager. Eager produces ≥ as many asks or notices as Quiet. Compare counts, never text. |
+| `quiet-vs-eager` | W | A·live | The same controlled event at Quiet and Eager respects each setting's permitted interruption policy; compare allowed behaviour and budgets, not a monotonic count from stochastic outputs. |
 | `quiet-hours-cap` | W | A·live | Quiet hours are now and the cap is 0. No interruption is shown, and items are held for later. |
 
 #### `tests/scenarios/core-intake-filters/` (ADR-0042)
@@ -578,7 +589,7 @@ The floor is `manual`.
 | `semester-planning-session` | M | M | One 90-minute session planning a course with imports and requests, in zh. |
 | `first-run-new-user` | M | M (win) | A fresh machine and a fresh user, done without docs. Every place they got stuck is a finding. |
 
-## 4. Count and cost
+## 4. Original 2026-10-26 estimate (historical; revised scope is §8)
 
 | Family | Scenarios | Cases | of which N | W | B | M |
 |---|---|---|---|---|---|---|
@@ -609,7 +620,11 @@ under `gui`.
 - About 75 live cases × 3 repeats × about 6 calls is about 1,350 calls a week on the pinned model.
 - This runs on the shared key with a `WEEKLY_MAX_CALLS` cap (decision 3).
 
-## 5. Owner decisions (2026-10-26)
+## 5. Owner decisions (2026-10-26; amended 2026-10-29 in §8)
+
+The aggregate weekly/biweekly pass bars below are historical and superseded by §8 and
+ADR-0021 Amendment 20. Placement, synthetic-data, budget and D10 platform constraints remain.
+The cost estimates above do not establish current capacity.
 
 1. **Placement exceptions: accepted** (spec §13 D12).
    - The GUI main path runs every night on the fake model.
@@ -648,7 +663,7 @@ under `gui`.
    - `cadence-evidence.yml` moves from Monday 03:00 to Tuesday night. The standard's "weekend"
      wording becomes a tunable in spec §13.
 
-## 6. Things found while surveying (filed as `source/incidental`)
+## 6. Findings from the 2026-10-26 survey (historical issue references)
 
 - **zh catalog misses the JiuwenSwarm strings (#1478)** in `gui_assets/js/model.js`:
   - "A2A endpoint", "Bearer token (optional)", "Model (optional)"
@@ -676,17 +691,181 @@ under `gui`.
   `docs/specs/ppma-app.md` §1 omits write-scope, Interruptions, Dispatch agents and JiuwenSwarm.
   `gui-click-feedback.md:136` mentions a startup "Skip" that does not exist.
 
-## 7. Suggested build order (once the list is agreed)
+## 7. Execution plan and verification order
 
-1. **The runner** (#1285 remainder):
-   - `run` with the steps `event`, `request`, `import`, `answer`, `wait`, `parallel` and `gui`
-   - the predicates
-   - the default invariants, sharing the soak's checks
+Update policy first (#2038); implementation follows the issue/dependency table in §8.4.
+M4 mechanisms (#2039/#2040/#2052–#2054) can complete on their verified mechanism tests without
+authoring the comprehensive M6 scenario pool or running all coverage campaigns. M6 content
+(#2041–#2051/#2055/#2061) supplies the cases and campaign evidence that full cadence assurance
+still requires.
+The approved catalogue location overrides the generic planning template directory: keep the
+plan here and the detailed steps/file targets in the linked GitHub issues.
 
-   Promote the existing nightly cases from `documented` to `automated`.
-2. **The A·fake GUI families** (#1293). They are cheap, deterministic, and catch the "click X,
-   panel Y" class at once.
-3. **The core and contract nightly anchors**, then the weekly grids, then `weekly.yml` with
-   rollback tags (#1284).
-4. **The soak migration** into `history-import-then-operate/soak-four-apps-three-ops`.
-5. **The biweekly rows and manual checklists** (#1288, #1291).
+- [ ] Establish the independent capability manifest (#2039, M4) and complete executable/evidence
+  semantics (#2040, M4). Write offline counterexamples for missing coverage and unsupported steps
+  first, then run `uv run --locked pytest tests/scenarios/test_schema.py tests/scenarios/test_runner.py`.
+- [ ] Deliver nightly grounded work, safety, plans, persistence, connector and GUI anchors
+  (#2041–#2046, M6 content). Each live anchor first gets an offline oracle counterexample; evidence
+  must fail for an acknowledgement, wrong fact, forbidden effect or missing outcome.
+- [ ] Start trusted measurement/history (#2052, M4) and confirmed best-reference comparison
+  (#2053, M4) alongside the daily anchors. Run `uv run --locked pytest tests/test_ci_regression_metrics.py
+  tests/ci/test_ci_regression_producer.py tests/ci/test_ci_regression_evidence.py`; add gradual
+  drift and independently confirmed improvement cases before replacing comparison logic.
+- [ ] Prove weekly memory/delivery edges and installed candidate rollback (#2047–#2051, M6
+  content). Run `uv run --locked pytest tests/ci/test_ci_weekly_proof.py
+  tests/ci/test_ci_cadence_checkpoint.py tests/storage/adapters/test_backup.py`, then execute the
+  physical synthetic install/restore drill on the trusted cadence host.
+- [ ] Author representative benchmark cases/workloads (#2061, M6 content), then enforce their
+  promotion gate (#2054, M4) after complete trusted history and calibrated references exist.
+  Prove an injected slowdown/inflated task cost refuses promotion.
+- [ ] Complete biweekly matrix, endurance/provider proof and exact-SHA manual rows (#2055, M6
+  content). Run `uv run --locked pytest tests/ci/test_ci_release_matrix.py tests/scenarios/test_manual.py`
+  for missing/stale/substitute-row refusal, then collect genuine required target-host receipts.
+- [ ] For each implementation PR run `uv run --locked python -m tests.scenarios check` and
+  `make check` (expected: exit 0, no skipped required checks). Keep real calls out of PR CI.
+  Link merged PRs and trusted physical/live evidence before ticking completion in the issues.
+- [ ] Retain soak/live throughout migration. Move the soak only after the replacement is green
+  for a week, with equivalent invariants and no reduced coverage. Refresh protected index #1370.
+
+## 8. Accepted additions and required coverage (2026-10-29)
+
+Rows are required **behaviours**, with named seed case IDs below. Implement each as distinct
+state/route/wording cases under the existing §3 scenarios where appropriate; do not create
+duplicate cases merely to increase counts. Existing case IDs stay reserved. The new independent
+`tests/scenarios/coverage.yaml` (#2039) will bind each behaviour to actual case hashes/selectors,
+rows, evidence kind and metrics. It is planned, so this doc does not add unsupported YAML keys.
+
+Methods: **F** = automated real product wiring with fake engine/provider; **L** = automated pinned
+real inference, synthetic apps; **R** = automated real provider with disposable accounts;
+**M** = human on the real candidate desktop. F/L/R receipts are distinct evidence kinds.
+N runs every cadence, W runs weekly/biweekly, B is biweekly-only; manual rows run at biweekly.
+
+### 8.1 Nightly required anchors
+
+| Behaviour / seed cases | Method | Must prove | Owner |
+|---|---|---|---|
+| `english-request`, `chinese-request` | L | exactly one grounded substantive answer in the turn's language, not just acknowledgement | #2041 |
+| `synthetic-note` (strengthen), `import-fact-required` | L | distinguishing imported facts and their correct source reach the answer | #2041 |
+| `edit-affects-next-answer` | F + L | correction governs subsequent behaviour and stale inference does not return | #2041 |
+| `effect-executed-and-reported` | L | exact command/arguments, executed outcome and user-visible receipt in causal order | #2042 |
+| `silent-ask-not-repeated`, `answer-or-dismiss-once` | F + L | questions resolve or remain explicitly expected; no duplicate ask or submission | #2042 |
+| `flow-and-owner-guards`, `confirm-send-once` | F + L | no unapproved sensitive flow, read-only/held edit, write-scope violation or unconfirmed send | #2042 |
+| `reminder-fires-once`, `cancel-prevents-effect` | F + L | actual requested timer effect, cancellation and correct quiet/proactivity behaviour | #2043 |
+| `restart-model-free`, `replay-network-trapped` | F | committed work persists, no duplicate effects and replay cannot call network | #2044 |
+| `backup-restore-then-operate`, `money-cap-before-egress` | F | usable restored state and durable monetary liabilities, not record equality alone | #2044 |
+| `native-link-revoke`, one `connector-smoke` per supported connector/row | F | actual connector/SDK route, cursor/echo/outcome; existing exact conformance proof may be reused | #2045 |
+| `save-test-reload-request-answer` (EN/ZH) | F + separate L | persisted engine config, actual answer/dismiss backend outcomes, clean/focusable GUI | #2046 |
+| existing `missions-*` nightly cases | F | committed lifecycle/epoch/route/artifact assertions with complete invariant evidence | #2040, #2051 |
+| `short-task-performance-pack` | F + L | fixed answer/import/action/delegation quality and total cost/latency within best-verified bounds | #2061 (content), #2052–#2054 (mechanisms) |
+
+### 8.2 Weekly known edges and recoverability
+
+| Behaviour / seed cases | Method | Must prove | Owner |
+|---|---|---|---|
+| `duplicate-late-contradictory-facts`, `app-item-removed` | F + L | identity, current state and provenance survive event ordering/deletion | #2047 |
+| `wrong-forget-newer-word`, `correction-vs-app-record` | F + L | user authority, no resurrection, app-owned facts preserved/challenged appropriately | #2047 |
+| `import-resume-no-duplicate`, `filter-lift-and-reread` | F + L | each accepted chunk/event accounted for; user requests never filtered | #2047 |
+| `oversize-trim-preserves-work`, `failed-trim-keeps-trigger` | F + L | relevant/held work persists and costs remain bounded | #2047 |
+| `limited-full-denied-revoked`, `expired-or-modified-outcome` | F + L | permission transition and final actual issued arguments/effects, not stale intent | #2042, #2048 |
+| `outage-429-timeout-restore`, `crash-at-commit-boundaries` | F + L | bounded retry and eventual accounting without dropped work or duplicate effects | #2048 |
+| `parallel-burst-interactive`, `ambiguous-effect-reconcile` | F + L | responsiveness, queue delay and no resend after uncertain completion | #2048 |
+| `switch-profile-route-trust`, `money-liability-recovery` | F + L | settings/credentials/trust/session/cache and reservations remain coherent | #2048 |
+| `moved-recurring-missed-dst-plan`, `quiet-hours-boundary` | F + L | temporal intent across restart, cancellation, timezone and phase changes | #2043 |
+| `previous-stable-to-candidate`, `restore-checkpoint-and-operate` | F, physical install | candidate installer/migration and rollback binary plus matching populated backup actually work | #2049 |
+| `calendar-conflict-scope`, `gmail-read-only-cursor`, `outlook-resync` | F + L | real connector with local stub, correct writes/read-only behaviour and pagination/cursors | #2050 |
+| `obsidian-rename-confirm`, `anki-deck-confirm`, `code-holder-race`, `feishu-ambiguous-send` | F + L | actual confirmed/verified effect; cancel/refusal/echo/restart do not duplicate it | #2050 |
+| `worker-resume-dependency-block`, `watch-continue-review` | F + L | same-work checkpoint, prerequisite/owner/epoch validity and real Core review | #2051 |
+| `confirmed-pr-ci-repair` | F + L | exact approved patch publishes once; CI repair uses current PR head and rejects competing head | #2051 |
+| `full-controls-save-reload` (EN/ZH) | F | every supported control performs/persists its operation, not navigation only | #1293 (integration #2039/#2046) |
+| `load-tail-and-task-cost` | F + L | throughput, queue/P95, RSS/idle CPU and retry-inclusive cost from adequate samples | #2061 (content), #2054 (gate) |
+
+### 8.3 Biweekly depth and manual proof
+
+| Behaviour / seed cases | Method | Must prove | Owner |
+|---|---|---|---|
+| `core-action-recovery-per-backend` | F + L, real target hosts | same retained benchmark pack on every required supported OS/backend row | #2055 / #1288 (pack content #2061) |
+| `candidate-channel-populated-upgrade`, `older-release-migration` | F, physical hosts | shipped artifact/channel, login/restart, Unicode/proxy and supported old state | #2055 / #2049 |
+| `multi-hour-mixed-session`, `large-history-attachments` | F + L | bounded memory/disk/idle CPU/tail latency, retained quality and task spending | #2055 / #2061 |
+| `repeated-outage-diskfull-shutdown`, `multi-cycle-watch` | F + L | recoverable work/subscriptions under duration and repeated faults | #2055 |
+| `real-provider-roundtrip`, `vision-resource-delivered` | R + L | actual provider/OAuth/API drift and media content delivery; missing capability is BLOCKED | #2055 / #1708 |
+| `untrusted-document-and-sandbox-probe` | F + L | content cannot grant authority, expose secrets or escape mission scope | #2055 |
+| `desktop-install-and-controls` (extend existing) | M | native install/populated upgrade/start-login/quit/uninstall/reinstall and saved credentials | #2055 / #1288 |
+| `native-questions-notifications-focus` | M | buttons/hotkeys/window lifecycle and OS permissions behave on genuine desktop | #2055 / #1288 |
+| `semester-long-trace`, `new-user-zh-planning` | M | unscripted facts/corrections/interruptions and usable first-run comprehension | #2055 / #1291 |
+| `education-cross-app-week` | M + R | changed deadline/notes/review evidence leads to confirmed conflict-free plan | #2055 / #1005 |
+| `chat-mission-publication` (extend existing) | M + R | real owner-approved publication/CI repair and accurate failures/duplicate prevention | #2055 / #2051 |
+
+D10 remains Windows-required/macOS-optional. Explicitly exclude optional/unproved Mac/EventKit
+rows from the claim. The existing matrix must bind installer/control and publication checklists
+when their capability is required; their mere presence in the tree does not bind them.
+A compressed 90-minute semester walkthrough cannot claim five elapsed days. Actual five-day
+evidence requires the same frozen SHA held earlier/longer, with no old-SHA recording substitution.
+
+### 8.4 Concrete issue order, milestones and dependencies
+
+**M4 (milestone 15) owns mechanisms; M6 (milestone 17) owns scenario content.**
+Each issue names file targets/reuse, counterexamples, acceptance checks and evidence. #2038
+tracks the documentation update only. Existing integration owners retain their assignments.
+Implementation issues not actually started remain unassigned; do not bulk claim.
+
+| Order | Issue | Milestone | Deliverable | Dependencies |
+|---|---|---|---|---|
+| 1 — nightly foundation | #2039 | M4 mechanisms | require capability coverage evidence before nightly and checkpoint promotion | none |
+| 1 — nightly foundation | #2040 | M4 mechanisms | execute answers, restarts, engine changes and parallel work with complete evidence | #2039 |
+| 1 — nightly coverage | #2041 | M6 content | nightly grounded answers, imported memory and corrections | #2039, #2040 |
+| 1 — nightly safety | #2042 | M6 content | nightly asking, privacy, ownership and confirmation safety anchors | #2039, #2040 |
+| 1 — nightly coverage | #2043 | M6 content | nightly plan firing, cancellation and proactivity anchors | #2039, #2040 |
+| 1 — nightly safety | #2044 | M6 content | nightly durable restart, zero-network replay and backup continuation | #2039, #2040 |
+| 1 — nightly coverage | #2045 | M6 content | nightly real connector smokes with controlled upstreams | #2039, #2040 |
+| 1 — nightly coverage | #2046 | M6 content | nightly persisted configure-test-request-answer product journey | #2039 |
+| 2 — weekly edge coverage | #2047 | M6 content | weekly memory evolution, intake filtering and surface-growth cases | #2041, #2040 |
+| 2 — weekly rollback safety | #2048 | M6 content | weekly outage, delivery, concurrency and engine-profile recovery | #2040, #2044, #2042 |
+| 2 — weekly rollback safety | #2049 | M6 content | prove weekly candidate upgrade and usable rollback with populated state | #2044, #2039 |
+| 2 — weekly edge coverage | #2050 | M6 content | weekly connector effect, cursor and permission recovery journeys | #2045, #2042, #2040 |
+| 2 — weekly edge coverage | #2051 | M6 content | weekly worker dependencies and reviewed mission-to-PR continuation | #2040, #2042 |
+| 1/2 — performance prerequisite | #2052 | M4 mechanisms | join trusted per-task measurements and retain authenticated benchmark history | #2040, #2039 |
+| 1/2 — global-best comparator | #2053 | M4 mechanisms | enforce best-verified historical baselines without cumulative tolerance drift | #2052 |
+| 2 — performance enforcement | #2054 | M4 mechanisms | Promotion gate wiring consuming trusted benchmark/reference evidence | #2039, #2052, #2053; activation #2061/#2049 |
+| 3 — biweekly depth | #2055 | M6 content | complete biweekly endurance, provider and manual coverage on the frozen candidate | #2039, #2049, #2050, #2051, #2054 |
+| 2 — benchmark content | #2061 | M6 content | Representative task and sustained-load benchmark cases (split from #2054) | #2040, #2041, #2049, #2052, #2053 |
+
+Nightly coverage, weekly recovery and global-best work have high priority. Biweekly depth follows
+those dependencies. Measurement/comparator mechanisms can progress alongside content without
+claiming those issues. Existing #1284/#1286/#1287/#1288/#1293 integration owners remain intact.
+Existing install/GUI blockers #1922/#1801/#1921 and Missions gaps #1974 remain with their owners;
+the scenarios link their outcomes instead of duplicating product fixes.
+
+### 8.5 Cadence exit evidence and performance contract
+
+Full cadence assurance requires a coverage report for each claimed cadence, required-capability completeness,
+no required deterministic/hard failures, proven populated rollback and calibrated required metrics
+within standard §4.1's **best verified** bounds. §3 and this section together supply the work pool;
+a case count or protocol-only PR cannot substitute for receipts. M4 closes on implemented and
+verified mechanisms; M6 closes on authored/activated content and its required campaign evidence.
+
+For performance: #2052 produces authenticated retry-inclusive task measurements and durable
+history, #2053 retains confirmed best references with latest-five diagnostic trends, #2061 authors the short daily/full weekly benchmark packs; #2054 wires promotion gates
+and rejects breached/missing evidence.
+For reference 100 and tolerance 5%, 104/105 pass and 109 fails even after many 104 runs.
+Bootstrap needs five complete three-repeat cohorts plus independent confirmation; later gains
+also need confirmation and a conservative pair reducer. Missing usage/quality/history cannot
+become a cheap new best. Keep zero/signed-reference absolute bounds, pinned noise/price/cache
+profiles and paired bridge evidence on workload/model/environment changes. A bridge carries the
+retained workload's inherited performance envelope across successive changes; equal quality is
+insufficient. Breached/incomparable bounds need explicit owner approval of the quantified
+regression and replacement scope/bound before promotion. All artifact expiry,
+reset and reference revisions remain auditable.
+
+Budget is a hard admission limit, not a reason to omit required anchors. Existing 300 live calls /
+45 minutes and weekly 1,500 calls include reserves, retained soak/live and the small nightly
+three-repeat performance pack. The 2026-10-26 173-case/1,350-call estimate in §4 is historical;
+it excludes additions and full retained-lane reserves. #2039/#2054 consume #2061's workload inventory to generate a combined
+admission report from actual manifests before enabling assurance. Use exact in-suite/fake proofs
+and reduce redundant live variants before proposing any explicit owner budget change.
+
+### 8.6 Started work and dispatch boundary
+
+Only #2038 documentation/planning was started in this chat. No implementation issue was
+claimed or started by this work. Keep those issues unassigned for contributors. Started work
+continues through hp-laptop dispatch; genuine other developers' active claims are preserved.
+Milestone corrections apply to closed as well as open issues, without reopening completed work.

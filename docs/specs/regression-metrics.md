@@ -1,10 +1,24 @@
 # Cross-run release metric baselines (#1287)
 
-Status: **offline comparison implemented; release-gate integration not enabled.** The scenario
-runner is #1285; cadence wiring and artifact collection are #1284/#1288. Objective limits remain
-**advisory** until the owner decides #1283. See the portable policy at
-`docs/standards/release-and-regression-testing.md` §4 and the runner contract at
-`docs/specs/regression-scenarios.md` §5.4/§7.3.
+**Policy updated 2026-10-29 (#2038):** standard §4.1 and regression-scenarios §17 require a
+best-verified historical acceptance reference. The recent-five-run median remains a diagnostic
+trend. ADR-0021 Amendment 20 records the owner's approval. Implementation is split into trusted
+measurement/durable history (#2052), confirmed global-best comparison (#2053) and benchmark/gate
+integration (#2054). These per-task gates are not enabled by this documentation change; existing
+#1557 soak guards remain in force.
+
+The sections below describe the **existing rolling comparator and observation implementation**,
+including historical outstanding work. They must not be read as approval to keep accepting
+cumulative drift. A legacy advisory OK, partial observation or synthetic fixture is not full
+performance PASS. Each new implementation PR updates its section with actual evidence.
+
+The target reference algorithm is the standard's single source of truth: bootstrap from five
+complete comparable three-repeat cohorts plus independent confirmation, use conservative pairs,
+confirm improvements separately, never relax a reference after an accepted fluctuation, retain
+authenticated history beyond artifact expiry and require paired bridges across changed keys.
+All attempts remain in total-cost/reliability accounting. Missing usage/history is unknown or
+NO_BASELINE; it cannot establish a best or authorize full cadence assurance. Zero/signed references
+use calibrated absolute bounds. See the catalogue §8 for workloads and implementation owners.
 
 ## Per-attempt observed inference counters (2026-10-29)
 
@@ -77,7 +91,7 @@ A complete v1 producer must bind all required measurements to exact Actions
 run/attempt, candidate SHA, case/fixture hash, pinned backend/model and a
 verified three-repeat PASS before publication. Missing metrics or unavailable
 real execution remains BLOCKED/NO_BASELINE, never inferred from zero or fake
-test fixtures. All thresholds remain advisory; this change enables no gate.
+test fixtures. This observation change enables no per-task gate; #2052–#2054 implement the accepted policy.
 
 ## Evidence contract, version 1
 
@@ -168,7 +182,8 @@ deviations, never below 5% — and the report records it as `threshold_percent`.
 is compared against a limit calibrated from its own baseline, `median + 3 × MAD`, recorded as
 `limit`; exceeding either is `WARN`, and `>20%` past the tuned bar is `CRITICAL`. Both are
 derived from the five green runs themselves, so a new baseline recalibrates them. All statuses
-are informational: none may set the release or PR merge gate without #1283's explicit decision.
+are informational in this legacy comparator: #2052–#2054 implement the accepted
+#2038 policy before these per-task reports may decide promotion.
 LLM-generated soft findings from #594 are not deterministic metric breaches.
 
 Each JSON report therefore declares `basis: deterministic_measurement`, and the Markdown summary
@@ -274,8 +289,8 @@ return `NO_BASELINE` until five new green runs accumulate.
   comparable environment and nullable metrics (with a long-session history case for RSS growth).
 - #1284 must publish/retrieve the sanitized portable history with verified Actions provenance,
   retention-aware durable copies and a trend link on each scenario's release report.
-- #1283 must decide, by ADR, which objective calibrated metrics may block a stable release;
-  until then comparisons remain advisory and PR CI stays offline.
+- #2038 / ADR-0021 Amendment 20 approve calibrated required bars on every cadence;
+  #2052–#2054 must implement trusted global-best evidence and gating. PR CI stays offline.
 
 The standalone negative coverage is `tests/test_ci_regression_metrics.py`. It covers five-run
 minimum, three-repeat outliers, thresholds, noise, both token directions, missing/non-finite
@@ -352,7 +367,7 @@ digests, case completion timestamps and **the exact five baseline selections**
 (rank 1 = newest). Non-comparable or older unselected sources remain visible as
 NOT_SELECTED; the candidate is labeled CANDIDATE and never joins its own
 baseline. The Markdown report also includes the same authenticated provenance
-table, not just aggregate metric deltas. Both remain **ADVISORY** until #1283.
+table, not just aggregate metric deltas. Both remain implementation-**ADVISORY** pending #2052–#2054 under the accepted #2038 policy.
 
 CLI outputs are create-only (no replacement of prior report files). JSON and
 Markdown are fully rendered before writing; if report rendering or file

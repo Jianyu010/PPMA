@@ -3,8 +3,9 @@
 - Date: 2026-10-23
 - Status: **Accepted policy, being built.** The owner decided the policy points in §13 on
   2026-10-26 (#1283, #1476); §13.1 is the promotion matrix and ADR-0021 Amendment 16 records the
-  decisions. Each gate still switches on only after its evidence path has run green (standard
-  §12.1; PPMA's own order is §16).
+  decisions; Amendment 20 and §17 record the owner-approved 2026-10-29 strengthening (#2038).
+  Each gate still switches on only after its evidence path has run green (standard
+  §12.1; PPMA's current delivery order is §17.4).
 - Catalogue: [`docs/plans/2026-10-26-scenario-catalogue.md`](../plans/2026-10-26-scenario-catalogue.md)
   lists the scenarios and cases PPMA should have and where each runs; the tree under
   `tests/scenarios/` stays the source of truth for what exists.
@@ -24,9 +25,9 @@ Three cadences decide what a build on `main` is worth:
 
 | Cadence | Runs | Humans | Green means |
 |---|---|---|---|
-| nightly | every `nightly` case | none | the build is tagged as the latest good nightly |
-| weekly | every `nightly` and `weekly` case | none | the build is a rollback point |
-| biweekly | every case, on every supported platform and backend, plus every `manual` case | testers | the candidate can be released as `0.(Y+1).0` (ADR-0021 Amendment 4) |
+| nightly | every required daily capability and nightly case (§17) | none | useful on the pinned row, with required calibrated performance bounds |
+| weekly | nightly plus known required weekly edges/recovery (§17) | none | a usable rollback point on the tested rows, within calibrated bounds |
+| biweekly | all required automated and manual proof on required supported rows (§17) | testers | exact candidate can release as `X.(Y+1).0`; optional rows remain outside assurance |
 
 The initial PPMA **nightly and weekly execution row is Linux + `openai-compat`**, using
 PPMA's pinned agent/model on the model-gateway runner. The biweekly uses every supported
@@ -99,7 +100,7 @@ activated_at: 2026-10-23       # date this scenario first became active; not has
 floor: nightly                  # nightly | weekly | biweekly | manual (§11.1 check 4)
 floor_reason: null              # required when floor is not nightly
 hard_invariants: default        # "default" (§8.1) or a list: default plus extra names
-vote:                           # optional override of §9's defaults; needs a reason
+vote:                           # legacy override; only equivalent stochastic variants (§17)
   biweekly: "2/3"
   reason: null
 ```
@@ -403,6 +404,9 @@ scenario has more than one, all run. The nightly does not rotate cases.
 
 ### 7.3 Results
 
+The JSON example below is the legacy report shape. Its aggregate vote is insufficient for
+§17 acceptance; #2039 adds independently verified required-capability coverage to the proof.
+
 One directory per run, `--out` (default `.ppma/scenarios/<run id>/`):
 
 ```
@@ -626,8 +630,12 @@ and three-cadence artifacts are still pending #1283/#1284/#988.
 | Run | Cases counted | Scenario passes when | Retry |
 |---|---|---|---|
 | nightly | applicable `nightly`-tier cases, `active` plus quarantined ones past `until` | every counted case passes | a predicate or judge failure runs once more and the second attempt decides; hard-invariant failures are not retried (§7.2) |
-| weekly | every selected `active` case, plus `quarantined` ones past `until` | at least one counted case passes; the pass rate is reported and trended | none |
-| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that **required** platform **and backend row** has a current `PASS` sign-off (optional rows never block, §6) | none |
+| weekly | required nightly/weekly obligations plus ordinary selected cases (§17) | every required behaviour and deterministic case passes; rollback and calibrated metrics pass | none |
+| biweekly | weekly obligations plus every required biweekly/matrix/manual obligation (§17) | all required behaviours pass on every required row; 2/3 only within equivalent stochastic repeats/variants; all required sign-offs and calibrated metrics pass | none |
+
+**Apply §17's required obligations before the legacy counting layer below.** Lifecycle
+exclusion cannot erase required coverage. The existing offline voting API remains a rollout
+implementation detail until #2039 supplies this independent aggregation.
 
 In offline stochastic case aggregation, benign exclusions (`retired` and `not_counted`)
 do not veto a counted sibling PASS. An excluded case with BLOCKED or STALE
@@ -638,7 +646,8 @@ release authority (#1283).
 
 Manual cases follow the same lifecycle (§10): only `active` ones, and `quarantined` ones past
 `until`, are counted manual cases. `retired` ones are not selected; `probation` and quarantined ones
-are run and signed off where testers have time but never block. A manual case leaves probation
+are run and signed off where testers have time but do not ordinarily block. A checklist required by §17's coverage manifest still needs
+current passing evidence; excluding it cannot remove the obligation. A manual case leaves probation
 after its first `PASS` sign-off at a biweekly.
 
 For each **applicable scenario**, decide independently of the run's call cap: **FAIL** for a
@@ -675,7 +684,8 @@ never counts as PASS.
 
 ### 9.1 Repeats
 
-Repeats of one case are one vote: the case passes when the majority of its repeats pass. Their
+Deterministic cases require every planned repeat to pass. For a stochastic case, equivalent
+repeats form one vote: the case passes when the majority of its repeats pass. Their
 medians feed the metrics. Three repeats of one case never count as three cases.
 
 ### 9.2 Triage
@@ -883,7 +893,7 @@ Decided by the owner on 2026-10-26 (#1476):
 | D1 | Manual cases: separate required sign-off, or votes? | separate required sign-off (§9) |
 | D2 | Feature gate escape hatch: allowed with maintainer approval, or none? | allowed with a maintainer's approving review; the rule may leave report-only mode (#1292) |
 | D3 | Probation length | one green weekly |
-| D4 | Weekly bar | ≥1 case passes, rate reported, warn below 2/3; biweekly ≥2/3 per row |
+| D4 | Weekly/biweekly bar (superseded 2026-10-29, #2038) | §17: every required capability and deterministic edge passes; majority only within equivalent stochastic repeats/variants; weekly also proves recovery and calibrated metrics |
 | D5 | Nightly budget | 300 calls, 45 minutes for live cases; revised from the first measured weeks |
 | D6 | Quarantine | owner + ≤ 14 days; once expired the case counts again like an active one (its failure fails the scenario); failed votes get a triage record |
 | D7 | Fake-profile cases | their own parallel nightly job and minute cap, outside the live budget (§11.1) |
@@ -891,9 +901,12 @@ Decided by the owner on 2026-10-26 (#1476):
 | D9 | Default hard invariants | the twelve in §8.1 join `default`, report-only for the first week |
 | D10 | Desktop and installer platform | **Windows first.** Desktop, installer and upgrade checks are manual `case.md` checklists signed off by an assigned Windows tester; macOS rows, including macOS-only features such as EventKit, are optional and never block a release. Automation on a Windows runner comes after the Linux cases are green |
 | D11 | Cadence day | **Tuesday night** (§15): the weekly runs every Tuesday night; in a release week the biweekly on the candidate replaces it; Wednesday and Thursday are for fixes and sign-off; Friday releases `X.(Y+1).0` or skips |
-| D12 | Placement exceptions | the GUI main path runs **nightly on the fake profile** (its case is set to the nightly tier in `case.yaml` while its status stays `probation`, so `nightly.yml`'s `gui-fake` job executes it through `gui-report.yml`'s `tests.scenarios run --tier weekly --gui` — a run selects cases at or below its own tier (§7.1), the scenario's weekly `floor` is a coverage requirement, not that selection, and `--gui` is what admits a `ui: web` case, so the cadence fake jobs never select it and the tier move cannot red a nightly — and the weekly promotion in §13.1 makes it count. That lane is advisory (`soft_fail: true`, absent from `report`/tag needs) and consumes per-attempt observations only, so it never decides a cadence verdict (§15)); `core-intake-filters` and `core-surface-size` keep a **weekly floor** with a `floor_reason` (the nightly cannot afford their event counts). Both are catalogue decisions (§5.1) and change only the placement, never a pass bar |
+| D12 | Placement exceptions (amended 2026-10-29) | GUI main path is nightly on fake; §17 requires its product journey for the full cadence claim, authored under M6 #2046, although current wiring is advisory pending #2039/#2046. M4 mechanism acceptance does not depend on that content. Filters and surface-size retain weekly floors with a `floor_reason` |
 
 ### 13.1 The promotion matrix
+
+**Approved target:** §17 and Amendment 20 strengthen the rows below. Current scripts still
+need #2039–#2055 and #2061; this table does not assert that new gate wiring exists.
 
 One row is read per cadence, for the exact SHA the evidence names. Evidence naming another SHA,
 `case_hash`, platform, backend, agent or model is `STALE` and allows nothing. `BLOCKED` and
@@ -902,14 +915,14 @@ and its `merge-gate` are unchanged (Amendment 4); the cadence policy itself is A
 
 | Cadence | Evidence on the exact SHA | Allows | Refuses, and what happens instead |
 |---|---|---|---|
-| nightly | PASS: `check`, soak, live and the parallel fake-profile job (§15; the advisory GUI lane never decides a tag) all green, and no hard-invariant failure | the nightly tag `X.Y.(Z+1)` (Amendment 14) | — |
+| nightly | PASS: existing proofs plus every required nightly capability (including GUI), hard invariants and required calibrated benchmarks (§17) | the nightly tag `X.Y.(Z+1)` (Amendment 14) | — |
 | nightly | FAIL, BLOCKED, NOT_RUN or STALE | nothing | no tag; fix forward or wait for a later night that proves the same SHA; a newer failure is never replaced by an older PASS |
 | nightly | an LLM narrative finding | an advisory issue only | never vetoes a tag, checkpoint or release (Amendment 10) |
-| weekly | PASS: the live and fake-profile jobs green and ≥1 counted case passes, the rate is reported with a warning below 2/3 (D4) | the immutable checkpoint tag `weekly-YYYY-MM-DD`, created only by the post-run observer (§15) | does not authorize a stable release or a nightly tag |
+| weekly | PASS: all required nightly/weekly behaviours and deterministic cases, usable rollback drill and required calibrated benchmarks (§17) | the immutable checkpoint tag `weekly-YYYY-MM-DD`, created only by the post-run observer (§15) | does not authorize a stable release or a nightly tag |
 | weekly | a probation case whose own attempt passed on this run's exact SHA and current `case_hash`, whatever the checkpoint's verdict (PASS, FAIL, BLOCKED or NOT_RUN; never STALE) | its promotion PR (one per run, listing every promoted case; §10) | a promotion PR is not a checkpoint: the run's own rows still decide the tag |
 | weekly | FAIL (including 0 counted passes), BLOCKED or NOT_RUN | no checkpoint (a current run's promotion PR is still allowed, above) | keep the previous checkpoint; triage the failed vote (D6); a new dispatch is a new run on the same SHA — a green one may create the checkpoint the red run never created — and nothing is ever a relabelled PASS (§15.1) |
 | weekly | STALE | nothing — not even a promotion PR | stale evidence names another SHA, `case_hash`, platform, backend, agent or model, so it proves neither the checkpoint nor the case |
-| biweekly | PASS on every required automated row (§9, §15; ≥2/3 per row, D4) **and** every required manual sign-off current on the same SHA (D1, D10) | that week's `weekly-YYYY-MM-DD` checkpoint, and Friday's release PR cutting `X.(Y+1).0`; the PR merges behind `merge-gate` and `ppma-vX.(Y+1).0` follows its head (Amendment 4) | — |
+| biweekly | PASS for all required behaviours on every required row, calibrated metrics and every required same-SHA manual sign-off (§17, D1, D10) | that week's `weekly-YYYY-MM-DD` checkpoint, and Friday's release PR cutting `X.(Y+1).0`; the PR merges behind `merge-gate` and `ppma-vX.(Y+1).0` follows its head (Amendment 4) | — |
 | biweekly | any required row FAIL, or a failing manual sign-off | nothing | skip the release, or fix on a new SHA that is proved again; never promote an unverified checkpoint |
 | biweekly | BLOCKED: a required runner, backend or judge is unavailable, or a required manual sign-off is missing (absent, not failing and not stale) | nothing | no release that Friday; missing infrastructure or a missing sign-off is never a PASS (§9; Amendment 16 point 4) |
 | biweekly | STALE: a row or sign-off for another SHA, `case_hash`, platform, backend, agent or model | nothing | the stale evidence counts as missing, not as `NOT_RUN (manual)` |
@@ -917,9 +930,9 @@ and its `merge-gate` are unchanged (Amendment 4); the cadence policy itself is A
 | any cadence, optional macOS row | FAIL, BLOCKED or STALE | nothing | reported and triaged; never blocks a release, including a macOS-only feature case such as EventKit (D10) |
 
 `NOT_RUN (cap)` fails only the tier whose budget it exhausted (D5, D8); a provider
-`budget_exceeded` is BLOCKED (infrastructure), never PASS. Performance stays advisory and
-report-only until #1287 produces comparable measurements; no performance threshold is a release
-gate now. The offline negative cases live with the state machine: `tests/ci/test_ci_cadence.py`
+`budget_exceeded` is BLOCKED (infrastructure), never PASS. Current #1287 per-task comparisons remain implementation-advisory pending #2052–#2054.
+The accepted policy is now §17: calibrated required bounds decide every cadence assurance.
+The separate #1557 physical-ask soak guard is retained; a green legacy result is not full cadence proof. The offline negative cases live with the state machine: `tests/ci/test_ci_cadence.py`
 and `tests/ci/test_ci_cadence_actions.py` cover stale evidence, a green nightly after the cutoff,
 a failing or stale manual stamp, a missing required row and a failed row; the runner's budget
 refusal is in `tests/scenarios/test_runner.py`, and hard-invariant precedence over a vote and a
@@ -935,7 +948,11 @@ Pictures are made for the purpose or from licence-free sources noted in the fixt
 (#463, as the nightly does today). Manual-run recordings stay on the tester's machine unless the
 case's data is synthetic.
 
-## 15. Workflows
+## 15. Current workflow implementation and remaining wiring
+
+The implementation notes below retain their actual/legacy proof boundaries. §17 and Amendment
+20 define the stronger accepted target; weak counting or advisory-only GUI/metric behaviour
+described here cannot establish full cadence assurance. No workflow is changed by this doc update.
 
 - `nightly.yml`: the `soak` job calls `make scenarios TIER=nightly` once §12's migration is done;
   until then both run. Same runner, agent, model and cap variables (`SOAK_*`). It runs live
@@ -1037,7 +1054,7 @@ offline negatives: a hidden red run, a duplicate or out-of-order write, an annot
 tag, and a lower pointer value after a higher one. None of these rules enables a tag by itself:
 `scripts/ci_cadence.py` stays report-only until #1284 wires a fully proved Weekly PASS in.
 
-## 16. Build order
+## 16. Original rollout order (historical; current delivery order is §17.4)
 
 1. `schema.py`, `check`, the dry run and their offline tests; seed reviewed and manually
    exercised initial floor cases as `active`, later additions as `probation` (#1285).
@@ -1050,3 +1067,118 @@ tag, and a lower pointer value after a higher one. None of these rules enables a
    offline validator exist (`docs/specs/release-matrix.md`); wiring a lane to it, tag or release
    permissions is still pending.
 7. Soak migration (§12).
+
+## 17. Cadence coverage and performance acceptance (owner accepted 2026-10-29, #2038)
+
+ADR-0021 Amendment 20 supersedes D4's aggregate pass bars and the rolling-baseline acceptance
+policy. Standard §3.0 and §4.1 are normative. This is an approved implementation target, not a
+claim that current scripts enforce it. M4 mechanism issues #2039/#2040/#2052–#2054 and M6 content issues
+#2041–#2051/#2055/#2061 deliver it; the catalogue §8 maps the
+actual work. Existing workflows, version semantics, trusted-main execution, merge-gate and the
+Core's authority remain unchanged by this documentation update.
+
+### 17.1 Capability obligations and required results
+
+Create `tests/scenarios/coverage.yaml` through #2039. It independently records stable capability
+IDs, minimum cadence, required rows, case IDs/current hashes or exact in-suite selectors,
+evidence kind (fake product path, real inference, real provider, native/manual), result assertions
+and named required metrics. Its revision joins the freeze/proof digest. This file is planned;
+do not add unsupported keys to current scenario/case YAML before its schema and runner exist.
+
+Every critical capability has a nightly automated anchor. Existing deterministic pytest and
+conformance tests count only with evidence that their exact selectors ran on this SHA; a
+`source_tests` link is insufficient. One useful live anchor complements exact fake grids.
+Predicates assert the requested result, arguments, causal provenance and appropriate negative
+effects. Any-event/any-decision counts alone cannot prove an answer, effect, import or recovery.
+
+Required capability/edge obligations are evaluated independently of lifecycle/voting. Their
+only case becoming probation/quarantined/retired, not applicable, cap-skipped or unexecutable
+leaves the obligation unproved unless a reviewed replacement covers it. No bootstrap promotion
+to `active` without the normal case evidence is authorized. Known required deterministic
+failures fail the cadence, including failures of required cases otherwise excluded by lifecycle.
+Missing/stale/incomplete evidence blocks it. A hard failure always outranks a soft majority.
+2/3 voting may decide equivalent stochastic repeats/variants of one behaviour; it cannot allow
+one functional capability or independent required edge to compensate for another.
+
+Required evidence must carry all inputs needed by its invariants. An entrypoint's boolean,
+missing state/policy, empty ledger, absent provider usage or simulated native display cannot
+establish a trusted PASS. Unimplemented product behaviour is BLOCKED and stays visible.
+
+### 17.2 Meaning of each cadence
+
+| Cadence | Required evidence before the full cadence claim/promotion |
+|---|---|
+| Nightly | Existing check/soak/live/Missions proofs, every required nightly capability including the GUI product journey, hard invariants and the calibrated short benchmark pack on the pinned main row |
+| Weekly | All nightly obligations, every known required weekly edge/recovery case, populated candidate upgrade and usable rollback drill, and calibrated best-reference bounds |
+| Biweekly | Weekly obligations plus endurance/load, every required platform/backend row, real-provider and native evidence where claimed, and all required same-SHA manual sign-offs |
+
+Weekly rollback evidence names the binary/version, backup and schema digests, environment/row
+and recovery point. Populate memory/settings/credentials/pending work/monetary liabilities in the
+previous stable, upgrade to the exact candidate, do useful work, stop it, restore the matching
+checkpoint backup into an isolated rollback installation and do useful work again. Old-stable
+clean install and record equality alone are insufficient. Never downgrade an incompatible DB
+in place; post-backup changes and untested platforms are outside the recovery promise.
+
+D10 stays Windows-required/macOS-optional. Report Mac/EventKit uncertainty explicitly; the green
+required matrix grants no Mac assurance. Add the installer/control checklist as a required
+Windows matrix row rather than assuming the semester trace covers it. A 90-minute walkthrough
+is compressed; a true five-day same-candidate trace needs an earlier freeze or longer window.
+
+### 17.3 Performance reference and budget
+
+Implement the complete standard §4.1 algorithm through #2052–#2054: trusted total-task counters
+and durable history; best verified from five three-repeat cohorts plus independent confirmation;
+conservative confirmed improvements; immutable provenance and calibrated noise; latest-five
+trend as diagnosis only. Positive cost/token/latency bounds are best verified +5%; accuracy is
+best verified -5% with required facts and absolute floors. Zero and signed-growth references use
+pinned absolute limits. Accepted fluctuations never relax a reference. Missing history/usage is
+NO_BASELINE, not PASS, and a changed model/hash/environment needs its own stratum and paired
+bridge on the retained workload. The bridge must preserve its inherited performance envelope
+across successive configuration changes, not merely equal answer quality. Failed/incomparable
+bridges block promotion unless the owner explicitly approves the quantified regression and
+replacement bound/scope with old debt retained; a new key cannot turn cost 100 into a 200 best.
+
+Preserve retries/failed calls in total task cost and reliability. Do not add cache counts twice
+or present unpriced usage as zero USD. A complete passing cohort is needed to train references;
+a majority-correct case with failed repeats cannot seed a best. Cold/warm cache, test-judge
+overhead and physical-ask metrics are separate from successful task cost.
+
+The small named nightly benchmark pack runs three repeats inside the existing 300-call/45-minute
+live cap, including reserve for remaining nightly cases; ordinary functional anchors keep one
+attempt plus the allowed soft retry. Weekly retains its 1,500-call cap and three repeats.
+Measure/reserve the combined cost before admitting the run; add fake proofs/reuse in-suite
+selectors instead of silently skipping coverage or raising caps. Tail P95 needs a declared load
+sample count, not an estimate from three timings. Existing #1557 soak regression guards remain
+required while their recent-night comparisons are supplemented by the global reference.
+
+### 17.4 Rollout and milestone ownership
+
+Report functional, required-coverage, recovery and performance states separately. Legacy green
+tags/checkpoints remain immutable historical evidence of the checks they ran. M4 mechanism
+acceptance completes when #2039/#2040/#2052–#2054 are implemented and verified; it does not
+require authoring the comprehensive M6 scenario pool or running every coverage campaign. Until
+both the M4 mechanisms and the required M6 content/campaign evidence exist, the combined result
+must not be presented as full cadence assurance. Owner-approved
+bootstrap exceptions are explicit, scoped and dated; they cannot claim full performance PASS or
+complete M6's coverage campaign. The D9 report-only window through 2026-11-03 is unchanged; its unblocking evidence and
+hard enforcement are prerequisites to the full claim, not a waiver of required safety proof.
+
+Delivery order: M4 mechanisms #2039/#2040 establish obligations/execution; M6 content #2041–#2046
+covers daily useful work; #2047–#2051 prove weekly known edges/recovery; #2055 completes biweekly
+depth; #2061 authors the benchmark workloads/cases. M4 mechanisms #2052/#2053 establish trusted
+history and the fixed reference, with #2054 wiring promotion gates over #2061 content. Measurement
+and comparator work may proceed alongside the daily anchors without sharing implementation
+ownership. The catalogue's issue table supplies exact file targets, dependencies and checks.
+
+### 17.5 Milestone correction (owner, 2026-10-29)
+
+M4 is the mechanism milestone: #2039 coverage admission/aggregation, #2040 executable step and
+evidence adapters, #2052 trusted measurements/history, #2053 best-reference comparison and #2054
+promotion wiring. Its implementation tests establish those mechanisms and their fail-closed
+behaviour. They do not require authoring the comprehensive product scenario pool to close M4.
+
+M6 is content: #2041–#2051 nightly/weekly cases, #2055 biweekly/manual content, and #2061 the
+representative benchmark workloads split from #2054. It owns real case inventory, activation
+and comprehensive campaign evidence. Required release/matrix integration retains existing
+owners such as #1284/#1288. Completing M4 cannot substitute for missing M6 evidence when making
+a full nightly/rollback/release assurance. No implementation issue was claimed by this doc task.

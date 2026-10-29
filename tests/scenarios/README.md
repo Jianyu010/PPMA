@@ -1,5 +1,11 @@
 ## PPMA scenario reservoir (Issue #1285)
 
+**2026-10-29 policy update (#2038):** ADR-0021 Amendment 20 and the spec §17 require
+independent capability coverage, usable weekly rollback and best-verified historical metric
+bounds. M4 mechanisms (#2039/#2040/#2052–#2054) and M6 scenario content
+(#2041–#2051/#2055/#2061) deliver that target; the observations/legacy boundaries below do
+not yet establish full cadence assurance. No YAML schema or gate is changed by this documentation.
+
 The checked-in `scenario.yaml` and `cases/<slug>/case.yaml` files are the canonical, reviewed
 inventory. The generated GitHub index is a view, not a separate authority.
 

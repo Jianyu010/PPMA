@@ -1,23 +1,20 @@
 # Release cadence and regression testing standard
 
 A portable standard for nightly, weekly and biweekly quality runs, scenario-based regression cases,
-and stable releases. Version 1.0, 2026-10-23.
+and stable releases. Version 1.1, 2026-10-29 (coverage and non-drifting performance amendment).
 
 This file is product-neutral, so other repositories can adopt it unchanged. PPMA's application of
 it is `docs/specs/regression-scenarios.md`: that spec names PPMA's routes, checks and issues. Where
 the two differ, this standard sets the rules and the spec records PPMA's choices within them.
 
-> **The standard in one paragraph.** Three nested test cadences decide what a build is worth. A
-> green **nightly** marks a dev build as usable, a green **weekly** marks it as a rollback point,
-> and a green **biweekly** (automated plus human sign-off) turns it into the next stable release.
-> What runs is a tree of **scenarios** in the repository: each scenario guards one feature's goal
-> and holds several **cases**, different ways the feature is used or can fail. Cases are declared
-> as files, so adding one needs no code. Each case has a **tier** (nightly, weekly, biweekly or
-> manual) that says how often it runs. **Hard invariants** must hold on every run. The goal
-> itself is judged by a **vote** across a scenario's cases. That way, a model that reaches the
-> goal by an unscripted route is not a regression, and one rehearsed wording cannot make a broken
-> feature look green. A PR that closes a feature issue must leave a case behind. Every run is also
-> judged on tokens, latency, accuracy and resources against a per-case baseline.
+> **The standard in one paragraph.** Three nested cadences decide what a build is worth.
+> Nightly proves daily usefulness, weekly proves a usable rollback point, and biweekly adds
+> platform/backend depth and human sign-off for stable release. Scenarios hold genuinely
+> different cases, executed by reviewed adapters. Required capabilities and deterministic
+> safety/recovery cases must all pass; voting applies only within equivalent stochastic
+> variants of one behaviour. Each critical capability has a daily anchor, and missing evidence
+> cannot grant PASS. Performance is bounded by the best verified historical reference, with
+> recent trends retained for diagnosis. A feature-closing PR leaves regression coverage behind.
 
 ## How to read this document
 
@@ -112,6 +109,26 @@ whose platform and backend match the cadence's row. A Windows-only case does not
 nightly floor, nor does a case restricted to another backend. Each repository supplies its own
 row labels (12.2); the standard does not assume a particular vendor or operating system.
 
+### 3.0 Coverage is an independent obligation
+
+A reviewed capability manifest names each required behaviour, stable case IDs or exact in-suite
+selectors, evidence kind, minimum cadence, platform/backend rows and outcome assertions. Existing
+unit/conformance proofs may be reused with executed selector evidence. A file link alone is not
+execution proof. Every critical capability has a daily automated anchor; known edge/recovery
+paths run weekly, with short equivalents of expensive endurance tests. Biweekly adds duration,
+all required rows and manual acceptance. A success predicate proves the promised result and its
+provenance, rather than merely any accepted event or decision.
+
+Required obligations survive probation, quarantine, retirement and budget-driven selection.
+A missing case, replacement, row, invariant or authentic receipt blocks that assurance.
+Deterministic safety and recovery cases all pass; votes cannot exchange one independent feature
+for another. Optional rows explicitly narrow the assurance scope, including rollback targets.
+
+Weekly recovery proves a populated previous-version installation upgrades to the exact candidate,
+then restores its matching checkpoint backup into the rollback binary and completes useful work.
+It records version/schema/backup digests and recovery point. Never run an old binary on an
+incompatible newer database. A tag alone or a clean old-stable install does not prove recovery.
+
 ### 3.1 The two-week cycle
 
 | When | What happens |
@@ -129,32 +146,79 @@ is never combined.**
 
 ## 4. Pass bars and metrics
 
-A build can be released only with **no failures** and every case within its baseline on tokens,
-latency and accuracy. Nightly and weekly runs report the same bars, but there a metric regression
-warns instead of failing. Correct but slower or costlier is still a regression.
+**Adopted 2026-10-29.** A cadence claim requires complete functional coverage and performance
+evidence for its declared scope. Calibrated required metrics block nightly, weekly and biweekly
+promotion when they breach their bounds. Narrative findings remain advisory. A legacy workflow
+that has not implemented these rules must identify its narrower evidence; its green result does
+not establish the new assurance. The adopting repository records rollout dependencies explicitly.
 
 | Bar | Measured as | Limit | When exceeded |
 |---|---|---|---|
-| Failures | every hard invariant and every scenario verdict | zero | the run fails |
-| Tokens | input + output (+ cache read/write) tokens per case, same key (4.1) | an increase of at most 5% over baseline | an increase blocks the biweekly and warns on nightly and weekly; a decrease beyond 5% only warns (4.1) |
-| Latency | product-defined points, e.g. submit to first token, submit to complete | an increase of at most 5% (may be widened once its noise is measured) | an increase: as tokens; a decrease is an improvement |
-| Accuracy | 0 to 1 judge score on judged cases | a drop of at most 5% | a drop blocks the biweekly and warns on nightly and weekly; a rise is an improvement |
-| Resources | peak memory, memory growth over a long session, CPU idle and busy | set once measured | as tokens; a leak in a long-session case fails the biweekly |
-| Critical | any metric off by more than 20% | – | files a critical issue even on a nightly |
+| Functionality | required capabilities, deterministic cases and hard invariants | no failure or missing proof | no promotion |
+| Tokens and cost | total product task input/output tokens and pinned-price cost, including retries and failed calls | at most 5% above best verified, plus fixed absolute budgets | no promotion for a required calibrated metric |
+| Latency | submit to first useful answer and completion; queue delay and load P95 separately | at most 5% above best verified, or a previously calibrated noise allowance | no promotion; do not widen allowances from a deteriorating rolling window |
+| Accuracy/completeness | deterministic required facts and a pinned 0–1 rubric where needed | required facts all hold; score at least 95% of best verified and above the absolute quality floor | no promotion |
+| Resources | peak RSS, long-session growth, idle/active CPU and disk growth | calibrated positive-reference tolerance and pinned absolute limits | no promotion; leak bounds cannot be voted away |
+| Critical | worsening metric deviation greater than 20% | report on every cadence | file/update a critical issue in addition to the ordinary verdict |
 
-### 4.1 Baselines
+Cache read/write counts may be subsets of provider input tokens: retain them separately and do
+not double-count them. Test-judge and CI overhead are reported separately from product task cost.
+A token decrease greater than 5% warns for completeness review; it becomes an improvement only
+after the same quality and completion checks pass. A failed/truncated answer cannot earn a best.
 
-- **Baseline** = the median of the last 5 green runs of that case with the same key. Fewer than 5
-  eligible runs is NO_BASELINE, never PASS.
-- **Key** = (case id, case hash, platform, backend, agent, model, judge model, rubric version).
-  Changing any part starts a new baseline; there is no comparison across keys.
-- **Repeats:** each case runs 3 times (weekly and biweekly) and the median is compared, so one
-  slow call does not trip the bar. The nightly runs once and only reports.
-- **Token drops:** a token decrease of more than 5% warns on every cadence and never blocks; a
-  person checks it, because a sharp fall often means a truncated or skipped answer. Accuracy drops
-  and latency or token increases are regressions (the table above).
-- Failed runs, stale SHAs, incomplete artifacts and spec drift never enter a baseline.
-  Re-initialising a baseline needs a recorded reason.
+### 4.1 Best verified references and recent trends
+
+Maintain two independent references per comparable workload/metric:
+
+1. **Best verified** decides acceptance. For positive lower-is-better metrics,
+   `candidate <= best_verified * 1.05`; for accuracy,
+   `candidate >= best_verified * 0.95`, also meeting its absolute floor.
+2. **Recent trend** is the median of the last five eligible run medians. It explains recent
+   changes and noise, but never raises a cost/latency/resource reference or lowers a quality one.
+
+A cohort is one distinct run with three completed, successful, quality-qualified repeats.
+Bootstrap from five comparable cohorts: their median is provisional and a sixth independent
+cohort confirms it within the predeclared variability allowance. Use the conservative pair value
+(maximum for lower-is-better metrics, minimum for accuracy) as the initial verified reference.
+An apparent later improvement requires another independent three-repeat cohort to confirm it
+under that same pinned allowance. Reduce the pair conservatively, then update only in the
+improving direction. An accepted fluctuation never changes the reference in the worse direction.
+For example, reference 100 with 5% tolerance accepts 104 and 105 but refuses 109, however many
+recent runs were 104. A lucky single low sample cannot establish a reference.
+
+**Comparability** pins workload identity/revision, case/fixture hashes, platform, backend, agent,
+model, judge/rubric/prompt, environment/hardware class, measurement-source revision and price
+revision where applicable. Cold and warm cache are separate profiles. A changed key gets its own
+stratum and starts with NO_BASELINE. A required paired bridge runs old and new configurations on
+the retained workload with equal quality; a reset or workload change cannot silently erase
+performance debt. Equal quality alone is insufficient: the new configuration must satisfy the
+retained workload's established performance envelope in a common controlled environment or
+under a validated, pinned normalization. Carry that envelope forward as an additional bound
+across successive bridges; a passing bridge does not rebase it to the latest configuration.
+A 100-to-200 cost change cannot bootstrap a new 200 reference and regain promotion. If the bound
+cannot be met or comparability cannot be established, promotion is blocked unless the owner
+explicitly accepts the quantified regression/new scope, old bound, replacement bound and reason.
+A materially different workload needs the same explicit replacement-scope decision, with old
+results retained. No direct arithmetic comparison across incomparable keys.
+
+The best-reference history is append-only, authenticated and retained beyond ordinary artifact
+expiry. Record the selected cohorts, SHA/run/attempt, source digests, quality checks, reducer,
+noise calibration and every revision. Import deduplication and recovery on another runner must
+preserve the reference. Reset requires owner, reason, old/new strata and bridge or explicitly
+changed scope; old references remain inspectable. Missing history is NO_BASELINE, never a new best.
+
+All task attempts, failed calls and retries remain in cost/reliability accounting even when a
+cohort cannot train the reference. Missing usage is unknown, never zero. Incomplete or failed
+cohorts cannot establish a best; majority correctness alone is insufficient for metric training.
+Use absolute allowances for zero references and signed RSS growth, rather than multiplying a
+negative reference. Noise calibration is fixed before sampling and versioned; noisy or missing
+required metrics produce incomplete performance assurance, not PASS.
+
+Ordinary nightly functional cases keep one attempt and their allowed soft retry. A small named
+nightly performance pack runs three repeats within the same hard live budget. Weekly/biweekly
+performance comparisons use three-repeat cohorts; load P95 needs a separately declared adequate
+sample count. An owner-approved bootstrap exception may allow a clearly labelled legacy run,
+but cannot claim full performance assurance or completion of the adopting milestone.
 
 ## 5. What to test
 
@@ -187,7 +251,8 @@ protect against **false passes**:
 
 - **Cases that really differ** in wording, starting state or route. Each case declares
   `differs_by`; three paraphrases of one sentence count as one.
-- **A pass-rate threshold** at full depth (biweekly: at least 2/3 of counted cases).
+- **Every required behaviour passes**, with a 2/3 majority only inside equivalent stochastic
+  repeats/variants of that behaviour; independent edge cases cannot outvote each other.
 - **Hard invariants on every run**, which no vote can outweigh.
 
 A scenario must have at least **3 non-retired cases** once it has been active for 14 days.
@@ -197,8 +262,8 @@ A scenario must have at least **3 non-retired cases** once it has been active fo
 | Tier | Runs in | Counts how |
 |---|---|---|
 | nightly | nightly, weekly, biweekly | every counted nightly case must pass (one retry, 10.2) |
-| weekly | weekly, biweekly | in the weekly vote and the biweekly vote |
-| biweekly | biweekly | in the biweekly vote on every platform and backend row |
+| weekly | weekly, biweekly | every required behaviour and deterministic edge passes |
+| biweekly | biweekly | every required behaviour passes on every required row |
 | manual | biweekly, by a person | a separate required sign-off, not a vote (10.4) |
 
 Every scenario has a **floor**. The recommended floor is nightly, so every feature is exercised
@@ -212,7 +277,9 @@ Some cases need a person: long traces that drift from any pre-planned script, in
 machines, button-by-button checks of native windows. They are first-class cases with
 `tier: manual`, written as checklists inside their scenario.
 
-- They run at the biweekly only, on the frozen candidate.
+- They run at the biweekly only, on the frozen candidate. A compressed walkthrough is labelled
+  as such; a genuine multi-day trace requires that same SHA frozen for the elapsed duration.
+  Start its freeze earlier or extend the window; never reuse evidence from another SHA.
 - Each run leaves a sign-off bound to the candidate SHA, case hash, platform, backend, agent
   and model (7.4). A mismatch in any field is STALE rather than evidence for the current row.
 - Every manual run is **recorded** (the product's record/replay or event export). A recorded trace
@@ -266,7 +333,7 @@ activated_at: 2026-10-23         # when it became active; drives the 3-case rule
 floor: nightly                   # nightly | weekly | biweekly | manual
 floor_reason: null               # required unless floor is nightly
 hard_invariants: default         # "default" or a list containing default plus extra names
-vote: {biweekly: "2/3", reason: null}   # optional override; needs a reason
+vote: {biweekly: "2/3", reason: null}   # legacy format; only equivalent stochastic variants (§3.0)
 ```
 
 ### 7.2 `case.yaml` (automated)
@@ -573,10 +640,12 @@ output is evidence, recorded with its version. It never has release authority on
 
 ### 10.1 Repeats
 
-Repeats of one case are one vote: the case passes when most of its repeats pass. Three repeats of
+Deterministic cases require every planned repeat to pass. For a stochastic case, equivalent
+repeats form one vote: the case passes when most of its repeats pass. Three repeats of
 one case never count as three cases. The majority applies only to predicates and the judge: **a
 hard-invariant failure in any repeat makes the case FAIL**, whatever the other repeats did.
-Metrics come from the medians of passing repeats; a repeat that failed never enters a baseline.
+Metric training requires a complete three-repeat quality-qualified cohort (§4.1). Failed
+repeats remain in reliability and total-cost reports and cannot be silently dropped.
 
 ### 10.2 Nightly retry
 
@@ -589,10 +658,12 @@ the scenario.
 | Run | Counted cases | Scenario passes when |
 |---|---|---|
 | nightly | applicable nightly-tier cases that are active or quarantine-expired | every counted case passes |
-| weekly | applicable nightly- and weekly-tier cases that are active or quarantine-expired | at least one counted case passes; the pass rate is reported and trended, and a rate below 2/3 warns |
-| biweekly | as weekly plus biweekly-tier cases, per platform and backend row; plus counted manual cases | at least 2/3 of counted automated cases pass on every row, and every counted manual case has a current PASS sign-off for that row |
+| weekly | all required nightly/weekly obligations plus ordinary counted cases | every required behaviour and deterministic case passes, all required evidence is complete, recovery succeeds and calibrated metrics pass |
+| biweekly | weekly obligations plus required biweekly cases and manual sign-offs on every required row | every required behaviour and deterministic case passes; equivalent stochastic variants may use 2/3; every required manual sign-off and calibrated metric passes |
 
-The denominator is always **every** counted case. A counted case that is BLOCKED or NOT_RUN, or a
+**Required obligations are checked before lifecycle counting** (§3.0). Excluding their only
+case cannot produce PASS; replacement evidence or an explicitly reduced scope is required.
+The denominator for equivalent stochastic variants is always **every** counted variant. A counted case that is BLOCKED or NOT_RUN, or a
 counted manual case without a current sign-off, is **not a pass** and stays in the denominator. A
 scenario's verdict is decided in this order:
 
@@ -796,7 +867,7 @@ index and PR gate. A repository adopting the standard provides an **adapter** wi
 | 3 | repeats, votes, judge, metrics written per attempt | none |
 | 4 | PR declaration line and gate, reservoir index | gate in report-only mode |
 | 5 | weekly job, rollback tags, probation promotion | weekly tags |
-| 6 | baselines and metric bars | bars warn |
+| 6 | trusted best references and metric bars | calibrate, then enforce required bars; expose incomplete rollout |
 | 7 | biweekly rows on every platform, manual sign-offs, release binding | release requires a green biweekly |
 | 8 | retire the old run once its scenarios have been green for a week | – |
 
@@ -821,14 +892,14 @@ the scenarios replacing them have proved themselves.
 | Tunable | Default | Notes |
 |---|---|---|
 | cases per scenario (minimum) | 3, once 14 days active | really different (`differs_by`) |
-| repeats per case | 3 (nightly 1) | medians feed metrics |
+| repeats per case | 3 (ordinary nightly 1; performance pack 3) | complete qualified cohorts feed metrics |
 | nightly retry | 1, predicate or judge failures only | never for hard invariants |
-| weekly bar | at least 1 counted case passes; warn below 2/3 | |
-| biweekly bar | at least 2/3 per row, plus manual sign-offs | per-scenario override with reason |
-| metric regression bar | 5%: a token or latency increase, an accuracy drop | blocks only the biweekly; a token drop beyond 5% only warns |
+| weekly bar | all required behaviours, deterministic cases, recovery and calibrated metrics pass | 2/3 only within equivalent stochastic repeats/variants |
+| biweekly bar | all required behaviours per required row, plus current manual sign-offs | optional rows narrow the claim |
+| metric regression bar | 5% from best verified; pinned absolute/noise bounds | required calibrated metrics block every cadence; rollout exceptions cannot claim full assurance |
 | critical metric warning | more than 20% | files a critical issue on any cadence |
 | latency bar | a 5% increase, widened only after measuring noise | that metric only |
-| baseline | median of last 5 green runs, same key | NO_BASELINE below 5 |
+| acceptance reference | best verified; five-cohort bootstrap plus independent confirmation | §4.1; latest-five median remains diagnostic only |
 | nightly budget | 300 model calls, 45 minutes (with retry reserve) | revise after the first measured weeks |
 | deterministic-case budget | none: deterministic cases share the nightly budget | a separate job and minute budget is allowed (11.2) |
 | quarantine | at most 14 days; expired counts again | renewal needs a new reason |
