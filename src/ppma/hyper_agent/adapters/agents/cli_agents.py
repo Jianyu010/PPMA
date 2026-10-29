@@ -639,16 +639,18 @@ class CliAgent:
         inbox = request.live
         assert inbox is not None
         prompt = render_prompt(request)
-        if len(prompt) > MAX_INPUT_CHARS:
-            raise BudgetExhaustedError(
-                f"codex: the prompt is {len(prompt):,} characters; codex accepts at most "
-                f"{MAX_INPUT_CHARS:,} in one turn"
-            )
 
         async def call(reask: ReAsk | None) -> RawAnswer:
             text = prompt
             if reask is not None:
                 text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+            if len(text) > MAX_INPUT_CHARS:
+                # The whole turn's input, the correction it carries included, is what codex
+                # refuses; the prompt alone fitting is not enough (#279 review F3).
+                raise BudgetExhaustedError(
+                    f"codex: the turn's input is {len(text):,} characters; codex accepts at "
+                    f"most {MAX_INPUT_CHARS:,} in one turn"
+                )
             return await self._live_once(
                 text,
                 workdir,

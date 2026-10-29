@@ -17,7 +17,14 @@ from typing import Any
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents._codex_appserver import LiveAnswer, LiveTurn, run_live_turn
+from ppma.hyper_agent.adapters.agents import _codex_appserver as appserver
+from ppma.hyper_agent.adapters.agents import cli_agents
+from ppma.hyper_agent.adapters.agents._codex_appserver import (
+    LiveAnswer,
+    LiveTurn,
+    run_live_turn,
+)
+from ppma.hyper_agent.adapters.agents._render import render_prompt
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.harnesses._live import LiveChannel
@@ -29,14 +36,18 @@ from ppma.hyper_agent.ports import (
     TextShape,
     Usage,
 )
-from ppma.hyper_agent.ports.errors import ProviderUnavailableError
+from ppma.hyper_agent.ports.errors import (
+    BudgetExhaustedError,
+    PermanentInferenceError,
+    ProviderUnavailableError,
+)
 
 NOW = datetime(2026, 10, 29, 10, 0, tzinfo=UTC)
 
-_TURN = {"id": "turn-1", "status": "inProgress", "items": []}
-
 _JSONRPC = """
 import json, sys
+
+turns = 0
 
 def send(message):
     sys.stdout.write(json.dumps(message) + "\\n")
@@ -45,13 +56,17 @@ def send(message):
 def answer(ident, result):
     send({"id": ident, "result": result})
 
+def turn_id():
+    return "turn-%%d" %% turns
+
 def complete(text):
-    send({"method": "item/completed", "params": {"threadId": "th-1", "turnId": "turn-1",
-          "completedAtMs": 0, "item": {"type": "agentMessage", "id": "item-1", "text": text}}})
+    send({"method": "item/completed", "params": {"threadId": "th-1", "turnId": turn_id(),
+          "completedAtMs": 0, "item": {"type": "agentMessage", "id": "item-%%d" %% turns,
+          "text": text}}})
     send({"method": "thread/tokenUsage/updated", "params": {"threadId": "th-1",
-          "turnId": "turn-1", "tokenUsage": {"last": LAST, "total": LAST}}})
+          "turnId": turn_id(), "tokenUsage": {"last": LAST, "total": LAST}}})
     send({"method": "turn/completed", "params": {"threadId": "th-1",
-          "turn": {"id": "turn-1", "status": "completed", "items": []}}})
+          "turn": {"id": turn_id(), "status": "completed", "items": []}}})
 
 LAST = {"inputTokens": 7, "cachedInputTokens": 2, "outputTokens": 3,
         "reasoningOutputTokens": 0, "totalTokens": 10}
@@ -62,17 +77,19 @@ for line in sys.stdin:
     if method == "initialize":
         answer(ident, {})
     elif method == "thread/start":
-        answer(ident, {"thread": {"id": "th-1"}})
+        %(thread)s
     elif method == "turn/start":
-        answer(ident, {"turn": %(turn)s})
-        send({"method": "turn/started", "params": {"threadId": "th-1", "turn": %(turn)s}})
+        turns += 1
+        started = {"id": turn_id(), "status": "inProgress", "items": []}
+        answer(ident, {"turn": started})
+        send({"method": "turn/started", "params": {"threadId": "th-1", "turn": started}})
         %(body)s
     elif method == "turn/steer":
         %(steer)s
 """
 
 _ANSWERS_AT_ONCE = _JSONRPC % {
-    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
+    "thread": 'answer(ident, {"thread": {"id": "th-1"}})',
     "body": 'complete("the answer")',
     "steer": "pass",
 }
@@ -80,40 +97,51 @@ _ANSWERS_AT_ONCE = _JSONRPC % {
 # Answers only what the second input said: nothing is written before the steer arrives, so the
 # test sees the mailbox's message travel the whole way into the turn.
 _TAKES_A_STEER = _JSONRPC % {
-    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
+    "thread": 'answer(ident, {"thread": {"id": "th-1"}})',
     "body": "pass",
-    "steer": 'answer(ident, {"turnId": "turn-1"}); complete(message["params"]["input"][0]["text"])',
+    "steer": 'answer(ident, {"turnId": turn_id()})'
+    '; complete(message["params"]["input"][0]["text"])',
 }
 
-# Refuses the steer the way a turn that already ended does, then completes the turn it ran.
+# Refuses the steer the way a turn that already ended does, then completes the turn it ran; the
+# further turn the session starts answers with the input that turn could not take.
 _REFUSES_THE_STEER = _JSONRPC % {
-    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
-    "body": "pass",
+    "thread": 'answer(ident, {"thread": {"id": "th-1"}})',
+    "body": "if turns == 2:\n            complete(message['params']['input'][0]['text'])",
     "steer": 'send({"id": ident, "error": {"code": -32600, "message": "no active turn"}})'
     '; complete("the answer")',
 }
 
 _THE_TURN_FAILS = _JSONRPC % {
-    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
-    "body": 'send({"method": "turn/completed", "params": {"threadId": "th-1", "turn": '
-    '{"id": "turn-1", "status": "failed", "items": [], "error": {"message": "usage limit"}}}})',
+    "thread": 'answer(ident, {"thread": {"id": "th-1"}})',
+    "body": "send({'method': 'turn/completed', 'params': {'threadId': 'th-1', 'turn': "
+    "{'id': turn_id(), 'status': 'failed', 'items': [], "
+    "'error': {'message': 'usage limit'}}}})",
     "steer": "pass",
 }
 
 # Says something it marks as preamble, then the answer: the preamble is not what the turn answered.
 _SAYS_PREAMBLE_FIRST = _JSONRPC % {
-    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
-    "body": "send({'method': 'item/completed', 'params': {'threadId': 'th-1', 'turnId': "
-    "'turn-1', 'completedAtMs': 0, 'item': {'type': 'agentMessage', 'id': 'item-0', "
-    "'text': 'looking into it', 'phase': 'commentary'}}}); complete('the answer')",
+    "thread": 'answer(ident, {"thread": {"id": "th-1"}})',
+    "body": "send({'method': 'item/completed', 'params': {'threadId': 'th-1', "
+    "'turnId': turn_id(), 'completedAtMs': 0, 'item': {'type': 'agentMessage', "
+    "'id': 'item-0', 'text': 'looking into it', 'phase': 'commentary'}}}); "
+    "complete('the answer')",
     "steer": "pass",
 }
 
 # An error the server says it will retry, then a turn that completes: not the turn's failure.
 _RETRIES_AN_ERROR = _JSONRPC % {
-    "turn": '{"id": "turn-1", "status": "inProgress", "items": []}',
-    "body": "send({'method': 'error', 'params': {'threadId': 'th-1', 'turnId': 'turn-1', "
+    "thread": 'answer(ident, {"thread": {"id": "th-1"}})',
+    "body": "send({'method': 'error', 'params': {'threadId': 'th-1', 'turnId': turn_id(), "
     "'willRetry': True, 'error': {'message': 'stream closed'}}}); complete('the answer')",
+    "steer": "pass",
+}
+
+# Rejects the thread it was asked to open: the server's own refusal of the session's setup.
+_REFUSES_THE_THREAD = _JSONRPC % {
+    "thread": 'send({"id": ident, "error": {"code": -32000, "message": "unknown model gpt-9"}})',
+    "body": "pass",
     "steer": "pass",
 }
 
@@ -165,8 +193,12 @@ async def test_an_input_delivered_mid_turn_is_steered_into_it() -> None:
 
 
 @pytest.mark.anyio
-async def test_a_steer_the_turn_refuses_ends_the_session_with_its_answer() -> None:
-    """A turn that already ended refuses the steer; the answer it gave is still the answer."""
+async def test_a_steer_the_turn_refuses_runs_as_the_next_turn() -> None:
+    """A turn that already ended cannot take the steer, so the input runs as a further turn.
+
+    The harness reported the input delivered the moment the mailbox handed it over, so the
+    session owns it: dropping it would lose an instruction the Core believes ran (#279).
+    """
     inbox = LiveChannel()
     running = asyncio.create_task(run_live_turn(_turn(_REFUSES_THE_STEER, inbox)))
     for _ in range(1000):
@@ -176,7 +208,8 @@ async def test_a_steer_the_turn_refuses_ends_the_session_with_its_answer() -> No
 
     answer = await running
 
-    assert answer.text == "the answer"
+    assert answer.text == "too late", "the input the first turn refused is what ran"
+    assert answer.turn_id == "turn-2"
 
 
 @pytest.mark.anyio
@@ -217,6 +250,29 @@ async def test_an_error_the_server_will_retry_is_not_the_turns_failure() -> None
     answer = await run_live_turn(_turn(_RETRIES_AN_ERROR, LiveChannel()))
 
     assert answer.text == "the answer"
+
+
+@pytest.mark.anyio
+async def test_a_server_that_refuses_the_setup_is_a_provider_failure_that_names_its_reason() -> (
+    None
+):
+    """An error response to ``thread/start`` is the provider's refusal, not a client exception."""
+    with pytest.raises(ProviderUnavailableError) as failed:
+        await run_live_turn(_turn(_REFUSES_THE_THREAD, LiveChannel()))
+
+    assert "unknown model gpt-9" in str(failed.value)
+    assert failed.value.reason == "unknown model gpt-9"
+
+
+@pytest.mark.anyio
+async def test_an_answer_past_the_size_cap_fails_the_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live path bounds an answer like every other CLI adapter: it never returns more."""
+    monkeypatch.setattr(appserver, "MAX_ANSWER_CHARS", 5)
+
+    with pytest.raises(PermanentInferenceError):
+        await run_live_turn(_turn(_ANSWERS_AT_ONCE, LiveChannel()))
 
 
 class _RecordingLive:
@@ -296,6 +352,28 @@ async def test_a_shape_failure_re_asks_without_replaying_what_already_ran(
     assert len(runner.turns) == 2, "a broken answer is re-asked once"
     assert runner.turns[1].replay == ()
     assert "PREVIOUS ANSWER" in runner.turns[1].prompt
+
+
+@pytest.mark.anyio
+async def test_a_re_ask_past_the_input_limit_fails_it_before_it_is_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The correction is part of the turn's input: it is measured with the prompt, not alone."""
+    runner = _RecordingLive("not json")
+    agent = _agent(runner, tmp_path)
+    request = AskRequest(
+        task="mission.run",
+        instructions="work",
+        question="do",
+        shape=JsonShape(schema={"type": "object"}),
+        live=LiveChannel(),
+    )
+    monkeypatch.setattr(cli_agents, "MAX_INPUT_CHARS", len(render_prompt(request)))
+
+    with pytest.raises(BudgetExhaustedError):
+        await agent.ask(request)
+
+    assert len(runner.turns) == 1, "the re-ask never reached the server"
 
 
 @pytest.mark.anyio

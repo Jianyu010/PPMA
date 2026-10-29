@@ -1,4 +1,4 @@
-"""Codex's app server over stdio: one turn that takes input while it runs (#279).
+"""Codex's app server over stdio: turns that take input while they run (#279).
 
 ``codex exec`` takes one prompt and exits, so a mission on codex has no channel for input that
 arrives while it runs: its dispatch declares nothing and the Core keeps the input for the
@@ -8,6 +8,11 @@ with an id, and ``turn/steer`` adds input to the turn that is still running, ref
 stdio: it opens a thread, asks for one turn, writes each input the mailbox hands over as a steer
 on that turn, and ends the session on ``turn/completed`` — the last moment at which the session
 could still have run the input it was given.
+
+An input is taken from the mailbox before the server has agreed to it, and the harness reports it
+delivered that moment, so the session owns it from then on. A steer the server refuses (the turn
+ended first) or does not answer hands the text back to the session, which runs it as one further
+turn on the same thread rather than dropping an instruction the Core believes ran.
 
 The shapes are Codex's own, from ``codex app-server generate-json-schema``: the fields sent and
 read below are the ones that schema requires. A request the server sends that this client does
@@ -20,8 +25,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -56,13 +62,19 @@ ANSWER = "agentMessage"
 COMMENTARY = "commentary"
 """The ``phase`` of an assistant message that is preamble: the turn may say more after it."""
 
+MAX_ANSWER_CHARS = 1024 * 1024
+"""One answer's size, the same cap every other CLI adapter puts on a mission's result."""
+
+MAX_ANSWER_EVENTS = 100_000
+"""How many items one turn may report before the session stops following it."""
+
 
 @dataclass(frozen=True, slots=True)
 class LiveTurn:
-    """One app-server session asked for a mission, whose turn takes input while it runs.
+    """One app-server session asked for a mission, whose turns take input while they run.
 
-    ``prompt`` is the ask's rendered body, sent as the first user input of the turn; ``inbox`` is
-    the mailbox the session reads while it works, taken from ``AskRequest.live``. ``replay`` is
+    ``prompt`` is the ask's rendered body, sent as the first turn's user input; ``inbox`` is the
+    mailbox the session reads while it works, taken from ``AskRequest.live``. ``replay`` is
     input a previous session of the same ask already took: the mailbox consumed it rather than
     leaving it queued, so this session has to run it too, before anything new arrives.
     """
@@ -81,7 +93,7 @@ class LiveTurn:
 
 @dataclass(frozen=True, slots=True)
 class LiveAnswer:
-    """What one app-server turn answered, with the thread and turn it ran in."""
+    """What one app-server session answered, with the thread and turn it ran in."""
 
     text: str
     usage: Usage
@@ -104,6 +116,18 @@ class _Ended(Exception):
     """The child stopped before the request it was serving was answered."""
 
 
+@dataclass(slots=True)
+class _Turn:
+    """The turn the session is running now: what it said, what it cost, how it ended."""
+
+    ident: str = ""
+    answer: str | None = None
+    usage: Usage | None = None
+    failure: str | None = None
+    items: int = 0
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+
+
 class _Server:
     """The child's JSON-RPC channel: numbered requests, notifications, and its stdout loop."""
 
@@ -112,14 +136,12 @@ class _Server:
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._next = 0
         self._write = asyncio.Lock()
+        self._sends: set[asyncio.Task[None]] = set()
+        self._finished: set[str] = set()
         self.stderr = bytearray()
         self.exited = asyncio.Event()
-        self.completed = asyncio.Event()
         self.thread_id = ""
-        self.turn_id = ""
-        self.answer: str | None = None
-        self.usage: Usage | None = None
-        self.failure: str | None = None
+        self.turn = _Turn()
         self.broken: str | None = None
         """A stream this client cannot follow (a malformed or oversized message), not a turn's."""
 
@@ -154,7 +176,7 @@ class _Server:
                 self._message(line)
         except ValueError:
             # The line grew past the stream limit: the session cannot be followed any more.
-            self.broken = "app-server message exceeds the stream limit"
+            self.broken = "codex: app-server message exceeds the stream limit"
         except PermanentInferenceError as exc:
             self.broken = str(exc)
         finally:
@@ -181,7 +203,9 @@ class _Server:
                 # A request from the server: an approval this client does not implement. The
                 # error is its "no" — nothing here ever approves on the mission's behalf.
                 not_supported = {"id": ident, "error": {"code": -32601, "message": "not supported"}}
-                asyncio.get_running_loop().create_task(self._quiet_send(not_supported))
+                task = asyncio.get_running_loop().create_task(self._quiet_send(not_supported))
+                self._sends.add(task)
+                task.add_done_callback(self._sends.discard)
             return
         if ident is None:
             return
@@ -199,34 +223,100 @@ class _Server:
         with contextlib.suppress(BrokenPipeError, ConnectionResetError, ValueError):
             await self.send(message)
 
+    async def stop_sends(self) -> None:
+        """End the replies still going out: nothing they say can change the session now."""
+        for task in list(self._sends):
+            task.cancel()
+        if self._sends:
+            await asyncio.gather(*self._sends, return_exceptions=True)
+
+    def _current(self, turn_id: Any) -> _Turn | None:
+        """The session's turn, or ``None`` when the event names one that is no longer running."""
+        if isinstance(turn_id, str) and turn_id and self.turn.ident:
+            return self.turn if turn_id == self.turn.ident else None
+        return self.turn
+
     def _notification(self, method: str, params: Any) -> None:
         params = params if isinstance(params, dict) else {}
         if method == "turn/started":
-            self.turn_id = _ident(params.get("turn")) or self.turn_id
-        elif method == "item/completed":
-            item = params.get("item")
-            if isinstance(item, dict) and item.get("type") == ANSWER:
-                text = item.get("text")
-                if not isinstance(text, str):
-                    raise PermanentInferenceError("codex: malformed agent answer event")
-                # The newest answer is the turn's: a steer mid-turn lets the model say more. A
-                # message the server marks as commentary is preamble it may still add to, so it
-                # becomes the answer only when the turn says nothing else.
-                if item.get("phase") != COMMENTARY or self.answer is None:
-                    self.answer = text
-        elif method == "thread/tokenUsage/updated":
-            self.usage = _usage(params.get("tokenUsage")) or self.usage
-        elif method == "error":
+            turn = self._current(_ident(params.get("turn")))
+            if turn is not None:
+                turn.ident = _ident(params.get("turn")) or turn.ident
+            return
+        if method == "item/completed":
+            turn = self._current(params.get("turnId"))
+            if turn is not None:
+                self._item(turn, params.get("item"))
+            return
+        if method == "thread/tokenUsage/updated":
+            turn = self._current(params.get("turnId"))
+            if turn is not None:
+                turn.usage = _usage(params.get("tokenUsage")) or turn.usage
+            return
+        if method == "error":
             # An error the server says it will retry is not the turn's failure; the turn that
             # ends still decides, through its own status.
-            if not params.get("willRetry"):
-                self.failure = _reason_of(params.get("error")) or self.failure
-        elif method == "turn/completed":
-            turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
-            self.turn_id = _ident(turn) or self.turn_id
-            if turn.get("status") == "failed":
-                self.failure = _reason_of(turn.get("error")) or "the turn failed"
-            self.completed.set()
+            turn = self._current(params.get("turnId"))
+            if turn is not None and not params.get("willRetry"):
+                turn.failure = _reason_of(params.get("error")) or turn.failure
+            return
+        if method == "turn/completed":
+            ended = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+            ident = _ident(ended)
+            stale = ident in self._finished or (bool(self.turn.ident) and ident != self.turn.ident)
+            if ident and stale:
+                return  # a completion for a turn that is no longer the session's
+            if ident:
+                self._finished.add(ident)
+                self.turn.ident = ident
+            if ended.get("status") == "failed":
+                self.turn.failure = _reason_of(ended.get("error")) or "the turn failed"
+            self.turn.done.set()
+
+    def _item(self, turn: _Turn, item: Any) -> None:
+        """Read one completed item: the turn's answer is the newest message that is not preamble."""
+        turn.items += 1
+        if turn.items > MAX_ANSWER_EVENTS:
+            raise PermanentInferenceError("codex: the turn reported too many items")
+        if not isinstance(item, dict) or item.get("type") != ANSWER:
+            return
+        text = item.get("text")
+        if not isinstance(text, str):
+            raise PermanentInferenceError("codex: malformed agent answer event")
+        if len(text) > MAX_ANSWER_CHARS:
+            raise PermanentInferenceError(
+                f"codex: the answer is over the {MAX_ANSWER_CHARS:,}-character limit"
+            )
+        # A steer mid-turn lets the model say more, so the newest message is the turn's answer —
+        # except one the server marks as commentary, which is preamble it may still add to.
+        if item.get("phase") != COMMENTARY or turn.answer is None:
+            turn.answer = text
+
+
+class _Pump:
+    """The mailbox reader of one session, and the input a turn could not take yet.
+
+    A message is taken from the mailbox as soon as it can be steered, and the harness reports it
+    delivered that moment (ADR-0044 §6.2). So a message the server will not put into the running
+    turn is held here instead of dropped, and the session runs it as one further turn.
+    """
+
+    def __init__(self) -> None:
+        self.held: list[str] = []
+        self.inflight = 0
+        self.reading = False
+        self.crashed: BaseException | None = None
+        self.done = asyncio.Event()
+        self._changed = asyncio.Event()
+
+    def _wake(self) -> None:
+        self._changed.set()
+
+    async def settle(self) -> None:
+        """Wait until no steer is in flight: the pump is reading for input, or it has stopped."""
+        while not self.done.is_set() and not (self.reading and not self.inflight):
+            self._changed.clear()
+            await self._changed.wait()
 
 
 def _ident(value: Any) -> str:
@@ -271,13 +361,31 @@ def _token(value: Any) -> int | None:
     return None
 
 
-async def run_live_turn(call: LiveTurn) -> LiveAnswer:
-    """Run one codex turn over the app server, taking the mailbox's input while it runs.
+def _plus(total: Usage, more: Usage) -> Usage:
+    """The token counts of every turn of one session, added up."""
+    return Usage(
+        input_tokens=total.input_tokens + more.input_tokens,
+        output_tokens=total.output_tokens + more.output_tokens,
+        cache_read_tokens=_summed(total.cache_read_tokens, more.cache_read_tokens),
+    )
 
-    The first input opens the turn; each later one is a ``turn/steer`` on the same turn, so the
-    model sees it before it answers. The mailbox is closed the moment ``turn/completed`` arrives,
-    because nothing after it could run: a delivery refused then is one the Core keeps for the
-    mission's next turn (ADR-0044 §6.2) rather than one accepted for a turn that never comes.
+
+def _summed(left: int | None, right: int | None) -> int | None:
+    """Two optional counts added: ``None`` when neither was reported."""
+    if left is None and right is None:
+        return None
+    return (left or 0) + (right or 0)
+
+
+async def run_live_turn(call: LiveTurn) -> LiveAnswer:
+    """Run one codex session for a mission, taking the mailbox's input while its turns run.
+
+    The prompt opens the first turn; each input the mailbox hands over is a ``turn/steer`` on the
+    turn that is running, so the model sees it before it answers, and one the turn cannot take
+    runs as one further turn on the same thread. The mailbox is closed the moment the session's
+    last turn completes, because nothing after it could run: a delivery refused then is one the
+    Core keeps for the mission's next turn (ADR-0044 §6.2) rather than one accepted for a turn
+    that never comes.
     """
     process = await spawn_cli(call.argv, call.env, call.cwd, limit=MAX_STDOUT_LINE)
     server = _Server(process)
@@ -287,17 +395,21 @@ async def run_live_turn(call: LiveTurn) -> LiveAnswer:
         async with asyncio.timeout(call.timeout):
             try:
                 await _handshake(server)
-                await _turn(server, call)
+                await _open_thread(server, call)
+                answer = await _session(server, call)
             except _Ended as exc:
                 # The child stopped while a request was still waiting for its answer.
                 raise _exited(server) from exc
-            answer = _answer(server)
+            except _Refused as exc:
+                # The server answered a request of the session's setup with an error of its own.
+                raise _refused(str(exc)) from exc
         await _closed(process)
         return answer
     except TimeoutError:
         raise
     finally:
         call.inbox.close()
+        await server.stop_sends()
         for task in (reading, errors):
             task.cancel()
         await asyncio.gather(reading, errors, return_exceptions=True)
@@ -305,15 +417,15 @@ async def run_live_turn(call: LiveTurn) -> LiveAnswer:
 
 
 async def _handshake(server: _Server) -> None:
-    """Introduce the client and open the thread this mission's turn runs in."""
+    """Introduce the client and open the thread this mission's turns run in."""
     await server.request(
         "initialize", {"clientInfo": {"name": CLIENT_NAME, "version": CLIENT_VERSION}}
     )
     await server.send({"method": "initialized"})
 
 
-async def _turn(server: _Server, call: LiveTurn) -> None:
-    """Open the thread, start the turn with the prompt, and pump the mailbox into it."""
+async def _open_thread(server: _Server, call: LiveTurn) -> None:
+    """Open the ephemeral thread the mission's turns run in."""
     thread = await server.request(
         "thread/start",
         {
@@ -327,57 +439,113 @@ async def _turn(server: _Server, call: LiveTurn) -> None:
     server.thread_id = _ident(thread.get("thread"))
     if not server.thread_id:
         raise PermanentInferenceError("codex: app-server did not name a thread")
-    started = await server.request(
-        "turn/start",
-        {
-            "threadId": server.thread_id,
-            "input": [{"type": "text", "text": call.prompt}],
-            **({"effort": call.effort} if call.effort else {}),
-        },
-    )
-    server.turn_id = _ident(started.get("turn")) or server.turn_id
-    pump = asyncio.create_task(_pump(server, call), name="codex-app-server-input")
+
+
+async def _session(server: _Server, call: LiveTurn) -> LiveAnswer:
+    """Run the session's turns: the prompt's, then one for input a turn could not take.
+
+    A turn that cannot take an input (it ended first, or the server never answered) hands that
+    text back to the pump, and the session runs it as a further turn on the same thread: an input
+    the mailbox accepted is one the engine runs, whatever turn it lands in.
+    """
+    pump = _Pump()
+    pumping = asyncio.create_task(_pump(pump, call, server), name="codex-app-server-input")
+    usage = Usage()
+    inputs: tuple[str, ...] = (call.prompt,)
     try:
-        await _ended(server)
+        while True:
+            await _start_turn(server, inputs, call)
+            await _ended(server)
+            answer = _answer(server)
+            usage = _plus(usage, answer.usage)
+            await pump.settle()
+            if pump.crashed is not None:
+                raise pump.crashed
+            if not pump.held:
+                return LiveAnswer(
+                    text=answer.text,
+                    usage=usage,
+                    thread_id=server.thread_id,
+                    turn_id=answer.turn_id,
+                )
+            inputs = tuple(pump.held)
+            pump.held.clear()
     finally:
         call.inbox.close()
-        pump.cancel()
-        await asyncio.gather(pump, return_exceptions=True)
+        pumping.cancel()
+        await asyncio.gather(pumping, return_exceptions=True)
 
 
-async def _pump(server: _Server, call: LiveTurn) -> None:
-    """Write every input the mailbox hands over as a steer on the turn that is running."""
+async def _pump(pump: _Pump, call: LiveTurn, server: _Server) -> None:
+    """Steer every input the mailbox hands over, holding the one the turn will not take."""
+    todo = deque(call.replay)
     try:
-        for message in call.replay:
-            if not await _steer(server, message):
+        while todo:
+            replayed = todo.popleft()
+            if not await _steer(pump, server, replayed):
+                pump.held.extend([replayed, *todo])
                 return
         while True:
+            pump.reading = True
+            pump._wake()
             text = await call.inbox.take()
-            if text is None or not await _steer(server, text):
+            pump.reading = False
+            if text is None:
+                return
+            if not await _steer(pump, server, text):
+                pump.held.append(text)
                 return
     except (BrokenPipeError, ConnectionResetError, ValueError, _Ended):
         return  # the session ended first; whatever it answered is what the turn has
+    except Exception as exc:  # a bug here must not pass as the turn's answer
+        pump.crashed = exc
+    finally:
+        pump.done.set()
+        pump._wake()
 
 
-async def _steer(server: _Server, text: str) -> bool:
-    """Add ``text`` to the running turn; ``False`` once the server refuses (the turn is over)."""
+async def _steer(pump: _Pump, server: _Server, text: str) -> bool:
+    """Add ``text`` to the running turn; ``False`` once the turn cannot take it."""
+    pump.inflight += 1
+    pump._wake()
     try:
         await server.request(
             "turn/steer",
             {
                 "threadId": server.thread_id,
-                "expectedTurnId": server.turn_id,
+                "expectedTurnId": server.turn.ident,
                 "input": [{"type": "text", "text": text}],
             },
         )
     except _Refused:
         return False
+    except TimeoutError:
+        # The server never said whether the turn took it. Running it again in a further turn is
+        # the reading that cannot lose an instruction the mailbox has already handed over.
+        return False
+    finally:
+        pump.inflight -= 1
+        pump._wake()
     return True
 
 
+async def _start_turn(server: _Server, inputs: tuple[str, ...], call: LiveTurn) -> None:
+    """Start one turn whose user input is ``inputs``."""
+    server.turn = _Turn()
+    started = await server.request(
+        "turn/start",
+        {
+            "threadId": server.thread_id,
+            "input": [{"type": "text", "text": text} for text in inputs],
+            **({"effort": call.effort} if call.effort else {}),
+        },
+    )
+    server.turn.ident = _ident(started.get("turn")) or server.turn.ident
+
+
 async def _ended(server: _Server) -> None:
-    """Wait until the turn completes or the child stops; whichever comes first decides."""
-    completed = asyncio.create_task(server.completed.wait(), name="codex-turn-completed")
+    """Wait until the current turn completes or the child stops; whichever comes first decides."""
+    completed = asyncio.create_task(server.turn.done.wait(), name="codex-turn-completed")
     exited = asyncio.create_task(server.exited.wait(), name="codex-app-server-exit")
     try:
         await asyncio.wait({completed, exited}, return_when=asyncio.FIRST_COMPLETED)
@@ -388,22 +556,32 @@ async def _ended(server: _Server) -> None:
 
 def _answer(server: _Server) -> LiveAnswer:
     """The turn's answer, or the failure that stands in for it."""
+    turn = server.turn
     if server.broken is not None:
-        raise PermanentInferenceError(f"codex: {server.broken}")
-    if server.failure is not None:
-        error = ProviderUnavailableError(f"codex: provider reported failure: {server.failure}")
-        error.reason = server.failure
+        raise PermanentInferenceError(server.broken)
+    if turn.failure is not None:
+        error = ProviderUnavailableError(f"codex: provider reported failure: {turn.failure}")
+        error.reason = turn.failure
         raise error
-    if not server.completed.is_set():
+    if not turn.done.is_set():
         raise _exited(server)
-    if server.answer is None:
+    if turn.answer is None:
         raise PermanentInferenceError("codex: no completed model answer")
     return LiveAnswer(
-        text=server.answer,
-        usage=server.usage or Usage(),
+        text=turn.answer,
+        usage=turn.usage or Usage(),
         thread_id=server.thread_id,
-        turn_id=server.turn_id,
+        turn_id=turn.ident,
     )
+
+
+def _refused(reason: str) -> ProviderUnavailableError:
+    """The server refused a setup request: its own words, as the provider being unavailable."""
+    error = ProviderUnavailableError(
+        "codex: app-server refused the session" + (f": {reason}" if reason else "")
+    )
+    error.reason = reason or None
+    return error
 
 
 def _exited(server: _Server) -> ProviderUnavailableError:
@@ -429,7 +607,7 @@ async def _read_stderr(process: asyncio.subprocess.Process, server: _Server) -> 
 
 
 async def _closed(process: asyncio.subprocess.Process) -> None:
-    """Close the child's input now that its turn is answered, and give it ``EXIT_GRACE``."""
+    """Close the child's input now that its last turn is answered, and give it ``EXIT_GRACE``."""
     if process.stdin is not None:
         with contextlib.suppress(Exception):
             process.stdin.close()
