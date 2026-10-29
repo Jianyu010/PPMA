@@ -1104,8 +1104,13 @@ async def test_a_job_that_names_no_window_launches_the_runtime_without_one() -> 
 
 
 @pytest.mark.anyio
-async def test_a_launch_that_never_answers_is_failed_and_the_process_is_still_named() -> None:
-    """The process exists from the moment it starts, so the record says so before the wait."""
+async def test_a_launch_that_never_answers_is_failed_and_the_process_is_stopped() -> None:
+    """A runtime PPMA started for an install that ended without a model is nobody's but PPMA's.
+
+    Detach and delete are the only other stop paths and both need a binding or a ready model,
+    which a failed install has neither of: leaving the process running would hand the owner a
+    runtime they cannot stop from the card, holding the port and the model's memory (D11, D12).
+    """
     jobs = _jobs()
     job = jobs.start(_request())
     launcher = FakeLauncher(comes_up=False)
@@ -1114,8 +1119,32 @@ async def test_a_launch_that_never_answers_is_failed_and_the_process_is_still_na
     assert done.phase is InstallPhase.FAILED
     assert done.error is InstallError.START_FAILED
     assert "pid 777" in (done.error_detail or "")
-    assert done.managed is not None
-    assert done.managed.pid == 777
+    assert [handle.pid for handle in launcher.stops] == [777]
+    assert launcher.up is False
+    assert done.managed is None, "a pid that outlived its process may never be kept"
+
+
+@pytest.mark.anyio
+async def test_the_record_names_the_launched_process_while_ppma_waits_on_it() -> None:
+    """D12: recorded before the health wait, so a stop arriving during the wait can find it."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    launcher = FakeLauncher(comes_up=False)
+    named: list[int | None] = []
+
+    class _Watching(BootableRuntime):
+        """The record as it stands at each ask: what a stop asked for now would find."""
+
+        def version(self) -> str:
+            stored = jobs.get(job.job_id)
+            handle = None if stored is None else stored.managed
+            named.append(None if handle is None else handle.pid)
+            return super().version()
+
+    runner = InstallRunner(jobs, _Watching(launcher), launcher=launcher, ready_seconds=0.01)
+    await runner.run(job.job_id)
+    assert None in named, "the probe before the launch finds nothing started yet"
+    assert 777 in named, "and every ask after it names the process, before the service answers"
 
 
 @pytest.mark.anyio
@@ -1142,8 +1171,12 @@ async def test_a_runtime_that_may_not_bind_that_endpoint_is_refused_not_launched
 
 
 @pytest.mark.anyio
-async def test_a_cancel_during_the_launch_keeps_the_process_on_the_record() -> None:
-    """A process already started outlives the decision to stop, so it must remain stoppable."""
+async def test_a_cancel_during_the_launch_stops_the_process_it_already_started() -> None:
+    """The decision to stop the install also ends the runtime PPMA started for it.
+
+    The process is real from the moment it starts, so the record names it before anything else
+    happens; what makes it safe to leave named for that instant is that the job ends it here.
+    """
     jobs = _jobs()
     job = jobs.start(_request())
 
@@ -1153,8 +1186,48 @@ async def test_a_cancel_during_the_launch_keeps_the_process_on_the_record() -> N
     launcher = FakeLauncher(on_start=cancel)
     done = await InstallRunner(jobs, BootableRuntime(launcher), launcher=launcher).run(job.job_id)
     assert done.phase is InstallPhase.CANCELLED
-    assert done.managed is not None
-    assert done.managed.pid == 777
+    assert [handle.pid for handle in launcher.stops] == [777]
+    assert done.managed is None
+
+
+@pytest.mark.anyio
+async def test_a_model_failing_its_checks_stops_the_runtime_the_install_launched() -> None:
+    """An install can fail long after the launch; the process it started still has no owner."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+
+    class _Unfit(BootableRuntime):
+        """The service comes up, then the first synthetic answer shows the model will not do."""
+
+        def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
+            raise LocalRuntimeError("the model answered too slowly to be useful here")
+
+    launcher = FakeLauncher()
+    done = await InstallRunner(jobs, _Unfit(launcher), launcher=launcher).run(job.job_id)
+    assert done.phase is InstallPhase.FAILED
+    assert done.error is InstallError.BENCHMARK_FAILED
+    assert [handle.pid for handle in launcher.stops] == [777]
+    assert done.managed is None
+
+
+@pytest.mark.anyio
+async def test_a_failure_on_a_runtime_the_owner_runs_stops_nothing() -> None:
+    """D11: only a process PPMA started may be stopped; a reused service belongs to the owner."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+
+    class _Unfit(FakeRuntime):
+        """A service that was already answering, and then refuses the synthetic checks."""
+
+        def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
+            raise LocalRuntimeError("the model answered too slowly to be useful here")
+
+    launcher = FakeLauncher()
+    done = await InstallRunner(jobs, _Unfit(pulled=_landed()), launcher=launcher).run(job.job_id)
+    assert done.phase is InstallPhase.FAILED
+    assert done.error is InstallError.BENCHMARK_FAILED
+    assert launcher.starts == [], "the service already answered, so nothing was started"
+    assert launcher.stops == []
 
 
 # ------------------------------------------------------------------ whose bytes are these (D15)

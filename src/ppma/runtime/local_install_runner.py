@@ -17,6 +17,10 @@ Three rules shape the walk:
 * A stop is not a failure. A pause or a cancel is the owner's decision, so the transfer aborts
   through the progress callback and the record keeps whatever phase it was moved to; the bytes
   already on disk stay for the next attempt.
+* A runtime PPMA started for a job that ends without a model is ended by that same job. Detach and
+  delete are the only other stop paths, and both need a binding or a ready model: an install that
+  failed or was cancelled has neither, so the process would otherwise keep running with nobody able
+  to name it (D11, D12).
 
 Blocking calls run in a worker thread so the loop that accepted the job is not held for the length
 of a download. ``starting`` prefers what is already there: a runtime answering on the configured
@@ -57,6 +61,9 @@ not a reply: the interactive 30-second budget belongs to answering the owner (§
 
 _POLL_SECONDS = 0.5
 """How often the wait above asks again; a launched daemon binds its port in well under a second."""
+
+_ABANDONED = frozenset({InstallPhase.CANCELLED, InstallPhase.FAILED})
+"""Phases in which an install ended without a model, so the runtime it started ends with it."""
 
 
 class _Stopped(Exception):
@@ -102,9 +109,56 @@ class InstallRunner:
             raise KeyError(f"no install job {job_id}")
         for _ in range(len(InstallPhase) + 1):
             if job.phase in FINISHED or job.phase is InstallPhase.PAUSED:
-                return job
+                break
             job = await self._step(job)
-        return job
+        return await self._settled(job)
+
+    async def _settled(self, job: InstallJob) -> InstallJob:
+        """End the runtime this job started when the job itself ended without a model.
+
+        A failed or a cancelled install has no binding and no ready model, so detach and delete —
+        the only other stop paths — can never reach the process this job launched. Left alone it
+        would be a runtime PPMA started, holding the port and the model's memory, that the owner
+        has no action to stop. A job that reused a service already answering carries no handle, so
+        the owner's own daemon is never touched (D11, D12).
+        """
+        if job.managed is None or job.phase not in _ABANDONED:
+            return job
+        return await self._stop_launched(job)
+
+    async def _stop_launched(self, job: InstallJob) -> InstallJob:
+        """Stop the process on the record, and forget the handle once it is proved gone.
+
+        Dropped only when the host answers that the process ended, for the same reason a finished
+        stop drops it: a pid outlives its process and the system hands it out again, so a kept
+        handle could make a later runtime look like the one PPMA launched (D11). A stop that
+        cannot be made — it already exited, that pid now belongs to something else, the platform
+        refused — keeps the handle on the record, where detach, delete or the next start finds it.
+        """
+        handle = job.managed
+        assert handle is not None  # the caller checked
+        assert self._launcher is not None  # a handle means a launcher started this process
+        try:
+            stopped = await asyncio.to_thread(self._launcher.stop, handle)
+        except OSError:
+            logger.warning(
+                "install %s: could not stop pid %s, started for an install that ended",
+                job.job_id,
+                handle.pid,
+                exc_info=True,
+            )
+            return job
+        if not stopped:
+            logger.info(
+                "install %s: pid %s is no longer the runtime PPMA started", job.job_id, handle.pid
+            )
+            return job
+        logger.info(
+            "install %s: stopped pid %s, which this install started and does not use",
+            job.job_id,
+            handle.pid,
+        )
+        return self._jobs.forget_managed(job.job_id)
 
     # ------------------------------------------------------------------ the walk
 
@@ -238,8 +292,8 @@ class InstallRunner:
             return self._fail(job, InstallError.START_FAILED, _sentence(exc))
         recorded = self._jobs.record_managed(job.job_id, handle)
         if recorded.phase is not job.phase:
-            # The owner cancelled while the process was starting; it exists, so it is recorded,
-            # and the stop path can find it even though the job no longer walks.
+            # The owner cancelled while the process was starting: it exists from the moment it
+            # starts, so the record names it first and ``_settled`` ends it on the way out.
             return recorded
         ready = await self._wait_for_service()
         if ready is None:
