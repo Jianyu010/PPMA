@@ -1,0 +1,12 @@
+id: connector-calendar
+title: Calendar connector effects, cursors and permission recovery
+goal: The real Google Calendar connector executes PPMA's writes against a stub upstream
+  once, verifies them, and refuses a revoked grant with no effect and an honest receipt.
+family: apps
+feature_issue: 2050
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: Connector edge cases join the weekly lane on the offline fake row; the real
+  provider matrix stays with the biweekly slice (#2050).
+hard_invariants: default

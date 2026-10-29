@@ -1,0 +1,34 @@
+id: gcal-add-block-verified-upstream
+title: An add_block executes upstream once and its echo is deduplicated
+tier: weekly
+status: probation
+# Executed by connector_entrypoint.py (#2050): a fresh PPMA on loopback (fake engine, zero
+# model calls) provisions the real gcal connector with its real manifest and a minted app
+# token; the case's request makes the fake engine issue one gcal.add_block, the connector
+# executes it against the FakeCalendar stub upstream, and one sync (the webhook's offline
+# equivalent) proves the write's echo is deduplicated: no gcal.event_changed, no
+# gcal.write_verified, exactly one upstream insert. Probation until trusted Weekly evidence.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget: {calls: 4, minutes: 6}
+setup: {connector: gcal}
+steps:
+  - request: Put a block on my calendar.
+  - wait: settled
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: gcal, type: gcal.add_block, count: 1}
+  - ledger: {kind: outcome, app: gcal, type: gcal.add_block, where: {status: executed}, count: 1}
+  - ledger: {kind: event, app: gcal, type: gcal.event_changed, count: 0}
+  - ledger: {kind: event, app: gcal, type: gcal.write_verified, count: 0}
+  - upstream: {calls: {method: POST, path: /calendar/v3/calendars/primary/events}, count: 1}
+  - upstream: {events: {where: {summary: Scenario connector block}}, count: 1}
+  - artifact: {pattern: offline-calendar-upstream-token, count: 0}
+source_tests:
+  - connectors/gcal/tests/test_calendar.py
+  - conformance/src/ppma_conformance/fake_calendar.py
+  - conformance/src/ppma_conformance/suite/test_calendar_connector.py

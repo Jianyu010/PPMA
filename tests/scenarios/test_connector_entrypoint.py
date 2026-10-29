@@ -1,0 +1,235 @@
+"""#2050: the connector entrypoint, proved on the fake row (no model call, invariant 12).
+
+Each checked-in connector-calendar case runs end to end offline: a fresh PPMA serves on
+loopback with the fake engine, the real ``ppma_gcal`` connector runs against the ``FakeCalendar``
+stub upstream, and the case's steps and predicates evaluate against what actually happened —
+the write that landed upstream once, the echo that was deduplicated, and the revoked grant that
+left no effect with an honest rejected receipt. Unsupported shapes are refused before any
+build, and the new ``sync`` step and ``upstream`` predicate shapes fail closed.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.scenarios import connector_entrypoint as connector
+from tests.scenarios.invariants import REQUIRED_FILES
+from tests.scenarios.schema import Case, Scenario, load_reservoir
+
+ROOT = Path(__file__).resolve().parents[2]
+ENTRYPOINT = "tests/scenarios/connector_entrypoint.py::run_case"
+
+
+def _case(case_id: str) -> tuple[Scenario, Case]:
+    for scenario, cases in load_reservoir(ROOT / "tests" / "scenarios"):
+        for case, _ in cases:
+            if case.id == case_id:
+                return scenario, case
+    raise AssertionError(case_id)
+
+
+def _checked_in(case_id: str) -> Case:
+    return _case(case_id)[1]
+
+
+def _fake_context(tmp_path: Path) -> dict[str, Any]:
+    return {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+
+
+def test_the_add_block_case_runs_on_the_fake_row(tmp_path: Path) -> None:
+    """The effect executes upstream once; the echo is deduplicated; no token leaks."""
+    case = _checked_in("gcal-add-block-verified-upstream")
+    receipt = connector.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True, True, True, True]
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    evidence = {p.name for p in tmp_path.iterdir()}
+    assert set(REQUIRED_FILES) <= evidence
+    assert {"manifests.json", "upstream.json", "flow.json"} <= evidence
+    upstream = (tmp_path / "upstream.json").read_text(encoding="utf-8")
+    assert upstream.count("POST") == 1, "exactly one provider write, verified upstream"
+
+
+def test_the_revoked_grant_case_runs_on_the_fake_row(tmp_path: Path) -> None:
+    """The refused grant leaves no upstream effect and an explained rejected outcome."""
+    case = _checked_in("gcal-revoked-grant-add-refused")
+    receipt = connector.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True, True]
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    ledger = (tmp_path / "ledger.json").read_text(encoding="utf-8")
+    assert '"status": "rejected"' in ledger
+
+
+def _mutated(case: Case, **fields: Any) -> dict[str, Any]:
+    body = case.model_dump(mode="json")
+    body.update(fields)
+    return body
+
+
+def test_a_live_backend_is_blocked_before_any_build(tmp_path: Path) -> None:
+    case = _checked_in("gcal-add-block-verified-upstream").model_dump(mode="json")
+    receipt = connector.run_case(
+        case,
+        {
+            "backend": "openai-compat",
+            "agent": "openai",
+            "max_calls": 4,
+            "artifact_dir": str(tmp_path),
+        },
+    )
+    assert receipt == {
+        "blocked": "no connector entrypoint for backend 'openai-compat' "
+        "(this slice runs the fake row)",
+        "calls_used": 0,
+    }
+
+
+def test_a_misconfigured_fake_row_raises(tmp_path: Path) -> None:
+    case = _checked_in("gcal-add-block-verified-upstream").model_dump(mode="json")
+    with pytest.raises(ValueError, match="fake agent"):
+        connector.run_case(
+            case,
+            {"backend": "fake", "agent": "openai", "max_calls": 0, "artifact_dir": str(tmp_path)},
+        )
+    with pytest.raises(ValueError, match="fake agent"):
+        connector.run_case(
+            case,
+            {"backend": "fake", "agent": "fake", "max_calls": 1, "artifact_dir": str(tmp_path)},
+        )
+
+
+@pytest.mark.parametrize(
+    ("case_id", "change", "reason"),
+    [
+        (
+            "gcal-add-block-verified-upstream",
+            {"setup": {"connector": "gmail"}},
+            "connector 'gmail'",
+        ),
+        (
+            "gcal-add-block-verified-upstream",
+            {"setup": {"connector": "gcal", "grant": "expired"}},
+            "grant",
+        ),
+        (
+            "gcal-add-block-verified-upstream",
+            {"steps": [{"request": "a"}, {"request": "b"}]},
+            "exactly one request",
+        ),
+        (
+            "gcal-add-block-verified-upstream",
+            {"steps": [{"request": "a"}, {"restart": True}]},
+            "step restart",
+        ),
+        (
+            "gcal-add-block-verified-upstream",
+            {"steps": [{"request": "a"}, {"wait": {"seconds": 1}}]},
+            "only wait: settled",
+        ),
+        (
+            "gcal-add-block-verified-upstream",
+            {"predicates": [{"surface": {"category": "fact"}}]},
+            "predicate surface",
+        ),
+        (
+            "gcal-add-block-verified-upstream",
+            {"predicates": [{"ledger": {"kind": "event", "nope": 1}}]},
+            "predicate ledger",
+        ),
+    ],
+)
+def test_an_unsupported_case_is_blocked_before_any_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_id: str,
+    change: dict[str, Any],
+    reason: str,
+) -> None:
+    monkeypatch.setattr(connector, "build", lambda *a, **k: pytest.fail("built a refused case"))
+    body = _mutated(_checked_in(case_id), **change)
+    receipt = connector.run_case(body, _fake_context(tmp_path))
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0  # refused before any build: nothing could be spent
+    assert reason in receipt["blocked"]
+
+
+@pytest.mark.parametrize(
+    ("step", "reason"),
+    [
+        ({"sync": "true"}, "sync must be true"),
+        ({"sync": 1}, "sync must be true"),
+        ({"sync": {"force": True}}, "sync must be true"),
+    ],
+)
+def test_a_malformed_sync_step_fails_closed(step: dict[str, Any], reason: str) -> None:
+    base = _checked_in("gcal-add-block-verified-upstream").model_dump(mode="json")
+    base["steps"] = [base["steps"][0], step]
+    with pytest.raises(ValueError, match=reason):
+        Case.model_validate(base)
+
+
+@pytest.mark.parametrize(
+    ("predicate", "reason"),
+    [
+        ({"upstream": {"count": 1}}, "exactly one of calls or events"),
+        ({"upstream": {"calls": {}, "events": {}}}, "exactly one of calls or events"),
+        ({"upstream": {"calls": {"method": "TRACE"}}}, "must be one of"),
+        ({"upstream": {"calls": {"path": "events"}}}, "/literal or a ~regex"),
+        ({"upstream": {"calls": {"path": "~["}}}, "does not compile"),
+        ({"upstream": {"events": {"where": {}}}}, "nonempty mapping"),
+        ({"upstream": {"events": {"where": {"a b": 1}}}}, "dotted paths"),
+        ({"upstream": {"events": {"where": {"summary": [1]}}}}, "scalars, null or a ~regex"),
+        ({"upstream": {"calls": {}, "count": "soon"}}, "count"),
+    ],
+)
+def test_a_malformed_upstream_predicate_fails_closed(
+    predicate: dict[str, Any], reason: str
+) -> None:
+    base = _checked_in("gcal-add-block-verified-upstream").model_dump(mode="json")
+    base["predicates"] = [predicate]
+    with pytest.raises(ValueError, match=reason):
+        Case.model_validate(base)
+
+
+def test_every_connector_case_is_automated_and_admitted() -> None:
+    automated = {
+        case.id
+        for _, cases in load_reservoir(ROOT / "tests" / "scenarios")
+        for case, _ in cases
+        if case.entrypoint == ENTRYPOINT
+    }
+    assert automated == {
+        "gcal-add-block-verified-upstream",
+        "gcal-revoked-grant-add-refused",
+    }
+    for case_id in automated:
+        case = _checked_in(case_id)
+        assert case.implementation == "automated"
+        assert case.status == "probation"
+        connector._admit(case)
+
+
+def test_a_tampered_expectation_fails_instead_of_passing(tmp_path: Path) -> None:
+    """A counterexample: the revoked grant must not read as an executed effect."""
+    case = _checked_in("gcal-revoked-grant-add-refused")
+    body = case.model_dump(mode="json")
+    body["predicates"] = [
+        {
+            "ledger": {
+                "kind": "outcome",
+                "app": "gcal",
+                "type": "gcal.add_block",
+                "where": {"status": "executed"},
+                "count": 1,
+            }
+        },
+    ]
+    receipt = connector.run_case(body, _fake_context(tmp_path))
+    assert receipt["steps"] == [True, True]
+    assert receipt["predicates"] == [False], "a refused write is never an executed effect"
