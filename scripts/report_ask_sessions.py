@@ -15,6 +15,7 @@ and no prompt or event text is read or written.
 import argparse
 import json
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,9 @@ ASK = re.compile(
 TOKEN = re.compile(r"(?:^|\s)token=(?P<token>\S+)(?=\s|$)")
 CACHE_FIELD = re.compile(r"(?:^|\s)(cache_read_tokens|cache_write_tokens)=(unknown|\d+)(?=\s|$)")
 UNKNOWN_TOKENS = frozenset({"none", "unknown", ""})
+COMPLETION_HINT = "ask completed"
+"""A stable fragment of the completion message: a line carrying it that ``ASK`` cannot read is a
+Core log format this report does not know, counted rather than dropped (#1999 review F1)."""
 
 
 def _group() -> dict[str, int]:
@@ -75,7 +79,7 @@ def report(log: str) -> dict[str, Any]:
     for line in log.splitlines():
         match = ASK.search(line)
         if match is None:
-            if "core ask completed " in line:
+            if COMPLETION_HINT in line:
                 unparsed += 1
             continue
         row = rows[match.group("task")]
@@ -159,6 +163,13 @@ def main() -> None:
         args.out.write_text(output, encoding="utf-8")
     else:
         print(output, end="")
+    if result["totals"]["unparsed_core_completed_lines"] and not result["totals"]["asks"]:
+        # An empty report must not read as "there were no asks": it means the log's format moved.
+        print(
+            "warning: no ask line parsed; the Core's completion message may have changed",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
