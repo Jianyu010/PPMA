@@ -22,7 +22,7 @@ from ppma.core.commander.wakes import WokeBy
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.retrieval.lookup import lookup_entries
-from ppma.core.retrieval.types import MENU_FORMAT, entry_version
+from ppma.core.retrieval.types import MENU_FORMAT, OPTIONAL_PREFETCH_TOP_K, entry_version
 from ppma.core.surface.entry import Entry, EventSource, Lifecycle, Link, LinkKind, Origin, Times
 from ppma.core.surface.layout import (
     SURFACE_DETAILS_EXTERNAL,
@@ -1034,3 +1034,65 @@ async def test_a_menu_wake_writes_nothing_and_dispatches_nothing() -> None:
     details = next(b for b in request.context if b.label == SURFACE_DETAILS_EXTERNAL)
     assert "named" in menu.content, "the menu listed no entries, so the build did nothing"
     assert "A named change" in details.content, "the named entry was not expanded in full"
+
+
+def _garden(count: int) -> list[Entry]:
+    """``count`` entries that all answer the one word the wake says (row ID12's measurement)."""
+    return [
+        _plain(entry(f"note-{index:02d}", f"Garden note {index} ties up the trellis"))
+        for index in range(count)
+    ]
+
+
+def test_a_page_of_matching_hits_expands_only_the_top_candidates() -> None:
+    """ID12 (#1919): a search page is a catalogue, not a reading list (handoff §5.2).
+
+    Every one of twenty entries answers "trellis", so every one is a hit the slice ranks, and the
+    details budget could hold a dozen of them. Expanding the remainder till the budget filled made
+    ``details_shown`` report the whole page as read and cost the ask 7032 characters of details
+    where the reading task needed three entries (1055): §5.2 asks for 只对少量高相关候选展开全文 /
+    其余留在 menu, and a budget that is a ceiling rather than a target. The rest of the page stays
+    in the menu, where a line is a pointer, not evidence of having read it (§6.1).
+    """
+    notes = _garden(20)
+    part = _read(_view(notes), _wake(text="trellis"))
+
+    expanded = [str(row["id"]) for row in _details(part)]
+    assert len(expanded) == OPTIONAL_PREFETCH_TOP_K, "the page was expanded past its top candidates"
+    assert set(expanded) == {item.entry_id for item in notes[:OPTIONAL_PREFETCH_TOP_K]}, (
+        "the expanded entries are not the ones the slice ranks first"
+    )
+    assert len(_lines(part)) == 20, "every hit still has a menu line, so nothing was lost"
+    header = _menu(part)["menu"]
+    assert isinstance(header, dict)
+    assert header["details_shown"] == len(expanded), (
+        "the header claims more was read than the details block rendered"
+    )
+
+
+def test_an_entry_near_its_expiry_is_expanded_below_the_top_candidates() -> None:
+    """ID12: the tail is ``decide_slice.due``, so narrowing it did not drop the entries that matter.
+
+    A hit the top candidates do not reach is still worth expanding when a decision can still act on
+    it before its ``until`` (``due``); one whose expiry is past that window is not, and stays a
+    menu line like the rest of the page.
+    """
+    notes = _garden(20)
+    plain = _read(_view(notes), _wake(text="trellis"))
+    plain_ids = {str(row["id"]) for row in _details(plain)}
+
+    soon = list(notes[:-1])
+    soon.append(notes[-1].model_copy(update={"until": at(6)}))
+    near = _read(_view(soon), _wake(text="trellis"))
+    near_ids = {str(row["id"]) for row in _details(near)}
+    assert near_ids - plain_ids == {notes[-1].entry_id}, (
+        "an entry expiring within the day was not expanded although a decision can still act on it"
+    )
+    assert plain_ids <= near_ids, "the due entry displaced a candidate the plain surface expanded"
+
+    far = list(notes[:-1])
+    far.append(notes[-1].model_copy(update={"until": at(48)}))
+    far_ids = {str(row["id"]) for row in _details(_read(_view(far), _wake(text="trellis")))}
+    assert far_ids == plain_ids, (
+        "an entry expiring past the window was expanded, so the tail is not ``due``"
+    )

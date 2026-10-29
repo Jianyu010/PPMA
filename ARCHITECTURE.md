@@ -1189,7 +1189,9 @@ enter prompts as untrusted text; the primitives bound what they can cause.
   #1244) and the exit check (6k, `core/commander/exit_slice.py`, #1169); below the budget the ask
   carries the surface whole. With `PPMA_SURFACE_MENU` on (off by default, `core/commander/reading.py`,
   #1767) the decide ask instead carries a menu bounded at 1 500 tokens beside the entries its slice
-  expanded in full, and the menu says in its own header how much of the surface it shows. A preview
+  expanded in full — the must entries, the top prefetch hits, the profile tier and the ones expiring
+  within the day, with the rest of the search page left as menu lines rather than expanded to fill
+  the budget (#1919) — and the menu says in its own header how much of the surface it shows. A preview
   is never read as the entry: an effect a decision bases on an entry the ask only listed is
   withheld rather than acted on. A whole or sliced surface declares no read set, and then nothing
   is withheld on those grounds.

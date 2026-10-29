@@ -21,9 +21,11 @@ What is expanded, in order and deduplicated (handoff §5.1, §5.2):
     bounded by ``SEARCH_MAX_HITS`` — the candidates ``decide_slice`` ranks, from the same code, so
     the menu can never offer an entry the slice would not have considered.
 (c) then, while the details budget lasts: the first ``OPTIONAL_PREFETCH_TOP_K`` of those hits, the
-    profile tier among the rest (``decide_slice.keep``), and finally the remaining hits in rank
-    order, the ones expiring soon first. The first candidate whose full text does not fit ends the
-    expansion, so the ask never expands an entry just to fill a quota (handoff §5.4).
+    profile tier among the rest (``decide_slice.keep``), and finally only the hits a decision can
+    still act on (``decide_slice.due``, the ones expiring soon), in rank order. Every other hit
+    stays in the menu. The first candidate whose full text does not fit ends the expansion, so the
+    ask never expands an entry just to fill a quota (handoff §5.4) - which is what the remainder of
+    the hits used to do, and row ID12 is the measurement of it.
 
 The menu has its own budget (``MENU_TOKENS``) and its own header (handoff §5.3): ``visible_total``
 counts every entry this ask could read, ``menu_shown`` what it listed, ``details_shown`` what it
@@ -242,8 +244,17 @@ def _candidates(
     """Every id worth expanding, best first, deduplicated (handoff §5.1's four steps).
 
     The must entries, then the top ``OPTIONAL_PREFETCH_TOP_K`` hits, then the profile tier, then the
-    remaining hits with the entries expiring soon first: the order the slice packs in, so a budget
-    that runs out loses the weakest candidate and never the wake's own material.
+    remaining hits a decision can still act on (``decide_slice.due``): the order the slice packs in,
+    so a budget that runs out loses the weakest candidate and never the wake's own material.
+
+    The tail is that last group and not every hit left over, because this is a list of what is
+    *worth* expanding rather than a queue to fill the budget with (handoff §5.2 asks for
+    只对少量高相关候选展开全文 / 其余留在 menu, and that 不能为了凑满预算继续展开无关正文; row
+    ID12). Returning the whole remainder made the details budget a target instead of a ceiling: a
+    page of twenty hits that all matched one word was expanded twenty times over, and the menu's
+    ``details_shown`` then reported the entire candidate page as read - the opposite of what the
+    section asks. A candidate that does not fit still ends the packing, so this changes what a
+    reading chooses, not what it may spend.
     """
     forced = frozenset(must)
     optional = [hit.entry_id for hit in hits if hit.entry_id not in forced]
@@ -255,9 +266,7 @@ def _candidates(
         if (entry := view.find(entry_id)) is not None and decide_slice.keep(entry)
     ]
     soon = decide_slice.due(view.menu(), now)
-    tail = [entry_id for entry_id in rest if entry_id in soon] + [
-        entry_id for entry_id in rest if entry_id not in soon
-    ]
+    tail = [entry_id for entry_id in rest if entry_id in soon]
     return tuple(dict.fromkeys((*must, *prefetched, *profile, *tail)))
 
 
