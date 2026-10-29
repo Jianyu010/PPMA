@@ -893,6 +893,8 @@ class LocalRouterAgent:
         if last is not None:
             if isinstance(last, InferenceError):
                 last.calls = spent_calls
-                last.usage = spent_usage
+                # A leg that failed without reporting usage leaves its part unknown, so the spend
+                # carried out of here is a lower bound and is marked as one (#2073).
+                last.usage = with_unmeasured(spent_usage, unmeasured)
             raise last
         raise BudgetExhaustedError("the interactive reply deadline left no time to try an engine")

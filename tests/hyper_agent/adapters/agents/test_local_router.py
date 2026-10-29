@@ -412,6 +412,26 @@ def test_an_unmeasured_local_leg_keeps_the_apis_cache_counts() -> None:
     assert answer.usage.cost_known is False, "one leg went unmeasured, so the total is a bound"
 
 
+def test_a_failure_raised_after_an_unmeasured_leg_states_a_bound() -> None:
+    """#2073: the error the caller sees must not present an earlier leg's spend as complete.
+
+    Every leg fails, so the loop's own exit hands its spend to the last error. The local leg
+    reported 7 in and 3 out; the API leg then reported nothing at all, which leaves its part of
+    the spend unknown — not a measured zero — so the total carried out is a lower bound and says
+    so, exactly as a successful reply's does.
+    """
+    local_error = TransientInferenceError("local engine is not running")
+    local_error.usage = Usage(input_tokens=7, output_tokens=3, cost_known=True)
+    api = Leg("api", error=TransientInferenceError("api is down"))
+    local = Leg("local", error=local_error)
+    with pytest.raises(TransientInferenceError, match="api is down") as raised:
+        _run(_router(api, local, _view()))
+    spent = raised.value.usage
+    assert spent is not None, "what the local leg reported is still the caller's to record"
+    assert (spent.input_tokens, spent.output_tokens) == (7, 3)
+    assert spent.cost_known is False, "the API leg reported nothing, so the total is a bound"
+
+
 def test_a_clearance_refusal_still_tries_the_other_target() -> None:
     """ADR-0033: the switch grants nothing, but a refusal makes the *other* engine worth asking."""
     api = Leg("api")
