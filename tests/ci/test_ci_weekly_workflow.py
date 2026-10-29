@@ -598,7 +598,6 @@ def test_stable_prefetch_names_the_hop_that_failed(tmp_path: Path) -> None:
     assert "mirror.invalid" not in log
 
 
-
 def test_stable_prefetch_keeps_installer_exit_code(tmp_path: Path) -> None:
     """#2087 F2: a failed tag resolver must not be masked by read's exit status."""
     if shutil.which("bash") is None:
@@ -625,7 +624,10 @@ def test_stable_prefetch_keeps_installer_exit_code(tmp_path: Path) -> None:
     )
     log = result.stdout + result.stderr
     assert result.returncode == 28, log
-    assert "::error::stable-prefetch failed at stage=resolve-ref target=github-api-tags exit=28" in log
+    assert (
+        "::error::stable-prefetch failed at stage=resolve-ref target=github-api-tags exit=28"
+        in log
+    )
     assert "stage=parse-ref" not in log
     assert "token-that-must-not-be-logged" not in log
     assert not (tmp_path / "stable-release" / "release.json").exists()
@@ -740,7 +742,7 @@ def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path
         "PPMA_HANDOVER_REF",
     ):
         env.pop(name, None)
-    command = '\n'.join(selector) +'\nprintf "%s %s\\n" "$channel" "$ref"\n'
+    command = '\n'.join(selector) + '\nprintf "%s %s\\n" "$channel" "$ref"\n'
     result = subprocess.run(
         ["bash", "-e", "-u", "-o", "pipefail", "-c", command],
         cwd=WORKFLOW.parents[2],
