@@ -27,12 +27,16 @@ command -v git >/dev/null || { echo "git is required" >&2; exit 2; }
 command -v uv >/dev/null || { echo "uv is required" >&2; exit 2; }
 command -v make >/dev/null || { echo "make is required" >&2; exit 2; }
 
+# The receipt names who ran it: a receipt without an operator cannot be
+# corroborated against the Issue comment the owner later attests (#1893).
+operator="$(gh api user --jq .login 2>/dev/null || true)"
+[[ -n "$operator" ]] || { echo "Cannot verify GitHub login" >&2; exit 2; }
+
 # The trusted writer accepts only owner-authored comments. A tester may still
 # rehearse locally and give the resulting receipt to the owner, but must not
 # publish a comment that the attestation workflow is guaranteed to reject.
 if "$publish"; then
-  login="$(gh api user --jq .login)" || { echo "Cannot verify GitHub login" >&2; exit 2; }
-  if [[ "$login" != "Jianyu010" ]]; then
+  if [[ "$operator" != "Jianyu010" ]]; then
     echo "Only owner Jianyu010 may publish attestation evidence; retaining local receipt instead." >&2
     publish=false
   fi
@@ -93,6 +97,10 @@ receipt="$work/manual-weekly-receipt.md"
   printf 'Run checks: %s\n' "$mode"
   printf 'Exit code: %s\n' "$exit_code"
   printf 'UTC: %s\n' "$stamp"
+  printf 'Operator: %s\n' "$operator"
+  # Evidence is the local workspace and the commands above; nothing is uploaded
+  # and no transcript, key or user data enters the receipt.
+  printf 'Evidence: local workspace %s (never uploaded)\n' "$work"
   printf 'Provenance: HUMAN-ATTESTED ONLY; NOT AUTOMATED WEEKLY PASS\n'
 } > "$receipt"
 printf '\nManual receipt (no model transcripts): %s\n' "$receipt"
