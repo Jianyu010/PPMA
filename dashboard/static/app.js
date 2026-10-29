@@ -475,8 +475,23 @@
     const tone = MORNING_TONE[v.level] || '';
     const stageName = { check: 'check', soak: 'soak', live: 'live', 'status-summary': 'summary', report: 'report' };
     const stageChip = (job) => {
-      const mark = job.conclusion === 'success' ? '✓' : job.conclusion === 'failure' || job.conclusion === 'timed_out' ? '✗' : job.conclusion === 'skipped' ? '–' : '·';
-      return `<span class="stage ${CONCLUSION_TONE[job.conclusion] || ''}" title="${esc(`${job.name}: ${CONCLUSION_NAME[job.conclusion] || job.conclusion || '未完成'}`)}">${esc(stageName[job.name] || job.name)} <b>${mark}</b></span>`;
+      const skipped = job.conclusion === 'skipped';
+      // These three jobs are deliberately conditional, not evidence of a passed E2E.
+      // Explain their admission contract instead of rendering three anonymous gray dashes.
+      const skippedReason = !skipped ? '' : job.name === 'night' && latest.manual
+        ? '手动 Nightly 不执行仅限定时触发的防重复守卫；这不代表测试通过'
+        : job.name === 'e2e-plan'
+          ? 'Stage-B 未准入：需仓库显式启用并指定合格 Issue，或仓库 Owner 手动 Nightly 指定 e2e_issue；不等于验收通过'
+          : job.name === 'e2e-evidence'
+            ? '未执行：仅当 e2e-plan 校验 Issue 指纹、目标及预算后返回 ready=true 才有执行证据'
+            : '';
+      const mark = skippedReason ? (job.name === 'night' ? '不适用' : '未执行')
+        : job.conclusion === 'success' ? '✓'
+          : job.conclusion === 'failure' || job.conclusion === 'timed_out' ? '✗'
+            : skipped ? '–' : '·';
+      const tone = skippedReason && job.name !== 'night' ? 'warn' : (CONCLUSION_TONE[job.conclusion] || '');
+      const explanation = skippedReason || CONCLUSION_NAME[job.conclusion] || job.conclusion || '未完成';
+      return `<span class="stage ${tone}" title="${esc(`${job.name}: ${explanation}`)}">${esc(stageName[job.name] || job.name)} <b>${mark}</b></span>`;
     };
     const proofChip = (label, value) => `<span class="proof ${value === true ? 'good' : value === false ? 'bad' : 'unknown'}"${tip(value === true ? `${label} 已运行并通过` : value === false ? `${label} 没有运行` : `${label} 证据未采集`)}>${esc(label)} ${value === true ? '✓' : value === false ? '未运行' : '未知'}</span>`;
     // The nightly performance watchdog (#1553) is advisory; its chip links to the perf panel.

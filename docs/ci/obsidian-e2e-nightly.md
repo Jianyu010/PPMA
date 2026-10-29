@@ -63,3 +63,32 @@ while a symlinked Vault, `.obsidian` directory or marker file still is.
 route. They remain gated by `E2E_NIGHTLY_ENABLED`, `E2E_NIGHTLY_ISSUE`, Stage-A
 eligibility, and budget policy. Enabling the Obsidian preflight does not and
 must not bypass those requirements.
+
+## On-demand Stage-B checks (Issue #988)
+
+The `e2e-plan`/`e2e-evidence` Nightly jobs are **opt-in**, not required
+release checks. A gray *skipped* job does not mean a passing end-to-end test.
+
+- Scheduled Nightly: the repository owner must set
+  `E2E_NIGHTLY_ENABLED=true` and a valid `E2E_NIGHTLY_ISSUE` in repository
+  variables. The Stage-A inventory, exact fingerprint, issue eligibility,
+  per-target cap, and execution receipt remain mandatory.
+- Manual diagnostic: the two explicitly authorized PPMA operators
+  `Jianyu010` and `lh913137941` can use
+  **Actions → Nightly → Run workflow**, branch `main`, `night=true`,
+  `e2e_issue=<Stage-A-eligible Issue number>`, `e2e_route=offline-check`,
+  `e2e_max_calls=10`, and `e2e_allow_live=false`. This runs a
+  *zero-model-spend* Stage-B check even when scheduled Stage-B is disabled.
+  Other dispatch actors and ordinary `night=false` dispatches cannot
+  override Stage-B admission via these inputs.
+- `synthetic-soak` is a separate **paid** route and requires an explicit
+  `e2e_allow_live=true` plus a bounded model-call ceiling (1–60);
+  without both, the planner returns BLOCKED. No input can authorize an
+  unimplemented real-app or Windows route. A real connector ACK and app
+  readback are still required to prove `live-app-e2e`.
+
+The `night` job itself is a scheduled-only duplicate guard and is normally
+*skipped* in an authorized manual Nightly. If Stage-B has not been enabled
+or its Issue target is ineligible, `e2e-plan` is skipped or BLOCKED and
+`e2e-evidence` must remain NOT_RUN. The dashboard shows those states
+explicitly; neither is a passing E2E result.
