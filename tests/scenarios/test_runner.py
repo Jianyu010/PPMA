@@ -2212,7 +2212,7 @@ def test_a_signal_after_the_last_poll_still_never_exits_zero(
     from tests.scenarios import __main__ as cli
 
     state = {"cancelled": False}
-    monkeypatch.setattr(cli, "_install_cancel_handlers", lambda: (lambda: state["cancelled"]))
+    monkeypatch.setattr(cli, "_install_cancel_handlers", lambda: lambda: state["cancelled"])
 
     def finished_just_in_time(**kwargs: Any) -> int:
         # The runner returns 0; the stop request arrives right after its last poll.
