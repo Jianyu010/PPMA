@@ -12,3 +12,10 @@ would not move it.
 
 The spec's entry table and §9 say so too, and four offline tests cover the default, the model's own
 `until`, an app's record, and the promoted entry.
+
+Every situation with an `until` arms a `until` timer, so a pass that now ends a situation it would
+have left open also commits one. `tests/runtime/helpers.build_runtime` therefore always sleeps
+timers on a `ParkingSleep` — the sleeper the bootstrap wires — instead of opting in per test: a
+timer waiting for its deadline is idle to `settle` there too, as it is in the server. Without it,
+every runtime test whose model answer left a situation open saw `settle` as busy for the whole of
+its timeout.
