@@ -2,8 +2,9 @@
 
 The spec says every situation carries an ``until`` and that only ``until`` lets it leave the
 surfaces (§2, §9); a model that leaves it out would otherwise add an entry nothing can retire.
-Held work (rule 9), an app's own record (rule 10) and a commitment the user stated (whose
-``until`` rule 16 reads as the user's own deadline) keep their own end.
+Held work (rule 9) and an app's own record (rule 10) keep their own end. The Core marks its default
+``until_default``: it is attention, not a date someone stated, so rule 16 never reads it as the
+user's deadline — including on a commitment the user stated.
 """
 
 from datetime import timedelta
@@ -48,6 +49,7 @@ def test_a_situation_the_model_left_open_gets_the_default_end() -> None:
     assert created.tier is Tier.SITUATION
     assert created.origin is Origin.EXTRACTED
     assert created.until == T0 + DEFAULT_SITUATION_TTL
+    assert created.until_default, "the Core marks its own end, so rule 16 never reads it as a date"
 
 
 def test_a_usable_model_until_is_kept() -> None:
@@ -62,6 +64,7 @@ def test_a_usable_model_until_is_kept() -> None:
     )
     [created] = entries.values()
     assert created.until == ahead, "the model's own end stands; the default only fills silence"
+    assert not created.until_default, "an end the model stated is not the Core's default"
 
 
 def test_an_apps_own_record_keeps_its_end_to_its_app() -> None:
@@ -79,10 +82,10 @@ def test_an_apps_own_record_keeps_its_end_to_its_app() -> None:
     assert created.until is None
 
 
-def test_a_commitment_the_user_stated_is_left_open() -> None:
-    """Rule 16 reads a commitment's ``until`` as the deadline the user gave, so the Core's
-    default would invent one the user never said — and the plan check would report that
-    commitment uncovered on every wake after it."""
+def test_a_commitment_the_user_stated_gets_the_default_marked_as_the_cores() -> None:
+    """Rule 16 reads a commitment's ``until`` as the deadline the user gave. The Core's default
+    would invent one the user never said if the check could not tell them apart, so the default
+    comes with ``until_default`` and rule 16 leaves it alone (#1279 review F1, F2)."""
     entries: Entries = {}
     apply_all(
         entries,
@@ -109,7 +112,40 @@ def test_a_commitment_the_user_stated_is_left_open() -> None:
     [created] = entries.values()
     assert created.origin is Origin.USER
     assert created.tier is Tier.SITUATION
-    assert created.until is None, "the user named a due date; the Core may not add one of its own"
+    assert created.until == T0 + DEFAULT_SITUATION_TTL
+    assert created.until_default, "the Core marks it: the week is its own, not the user's date"
+
+
+def test_a_models_own_until_clears_the_cores_mark() -> None:
+    """Only the Core's default carries ``until_default``: once the model states an end, rule 16
+    reads it as a date again."""
+    entries: Entries = {}
+    apply_all(
+        entries, [_observe(model_actor(), confidence=0.9)], verbs=VERBS, categories=CATEGORIES,
+        ids=counter_ids(),
+    )  # fmt: skip
+    [entry] = entries.values()
+    assert entry.until_default
+    ahead = T0 + timedelta(days=2)
+    apply_all(
+        entries,
+        [
+            Pending(
+                model_actor(),
+                VerbApplication(
+                    verb="reinforce",
+                    args={"entry": entry.entry_id, "until": ahead.isoformat()},
+                    reason="said when",
+                ),
+                (),
+            )
+        ],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+    )
+    assert entries[entry.entry_id].until == ahead
+    assert not entries[entry.entry_id].until_default
 
 
 def test_a_profile_entry_promoted_to_a_situation_gets_the_default_end() -> None:

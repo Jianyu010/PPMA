@@ -71,18 +71,23 @@ async def test_legacy_history_migration_is_atomic_model_free_and_idempotent(
         loaded = (await load_entries(state, v0.SPACE))["e1"]
         assert loaded.evidence == ()
         assert loaded.evidence_count == 3
-        assert render_entry(loaded) == render_entry(item)
+        # The history upgrade itself changes no entry's own shape. Start also gives an open
+        # situation the Core's default end (#1279), so the comparison leaves that out.
+        assert loaded.until_default
+        own = loaded.model_copy(update={"until": None, "until_default": False, "times": item.times})
+        assert render_entry(own) == render_entry(item)
         assert len(await evidence_for(state, v0.SPACE, loaded)) == 3
         cold = await state.list(v0.SPACE, prefix=EVIDENCE)
         edges = await state.list(v0.SPACE, prefix=LINKS)
         hot = await state.get(v0.SPACE, "surface/entries/e1")
         assert hot is not None
-        assert len({row.version for row in [hot, *cold, *edges]}) == 1
+        assert len({row.version for row in [*cold, *edges]}) == 1, "one commit externalised it"
+        assert hot.version >= cold[0].version, "the default end may follow in its own commit"
         assert await explain(state, v0.SPACE, DECISION) == before
         version = await state.version(v0.SPACE)
         marker = await state.get(v0.SPACE, "migrations/core-history-v1")
         assert marker is not None
-        assert marker.version == hot.version
+        assert marker.version == cold[0].version
 
     scan = AsyncMock(side_effect=AssertionError("migrated spaces must not scan legacy history"))
     monkeypatch.setattr("ppma.core.facade.legacy_deltas", scan)

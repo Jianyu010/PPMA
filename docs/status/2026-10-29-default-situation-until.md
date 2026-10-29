@@ -10,18 +10,24 @@ situations had no `until`, all of them facts — so this closes a leak rather th
 surface: the mass is app records (36) that only their apps may end, and shorter Core horizons
 would not move it.
 
-The spec's entry table and §9 say so too, and five offline tests cover the default, the model's own
-`until`, an app's record, the promoted entry, and the commitment left open.
+The spec's entry table and §9 say so too, and six offline tests cover the default, the model's own
+`until`, an app's record, the promoted entry, a commitment the user stated, and a model's own end
+clearing the Core's mark.
 
-One situation keeps its silence: a commitment the user stated. Rule 16 reads a commitment's
-`until` as the deadline the user gave, so a default there would have the Core report a date the
-user never said as covered by nothing — and, because the plan check writes a `plan_check` wake
-for the gap, wake the Commander a second time on the very pass that created the entry, whose
-answer issues the same command again (the wake test in `tests/api/test_mission_effect_provenance.py`
-read two commands where it asserts one). The fix is the carve-out, not a change to rule 16: the
-check is right that an `until` on a user's commitment is that user's deadline, and the Core has no
-business putting one there. Every other situation — facts, episodes, decisions, an app's record —
-still gets the default.
+The Core marks the end it sets `until_default` (`surface/entry.py`), and rule 16 skips a marked end
+in both of its comparisons (`core/commander/plan_check.py`): the uncovered commitment and the plan
+whose next step falls after the entry ends. Without the mark, a commitment the user stated and left
+undated got a week from the Core, and the check read that week as the user's deadline — reporting
+it uncovered on the very pass that created it, which woke the Commander a second time and issued
+the same command again (the wake test in `tests/api/test_mission_effect_provenance.py` read two
+commands where it asserts one). A real `set_until` clears the mark, and so does a move to profile,
+so only the Core's own attention default is ever skipped.
+
+Rule 20 (#1318) lands a record whose every binding application was dropped, and those results now
+go through the same default pass (its held entry keeps rule 9's end). Situations already open when
+this reaches a store are covered once at start by `core/facade/default_until.py`: a
+`migrations/default-until-v1` marker, one decision, each entry with its `until` timer, a minute
+apart in `first_seen` order so the exit check does not see them all at once.
 
 Every situation with an `until` arms a `until` timer, so a pass that now ends a situation it would
 have left open also commits one. `tests/runtime/helpers.build_runtime` therefore always sleeps

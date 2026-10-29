@@ -330,11 +330,19 @@ def set_tier(
     entry = _changeable(entries, entry_id)
     _not_held(entry, actor)
     until = entry.until if tier is Tier.SITUATION else None
-    return _changed(entries, entry, actor, tier=tier, tier_reason=reason, until=until)
+    return _changed(
+        entries, entry, actor, tier=tier, tier_reason=reason, until=until, until_default=False
+    )
 
 
-def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | None) -> Entry:
-    """Set when a situation is expected to stop mattering (rule 5: situations only)."""
+def set_until(
+    entries: Entries, actor: Actor, entry_id: str, until: datetime | None, *, default: bool = False
+) -> Entry:
+    """Set when a situation is expected to stop mattering (rule 5: situations only).
+
+    ``default`` marks the Core's own attention default rather than an end someone stated, which
+    rule 16 never reads as a deadline. A set without it clears the mark.
+    """
     entry = _changeable(entries, entry_id)
     _authorized(entry, actor, attention=True)
     _not_held(entry, actor)
@@ -351,7 +359,7 @@ def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | N
             f"entry {entry.entry_id!r} is {entry.source_app!r}'s own record: only "
             f"{entry.source_app!r} may give it an until or bring its until forward"
         )
-    return _changed(entries, entry, actor, until=until)
+    return _changed(entries, entry, actor, until=until, until_default=default)
 
 
 BACKFILL_ACTOR = "migration:migrations/episode-until-v1"

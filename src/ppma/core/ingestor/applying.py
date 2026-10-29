@@ -22,10 +22,11 @@ named in the rationale (#961). A user's
 user's words are kept as a new entry, and the app's record stays until the app changes it; a
 user's ``until`` that would give an app record an end or bring it forward is left out and the
 rest applies. A situation a pass leaves without an ``until`` gets the Core's default end, so none
-stays on the surfaces forever — every one but a commitment the user stated, whose ``until`` rule
-16 would read as the user's own deadline (#1279 direction 4). Rule 20 (#1318) runs last: an app
-event's record whose every binding application was dropped (an unknown entry, a failed
-precondition) is observed as its own entry, so a model's bad verb never loses the app's facts.
+stays on the surfaces forever; the pass marks it ``until_default``, so rule 16 reads it as the
+Core's attention horizon and never as a deadline the user stated (#1279 direction 4). Rule 20
+(#1318) runs last: an app event's record whose every binding application was dropped (an unknown
+entry, a failed precondition) is observed as its own entry, so a model's bad verb never loses the
+app's facts.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -76,9 +77,6 @@ USER_REQUEST_TTL = timedelta(hours=24)
 """How long the rule 2 fallback episode of a ``user.request`` stays a situation (plan §7)."""
 
 COMMAND_OUTCOME = "command.outcome"
-COMMITMENT = "commitment"
-"""The category of a thing the user said they would do (spec §2). Rule 16 reads such a
-commitment's ``until`` as the deadline the user gave, so the Core's default leaves it alone."""
 UNPLACED_TTL = timedelta(days=3)
 """How long the rule 12 episode of an unplaced response stays a situation (#262)."""
 
@@ -299,12 +297,11 @@ def apply_all(
 def _bound_open_situation(entries: Entries, actor: Actor, result: Applied) -> None:
     """Give a situation this pass created or changed without an ``until`` the default end.
 
-    The Core acts as itself (rule 4: an ``until`` is attention, not truth). Held work keeps its
-    own end (rule 9) and an app's record gets one only from its app (rule 10), so those are left
-    as they are. A commitment the user stated is left open too: rule 16 reads a commitment's
-    ``until`` as the deadline the user gave, so a default there would have the Core say the user
-    set a date they never said, and wake the Commander about it on every plan check. The model's
-    own ``until``, or a plan keeping it, is what ends that one."""
+    The Core acts as itself (rule 4: an ``until`` is attention, not truth), and the pass marks the
+    end ``until_default``: it is the Core's own horizon, not a date someone stated, and rule 16
+    leaves it alone. So a commitment the user stated keeps its plan check on its own terms instead
+    of reading the Core's week as that user's deadline. Held work keeps its own end (rule 9) and an
+    app's record gets one only from its app (rule 10), so those are left as they are."""
     for entry_id in (*result.created, *result.changed):
         entry = entries.get(entry_id)
         if (
@@ -312,7 +309,6 @@ def _bound_open_situation(entries: Entries, actor: Actor, result: Applied) -> No
             or not entry.active
             or entry.tier is not Tier.SITUATION
             or entry.until is not None
-            or (entry.category == COMMITMENT and entry.origin is Origin.USER)
         ):
             continue
         try:
@@ -321,6 +317,7 @@ def _bound_open_situation(entries: Entries, actor: Actor, result: Applied) -> No
                 core_actor(actor.event_id, at=actor.at, sources=actor.sources),
                 entry_id,
                 actor.at + DEFAULT_SITUATION_TTL,
+                default=True,
             )
         except SurfaceError:
             continue
@@ -454,17 +451,18 @@ def _land_dropped_records(
                 **_landed_placement(item.application, category, item.actor.at),
             }
         application = VerbApplication(verb=verb.name, args=args, reason=reason)
-        landed.append(
-            apply_verb(
-                entries,
-                item.actor,
-                verb,
-                application,
-                records=item.records,
-                ids=ids,
-                categories=categories,
-            )
+        result = apply_verb(
+            entries,
+            item.actor,
+            verb,
+            application,
+            records=item.records,
+            ids=ids,
+            categories=categories,
         )
+        if isinstance(result, Applied):
+            _bound_open_situation(entries, item.actor, result)
+        landed.append(result)
     return landed
 
 

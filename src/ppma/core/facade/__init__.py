@@ -42,6 +42,9 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.bursts import Bursts
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
+from ppma.core.facade.default_until import DECISION as DEFAULT_UNTIL_DECISION
+from ppma.core.facade.default_until import MIGRATION as DEFAULT_UNTIL_MIGRATION
+from ppma.core.facade.default_until import backfill as backfill_default_until
 from ppma.core.facade.episode_until import DECISION as EPISODE_DECISION
 from ppma.core.facade.episode_until import MIGRATION as EPISODE_MIGRATION
 from ppma.core.facade.episode_until import backfill as backfill_episode_until
@@ -276,6 +279,7 @@ class EpistemicCore:
             await self._externalise_history(space)
             await self._backfill_streams(space)
             await self._backfill_episode_until(space)
+            await self._backfill_default_until(space)
             await self._imports.restore(space)
             self._resumed.extend(await self._recovery.resume_dispatches(space))
             # A Worker still ``running`` a dispatch whose record is final: its review commit was
@@ -373,6 +377,38 @@ class EpistemicCore:
             )
 
         await self._commit.apply(space, build, trigger=f"migration:{EPISODE_MIGRATION}")
+
+    async def _backfill_default_until(self, space: str) -> None:
+        """Give each open situation the Core's default ``until``, once
+        (``facade.default_until``): the pass that sets it only covers what a model's answer
+        touches after #1279, and these are already open."""
+        # The marker first, so a done store never lists its entries for it again (#1178 F2).
+        if await self._state.get(space, DEFAULT_UNTIL_MIGRATION) is not None:
+            return
+        now = self._commit.clock()
+        # The tolerant reader: an unparseable record is skipped and logged, never a failed start.
+        deltas = await backfill_default_until(
+            self._state, space, await load_entries(self._state, space), now
+        )
+        if not deltas:
+            return
+        decision_id = self._ids()
+        situations = (len(deltas) - 1) // 2
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale=(
+                    f"the one-time backfill ({DEFAULT_UNTIL_DECISION}): {situations} open "
+                    "situations with no until get the Core's default end of a week, marked "
+                    "until_default so rule 16 never reads it as a deadline someone stated"
+                ),
+                basis=(BasisRef("migration", DEFAULT_UNTIL_MIGRATION),),
+                deltas=deltas,
+                expected_version=version,
+            )
+
+        await self._commit.apply(space, build, trigger=f"migration:{DEFAULT_UNTIL_MIGRATION}")
 
     async def _seed(self, seed: PluginSeed) -> None:
         stored = await self._state.get(SYSTEM_SPACE, plugin_key(PluginKind(seed.kind), seed.name))
