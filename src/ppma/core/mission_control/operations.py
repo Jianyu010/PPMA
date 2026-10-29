@@ -378,7 +378,14 @@ class MissionOperations:
                         op.dispatch_id,
                         (
                             MissionWrite(
-                                dispatch.key, {**dispatch.value, "mission_task_id": task.task_id}
+                                dispatch.key,
+                                {
+                                    **dispatch.value,
+                                    "mission_task_id": task.task_id,
+                                    # The start settles whatever made the last prepare wait (#1994).
+                                    "mission_waiting": False,
+                                    "summary": None,
+                                },
                             ),
                         ),
                     )
@@ -404,6 +411,7 @@ class MissionOperations:
                         ),
                         intents=(*prepared.intents, *subscription.intents),
                         extra=prepared.extra,
+                        deletes=(*prepared.deletes, *subscription.deletes),
                         boundary_routes=subscription.boundary_routes,
                     )
                 return prepared
@@ -605,6 +613,9 @@ class MissionOperations:
                 "status": DispatchStatus.QUEUED.value,
                 "attempt": 0,
                 "mission_task_id": task.task_id,
+                # The start settles whatever made an earlier prepare or resume wait (#1994).
+                "mission_waiting": False,
+                "summary": None,
             }
             if task.watch is not None:
                 assert deadline is not None
@@ -807,7 +818,18 @@ class MissionOperations:
         await require_live_owner(self.state, space, task)
         for scope_id in task.scope_ids:
             found = await self.state.get(space, keys.scope_key(scope_id))
-            grant = MissionScope.model_validate(found.value) if found else None
+            try:
+                grant = MissionScope.model_validate(found.value) if found else None
+            except ValidationError:
+                # An unreadable grant cannot authorize this launch, but failing the prepare
+                # outright would refuse a watch dispatch for good, so the start waits for repair.
+                logger.warning(
+                    "unreadable mission grant %s blocks the start", keys.scope_key(scope_id)
+                )
+                raise MissionBlocked(
+                    "mission grant expired or was revoked; "
+                    f"unreadable grant {keys.scope_key(scope_id)}"
+                ) from None
             if (
                 grant is None
                 or not grant.live
@@ -815,15 +837,44 @@ class MissionOperations:
             ):
                 raise ValueError("mission grant expired or was revoked")
         for record in await self.state.list(space, prefix=keys.ATTEMPTS_PREFIX):
-            attempt = MissionAttempt.model_validate(record.value)
+            try:
+                attempt = MissionAttempt.model_validate(record.value)
+            except ValidationError:
+                # An unreadable attempt may be this task's live execution, so the start waits
+                # instead of failing the prepare (which would refuse a watch dispatch for good).
+                # The block names the record so an owner can repair the one that freezes the space.
+                logger.warning("unreadable mission attempt %s may still be running", record.key)
+                raise MissionBlocked(
+                    f"previous execution has not been reconciled; unreadable attempt {record.key}"
+                ) from None
             if attempt.task_id == task.task_id and attempt.live:
                 raise MissionBlocked("previous execution has not been reconciled")
+        released: list[str] = []
+        new_lock_key = keys.lock_key(keys.UNKNOWN_RESOURCE)
         for record in await self.state.list(space, prefix=keys.LOCKS_PREFIX):
-            held = MissionResourceLock.model_validate(record.value)
-            if held.task_id != task.task_id and keys.locks_conflict(
+            try:
+                held = MissionResourceLock.model_validate(record.value)
+            except ValidationError:
+                # A record this code cannot read may still be held, so start waits instead of
+                # aborting the whole prepare path (which would refuse a watch dispatch for good).
+                # The block names the record so an owner can repair the one that freezes the space.
+                logger.warning("unreadable mission lock %s may still be held", record.key)
+                raise MissionBlocked(
+                    "mission resources are still held by another task; "
+                    f"unreadable lock {record.key}"
+                ) from None
+            if held.task_id == task.task_id or not keys.locks_conflict(
                 held.canonical_key, keys.UNKNOWN_RESOURCE
             ):
-                raise MissionBlocked("mission resources are still held by another task")
+                continue
+            if (block := await self._lock_block(space, held.task_id)) is not None:
+                raise MissionBlocked(block)
+            # A task that can no longer be running may not keep the space-wide lock: a revoke
+            # whose stop was never confirmed would otherwise block every later mission forever
+            # (#1994). The new task's own lock replaces one at the same key, so that key is not
+            # deleted alongside the write.
+            if record.key != new_lock_key:
+                released.append(record.key)
         attempt_id, control_id = self.ids(), self.ids()
         revision = task.task_revision + (operation is wire.ControlOperation.RESUME)
         binding = wire.ExecutionBinding(
@@ -884,7 +935,29 @@ class MissionOperations:
             records=(task, attempt, control, lock),
             extra=extra,
             intents=(control_intent(control, task, now),),
+            deletes=tuple(released),
         )
+
+    async def _lock_block(self, space: str, task_id: str) -> str | None:
+        """The block a held lock imposes, or ``None`` when it may be released (§13.3).
+
+        A missing task record cannot hold a resource, and a terminal lifecycle releases even when
+        its execution was never confirmed stopped (#1994). A non-terminal lifecycle still blocks:
+        a paused task may resume after a confirmed stop, and this start cannot rely on that stop
+        to take its reservation. An unreadable record is not evidence of retirement, so it blocks
+        too, naming the record an owner has to repair.
+        """
+        found = await self.state.get(space, keys.task_key(task_id))
+        if found is None:
+            return None
+        try:
+            owner = MissionTask.model_validate(found.value)
+        except ValidationError:
+            logger.warning("unreadable mission task %s may still hold a lock", found.key)
+            return f"mission resources are still held by another task; unreadable task {found.key}"
+        if owner.lifecycle in TERMINAL_LIFECYCLES:
+            return None
+        return "mission resources are still held by another task"
 
     async def _stage(
         self, space: str, task: MissionTask, op: MissionOperation
