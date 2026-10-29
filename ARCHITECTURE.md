@@ -410,10 +410,11 @@ kept), `busy` (another ask of the same partition holds its session or its slot 0
 or swept as idle by another partition's ask), `max_turns`, `growth`, `delta` (the surface
 rebased), `too_large` or `compacted`. A Core CLI ask runs in a stable cwd slot (#951), and a
 codex session belongs to its slot; session-mode codex asks take the lowest free slot of **their
-partition's own** directory (space, task, effort and labels; #1399, #1402), so an ask of another
-partition, or one with no space (which opens no session), never pushes one off its warm session. Each stable-layout render logs `surface
-layout render task=… label=… reason=… appended=… log_lines=… base_tokens=…`, where the reason
-is `appended` or the rebase cause: `first`, `idle`, `left` (an entry left the surface),
+partition's own** directory (space, task, effort, labels and the representation; #1399, #1402,
+#1979), so an ask of another partition, or one with no space (which opens no session), never
+pushes one off its warm session. Each stable-layout render logs `surface layout render task=…
+label=… reason=… appended=… log_lines=… base_tokens=…`, where the reason is `appended` or the
+rebase cause: `first`, `idle`, `left` (an entry left the surface),
 `settled` (answered open work settled), `costly` (rent or buy) or `long_log`. `core.surface`
 stays pure: `SurfaceLayouts` hands a `LayoutRender` to an observer, and bootstrap logs it.
 
@@ -458,7 +459,11 @@ modules and their record shapes; its §12 lists where the code deviates from the
 - **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome
   (except a plain auto-shown notice, #721), a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
   work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide;
-  per-command validation records an unknown tool as an unmet capability and issues the rest;
+  with `PPMA_SURFACE_MENU` on, that ask carries a bounded menu beside the entries it expanded
+  instead of the whole surface (`core/commander/reading.py`, #1767);
+  per-command validation records an unknown tool as an unmet capability and issues the rest; with
+  the menu reading on, an effect whose `about` or `premises` name an entry the menu only listed is
+  withheld, because a preview is not the entry (#1767);
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
   steps issue with no model call); the exit check decides keep, act or let go. An **early wake**
   (#405) is the same wake with bounded raw event content: a wake record whose kind is `fast_event` is
@@ -1061,7 +1066,7 @@ gaps.
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.local` (`/_local` observation), `api.gui` | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router}`; `runtime.timers.{activation, scheduler, backup}`; `runtime.observe.{tap, activity, owed}` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, plan_check, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
+| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, menu, chunking, size); `core.retrieval.*` (types, `search` the menu's candidates by ID/handle/context/words, `lookup` the whitelist read, #1767); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, plan_check, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`, `backup`; `storage.adapters.memory`, `sqlite`, `files`, `backup` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks, service}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing, chain, runtime, pool, call_policy, tally, trust, jiuwenswarm}`, `adapters.harnesses.{ask, roster, jiuwenswarm_a2a, jiuwenswarm_http}`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
@@ -1203,9 +1208,16 @@ enter prompts as untrusted text; the primitives bound what they can cause.
 - **Size is a trigger, not a budget.** The surface itself has no limit; one ask does. Every ask
   that reads a surface reads the part of it closest to what the ask is about, under its own budget
   and by one deterministic ranking (`core/ingestor/closeness.py`): the gate (4k, #950), the stages
-  that create entries (32k, #1114), the Commander's decide (32k, `core/commander/decide_slice.py`,
+  that create entries (6k, #1114/#1672), the Commander's decide (6k, `core/commander/decide_slice.py`,
   #1244) and the exit check (6k, `core/commander/exit_slice.py`, #1169); below the budget the ask
-  carries the surface whole.
+  carries the surface whole. With `PPMA_SURFACE_MENU` on (off by default, `core/commander/reading.py`,
+  #1767) the decide ask instead carries a menu bounded at 1 500 tokens beside the entries its slice
+  expanded in full — the must entries, the top prefetch hits, the profile tier and the ones expiring
+  within the day, with the rest of the search page left as menu lines rather than expanded to fill
+  the budget (#1919) — and the menu says in its own header how much of the surface it shows. A preview
+  is never read as the entry: an effect a decision bases on an entry the ask only listed is
+  withheld rather than acted on. A whole or sliced surface declares no read set, and then nothing
+  is withheld on those grounds.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
   jurisdiction ask with the same verbs, recorded with the size before and after. The surface has
@@ -1502,6 +1514,28 @@ live in the native OS vault, configuration JSON contains no provider keys, and t
 settings API uses the same owner token as strict auth. `--profile fake` remains
 offline. See `docs/specs/hyperagent-runtime-settings.md`.
 
+The optional local-model install and managed-runtime restart are separate GUI actions (#773),
+with distinct client methods and rendered-button regression tests. HyperAgent's process-local
+diagnostics also estimate API tokens replaced by direct live local replies, excluding fallback
+and replay. Bootstrap joins these content-free counters to `/_local/status` for the home
+token dock; actual usage is preserved and no Core/Storage commit or shared ask-port change is made.
+
+The home dock also reads CPU/RSS for the configured local Ollama service (#773). Bootstrap owns
+one read-only HyperAgent adapter sampler with the server lifespan; OS work runs off the event
+loop, and `/_local/metrics/local-runtime` reads only its cache. The two-second resource poll is
+independent of token/status polling. Measurements cover the listener's process tree (shared runtime
+work included), not model file size or isolated GPU allocations; unknown/stale gauges stay unknown.
+No new ask port, Core state, model call or durable write is involved.
+
+Local routing details are recorded in [ADR-0052](docs/adr/0052-optional-local-model-task-routing.md):
+HyperAgent admits conversation, event gating and extraction; exit checks, jurisdiction, intake,
+Commander decisions and mission execution retain their existing chain. Native Ollama uses bounded
+async streaming, a RAM-sized per-request context, and runtime generation counters for tokens/s.
+The 120-second interactive deadline includes queue, repair and backup; longer background budgets
+stay separate. With the switch off, routing is API-only, failures included (#1767 §8.3.1).
+Per-task live/replay usage and the five-row numeric home dock are observations; they add no
+business commit authority.
+
 ### Experimental fast-event rollout (#405)
 
 `PPMA_FAST_EVENTS=on` opts into early low-risk Commander responses; unset keeps normal intake.
@@ -1527,3 +1561,36 @@ committed artifacts with availability and authenticated local download URLs. `GE
 as an attachment; temporary workspace paths are never presented as permanent artifact locations.
 Feed recognizes plain and Markdown-escaped local artifact links and exposes authenticated
 download buttons; copying the internal URL into a browser does not supply owner authentication.
+
+### Conversation context cost (#1649)
+
+`core/facade/converse_context.py` selects the reply's memory before the shared ask boundary:
+standalone greetings omit memory, recent file artifacts and Mission listings. Clearly targeted
+turns use Core relevance with a soft 8K surface budget,
+and explicit/linked/oversized relevant sources remain complete. The framing marks partial views;
+broad/temporal/unmatched turns retain the full view. Selection changes neither stored memory nor
+action authority. HyperAgent only admits the complete
+result against its model window, now up to the reviewed 40,960 native choice when RAM permits.
+See ADR-0052 Amendment 1 for evidence, privacy/deadline constraints and test requirements.
+
+### Local-first coverage and live observation (#1672)
+
+`local-first-switch-v4` replaces the participation dial with one **本地优先 / Local first**
+switch (ADR-0052 Amendment 3): on attempts the qualified local engine first for conversation,
+gate, extraction, user intake and Commander decide, and off is pure API. Off prohibits local
+inference entirely — no local answer, fallback, shadow, scoring sample or generative warm-up,
+including when the API fails. Attribution,
+burst/batch, trim, exit checks and mission execution remain on their existing paths; failed
+attribution anchors are not presented as an admitted class. Diagnostics include unqualified Core
+asks as `not-qualified`, so they are visible in the real API share.
+
+Core owns 6K soft decide/jurisdiction/intake views and the intake known-verb argument schema.
+Required entries remain whole above the budget; unknown verbs retain isolated Core rejection.
+HyperAgent owns shape repair/one backup, the cancellable native slot (queued conversation first),
+and Boolean Qwen3 effort mapping. Low/medium use non-thinking; high/xhigh request thinking; API
+effort is unchanged. Realistic output quality still needs task anchors, not a schema pass.
+
+The settings health poll refreshes local status/counts without replacing edits, with a non-generating
+local model-list probe every five seconds while visible. A failed completion retains the last
+valid generation sample until its normal ten-minute expiry. CPU/RSS still use the independent dock
+poll. A historical skip is labelled as historical, not the latest ask's outcome.

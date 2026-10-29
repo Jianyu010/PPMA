@@ -7,6 +7,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents._media import (
     MAX_INLINE_BYTES,
     media_class,
+    media_classes,
     resolve_attachments,
 )
 from ppma.hyper_agent.ports import (
@@ -64,6 +65,22 @@ def test_media_class_reads_the_data_uri_when_the_attachment_names_no_type() -> N
     assert media_class(_request(Attachment("t", "", uri="data:,hello"))) == "text"
     assert media_class(_request(Attachment("u", "", uri="https://x/y"))) == "text"
     assert media_class(_request(Attachment("bad", "", uri="data:no-comma"))) == "text"
+
+
+# --------------------------------------------------------------- media_classes
+
+
+def test_media_classes_is_empty_without_attachments() -> None:
+    assert media_classes(_request()) == frozenset()
+
+
+def test_media_classes_keeps_every_class_a_mixed_ask_carries() -> None:
+    """The set, not the hardest class: a picture beside a PDF needs both (R13)."""
+    pdf = Attachment("d.pdf", "application/pdf", data=b"%PDF-1.4")
+    text = Attachment("a.txt", "text/plain", data=b"x")
+    image = Attachment("s.jpg", "image/jpeg", data=b"j")
+    assert media_classes(_request(text, pdf, image)) == frozenset({"text", "pdf", "image"})
+    assert media_class(_request(text, pdf, image)) == "image"  # the older, collapsing answer
 
 
 # ---------------------------------------------------------------- resolve_attachments

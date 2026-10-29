@@ -511,9 +511,14 @@ class CliAgent:
 
         It is the whole ``SessionKey`` minus its workdir (the model is already in the base):
         asks of one task in another space, at another effort or with other labels hold other
-        sessions, so on a shared base they pushed each other off their warm slots (#1402)."""
+        sessions, so on a shared base they pushed each other off their warm slots (#1402). Its
+        representation is one of those fields (#1979): a session remembers the sections it was
+        built on, so the full surface and a menu of the same task are different sessions and each
+        needs its own slot - otherwise they take each other's warm cwd and every switch pays a
+        fresh full-surface start."""
         labels = None if request.sensitivity is None else sorted(request.sensitivity)
-        key = json.dumps([space, request.task, request.budget.effort, labels])
+        representation = sorted(sections(request))
+        key = json.dumps([space, request.task, request.budget.effort, labels, representation])
         digest = hashlib.sha256(key.encode()).hexdigest()[:10]
         return f"{_workdir_slug(request.task)[:40]}-{digest}"
 

@@ -45,6 +45,15 @@ SURFACE_EXTERNAL = "SURFACE_EXTERNAL"
 SURFACE_INTERNAL = "SURFACE_INTERNAL"
 """The two block labels a layout is keyed by: one base per ``(space, label)``."""
 
+SURFACE_MENU_EXTERNAL = "SURFACE_MENU_EXTERNAL"
+SURFACE_DETAILS_EXTERNAL = "SURFACE_DETAILS_EXTERNAL"
+"""The two blocks a menu-first decide ask carries instead of ``SURFACE_EXTERNAL`` (#1767).
+
+``SURFACE_MENU_EXTERNAL`` is the bounded catalogue — one short line per visible entry — and
+``SURFACE_DETAILS_EXTERNAL`` the entries the Core expanded, rendered in full with their open
+work. Labels here, never layout keys: a menu window and one wake's expanded entries differ per
+ask, so there is no base for a layout to extend, and a menu-first ask renders plain."""
+
 IDLE_REBASE = timedelta(minutes=10)
 """After this long between renders the base rebases: the provider's cache is cold anyway."""
 

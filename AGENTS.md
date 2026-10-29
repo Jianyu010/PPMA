@@ -377,6 +377,11 @@ which breaks imports ("No module named ppma_contracts"), and leaves `name 2.py` 
 CI is layered (ADR-0021, amending ADR-0010); every tier is a `make` target, so reproduce any
 failure locally with the same target.
 
+The stronger accepted cadence quality target is ADR-0021 Amendment 20 and
+`docs/specs/regression-scenarios.md` §17 (#2038): required capability coverage, usable weekly
+restore/rollback and best-verified historical performance bounds. M4 owns mechanisms (#2039/#2040/#2052–#2054); M6 owns scenario content
+(#2041–#2051/#2055/#2061). The existing lanes do not yet establish the complete assurance.
+
 1. **Tier 1** on a PR that is ready for review and every push to it (drafts skipped): `check`
    (`make check`, table below) and `hygiene` (PR rules, secrets).
    A PR whose base is not `main` (an integration branch such as `integration/missions`) takes

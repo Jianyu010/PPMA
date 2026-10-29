@@ -3,6 +3,10 @@
 Internal to ``ppma.hyper_agent.ports`` — not part of the north contract (docs/contract.md). The
 south side is structural typing (mypy), not a published schema, so these are plain frozen
 dataclasses.
+
+``EngineIdentity`` is here rather than beside the shadow pair it was written for: the pair store
+that gave it a reason to live in its own port is gone (#1767 §8.3.4), while the identity is still
+what says which engine a latency and a window check describe.
 """
 
 from dataclasses import dataclass
@@ -57,3 +61,53 @@ class Usage:
     cost_known: bool = False
     cache_read_tokens: int | None = None
     cache_write_tokens: int | None = None
+
+
+UNSTATED_MODEL = "unstated"
+"""What an identity says instead of a model name when the build does not know one.
+
+A word rather than an empty string, because it appears in a count beside real model names and
+"unstated" reads as a missing fact while ``""`` reads as a model with no name.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class EngineIdentity:
+    """Which engine produced an answer, so what is measured about it can be attributed (#773 H10).
+
+    A latency, a window check or a count is a statement about *a model*, not about models in
+    general: when the owner swaps ``llama3.2:3b`` for ``qwen3:4b``, what was measured about the
+    engine that is no longer installed stops describing the one that is. §20 E04 says a profile
+    does not inherit another model's numbers, and that rule can only be applied by something able
+    to tell two engines apart, which is what this value is for.
+
+    ``provider`` is the runtime the answer came from — ``ollama`` for a local binding, the adapter
+    id (``openai``, ``claude-code``, …) for the API side. ``model`` is the model name when the build
+    knows one, and ``None`` when it does not, which is stated rather than guessed: an attached
+    runtime the owner started themselves may answer without ever telling PPMA its model name.
+    ``digest`` is the pinned manifest digest of a managed install (§8.4), and ``None`` for a model
+    whose bytes PPMA did not choose — a tag can be re-pointed and this build refuses to invent the
+    hash it would need to tell two builds of the same tag apart.
+
+    Nothing here ranks the engines. Two identities are the same engine or they are not; the
+    comparison is a string, which is the only thing this build is entitled to say about them.
+    """
+
+    provider: str
+    model: str | None = None
+    digest: str | None = None
+
+    @property
+    def key(self) -> str:
+        """A short stable spelling, so counts can be grouped by engine without the values.
+
+        Deliberately not the tuple: a card or a report shows this beside a number, and a reader
+        comparing "ollama/llama3.2:3b" with "ollama/qwen3:4b" learns which sample is which without
+        being handed an internal repr. The digest is truncated to twelve characters for the same
+        reason the install record shows short hashes: enough to tell two builds apart, not a claim
+        that the reader should compare 64 characters by eye.
+        """
+        model = self.model or UNSTATED_MODEL
+        if self.digest:
+            return f"{self.provider}/{model}@{self.digest[:12]}"
+        return f"{self.provider}/{model}"

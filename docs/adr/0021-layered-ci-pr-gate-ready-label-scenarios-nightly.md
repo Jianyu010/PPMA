@@ -1221,3 +1221,79 @@ and re-running the installer upgrades within it, so a stable release is one
 - A nightly install downloads connectors built from its own tag's tree. A copy installed from
   another release stays inactive until that release offers one: `connector_install` compares the
   copy's recorded `ppma` with the install's version.
+
+## Amendment 20 (Accepted 2026-10-29, owner, #2038): M4 mechanisms and M6 content establish cadence assurance
+
+The owner approved the 2026-10-29 coverage audit and asked to update the existing catalogue and
+cadence policy, then split delivery between M4 mechanism issues and M6 scenario-content issues.
+This **supersedes Amendment 16 point 3's aggregate ≥1 weekly / ≥2/3 biweekly acceptance** and
+**point 7's advisory per-task performance policy**. It **leaves Amendment 16 point 5 unchanged:
+findings remain advisory**. It also supersedes the advisory-only GUI status recorded in
+`docs/specs/regression-scenarios.md` §15 and D12 **for the required product journey**; Amendment
+17 (the GUI lane's CN runner pool) is unchanged. Standard §3.0/§4.1 and regression-scenarios §17
+specify the approved target. Existing deployed gates change only through their linked
+implementation PRs; this amendment itself enables none.
+
+1. **Required capability proof.** Each critical capability has a daily automated anchor in an
+   independently reviewed coverage manifest. Every required behaviour and deterministic edge
+   passes; lifecycle exclusion, omitted rows, missing evidence and an unrelated passing case
+   cannot satisfy it. A 2/3 majority applies only within equivalent stochastic repetitions or
+   variants of one behaviour. Hard failures always win. Existing `make check`, soak, live,
+   Missions and provenance checks remain required. The GUI product journey joins the required
+   nightly evidence once implemented, rather than remaining permanently outside tag needs.
+2. **Weekly means recoverable.** Known required edge/recovery cases pass. Install previous
+   stable with populated state/credentials/work/liabilities, upgrade to the exact candidate,
+   exercise it, then restore the matching checkpoint backup into the rollback binary and do
+   useful work. Pin binaries, backups, schema, recovery point and tested rows. Never downgrade
+   an incompatible database in place. Historical tags remain immutable evidence of their own
+   checks; a tag or old-stable install alone does not prove this stronger recovery claim.
+3. **Best verified, never rolling deterioration.** Calibrated required task metrics decide
+   nightly, checkpoint and release assurance: positive lower-is-better metrics may be at most
+   5% above their best verified reference; accuracy may be at most 5% below its best with fixed
+   absolute floors. Use standard §4.1's five-cohort bootstrap, independent confirmation and
+   conservative pair reducer. Later improvements also need independent confirmation; accepted
+   worse samples never relax the reference. Recent-five medians diagnose trends only. Retain
+   append-only authenticated history, all retry/failed-call costs and explicit unknown usage.
+   Changed workload/model/environment keys require separate strata and paired bridge evidence
+   that preserves the inherited performance envelope across successive bridges. A bridge that
+   only preserves quality cannot authorize a cost increase from 100 to a new 200 reference.
+   An incomparable or regressing bridge requires explicit owner approval of the quantified
+   regression and replacement bound/scope; a reset never silently clears performance debt.
+   Pin noise calibration/absolute zero or signed-growth bounds. Missing required measurements
+   or history give incomplete assurance. Keep the existing #1557 soak guard while supplementing
+   its recent-night physical-ask evidence with per-task global-best comparisons.
+4. **Nested scope and budgets.** Nightly proves daily usefulness on its pinned row; weekly adds
+   known edge/recovery confidence; biweekly adds duration, required platform/backend rows and
+   current manual sign-offs on the frozen SHA. The nightly performance pack is exactly the
+   reviewed coverage manifest's `short-task-performance-pack` case binding, not any case that
+   happens to report a metric. A bound case is valid only when it is nightly, applies to the
+   pinned main row, declares `repeats: 3`, declares at least one performance metric it feeds, and
+   is not retired. An absent or empty binding, or any invalid bound case, yields no pack: every
+   nightly case runs one repeat and required performance evidence stays NO_BASELINE/BLOCKED.
+   Ordinary nightly cases run one repeat; valid pack cases run three. Reservation is
+   `(effective r + 1) × budget` per nightly case, where `r` is 3 only for a valid pack case and 1
+   otherwise: 2x an ordinary case and 4x a valid three-repeat pack, because the single soft retry
+   is per case, recorded on the failing repeat, not per repeat. Every repeat and that retry reserve
+   plus all remaining nightly cases fit the same hard 300-call/45-minute combined cap. The soft
+   retry may decide a pack repeat's functional verdict, but a retried case or repeat cannot seed a
+   qualified cohort. An unaffordable pack is reduced or moved to the weekly; never raise a cap or
+   drop a required anchor. Repeat-aware admission is future M4 work (#2039/#2054); the current
+   validator does not enforce it. Weekly keeps three repeats and its 1,500-call cap.
+   Reuse fake/in-suite proof instead of silently dropping coverage or raising caps.
+5. **Honest rollout.** Report functionality, coverage, recovery and performance separately.
+   Bootstrap exceptions cannot be called full cadence PASS. D9's report-only window remains as
+   recorded, but full required safety proof is prerequisite to the stronger claim. D10 remains
+   Windows-required/macOS-optional, so the required matrix grants no Mac/EventKit assurance.
+   Multi-day manual proof needs the same SHA frozen for the actual elapsed duration; compressed
+   walkthroughs are labelled accordingly. Freeze/sign-off, versioning and merge-gate rules stand.
+
+Implementation: M4 mechanisms are #2039 (coverage admission/aggregation), #2040 (executable
+steps/evidence), #2052 (trusted measurements/history), #2053 (best-reference comparison) and
+#2054 (promotion-gate wiring). M6 scenario content is #2041–#2046 (nightly anchors), #2047–#2051
+(weekly edges and recovery), #2055 (biweekly depth) and #2061 (benchmark workloads/cases split
+from #2054). The catalogue §8 records dependencies and exact file/test targets through the
+linked issues. M4 owns implementation/verification of the mechanisms; M6 owns the concrete
+scenario pool and its coverage/cadence campaigns. A complete mechanism must refuse absent M6
+evidence. M4 can complete on its verified mechanisms without claiming that M6 content exists;
+full cadence assurance needs both. No Core boundary, north contract, app authority or PR
+live-call rule is changed.

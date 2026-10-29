@@ -899,3 +899,17 @@ def test_rule_2_tells_every_requesting_app_the_same() -> None:
     )
     assert sorted(d.target for d in proposal.commands) == [HEALTH, SHELL]
     assert {d.args["body"] for d in proposal.commands} == {NOT_ACTED}
+
+
+@pytest.mark.parametrize(("requesting", "notice"), [(HEALTH, ()), (SHELL, ((SHELL, "ui.notify"),))])
+def test_an_effectful_command_answers_only_the_app_that_asked(
+    requesting: str, notice: tuple[tuple[str, str], ...]
+) -> None:
+    """#1008, A32: the same actionable request, the same effectful command; only the app the
+    request came from decides whether the user hears back. Work moving in another app is no
+    answer to the app that asked, and the app it was asked in is not told twice."""
+    refs = ("s1", f"{APP_REF_PREFIX}{requesting}")
+    proposal, _ = asyncio.run(
+        _wake(decide(commands=[command()]), kinds=("user_request",), refs=refs, clear_shell=True)
+    )
+    assert [(d.target, d.type) for d in proposal.commands] == [(HEALTH, RECORD_ECG), *notice]

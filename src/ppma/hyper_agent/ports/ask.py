@@ -216,6 +216,20 @@ class AskRequest:
     """The caller has already put the shape instruction (``shape_instruction`` of ``shape``) in
     ``instructions``, so the rendered body closes with a short pointer to it instead of repeating
     it (ADR-0041 Amendment 1, #1009)."""
+    space: str | None = None
+    """The space this ask belongs to, when its caller has one (§20 A06, §18.3).
+
+    A converse turn happens in one of the owner's spaces. This is routing metadata no adapter
+    renders, and it is deliberately *not* part of the replay key (``ask_request_key``): folding a
+    space into that key would invalidate every recorded answer for a fact the model never saw.
+    ``None`` means the caller named none — a mission dispatch, a trim pass — which is stated rather
+    than guessed.
+
+    Nothing consumes this field any more. §18.3 asked the shadow store and its profile to keep one
+    space's samples out of another's count, and §8.3.4 cancelled that comparison along with the
+    store (#1767), so the samples it held, the profiles it fed and the sampling that filled it are
+    gone. The field is kept because callers still state it and a replay key must not shift under a
+    recorded answer, not because a reader remains."""
     money: MoneyTerms | None = None
     """The S2 ledger identity and ceilings this ask's paid attempts are admitted under (#157).
 

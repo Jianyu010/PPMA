@@ -245,6 +245,22 @@ backend refuses, so the delay is bounded by the prompt the operating system puts
 | PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
 | POST | `/_local/engines/{slot}/test` | Test the *saved* model and update its health |
 | POST | `/_local/engines/{slot}/probe` | Test an *unsaved* `EngineUpdate` without saving or swapping |
+| GET | `/_local/routing` | The local-first switch, the local engine and API readiness (#773) |
+| PUT | `/_local/routing` | Save the switch and its deadline bounds (#773) |
+| GET | `/_local/routing/diagnostics` | How many asks switched, to what, and why; counts only (#773) |
+| PUT | `/_local/routing/local` | Connect a local service the owner already runs (#773) |
+| DELETE | `/_local/routing/local` | Forget the local engine, switch routing off, and stop a runtime PPMA started (#773) |
+| POST | `/_local/routing/local/start` | Start again the runtime PPMA owns; never one the owner runs (#773 §8.1) |
+| POST | `/_local/routing/local/probe` | Non-generating check that the local engine lists its model |
+| GET | `/_local/routing/local/candidates` | What this machine could install; read-only (#773) |
+| PUT | `/_local/routing/local/selection` | Record the candidate the owner chose; installs nothing (#773) |
+| POST | `/_local/routing/local/install` | Open an install for a pinned candidate and start it (202, #773) |
+| GET | `/_local/routing/local/install` | Every install attempt this PPMA remembers, newest first (#773) |
+| GET | `/_local/routing/local/install/{job_id}` | One job's record: phase, bytes, what the checks measured, why it ended (#773) |
+| POST | `/_local/routing/local/install/{job_id}/cancel` | Stop an install; what landed stays (#773) |
+| POST | `/_local/routing/local/install/{job_id}/resume` | Continue a paused install (#773) |
+| POST | `/_local/routing/local/install/{job_id}/attach` | Make a finished install the local engine and switch routing on, in one save (#773 §8.5) |
+| DELETE | `/_local/routing/local/model` | Delete the model PPMA downloaded and prove it was PPMA's; leaves API settings and foreign models alone (#773 §8.2) |
 | GET | `/_local/engine-profiles` | Saved named API connections, and which one each slot runs (#1464) |
 | POST | `/_local/engine-profiles` | Save settings under a name: a new connection, never a switch |
 | PUT | `/_local/engine-profiles/{id}` | Save a new revision of one connection |
@@ -271,6 +287,692 @@ model call. The owner token, loopback + origin checks and no-store response
 requirements match the regular settings APIs. Preview mode must never simulate
 a successful connection or send a prompt. The probe sends no user content.
 The existing `POST /test` still tests the active saved model.
+
+## Local model preference and fallback routing (#773)
+
+A local model is optional. With none attached, PPMA answers exactly as before; attaching one
+never becomes a precondition for using PPMA.
+
+Current design: [ADR-0052](../adr/0052-optional-local-model-task-routing.md). This section's
+original rollout constraints are superseded where the following rules say so: admitted tasks are
+`converse.reply`, `ingest.gate`, and `ingest.extract`; exit checks, intake, jurisdiction,
+Commander decisions and mission execution keep their existing chain. Exit checks remain excluded
+following a synthetic false-retirement counterexample; schema validity is not factual quality.
+
+**One switch, and it never grants data clearance.** `local-first-switch-v4` (ADR-0052
+Amendment 3) replaced the participation dial: `enabled` is one boolean, named 本地优先 / *Local
+first*. On tries an eligible local model first with one API backup, on any explicit local failure
+(unavailable, timeout, transport error, invalid response) and only then. Off is API-only,
+forbidding local foreground, fallback, shadow, scoring samples and generative warm-up even on API
+failure; an off-state API failure returns the API's own error. Nothing between the two states
+exists, so no request carries a strictness, a percentage or a middle tier, and `RoutingUpdate`
+refuses both `strictness` and `shadow` (`extra="forbid"`). Every physical send retains per-engine
+clearance (ADR-0033), and at most one target switch is allowed. API-only with no main peer returns
+unavailable. Switching off cancels a pending comparison and revokes a local send waiting for its
+slot. The request's switch budget and absolute deadline otherwise stay frozen.
+
+**A saved file from an older PPMA is mapped, not reinterpreted.** A file carrying today's policy
+version keeps its saved switch. Without one, routing disabled or the old API-only right end becomes
+off, while the local-first left end and every old middle position become on; a file with no saved
+position is off. Old scoring and parallel-comparison enables are forced off on every read whatever
+the version, and a save writes that block off. The answer carries `migration_required` and
+`legacy_policy_version` until an explicit save rewrites the file in today's shape
+(`tests/hyper_agent/test_engine_routing_settings.py`, `tests/api/test_gui_routing_payload.py`).
+
+**Two peers, two bindings.** While the feature is on, the API target is the main engine's own
+binding: the router does not reach it through the runtime agent's closed-option dispatch, which
+would send an Options shape to System-1 and even let a failed System-1 be answered by main inside
+one target (§20 R11). Measured through that hop, the engine credited with answering would not be
+the engine that did, and a shadow pair would compare the wrong two models (H10). So with routing
+on, an Options ask takes the same two peers as any other ask, and System-1's fast path stays a
+feature-off path: switching the local model on does not quietly move closed-option questions to a
+third engine. With no main engine configured there is no API peer, so the local model is the only
+target rather than the second half of a pair that cannot exist.
+
+**Two legs, two recordings.** Record and replay keep both legs of an ask in one cassette, so each
+leg names itself in its key: the local leg by provider, model, endpoint and policy version, the API
+leg by the main slot's adapter, model, endpoint and policy version (§20 A01). While the feature is
+on, an engine change on either side starts a new namespace — a take recorded from an `openai` main
+is not replayed as a `claude-code` main's answer, and one local model's answer is not another's. The
+switch is deliberately in neither key: the preference decides which leg is asked first, not what an
+engine answers, so flipping it must not invalidate a recording.
+
+**The router is above the tape, so replay runs it again.** The cassette sits inside each leg, not
+around the router, and the tally only reports it: a replayed ask reads the switch as it stands now,
+asks the leg that switch prefers, and looks for *that* leg's record. A take recorded with the
+switch on and replayed with it off therefore asks the API leg and raises `ReplayMiss` instead of
+serving the local answer, unless the same take also recorded the API leg for that request;
+replaying with it on from the same file still answers `replay:local`. That is the shape the handoff
+asks for (§17: record/replay per engine leg, with the preference and the technical route re-enacted
+in HyperAgent, not replayed), and it is pinned at the composition root, not only on hand-built legs
+(`tests/bootstrap/test_local_leg_replay.py`). The consequence is honest but sharp: a take is only
+complete for the state it was recorded under, and a route no engine ever answered in that state
+cannot be replayed at all.
+
+**The engine namespace is the router's, not the cassette's.** With routing off the chain keeps the
+plain request key the legacy System-1 path has always used, because §17.1 requires feature-off to
+keep an existing cassette's identity. So the two per-leg namespaces above exist only while the
+router runs: an install with the feature off that re-points its main slot still finds the previous
+engine's record under the plain key and serves it as `replay:<adapter>`. That residue is the price
+of not rewriting the identity of every agent on the system; it is named in the handoff's finding A01
+rather than hidden, and an install that wants the stricter identity has routing on.
+
+**There is no middle: the two states are the whole policy.** The graded positions, the evidence
+profiles that used to admit them and the cost formula that ranked them were removed with the dial
+(`hyper_agent/adapters/agents/dial.py`, deleted; ADR-0052 Amendment 3). §10.3's `lambda(s)` and its
+`J_local`/`J_api` comparison priced a middle position that no longer exists, and the local model is
+now never admitted or refused on a quality score: a supported request goes local-first when the
+switch is on, and a missing history of scores is not a reason to prefer the API (§8.3.1). What
+remains of §10.3 is its step-2 filters below, which are about the candidate rather than a
+preference.
+
+**A candidate that cannot meet the deadline is dropped before the switch is read.** §10.3 step 2
+removes what capability, the full window, clearance, health or the deadline rules out, and only then
+do steps 3 and 4 pick a first target. Four of those filters are visible in the router: a request
+bigger than the window the local engine reads is never sent there to be cut (§20 R13, `too-large`),
+an ask carrying a file whose class the model's reviewed entry does not include goes to the API with
+the file intact (§20 R13, `no-media`), an ask carrying more inline text than one message shows goes
+to the API rather than to an engine that would be asked about a note in the file's place (§20 R13,
+`text-dropped`), and a local leg whose own measured answers outrun the local wait is never started
+(§20 B12, `too-slow`). The last one is what stops an interactive reply from spending one attempt to
+rediscover what the previous sends already showed: a leg whose answers do not fit the local wait
+cannot answer inside it, so the API answers at once instead of the owner waiting out a bound that
+cannot be met. All four filters are about the candidate rather than the switch, so they hold in both
+states, and each is recorded with its reason so the counts distinguish "the switch changed" from
+"the preference could not be honoured". The measurement is the foreground
+send itself (`latency.py`), which means a cold start is inside the first span rather than excluded
+as a warm-up; the window is bounded and every percentile is a nearest-rank one, so each number
+reported is a duration some send actually took. Below a small minimum of observations the filter
+claims nothing, so a fresh install - or one slow answer during a model swap - cannot take the local
+model away from the owner who just attached it. The window is one engine's: it carries the identity
+its samples were measured on - the model, the pinned digest when this build chose the bytes, and the
+serving runtime's build - and starts empty when any of those changes, so the p95 a slow model earned
+cannot go on filtering the model that replaced it, and neither can the p95 an older runtime earned
+(§20 E04, which lists runtime beside model and quantization; the rule §18.3 applies to pairs,
+applied here to the one window that had no identity to check against). Memory pressure is not
+covered: this build reads no RAM or swap figure, so nothing here claims to notice it, and the local
+leg's own p95 is the only latency signal that exists.
+
+**A file the local model does not read keeps its file and changes engine.** The capability half of
+§10.3 step 2 is the media class: `media_classes` names every class a request's attachments belong to
+(`text`, `image`, `pdf`), and a reviewed catalog entry declares which of those its model reads (the
+three shipped models declare text only). When the request carries an image or a PDF the declared set
+does not include, the local target is dropped and the API answers with the attachments whole - not
+dropped, not a question reworded to fit, because either would answer a smaller question while still
+looking like an answer. A mixed ask is judged by every class it carries: a picture beside a PDF
+still needs a model that reads both, which is why the filter reads the set rather than the single
+class the route key uses. The declaration travels the same road as the window: catalog entry to
+install request to install record to the view routing reads, so the rule reads this model's own
+claim rather than whatever the catalog says today. An unknown set is not a refusal. An attach, a
+model the owner already held and a record for a different model all answer "not known", and a vision
+model brought by the owner keeps being asked with pictures; only a declared set can filter anything.
+The shadow sampler applied the same rule while it ran, counting `no-media` beside `too-large`,
+because a pair would otherwise have compared an answer to the text alone (§8.3.4 stopped it).
+
+**A text file past one message's budget is not read either.** `TEXT_BUDGET` bounds what one chat
+message shows, and the adapter that applies it puts a note where the file was, so the ask that
+reaches an engine is a question about a note. That ask is cheap — 45 tokens where the file was
+65 540 — which is why the window check cannot refuse it and why it needs a reason of its own: past
+that budget the local target is dropped (`text-dropped`) and the API answers, with the
+attachment carried whole. The claim is exactly that the local engine is never asked a question it
+cannot see, and not that the API reads the file: an API leg sharing the adapter shows the same note,
+so raising the budget is a separate decision (§20 R13). The shadow sampler counted it apart from
+`too-large` too, because a pair would have compared two answers to a question neither engine was
+shown the file for.
+
+**Only an availability failure pays for a second target.** A timeout, a transport error and a
+clearance refusal are worth the one switch, because the other engine could genuinely answer. A
+budget refusal is not: money, tokens and the ask's own time are the owner's policy, so
+`BudgetExhaustedError` ends the ask with its reason instead of spending a second budget (§20 R09).
+
+**One wait per leg, and no artificial total.** `interactive_deadline_seconds` (default and maximum
+120 s) is how long the *local* leg of an interactive reply may take;
+`local_background_deadline_seconds` (default `None` → 300 s) is the same figure for a background ask
+that nobody bounded. The API leg is not measured against either: it runs on the caller's own deadline when the caller passed one, and
+otherwise on its own engine allowance, so what the local phase spent never decides how long the API
+may take (handoff §8.3.3).
+
+The runtime therefore stamps no reply deadline of its own. `Runtime._stream_converse` used to compute
+one absolute instant when it accepted a turn (`INTERACTIVE_REPLY_SECONDS = 120`), carry it on
+`UserMessageTrigger.deadline` and let every ask of that reply inherit it; the local-first router then
+had to split that one bound between the legs, which is where the fixed 90 s / 25 s arithmetic came
+from — and a fixed 25 s on the API fallback is exactly what the handoff forbids. A turn's ask now
+carries `deadline=None` unless the caller set one (a dispatch passes its run's deadline, and that
+real instant is still honoured for both legs). The router computes `local_wait(request, settings)` —
+the owner's figure for the task's kind, clamped by the caller's `budget.max_seconds` and deadline —
+and gives the local attempt `attempt_window(local_wait)` = that figure less five seconds of
+finalization reserve. A remainder too small to hold a usable slice starts no target at all and the
+caller gets an explicit failure instead of a late answer.
+
+Every reply a user waits for takes that one path: the contract's converse route and the inbox
+request box's answer both call `Runtime.converse`, so no endpoint can answer a waiting user without
+the waits the router gives each leg, and a new one would have to bypass converse to do it (#773).
+
+**The local engine is a separate binding, never a third slot.** It has its own provider, loopback
+endpoint, model and trust, and it joins no dispatch roster and no mission. `PUT
+/_local/routing/local` accepts only a loopback IP literal (`127.0.0.1` or `[::1]`), refuses
+`localhost`, and is the path for a service the owner installed and started themselves — nothing
+is downloaded there. Its transport never uses `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` and refuses
+redirects, so a prompt bound for `127.0.0.1` cannot be handed to a proxy. The probe is
+`GET <base>/models` over the same transport: it proves reachability and the model's presence
+without a prompt, so it spends no tokens.
+
+**A binding records the endpoint the owner gave; the client speaks the path that endpoint mounts.**
+Ollama's natural spelling is its daemon root — `http://127.0.0.1:11434` is what its own docs, the
+attach flow after a managed install, and its `/api/*` API all use — but that root serves neither
+`/models` nor `/chat/completions` (measured against a real daemon: both answer 404). Its
+OpenAI-shaped API sits one segment down, at `/v1`. So a base URL with an empty path is read as
+"this runtime's root" and `/v1` is appended for both the probe and the routed leg; a URL that
+already names a path (`/v1`, a gateway's own base, a proxy prefix) is used as given, so a working
+spelling is never rewritten. One rule, two callers, and the stored binding keeps what the owner
+typed — the card shows the address PPMA was pointed at, not a spelling it rebuilt.
+
+The probe therefore reports four states, each naming the address it asked, because an owner
+fixing a local engine needs to know which of them happened: nothing answered there; something
+answered and refused the request (`answered HTTP 404, not a model list` — another service on the
+port, D11); something answered with a body that is no model list (`not a local model runtime`);
+or the runtime answered and does not list the configured model. Naming the endpoint is the point
+when a second service owns the port: the owner has to know which address was checked before
+deciding what, if anything, to stop — and PPMA stops nothing that is not its own (§8.5).
+
+`engines.json` stores both under `routing` and `local`, in one atomic `0600` write with the slots.
+The local section holds no credential. A saved `policy_version` other than this build's is shown
+as `migration_required` and mapped to one of the two states (the older dial's ends meant something
+else, so it is translated rather than copied — §8.3.2's table); saving under this build rewrites
+it. A malformed `routing` or `local` section is dropped with a warning and switching stays off —
+it never fails the engine slots.
+
+**Choosing what to install is read-only.** `GET /_local/routing/local/candidates` returns a
+`HardwareSnapshot` (platform, machine, CPU count, total memory, free disk, reported accelerator)
+and at most three reviewed candidates. It installs nothing, starts nothing and sends no private
+context anywhere, so opening the card is always free. A candidate is offered only when its
+published memory guidance fits inside 80% of physical memory and its download fits in free disk;
+a machine that will not report its memory is offered nothing rather than a guess. Ordering is by
+what a trial would cost, smallest first, because this build has no latency or quality measurements
+on the owner's hardware: every candidate reports `unprofiled`, and an empty list is a normal
+`api_only` answer with one bounded sentence, not an error or a prompt to install. A candidate
+carries a manifest digest, and this build pins all three: each digest is the sha256 of that tag's
+registry manifest body, which is what a daemon reports as the model's own digest in `GET /api/tags`,
+and `download_bytes` is that manifest's layers plus its config blob — the total a pull reports. The
+recipe is checked rather than assumed: hashing a tag's fetched body reproduces the digest the store
+reports for that model, on every model this machine held — including `llama3.2:3b`, pulled here for
+the purpose, which then reported exactly the pinned digest and exactly the pinned total — and each
+computed total equals the reported size byte for byte, which is why the other two entries' round
+"about 2 GB" figures gave way to their observed totals: that number decides whether a download is
+offered at all and how a shortfall is worded. `digest` stays nullable, and an install refuses an
+unresolved one rather than pull a tag that can be re-pointed: a pinned digest keeps its meaning when
+the tag moves upstream, which is the whole reason to pin one. No candidate in this build is in that
+state.
+
+**Choosing is not installing.** `PUT /_local/routing/local/selection` records the candidate the
+owner picked, the variant tag it maps to, its digest and the window to start from, and nothing
+else: the local engine is not bound, routing is not enabled and nothing is downloaded. The request
+names the `snapshot_id` the choice was made against. That id names the *machine* — platform,
+machine, CPU count, physical memory, accelerator — and deliberately not its free disk: disk moves
+by itself while the card is open, and an id that folded it in refused every confirmation on a real
+box with "the machine changed". A machine of another shape is still refused and its chooser shown
+again; free disk is re-read at the choice and compared with the download it would spend, and a
+shortfall gets its own sentence with both numbers ("`qwen3:8b` no longer fits: the download needs
+4.9 GB and 1.0 GB is free"), because that owner can act and one reading "not a candidate" cannot. A
+candidate id this machine was not offered is refused because it was never reviewed for it. The
+saved window starts conservatively at 8k, because the advertised window is not the usable one, and
+the choice persists with the other local settings.
+
+**Confirming opens a job, and the job is the answer.** `POST /_local/routing/local/install` takes
+only the choice — `catalog_id`, the `snapshot_id` it was made against and an `idempotency_key` —
+and answers `202` with the record. It names no tag, digest, size or volume: those come from this
+build's catalog and this PPMA's own data directory, so a request cannot open a download that was
+never reviewed and a browser cannot choose where several gigabytes land. The machine is re-read and
+the catalog re-filtered exactly as when the owner chose, so a stale reading or a candidate that no
+longer fits is refused (`422`) instead of downloading; a candidate with no pinned digest is refused
+with the reason rather than resolved at install time. The walk starts immediately on the event loop
+and is never awaited by the request, because a download outlives it. One job runs at a time, so a
+second confirmation while one is in flight is refused instead of spending the owner's disk and
+bandwidth twice, and repeating the same idempotency key answers the same job rather than opening a
+second. `GET …/install/{job_id}` reads the record, `…/cancel` stops it (a stop is the owner's
+decision, not a failure, and what already landed stays), and `…/resume` continues a paused one. A
+cancelled or failed attempt stays in the list: the record is the explanation of what happened. An
+install on its own does not attach the engine — the local binding still names the endpoint the owner
+chose — so a finished download is a prepared model, not a routed one, and the card says exactly that
+until the last step is taken.
+
+**The last step binds and enables in one save, and re-checks the record first.** `POST
+…/install/{job_id}/attach` is the doc's final wizard action («install and enable»): it makes the
+verified model the local engine *and* switches routing on, in one write, so there is no state where
+routing points at a model that was never bound. It re-checks three things rather than trusting the
+record, because a record is a past observation: the job is `ready_unprofiled`, the runtime still
+holds that tag **at the digest the choice pinned** (a tag can be pulled again to another manifest, and
+the reviewed bytes are the point), and no *other* local endpoint is already attached — silently
+repointing an engine the owner connected is a change they did not ask for, so it is refused with the
+endpoint named and they can disconnect it first. The deployment mode recorded is `external` on
+purpose: this build pulls a model into a runtime the owner runs and never launches one, so `managed`
+would claim a process PPMA does not own. The model is PPMA's; the service is theirs. A refusal writes
+nothing, so a 422 leaves the previous state exactly as it was. Because the same flow has just timed
+this model answering, the attached engine starts at `works` with that measurement ("answered the
+install's test question in 2.0 s") rather than at `untested` directly under a line reporting the
+same seconds; a later process holds no measurement of its own and says `untested` again, which is
+what it then knows.
+
+**The window is handed over, not assumed.** When PPMA starts a runtime it passes the window as
+`OLLAMA_CONTEXT_LENGTH`, taken from the saved choice *for that same candidate* — the conservative
+8k, or whatever the owner widened it to after a trial — and any value inherited from the owner's
+shell is cleared rather than allowed to decide what PPMA's own daemon reads. A window left to the
+daemon's own default is smaller than the catalog advertises, a prompt past it is cut with no error
+at all, and the truncated answer comes back looking like an answer. The install record keeps the
+window it asked for, and a restart re-asks for that same number, so the process that was
+benchmarked and the process later routed to cannot differ; a record written before the window was
+kept says `None` and starts the runtime without one, because a missing fact is not a zero. A window
+handed over is a request rather than a fact, though: the number reaches the launch that was started
+with it, and what answers that endpoint later is whichever daemon holds it. So the install also
+reads back what the engine is actually serving, once the model is loaded (§8 line 224), and keeps
+that beside the request.
+
+**An ask past that window is not trimmed to fit.** The number is handed out *and* read back:
+`LocalEngineView.context_tokens` names the window the running engine reads, as far as this build has
+established it — the smaller of the window PPMA asked a launcher for and the window the daemon
+reported it had loaded, because asking is not enforcing and the engine that answers is the one an
+ask has to fit. A measurement is also the only answer for a runtime the owner already ran, which
+PPMA never sized at all: started without `OLLAMA_CONTEXT_LENGTH` it reads 4K while the catalog
+advertises 40K, and every long ask sent there comes back cut (§12). It never widens past the
+request, since the memory fit the install was accepted on was computed at that number, and it is
+one observation of one load — a daemon restarted smaller afterwards keeps the older figure until
+the next install corrects it. A record for another model, or one that holds neither number, says
+`None`. Against a known window the
+router compares the ask's own size before sending: four ASCII characters to a token and one token per
+non-ASCII character, because a Chinese character costs about a token and the Core's `chars / 4` would
+under-count exactly the asks that matter here. An ask over the window is not sent to the local engine
+at all: the API answers and the refusal is counted as `too-large`, a switch reason beside
+timeouts and clearances. Nothing is trimmed to make it fit and no label is dropped, since either
+would answer a different question while still looking like an answer. A shadow pair met the same
+rule (a pair whose local half was cut would have graded one question against another), an unknown window
+blocks nothing (a guess is not a limit), and the estimate is a floor rather than a ceiling: it counts
+the text — instructions, question, context, history, a shape's schema, a tool's description — and
+leaves attachments out, because a picture is bytes rather than characters.
+
+**The comparison is cancelled in both states, and its code is gone.** §8.3.4 stopped local/API
+parallel comparison, so the paragraphs below describe a subsystem that no longer runs: the switch
+has no shadow field for a client to set, a saved enable is forced off on every read, and the router
+offers no pair in either state (SW04/SW13). The modules that drew, stored, compared and profiled a
+pair are deleted, along with the `shadow` block of the diagnostics answer and the pair store the
+runtime wired: there is no sampler to switch off, which is a stronger statement than a sampler that
+stays off, and the settings field remains only so an old file is read rather than rejected. The
+sampling rules below are kept as the record of what was cancelled, not as behaviour: the file,
+class and field names in them are the names the cancelled code had, and none of them is read by
+this build.
+
+**Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
+engine may later be asked the same frozen request the API is answering anyway — after the reply,
+never before it, and never with the reply's tools or side effects. Whether a given request is
+drawn is a digest of its request id under the cohort seed
+(`hyper_agent/adapters/agents/shadow_sampling.py`): `hash()` is salted per process, so a restart
+would resample the same request, and a retry would turn a skipped one into a sampled one. Until
+the cohort holds 50 comparable pairs the warmup rate applies (1.0), after that the steady rate
+(0.1); both are the handoff's starting points, not measurements. The decision carries the rate in
+force, so a report divides by the chance each request had of being drawn instead of describing
+only the requests that happened to be sampled — the difference between "the local model was fast
+and right" and an estimate over the traffic. A skip records which kind it was: the feature being
+off, the owner's switch, no attached engine, or the draw.
+
+A drawn pair is then actually run. The router offers it to
+`hyper_agent/adapters/agents/shadow_pairs.py` only after the API has answered, for admitted tasks
+while routing and shadow collection are enabled and the dial is below 100: a command decision or a dispatch has its own contract, and comparing one needs a
+rubric that does not exist yet (H04). The store asks the local engine the frozen request as a task
+of its own, so the reply never waits for it, and a request that arrives while one shadow is running
+is skipped rather than queued — a queue would only grow into work nobody asked for. One request id
+never becomes two pairs (a retry would otherwise weigh twice in any average), the store is bounded
+to 200 pairs for a day, and it is in memory only, logging ids and task names and never the owner's
+words. Turning the switch off, or detaching the model, cancels the run in flight and drops the
+pairs with it, because they belong to a configuration the owner has just left.
+
+**A pair is compared, in the order §18.2 fixes.** The two answers are weighed by
+`hyper_agent/adapters/agents/shadow_compare.py` as soon as the local run settles, and the shape comes
+from the frozen request rather than from the answers: a JSON pair is compared as an object — the same
+keys, each value, numbers as numbers within the Core's tolerance, list order as part of the answer,
+and `true` never equal to `1` — an options pair by the option each side put on top, and only when
+both maps are over that question's own option set. The verdict is one of three: `equivalent` (the
+same answer), `differs` (the two targets disagreed) or `uncomparable` with a short reason
+(`needs_rubric`, `different_shape`, `no_reference`, `ambiguous_choice`, `too_deep`). Free text is
+always `uncomparable`: two paragraphs have no truth without a registered evaluation task, and "both
+are non-empty" is the check §18.4 names as the one not to pass off as validation. A mismatch is never
+recorded as the API winning (§18.2), because a mechanical comparison cannot say which answer is
+better — that is the rubric's job. An answered run always carries a verdict, and an answer in a shape
+this build cannot compare is an answer rather than a failure: charging it to `failed` would make the
+local target look unusable for a reason that belongs to the comparison (§18.3). Still absent are the
+parts that need a rubric or a contract decision — the reference scores, the
+`local_worse`/`independently_better` buckets, the independent anchors, and the judged-over-reference
+report a routing decision would read (§18.3, §18.5) — so no switch or rate claims a learning effect
+yet.
+
+**A comparison's spend is counted, late, and then the words are forgotten.** Each settled run
+reports what it cost — the prompt and completion tokens the local engine counted — and the store
+keeps those two sums apart from the pairs (`ShadowCounts.local_input_tokens`, `local_output_tokens`).
+The number exists only once the run settles, which is necessarily after the reply it shadowed was
+already answered, so it cannot be folded into that reply's accounting; and a re-draw of a request
+that already has a pair starts no second run, so nothing is charged twice. Forgetting the pairs —
+the switch off, a full store, a day gone by — forgets their text but not what the machine already
+spent, because that spend is a fact about this computer rather than a copy of the owner's traffic. A
+run that reported nothing (a leg that broke, an engine that does not count) is counted as *unknown*,
+never as free: `costed` and `uncosted` are the denominator, so a total from these sums is always a
+floor and never an average presented as complete (H05). The four numbers are read back through
+`ShadowCoverage` on the diagnostics route, beside the coverage counts and for the same reason: a
+counter the store keeps and the status has no field for is a number nobody can act on. None of it is
+money — local inference bills no API dollars — so the sums say what a comparison cost the machine,
+not what routing saved (§20 B07, B08, B13).
+
+**What switched is countable, and the counts carry no content.** `GET /_local/routing/diagnostics`
+reports, per process, how many asks the router saw, which engine was tried first, which one
+answered, how many switched and how many failed, with the transport reasons in their own bucket
+(`timeout`, `unreachable`, `not-cleared`, `out-of-time`, `error`) and the time of the last one, and
+with the four step-2 filters in buckets of their own as well (`too-large` for a request past the
+window, `no-media` for a file class the model does not declare, `text-dropped` for an ask whose text
+one message cannot show, `too-slow` for a measured leg that cannot answer inside one slice), because
+a filter that looks like a failure would make an over-cautious router indistinguishable from a
+broken engine. It holds integers and a timestamp and
+nothing else — no request ids, labels, prompts or answers — because a diagnostic is what tells a
+future report whether a switch happened at all and what the verdict and source were (handoff §16),
+not a place to store what the owner said. The counts are process-local and describe, they never
+decide: routing reads the dial and readiness, never these counts. The answer carries a `shadow`
+block beside them, and it is the one that can say *why there is no sample*: `stored` is how many
+pairs were kept, `held`/`pending`/`settled`/`answered`/`failed` follow them through the run,
+`equivalent`/`differs`/`uncomparable` say what the comparison found, with `verdict_reasons` naming
+why a pair could not be judged, and `skips` is a short reason per request that never got a run —
+`routing-off`, `switched-off`, `no-local`, `not-drawn`, `other-task`, `unnamed`. A zero with no
+reason would be indistinguishable from a broken shadow, which is exactly what a coverage claim must
+not be, so the two switches keep their own meanings in the counting too: the feature switch off
+means nothing is routed *or* measured (`routing-off`, handoff §20 R01 — "disable local" stops
+routing and shadow tasks alike, §8.2), while with the feature on but its own switch off nothing is
+measured either (`switched-off`); only an enabled feature measures, and with no engine attached
+every request is counted `no-local` rather than quietly disappearing. The counts are still integers
+and words, never a request id, a label, a prompt or an answer, and they are process-local numbers, so
+a restart starting at zero cannot change how a reply is answered. A reason is recorded against the
+answering leg and a request that both engines refused is counted as failed with the last reason, so
+the buckets add up to the asks seen rather than double-counting a switch.
+
+**A sample says which model it is evidence about.** Every settled pair is counted per local
+engine, keyed by a short spelling of provider and model (`ollama/qwen3:4b`, gaining `@` and the
+first twelve characters of the manifest digest when a managed install resolved one, and reading
+`unstated` where the build was never told a name). Beside the coverage counts, `by_local_model`
+answers the question the other numbers cannot: whether the sample is evidence about the model
+installed now or about one the owner has since swapped. §20 E04 says an old model's profile lapses
+rather than inheriting another model's score, and one blended number would be that inheritance, so
+each engine keeps its own row and an old model's pairs stay attributed to it. A pair that names no
+engine is its own row rather than being spread across the models that happen to be known, and a
+failed run stays in the row of the engine that broke, because a run that never answered is evidence
+too — counting only answered runs would make an engine that fails half the time look sampled as
+often as one that never does. The key is a model name, never content: it is the binding the same
+settings view already reports, and no row names a request, a label, a prompt or an answer (H10,
+§20 E04).
+
+**A profile is a claim about one model, and today it claims nothing.** The per-engine row says who
+a sample is about; `profiles` says what it supports. Each profile is a §18.3 reading of one
+engine's settled pairs: the references (requests whose API side was a usable answer in the shape
+the request asked for, so a request the API never answered is not in the denominator at all), how
+many of those anyone could judge, how many agreed, how many disagreed, how many failed, and how
+many nobody could judge yet. Agreement is the share of references that matched, and it is reported
+beside its Wilson lower bound (two-sided 95%) rather than alone, so a small sample cannot look like
+a trend. A technical failure is a known substitution failure and is judged; a pair nobody could
+judge lowers coverage without lowering agreement; a retried request is one case, not two, and a
+pair that names no engine is its own row. §10.3 point 4 asks for fifty references, eighty percent
+judged coverage, thirty frozen independent anchors and no critical failure before a middle position
+may start with the local engine, and each of those that does not hold is named in `blockers` rather
+than folded into a score. Three cannot hold in this build: there is no anchor set, no rubric that
+could call an answer critically bad (§18.2, §18.4), and no price version that would make the
+foreground path's cost known (§20 B14). So `sufficient` is false for every engine — and nothing
+gates on it any more: with the middle tier removed (§8.3.4) a profile is a reading, not an admission
+rule, and the report changes what a reader can check, never what a reply does.
+
+**The card says what routing did, not only what it is set to do.** *What PPMA
+did* turns the diagnostics counters into sentences, in either state of the switch: how many asks went through routing since this
+PPMA started, how many of them the local model answered, how many the local model was not asked
+about, how many the other engine answered, how many got no answer at all, why the last failure
+happened (no answer in time, could not be reached, was not cleared to answer, ran out of time,
+returned an error), and, in a sentence of their own, why the local model was passed over before
+it was asked at all (an ask past the window it reads, a file class it does not declare, text one
+message cannot show, a measured leg too slow for one slice). The first of those counts asks and
+not answers: `record` files every routed ask under exactly one of three outcomes, so the number is
+`answered_local + answered_api + failed`, and an ask that got no answer at all still went through
+routing. Every "of them" in the sentences after it refers to that set. The two kinds never share a
+sentence: a filter reported as *Last failure:* would show an over-cautious router as a broken
+engine, the distinction the counters already keep above. One consequence is worth knowing when
+reading the line: *switched* counts an ask the local model was never given, because its counter
+is "answered by other than the first target the switch asks" and a filter removes that target before
+any bound starts — the filter's own sentence is what says why. Those asks are counted separately as
+well, "the local model was not asked for *n* of them", because the reason list cannot answer how
+many there were: when the API then fails, the failure is the reason that gets recorded and the
+filter before it leaves no trace in that counter. One of the card's lines is not a count: *the
+last ask took n s* is §16's full reply duration, from the router's first send to the answer or to
+the last failure — the same instant the interactive bound counts from, so the number can be read
+against the bound it had to stay inside. It is about the last ask whatever its outcome, since one
+that got no answer still took that long to fail, and for that reason it carries no "of them". It
+is neither a model time nor a time to first token: the engine's own queueing is inside it, while
+the filters that ran before the first send, and any comparison that once ran after the answer, are
+outside, because none of them is part of what the owner waited for. It is written in seconds with
+one decimal — whole milliseconds are unreadable on a card, and whole seconds would show a fast local
+reply as "0 s". It reads as a record of the process, so it says "since PPMA started" rather than
+implying a lifetime total, and it appears only once a routed ask has happened: before that, or
+when the counts cannot be read, the card shows no line at all instead of a row of zeroes it cannot
+vouch for. The duration line appears the same way, and only once a reply has been timed: an ask
+whose time was not measured clears the field rather than leaving an older reply's duration beside
+a newer timestamp. A reason this build does not recognize is named rather than hidden, in a
+sentence that claims neither kind, because which one it is cannot be known here. The line never says which reply, what was asked or what was answered, because the
+counters carry none of that.
+
+**An install is a record with a strict walk, not a request.** `runtime/local_install.py` keeps
+the persisted job: `preparing_runtime → downloading → verifying → starting → benchmarking →
+ready_unprofiled`, one step at a time, with `paused`, `cancelled` and `failed` branching off. A
+step may not be skipped because each phase is a claim about work already done — "verifying" says
+the bytes are on disk, "ready_unprofiled" says the service answered the install's own synthetic
+checks, and "100% downloaded" is not that claim (§8.4). One job at a time, one idempotency key per
+job: a second
+click answers the existing job instead of starting a second download. A record found mid-walk when
+PPMA starts comes back `paused` with `interrupted` — the old phase is a memory of where the work
+stopped, never evidence that it is still running, so the next step re-checks the disk and the
+process instead of trusting a flag. Bytes follow the disk, not the record: a resume may report
+fewer bytes than were recorded, and an unknown total stays `None` so the GUI shows indeterminate
+progress rather than 0%. The record's `install_volume` names the volume the hardware probe
+measured — the owner's home — because this build pulls into the runtime's own store, which PPMA
+neither chooses nor moves; naming the app's config directory would have pointed a later check at a
+volume no model lands on.
+
+**A launch is PPMA's; a reuse is not.** `starting` asks the endpoint for its version first: a service
+that answers is reused and nothing is started (D11). Only when nothing answers — and only when the
+composition root supplied a launcher — does PPMA start `<runtime> serve` on the endpoint it is
+already configured for, so a port held by another service is never launched over: it is reused if it
+is a compatible runtime, and reported otherwise. The launch is an argv list handed to `exec`, never a
+string handed to a shell, in its own session with no inherited descriptor and its output appended to
+`local-runtime.log` beside the install records, so a started runtime outlives the request that asked
+for it and holds no terminal (§8.4, D16). `OLLAMA_HOST` names the loopback address and port; the model
+store is deliberately left to the daemon's own default, so the owner's existing downloads are shared
+rather than pulled a second time, and nothing is deleted (D12). The process is recorded on the job
+*before* the health wait, because it exists from the moment it is launched: a start that never answers
+still leaves a runtime running, and that record is the only thing that names it.
+
+**Ownership is a claim the host can check, not a flag PPMA keeps.** A pid is reused by the operating
+system, so the record also keeps the launch command's name and the host re-reads that process's own
+command line before touching it; when the command line cannot be read, the answer is "not mine"
+(D11). Stopping is therefore possible only for a process PPMA started *and* can still recognise: a
+`DELETE /_local/routing/local` forgets the binding first, under the same lock as every other routing
+change, so no send can reach the endpoint once it returns, and only then asks that one process to
+exit. It sends `SIGTERM` and waits a bounded five seconds; it never escalates to `SIGKILL`, so a
+runtime that ignores the ask is reported as still running rather than forced on the owner's machine.
+An instance the owner runs, and one attached from elsewhere, has no handle on the install record and
+is never stopped. Detaching stops a service; it deletes no model files. Starting it again is then its own step —
+`POST /_local/routing/local/start` restarts a runtime PPMA launched and nothing else, because an
+attached service has no handle on any install record: there the route answers with the engine
+unchanged rather than claiming a start it did not make. The same route is what a restart uses (§8.1),
+so the card offers the one button in the one state a button can leave: `stopped` on a `managed`
+engine.
+
+**A restart brings back the service PPMA started, never one it did not.** After the Runtime is up and
+the saved choice is read, PPMA asks the host whether the recorded process is still alive; when it is
+not, it starts it again exactly as the install walk would, and the record moves to the new pid. Three
+things it deliberately does not do: it does not adopt an instance the owner runs, it adds no login
+item and no system startup entry, and it neither waits for nor measures the model — a slow start must
+not hold the server's own startup, so the probe reports whatever state the engine is in. The two ways
+it can end are named rather than smoothed over. A start that worked sets `untested` and says the
+engine came back but is not checked yet; a start that failed sets `stopped` and says PPMA started this
+runtime before but could not start it again, so the owner can start it by hand or attach one that is
+already running. Neither outcome falls through to another engine or another model: a failure is
+reported, never substituted (§8.2, D13). A restore cannot fail the server either — the local engine
+is the API's fallback, never a precondition for serving — so the whole step is logged and dropped if
+it raises.
+
+**Deleting the model is a separate act from forgetting the engine, and it needs proof of ownership.**
+`DELETE /_local/routing/local` frees the binding and the process; the bytes stay, because a download
+of several gigabytes is not a side effect of pressing Disconnect (D15). `DELETE
+/_local/routing/local/model` is the one route that removes them, and it can do so only for a model
+PPMA demonstrably fetched: the newest install that finished ready, whose record says the pinned bytes
+were **not** already in the store when this install asked for them. That flag is written before the
+pull, never after, because after it the store holds the model either way and the question can no
+longer be answered — so an install that predates the flag, or one whose runtime would not list its
+models at that moment, records `null`, and `null` is read exactly like "someone else's": it is never
+turned into permission (D12). A model the owner already had, even at the identical digest, belongs to
+whatever runtime they use, and the route says so instead of deleting it. Three ordered refusals keep
+the destructive step from being a surprise: an install still walking is refused rather than cancelled,
+since that download is the owner's work and killing it to make room would destroy more than it frees;
+nothing installed is an answer, not a crash; and a foreign or unknown-origin model is named as not
+PPMA's to delete. The order of the write itself is what makes a failure safe: the binding is released
+under the routing lock *before* the daemon is asked, so no *new* send can reach the model, and a delete
+the runtime refuses leaves routing untouched with a message saying nothing was removed. A send that
+started before the release froze the binding it is using, so it keeps streaming, and cutting it off
+would fail a reply the owner is waiting for: the delete counts the local sends in flight at the router
+— the one place a send starts — and waits for them, bounded by the same thirty seconds an interactive
+reply has in total. A send still writing after that has already broken its own bound, so it is
+reported — "a local reply is still being written, so the model was not deleted" — rather than deleted
+out from under (D15). Shared
+blobs survive by the daemon's own accounting — `/api/delete` drops the manifest and only the blobs no
+other manifest still references — so a model PPMA fetched from the same base layer as one the owner
+keeps costs the owner nothing. The record then moves to `removed`, a finished phase, and the engine
+stops only after the bytes are gone: an unmount that failed must never leave the card claiming freed
+space. Uninstalling never touches the API engine, its key or its model, so the owner lands on API-only
+routing with their settings intact, and the record keeps what the install measured and how many bytes
+it took, so the space that was freed can still be explained afterwards.
+
+**The runtime is Ollama on loopback, reached without an opener.** `OllamaRuntime` speaks
+`http.client` to `127.0.0.1:11434` rather than an opener built from the environment, which is
+stronger than clearing a proxy variable: no `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, no `no_proxy`
+exception and no redirect handler is consulted at all, so neither prompts nor model bytes can be
+routed through a proxy and a redirect cannot move a local call somewhere else. Any address that is
+not loopback is refused when the client is built. A pull is an NDJSON stream read line by line with
+a cap on the line length and the line count, so a broken or hostile daemon cannot grow this process
+without bound; progress events carry the runtime's own byte counts and report "unknown" where the
+daemon gives none. What a pull answers is the model as the store now holds it, digest included,
+because that digest is what a pinned catalog choice is compared against: the stream's "success" is
+the daemon's claim, and the store is what a caller can check.
+
+**A model that downloaded is not a model that answers.** After the bytes and the digest, the flow
+runs five synthetic checks in one pass: the short question twice, then a JSON object, an
+answer-length cap and a long input. They settle four claims that one latency number cannot — that
+the model answers at all, that it answers twice so the cold call which loads the weights is told
+apart from the warm one, that it returns the JSON object every typed question from the Core arrives
+in, that it stops at a cap *and* that the runtime says so, and that a long input still gets an
+answer. Every cap is small (16 to 64 tokens) so a runaway generation cannot cost more than the check
+it is proving, and the long input is bounded at 4,950 characters of repeated filler — about 1,141
+tokens, which is evidence that a real prompt is read, not a measurement of the advertised window.
+The window a deployment really reads is a separate question, asked of the daemon rather than proved
+by a prompt: it is read back from the load's own report once these checks have loaded the model, and
+the router holds asks against it. Timing is PPMA's own wall clock around the whole call, never the
+daemon's `total_duration` report.
+Nothing the owner wrote is ever sent (D14).
+
+The thinking flag is not a nicety: `qwen3:8b`, the one candidate this build pins, spent all sixteen
+tokens of the short question deliberating and returned an empty answer (`done_reason: length`), so
+the install failed with `benchmark-failed` on hardware that answers in two seconds, and the same
+request with the flag answers "ready". A runtime that ignores the flag is named for that — "reasoned
+instead of answering" — rather than reported as a model that said nothing, because the two send an
+owner looking in different places. A model that answers *prose* with its whole budget is a third
+case: `qwen3:4b` returns its deliberation as text, so every check technically passes while every
+reply would spend its budget thinking, and the profile says so instead of pretending the install is
+plainly good.
+
+**A profile is measurements and one verdict, never a quality score.** `BenchmarkProfile` keeps each
+check with its outcome (`answered`, `unproven`, `refused`, `failed`), its timing and the runtime's
+own token counts, plus `cold_seconds`, `warm_seconds` and at most one sentence of advice. A count
+the runtime does not report is missing, not zero, so the answer-length check reads `unproven` rather
+than passed: "not assessed" is never "it held". The verdict is the only judgement:
+`ready`, `slow` (a warm answer past ten seconds — the handoff's target, which is a reporting
+threshold and not a rejection), `limited` (it works, but not for the shape or the cap this app
+needs) and `unsuitable` (it did not answer what an install must prove). Only `unsuitable` ends the
+install, with `benchmark-failed`; `slow` and `limited` finish it, because §8.4 counts a passed
+technical verification as a successful install and D13 asks only that such a model not be presented
+as normally admitted. The advice names a lighter model for the resource-shaped failures — it did not
+answer, it was slow, the service went away — and only another model for a wrong answer shape such as
+prose where a JSON object was asked for; either way it says in the same sentence that PPMA downloads
+one only if the owner chooses it, because the install never fetches a replacement by itself.
+
+Memory is the one thing this flow does not measure. A loopback runtime reports no such number, so
+the profile records only what it observed: `named_by_runtime` when the runtime's own words name a
+shortage (`out of memory`, `cannot allocate`, `killed`, …), `service_lost` when the connection died
+mid-run — how a killed model process looks from outside — `unknown` for a failure this build cannot
+attribute, and `none_observed`, which claims only that these five short calls did not run out.
+Nothing in the record may be read as "this machine has room for a real request" (D05, D13).
+
+The GUI renders the profile as enums and numbers rather than the advice sentence: the verdict and
+the per-check notes are translated into the owner's language, the warm timing is shown next to the
+cold probe, and the tokens the long-input check actually read are shown next to what the publisher
+advertises for that model. A check that answered adds no line — the phase already says the model
+worked — and a job that failed shows its one reason without a verdict on top of a run that never
+finished.
+
+**One runner steps the record, and a stop is not a failure.** `InstallRunner` walks a job one phase
+at a time over the runtime port, and every phase is entered only after the one before it was
+*proved*: the download is followed by a check that the store holds the pinned digest, `starting` is
+followed by a check that the service answers and still holds the model, and `benchmarking` walks the
+five synthetic checks, recording each one as it comes so a check that fails keeps the ones before it
+on the record. A runtime error becomes a recorded reason chosen by the phase it happened in —
+`runtime-missing`, `download-failed`, `verify-failed`, `start-failed`, `benchmark-failed` — with one
+bounded sentence for the owner, never a stack trace. A pause or a cancel raised from the GUI aborts
+the transfer through the progress callback instead of being reported as a failure, and the bytes
+already written stay on disk for the next attempt. A digest is compared on its hex bytes, so
+`sha256:abc` and `abc` are the same manifest, and a tag without an explicit `:latest` matches the
+spelling the runtime stores. Blocking calls run in a worker thread, so the loop that accepted the
+job is never held for the length of a download. `starting` prefers what is already there: the runner
+launches nothing when the endpoint answers, and claims nothing about a process it did not start.
+
+**The settings page carries one switch.** *Configure your model* shows one «Model preference»
+card under the Main agent: the switch «本地优先 / Local first», a sentence for each of its two
+states (*tries the local model first; if it fails, PPMA goes to the API engine* / *off: PPMA
+answers from the API engine only*), and the local engine's technical state in plain words (not
+installed, not checked, connected, disconnected, stopped). There is no thumb, no «API only» end, no
+percentage and no second switch: §8.3.1 removed the graded preference, so a control that could
+express a middle position would be a tier the router no longer has. The control is a native
+checkbox inside its own label, so it is reachable from the keyboard, toggles with Space, and takes
+its name from the label rather than from a reference to a node the card no longer draws; the card
+sends the boolean it holds. The PUT answers the view PPMA
+kept, so the box always shows what routing will actually do, and a refused save
+leaves the control where it was with the reason beside it. A PPMA that is not connected answers no
+routing view at all: the card then offers nothing to save and says so, instead of showing an
+invented state. An older saved config shows its `migration_required` note with one explicit
+«Save this preference» button, because the older dial's ends meant something else than the switch.
+
+**The same card offers the install, and a candidate is a name with its cost.** Below the switch the
+card lists what this machine could install: at most three candidates, each a tier name, the model
+tag, the download size and the publisher's memory suggestion, plus «Not tried on this machine yet»
+while no measurement exists. A candidate this build has not pinned a digest for would still appear,
+with the sentence that PPMA cannot install it yet and a disabled button: the honest answer is a
+visible refusal, not a hidden row that makes the machine look unable to install anything. None of the
+three shipped candidates is in that state — each carries its pinned digest — so that branch guards a
+future entry rather than warning the owner today. The download figure is that manifest's own total,
+the bytes a pull reports, while the memory figure is the publisher's guidance for the weights and
+never a measurement of this machine; the card says which is which.
+
+An open job is one row that reports the phase in words («Downloading the model», «Checking what was
+downloaded», «Asking it one test question», …), the bytes that landed against the manifest total, and
+a progress bar only when a total exists: a manifest without a size leaves the card saying what landed
+instead of drawing a bar of nothing. The one action offered follows the phase — «Stop the download»
+while it runs, «Continue» when paused — so the card cannot ask for something the record would refuse.
+A finished job reads «Downloaded and checked» with the test-answer time, states that it is not
+attached to routing yet, and offers «Install and enable» — the last step, after which the row says
+«This is your local engine» and offers the step no more, because repeating it would be a no-op
+dressed as an action. A failed one names one bounded reason and then the runtime's own sentence;
+a reason this build does not know is reported as PPMA's own («It did not finish») rather than hidden
+or forwarded whole. While a job runs the page polls its record once a second, and only while the
+document is visible and PPMA is connected, so a background tab costs no requests. Whether a finished
+job counts as attached is read from the routing view (the bound model is this job's model), not from
+a flag the page remembers, so a page reloaded an hour later shows the same truth.
+
+Nothing on this card downloads on its own: opening the page lists candidates and reads the last job,
+and a download starts only from the button the owner presses.
 
 ## Verification
 
@@ -556,6 +1258,107 @@ usage passed threshold of N" and sits right of the greeting on windows at least 
 threshold reached; it returns only at the next whole multiple (2×, 3×, …). A new session resets
 that to zero.
 
+### Local installation buttons and estimated API tokens avoided (#773)
+
+The GUI client gives downloading a new model (`localInstall.start(payload)`) and restarting an
+existing managed runtime (`localInstall.startLocal()`) different method names. They send
+`POST /_local/routing/local/install` with the selected catalog/snapshot/idempotency key and
+`POST /_local/routing/local/start` without an install payload, respectively. A duplicate object
+key would silently replace the installer with the restart action; rendered-button tests execute
+the real client and check the method, path, payload and owner header.
+
+The local-model selector is a dropdown over reviewed candidates, matching verified install
+records, and the active binding. It marks current, installed and not installed separately and
+shows one candidate's details at a time. Choosing an option is a draft: the current-model/status
+row continues to name the saved engine until **Use this model** succeeds. Switching a verified
+download reuses the existing install-attach endpoint, which rechecks its digest and runtime;
+it neither downloads again nor moves the local-first switch. A refused change keeps the
+previous binding visible. **Refresh status** uses the existing non-generating local probe.
+Busy installs/saves disable the selector and switch action; keyboard focus survives redraws.
+No new shared port, model-target API, arbitrary runtime discovery or Core router is introduced.
+When PPMA cannot remove a model, the settings page omits the redundant ownership/storage block
+and its no-action warning. The current-model selector still identifies the model; verified owned
+downloads retain the existing deletion controls and confirmation.
+
+The home screen's bottom-right token dock adds **Local saved**, marked with `≈` before the value.
+At the owner's request the dock stays compact: Session, Total and Local saved are numeric rows;
+only short unknown/stale indicators appear. No parenthesized estimate label or instructional
+paragraph appears; detailed accounting rules stay in this spec. The value remains an estimate.
+`/_local/status` supplies `inference.local_savings`: `estimated_api_tokens_saved`,
+`local_only_answers`, and `unestimated_answers`. The router only records a direct live local
+answer when an actual HTTP API peer exists and no API attempt was made. API-first answers,
+API-outage backups, local failures followed by API, shadow runs and cassette replay add no savings.
+Single-call reported local input plus output tokens estimate the avoided API work; missing/zero
+usage defaults or multiple-call repair/retry totals add an unestimated answer instead. The dock
+shows that coverage gap and never deducts an estimate from actual Session/Total usage.
+
+These counters start at zero with PPMA and remain cumulative for that process, independent of the
+browser's main-engine session baseline. They are diagnostic metadata only, not business memory,
+calibration, API billing or a quality score. Local/API tokenizers and cache prices differ; an
+avoided-call estimate is not proof of monetary savings. An older/malformed payload hides this row;
+a failed poll keeps the last value visibly stale. Savings use the existing status poll.
+
+### Live local-runtime resources in the home dock (#773)
+
+The same bottom-right dock adds one compact **Local runtime** row: **CPU 12.5% · RAM 1.5 GB**.
+No local binding hides the row. A backend-owned sampler observes the configured loopback Ollama
+listener and all its descendant processes about every two seconds, on a worker thread. On macOS
+and Linux it uses `lsof` for the endpoint's listener and `ps` for process CPU time and RSS; missing
+tools, permissions, an ambiguous listener, or an unsupported provider/platform leave values unknown.
+The observer never starts, stops, loads, probes, generates with or removes a model.
+
+CPU is the summed **CPU-time delta divided by elapsed monotonic time**, with **100% = one logical
+core** (values above 100% are valid). RSS is the sum of measured resident process bytes, including
+the daemon's overhead and loaded runner(s). It is neither the on-disk model size nor a separate GPU
+allocation counter. Shared mappings may be counted in each process; on Apple unified memory, RSS
+is not a complete CPU+GPU memory accounting. A shared Ollama service includes other clients/models;
+these service-level readings cannot truthfully attribute their activity to PPMA's chosen model
+alone. When no runner is loaded, only the daemon's measured overhead remains. The label therefore
+says **Local runtime**, not a claim of isolated per-model resource use.
+
+`GET /_local/metrics/local-runtime` is read-only, loopback/owner-only and outside the north
+contract. It reads the sampler's cache, without running OS work, the heavy status report or any
+inference in the request. Its `local_runtime` object carries `model`, `status`, `cpu_percent`,
+`memory_bytes`, `sampled_at`, `scope: runtime_process_tree`, `cpu_basis: one_core` and
+`memory_basis: rss`. An absent binding/collector returns `null`. First CPU readings and a changed
+process set/identity require a new baseline; a failed observation clears both gauges, and cache
+older than six seconds is stale. Switching/detaching immediately invalidates an old sample, even
+while an OS read is in flight. Nothing persists or changes Core memory, routing policy or ports.
+
+The browser polls this cheap endpoint every two seconds, separately from the existing 30-second
+token/status poll. Missing/invalid/stale values display **—**, never a fabricated zero or a retained
+old reading. A real measured zero remains zero. Requests time out after 1.5 seconds; model changes
+invalidate the UI's old reading, and unmounting cancels requests/timers/listeners. The numeric row
+also works before any tokens are reported. Memory uses binary MB/GB (1024-based). The server starts
+and drains the single sampler with its lifespan. Unit/API/GUI tests use fake OS reads and no model
+calls; real macOS verification is recorded separately from untested platforms.
+
+### Native local task routing, context and speed (ADR-0052)
+
+The `local-tasks-v2` policy is default-off; old policies require saving the preserved preference.
+Ollama bindings use asynchronous native `/api/chat` with `trust_env=false`, redirects disabled,
+bounded NDJSON bodies/events, and one shared cancellable local slot. They request `num_ctx` per
+call; native `request_context_tokens` is separate from the old installation window/room. A reviewed
+40K/32K/16K/8K/4K selection must fit weights, KV geometry and runtime/slot headroom within 80% of RAM.
+Unknown model/RAM uses 4K. Reserve output budget plus 512 tokens within the requested window;
+background admission needs a known window of at least 8K. Unsupported media or input stays on
+API; an unqualified local-only background ask refuses before egress. HyperAgent never trims Core
+context. External compatibility providers keep their existing transport and install measurements.
+
+Native usage uses `prompt_eval_count`/`eval_count`. The home dock adds one numeric **Local speed**
+row, `21.9 tokens/s`, computed only from that call's final `eval_count / (eval_duration / 1e9)`.
+It is latest completed generation speed, may include runtime reasoning tokens, expires after ten
+minutes, and resets on failure/model change; unknown is `— tokens/s`. The two-second cached
+resource endpoint adds `tokens_per_second`, `speed_sampled_at`, `speed_source` and `generating`.
+Polling never starts inference. CPU/RSS still describe the whole listener process tree.
+
+Per-task tally rows add separate live/replay input/output totals. Physical calls and reported
+usage include repaired/fallback legs; a failed transport may leave usage unreported. Savings remain
+an avoided-API-token proxy and never claim exact money or correctness. The policy is
+`local-first-switch-v4` (ADR-0052 Amendment 3): one switch, no 1–99 positions and no learned
+promotion, because admission no longer consults a quality profile or a price forecast.
+The detailed failure matrix, Core boundaries, state/recovery and test contract live in ADR-0052.
+
 ### Saved connection summary with Update (#780)
 
 The provider selector is labelled **Backend** and its API choice is **API**. A
@@ -780,3 +1583,36 @@ before `choose` rather than failing a mission another engine could answer. The g
 given a workspace.
 
 
+
+### Conversation context cost (#1649)
+
+[ADR-0052 Amendment 1](../adr/0052-optional-local-model-task-routing.md#amendment-1--core-owned-conversation-context-and-token-cost-1649-2026-10-27)
+specifies the Core reply view: standalone greetings omit memory, recent file artifacts and Mission
+listings; clearly targeted factual turns use a bounded relevant view, retaining complete
+required/linked/oversized sources and marking partial scope. Broad/temporal/unmatched turns retain
+the complete view rather than guessing scope.
+This precedes both API/local inference and does not change ingestion, Commander or action rights.
+Native reviewed context choices include 40,960 where catalog and RAM fit allow it. A large user
+turn or necessary source can still exceed a local window; no silent truncation is introduced.
+
+### Local-first Core coverage and background wait (#1672)
+
+ADR-0047 Amendment 2 supersedes the v2 three-task rollout with `local-first-core-v3`; ADR-0052
+Amendment 3 then replaces that policy's dial with one switch and names the result
+`local-first-switch-v4`. What both share is the cohort: on
+tries local for conversation, gate, extraction, owner intake and Commander decide. Unknown/failed
+task classes remain on their existing path and appear as `not-qualified` in diagnostics; all
+Core asks count toward the observed API share. Missions remain outside the chat router.
+`local_background_deadline_seconds` is an optional positive limit up to 1800 seconds; `null`
+uses the deployment default and an explicit null update resets it. The owner selected 300 for
+local-first background asks that have neither a caller budget nor deadline. Interactive stays
+120 seconds; explicit budgets/deadlines and API-only behavior are preserved. Native queued
+conversation takes the next free slot, without preemption or fresh time.
+
+Core's 6K soft views preserve complete required evidence above budget; intake known-verb
+bindings are part of its JSON contract. Native hybrid Qwen3 maps low/medium to non-thinking
+and high/xhigh to thinking; this is an explicit approximation, tested separately from API
+effort. A failed native completion no longer erases a recent measured speed. The visible
+settings sheet refreshes routing/counts without replacing edits and checks local reachability
+by listing models every five seconds. This costs no inference tokens. Historical skip wording
+and `not-qualified` distinguish capacity/quality scope from a crashed runtime.

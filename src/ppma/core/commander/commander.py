@@ -14,9 +14,17 @@ from datetime import datetime
 
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core.asking import Asks, Cost, Reduction, Withheld
-from ppma.core.commander import assemble, call, exit_check, filter_ops, mission_ops, prompts
+from ppma.core.commander import (
+    assemble,
+    call,
+    exit_check,
+    filter_ops,
+    mission_ops,
+    prompts,
+    reading,
+)
 from ppma.core.commander.answers import CommanderAnswer
-from ppma.core.commander.call import SpaceView, SurfacePart
+from ppma.core.commander.call import SpaceView, SurfaceRead
 from ppma.core.commander.plans import Plan, Step
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import WokeBy
@@ -56,6 +64,7 @@ class Commander:
         missions_enabled: bool = False,
         dispatch_capabilities: Callable[[frozenset[str]], Awaitable[str]] | None = None,
         layouts: SurfaceLayouts | None = None,
+        menu_reading: bool = False,
         profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._state = state
@@ -69,6 +78,7 @@ class Commander:
         self._missions_enabled = missions_enabled
         self._dispatch_capabilities = dispatch_capabilities
         self._layouts = layouts
+        self._menu_reading = menu_reading
 
     async def wake(
         self,
@@ -175,6 +185,7 @@ class Commander:
                             )
                         ),
                         sliced=part is not None and part.sliced,
+                        menu=self._menu_reading,
                         language_line=language,
                     ),
                     prompts.DECIDE_QUESTION,
@@ -212,7 +223,10 @@ class Commander:
                 plugin_refs=space_view.plugin_refs,
             )
         settings = assemble.Settings(
-            now=now,
+            # The clock as the decision is made, not as the wake started: an authorization whose
+            # window the ask spent is closed, and a dispatch whose deadline it passed is not sent
+            # (A23). ``now`` above is still the wake's own time, which the ask's prompt needs.
+            now=self._clock(),
             ids=self._ids,
             default_deadline=self._expiry.default,
             ask_lifetime=self._expiry.lifetime(UI_ASK),
@@ -224,6 +238,12 @@ class Commander:
         )
         if refresh is not None:
             woke_by = await refresh()
+        # What the ask carried is what it declared, less whatever a clearance reduction took out on
+        # a retry: the blocks and their coverage move together, so an entry the retry dropped is
+        # never evidence that the model read it (handoff §6.1 A17, #1767).
+        coverage = part.coverage if part is not None else None
+        if coverage is not None:
+            coverage = coverage.without([entry for left in withheld for entry in left.entries])
         with self._profiling.profiler.span("commander.assemble", component=Component.COMMANDER):
             return assemble.assemble(
                 space_view,
@@ -232,6 +252,7 @@ class Commander:
                 cost=Cost().plus(raw),
                 settings=settings,
                 withheld=tuple(withheld),
+                coverage=coverage,
             )
 
     async def _context(
@@ -244,8 +265,8 @@ class Commander:
         events: Sequence[Message],
         waking_requests: Sequence[str],
         receipt_text: str,
-    ) -> tuple[SpaceView, SurfacePart | None, tuple[ContextBlock, ...]]:
-        """What the decide ask reads: the view, the rendered surface and the prompt blocks."""
+    ) -> tuple[SpaceView, SurfaceRead | None, tuple[ContextBlock, ...]]:
+        """What the decide ask reads: the view, the surface or menu reading, and the blocks."""
         space_view = await call.view(
             self._state, self._registry, space, missions_enabled=self._missions_enabled and not fast
         )
@@ -256,7 +277,13 @@ class Commander:
             ),
             waking_requests=tuple(dict.fromkeys(waking_requests)),
         )
-        part = call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
+        # A menu reading replaces the slice and the whole surface both: it is the surface's
+        # representation for this ask, not an overlay on it (#1767).
+        part: SurfaceRead | None = (
+            reading.reading(space_view, woke_by, now=now)
+            if self._menu_reading
+            else call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
+        )
         blocks = call.decide_blocks(
             space_view, woke_by, now=now, fast=fast, layouts=self._layouts, part=part
         )

@@ -19,10 +19,25 @@ JS = Path(__file__).resolve().parents[1] / "src" / "ppma" / "api" / "gui_assets"
 _STRING = r'"((?:[^"\\]|\\.)*)"'
 _T = re.compile(r"\btx?\(\s*" + _STRING)
 _TN = re.compile(r"\btn\([^,]+,\s*" + _STRING + r"\s*,\s*" + _STRING)
+_CONT = re.compile(r"\s*\+\s*" + _STRING)
 
 
 def _decode(literal: str) -> str:
     return str(json.loads(f'"{literal}"'))
+
+
+def _joined(text: str, match: re.Match[str]) -> str:
+    """The one key a call passes: adjacent ``"…" + "…"`` literals are joined at run time.
+
+    ``local.js`` wraps its longest sentences this way to stay inside the line limit, so reading
+    only the first literal would report two keys the GUI never asks for and miss the one it does.
+    """
+    parts = [match.group(1)]
+    at = match.end()
+    while (cont := _CONT.match(text, at)) is not None:
+        parts.append(cont.group(1))
+        at = cont.end()
+    return "".join(_decode(part) for part in parts)
 
 
 def keys() -> set[str]:
@@ -34,7 +49,7 @@ def keys() -> set[str]:
         # Comment lines may show t("…") as an example; only code counts as a use.
         lines = path.read_text(encoding="utf-8").splitlines()
         text = "\n".join(line for line in lines if not line.lstrip().startswith(("//", "*", "/*")))
-        found.update(_decode(m.group(1)) for m in _T.finditer(text))
+        found.update(_joined(text, m) for m in _T.finditer(text))
         for m in _TN.finditer(text):
             found.update((_decode(m.group(1)), _decode(m.group(2))))
     return found

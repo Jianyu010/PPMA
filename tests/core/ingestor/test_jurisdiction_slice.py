@@ -549,3 +549,13 @@ async def test_the_one_ask_intake_reads_the_slice_too() -> None:
     assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
     assert '"id": "related"' in shown
     assert prompts.SURFACE_SLICE_ADDITION in instructions
+
+
+async def test_a_moderate_intake_view_is_bounded_before_it_reaches_the_engine() -> None:
+    found = _surface(*_fillers(30, words=200))
+    assert 8_000 < found.size() < 32_000
+    selected = jurisdiction_slice.part(
+        found, _labeller(), [message()], now=at(0), task=prompts.INTAKE
+    )
+    assert selected.sliced
+    assert sum(len(block.content) for block in selected.blocks) < 32_000

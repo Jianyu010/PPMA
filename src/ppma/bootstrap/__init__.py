@@ -75,6 +75,7 @@ from ppma.bootstrap.wiring import (
     mission_engine_home,
     mission_harness,
     rotation_grace,
+    surface_menu_enabled,
     wire_core,
     worker_settings,
     workers_enabled,
@@ -89,18 +90,25 @@ from ppma.core.observations import Observation
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, UsageObserver
+from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.adapters.agents.money import MoneyAgent
 from ppma.hyper_agent.adapters.agents.pool import PooledAgent
-from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
+from ppma.hyper_agent.adapters.agents.replay import (
+    ReplayAgent,
+    api_request_key,
+    local_request_key,
+)
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine, RosterHarness
+from ppma.hyper_agent.adapters.local.resources import LocalResources
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
-from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent
+from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent, AskRequest
 from ppma.hyper_agent.ports.engine_profiles import EngineProfiles
 from ppma.hyper_agent.ports.harness import Harness
 from ppma.hyper_agent.ports.money import MonetaryLedger, MoneyPolicy
+from ppma.hyper_agent.ports.settings import RoutingView
 from ppma.hyper_agent.ports.shadow import OutcomeJoin
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
@@ -314,6 +322,7 @@ def _wire(
     plus how model usage is sourced, or the stateless no-op when nothing was configured.
     """
     managed_missions = missions_enabled(os.environ, injected_peer=missions_inbox is not None)
+    menu_reading = surface_menu_enabled(os.environ)
     repositories = approved_repositories(os.environ) if mission_repos is None else mission_repos
     code_missions = mission_code_enabled(os.environ)
     ledger: InMemoryEventLedger | SqliteEventLedger
@@ -382,6 +391,8 @@ def _wire(
         cache_price_ratio=cache_price_ratio(os.environ),
         rotation_grace=rotation_grace(os.environ),
         missions_enabled=managed_missions,
+        # #1767: off unless the owner opted in; off is today's decide ask, slice included.
+        menu_reading=menu_reading,
         files=file_store,
         profiling=profiling,
         join_outcome=join_outcome,
@@ -464,6 +475,14 @@ def _app(
     profiling: ProfilingController | None = None,
 ) -> FastAPI:
     bridge = BridgeProcess(data_dir.path if data_dir else None)
+    resources = None
+    if engine_settings is not None:
+        routing = engine_settings.routing
+        performance = engine_settings.local_performance.snapshot
+        resources = LocalResources(
+            lambda: routing().local,
+            performance=lambda: performance() if routing().settings.enabled else {},
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -492,14 +511,31 @@ def _app(
                 if profiling is not None:
                     await asyncio.to_thread(profiling.shutdown)
                 raise
+            if engine_settings is not None:
+                # §8.1: a restart restores the saved local choice and, after the ownership check,
+                # the runtime PPMA itself started. It cannot fail the server: a local engine that
+                # will not come back is a routing fallback, never a reason to not serve the owner.
+                try:
+                    await engine_settings.restore_local()
+                except Exception:
+                    # Any failure, not only an unreadable record: the owner must be served even
+                    # when the local engine they saved cannot come back. The probe and the card
+                    # report that engine's state; the server does not go down over it.
+                    logger.warning("engines: could not restore the local runtime", exc_info=True)
             try:
+                if resources is not None:
+                    resources.start()
                 yield
             finally:
                 # Each cleanup is guarded: a Bridge whose teardown fails — a child that will not
                 # stop, a temporary directory it cannot remove — must not strand the Runtime
                 # behind it with its lanes running after the server has gone.
                 try:
-                    await bridge.close()
+                    try:
+                        if resources is not None:
+                            await resources.close()
+                    finally:
+                        await bridge.close()
                 finally:
                     try:
                         if profiling is not None:
@@ -524,6 +560,7 @@ def _app(
             tap=wired.tap,
             activity=wired.activity,
             inference=inference,
+            local_resources=resources.snapshot if resources is not None else None,
             flow=wired.holds,
             exporter=wired.exporter,
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
@@ -926,7 +963,31 @@ def build(
     else:
         # Outermost but the tally, so every other live agent goes through it.
         inner = per_call(inner)
-    built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
+    if manager is not None:
+        # The local-first switch and the one optional local engine sit between the tally and the
+        # engines, so a switched ask is still one counted reply (#773 §11). With the switch off, or
+        # with no local model, the router delegates straight to the runtime agent.
+        inner = LocalRouterAgent(
+            inner,
+            _local_leg(manager, store, inference),
+            state=manager.routing,
+            clock=_utcnow,
+            stats=manager.switch_stats,
+            sends=manager.local_sends,
+            # No comparison store is wired in either state: §8.3.4 cancels the local/API parallel
+            # run, so there is no pair to draw and nothing for the router to feed (§18 amended).
+            # While routing is on, the API peer is the main engine's own binding, so a routed ask
+            # has two direct peers and no Options-to-S1 hop or CLI in between (§20 R11). Routing
+            # off still asks the chain below, S1 included, exactly as before #773 (§17.1).
+            api_peer=_api_leg(manager, store, inference),
+        )
+    built_agent = TallyAgent(
+        inner,
+        mode=inference,
+        cassette=store,
+        cap=cap,
+        local_savings=manager.switch_stats.savings if manager is not None else None,
+    )
     if manager is not None:
         # Only the runtime knows a System-1 ask fell back to the main engine; the tally above it
         # sees one answer. Bind it so ``/_local/status`` can report the rate per class (#161).
@@ -1062,7 +1123,7 @@ def build(
         harness=missions,
         backups=backups,
         default_zone=default_zone,
-        engine_ready=(lambda: manager.agent.selected("main") is not None) if manager else None,
+        engine_ready=(lambda: _engine_ready(manager)) if manager else None,
         missions_inbox=missions_inbox,
         mission_repos=repositories,
         profiling=wiring,
@@ -1086,19 +1147,169 @@ def build(
     )
 
 
-def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) -> Agent:
+def _with_cassette(
+    agent: Agent,
+    store: CassetteStore | None,
+    inference: str,
+    *,
+    key: Callable[[AskRequest], str] | None = None,
+) -> Agent:
     """A handed-in agent (tests) behind the same cassette ``build_agent`` would give a built one:
-    ``record`` records its answers, ``replay`` answers from the cassette and never calls it."""
+    ``record`` records its answers, ``replay`` answers from the cassette and never calls it.
+
+    ``key`` is the cassette namespace of the leg being wrapped (#773 A01). Without one the store
+    files the take under the plain request key, which is what the legacy S1 leg has always done and
+    what a handed-in test engine still gets.
+    """
     if store is None:
         return agent
     if inference == "replay":
-        return ReplayAgent(store, clock=_utcnow)
-    return ReplayAgent(store, inner=agent, clock=_utcnow)
+        return ReplayAgent(store, clock=_utcnow, key=key)
+    return ReplayAgent(store, inner=agent, clock=_utcnow, key=key)
+
+
+def _local_leg(
+    manager: EngineManager, store: CassetteStore | None, inference: str
+) -> Callable[[], Agent | None]:
+    """The optional local engine as the router asks for it, behind the cassette (#773 A02).
+
+    Replay is the mode that promises no real network, and a bound local engine is a real network
+    peer however local it is: ``127.0.0.1`` is a socket, not a recording. So in ``replay`` the leg
+    is a cassette wrapper with **no inner agent at all** — a local answer that was never recorded
+    is a ``ReplayMiss``, and there is no live engine underneath it for a fallback to reach. In
+    ``record`` the bound engine is the inner agent, so a local answer is taken like any other and a
+    take made with the local leg in use can be replayed in both directions afterwards.
+
+    The wrapper is built per ask, around the engine that is bound at that moment: the binding can
+    change between two asks (attach, re-point, detach), and a wrapper holding yesterday's agent
+    would record against an engine that is no longer the one answering.
+
+    ``None`` still means "nothing is attached". The router's no-local branch and the shadow
+    store's "no engine" skip read the manager rather than this wrapper, so an install that never
+    added a local model behaves exactly as it did before #773.
+    """
+    if store is None or inference == "live":
+        return lambda: manager.local_agent
+
+    def local() -> Agent | None:
+        agent = manager.local_agent
+        if agent is None:
+            return None
+        # One ask freezes policy, binding and deadline (§8.1), and the router asks for this leg
+        # once per ask, so reading the view here names the engine that ask is about to use rather
+        # than one that merely happened to be bound when the process was wired.
+        key = _local_key(manager.routing())
+        if inference == "replay":
+            return ReplayAgent(store, clock=_utcnow, key=key)
+        return ReplayAgent(store, inner=agent, clock=_utcnow, key=key)
+
+    return local
+
+
+def _local_key(view: RoutingView) -> Callable[[AskRequest], str]:
+    """The local leg's key, frozen from the view of the ask it belongs to (#773 A01, A02).
+
+    The binding moves under a running process, so an identity captured at build time would name
+    yesterday's model. The view the router froze for this ask is the right moment: a re-point that
+    lands mid-ask cannot file an answer under an engine that did not give it, and the next ask
+    reads the view again and starts a new namespace.
+    """
+    provider = view.local.provider
+    model = view.local.model or ""
+    base_url = view.local.base_url or ""
+    policy_version = view.settings.policy_version
+
+    def key(request: AskRequest) -> str:
+        return local_request_key(
+            request,
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            policy_version=policy_version,
+        )
+
+    return key
+
+
+def _api_leg(
+    manager: EngineManager, store: CassetteStore | None, inference: str
+) -> Callable[[], Agent | None]:
+    """The API peer as the router asks for it: the main slot's own binding (#773 R11).
+
+    With routing on, the router must not reach the API peer through the runtime agent's ask: that
+    dispatches an Options shape to S1 and even lets a failed S1 be answered by main inside one leg,
+    so a routed ask would have a hidden third engine and the counts would name an engine that did
+    not answer. This peer asks the main slot only, and keeps the same cassette wrap the chain below
+    has, so record and replay still file the answer under the API leg (A02): routing decides which
+    binding answers, never how the answer is kept.
+
+    The wrap names the engine as well (#773 A01): a take is filed under the main slot's adapter,
+    model and endpoint, the same treatment the local leg got, so an ``openai`` recording cannot be
+    replayed as a ``claude-code`` main's answer. An install that hands no store in gets the plain
+    agent, exactly as before.
+
+    ``None`` is the honest absence of a peer: an install with no main engine has nothing for the
+    local model to fall back to, so the router is not offered a target that cannot answer.
+    """
+
+    def api() -> Agent | None:
+        main = manager.agent.main_peer()
+        if main is None:
+            return None
+        if store is None:
+            return main
+        return _with_cassette(main, store, inference, key=_api_key(manager, main.name))
+
+    return api
+
+
+def _api_key(manager: EngineManager, adapter: str) -> Callable[[AskRequest], str]:
+    """The API leg's key, frozen from the main slot's binding at the moment of the ask (#773 A01).
+
+    Read per ask, for the reason the local key gives: the owner re-points the main slot without a
+    restart, and an identity captured at build time would file a new engine's answer under the old
+    engine's namespace. ``views()`` is the reading the settings surface itself shows the owner, so
+    what a take names is what the owner sees configured rather than a private copy of it.
+
+    A CLI or the gateway may name no model and no endpoint; the key then carries the adapter alone
+    and the empty strings say so instead of being filled in from a guess.
+    """
+    main = next((view for view in manager.views() if view.slot == "main"), None)
+    model = (main.model or "") if main is not None else ""
+    base_url = (main.base_url or "") if main is not None else ""
+    policy_version = manager.routing().settings.policy_version
+
+    def key(request: AskRequest) -> str:
+        return api_request_key(
+            request,
+            adapter=adapter,
+            model=model,
+            base_url=base_url,
+            policy_version=policy_version,
+        )
+
+    return key
 
 
 def _tally(agent: Agent) -> Callable[[], Any] | None:
     """The agent's call tally for ``/_local/status`` (PPMA#324)."""
     return agent.snapshot if isinstance(agent, TallyAgent) else None
+
+
+def _engine_ready(manager: EngineManager) -> bool:
+    """Whether at least one engine could answer now (#773 §9).
+
+    A local model is optional, so readiness is "either target is usable": an install with only
+    the API configured is ready, and so is one with only a working local model. Emptiness is the
+    only not-ready answer, which keeps the connection light honest when the owner drops the API.
+
+    "API" here is ``RoutingView.api_ready``, which means the ``main`` slot is configured — and the
+    main slot may be a CLI or the JiuwenSwarm gateway as well as an HTTP API. Readiness therefore
+    never claims an HTTP peer answers, and the local engine is never the candidate it names
+    (#773 E03).
+    """
+    view = manager.routing()
+    return view.api_ready or (view.settings.enabled and manager.local_agent is not None)
 
 
 def _fallback_engine_from(manager: EngineManager) -> FallbackEngine:

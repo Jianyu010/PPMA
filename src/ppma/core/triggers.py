@@ -30,11 +30,22 @@ class EventTrigger:
 
 @dataclass(frozen=True, slots=True)
 class UserMessageTrigger:
-    """A converse turn. ``turn_id`` is the ledger message id of the recorded user turn."""
+    """A converse turn. ``turn_id`` is the ledger message id of the recorded user turn.
+
+    ``deadline`` is the absolute instant the reply must be answered or explicitly given up by, for
+    a caller that has one: a dispatch carries the run's own deadline, and every ask and check of
+    this one reply inherits it instead of taking a fresh bound. The runtime deliberately stamps
+    none of its own (§8.3.3): what bounds a turn is the wait the router gives each leg - the
+    owner's interactive setting for the local engine, the API's own allowance after it - so
+    ``None`` is the ordinary case and no longer means "unbounded" but "bounded by those, not by an
+    artificial total". Removing that stamp is what stops the local phase's spend from deciding how
+    long the API may take.
+    """
 
     space: str
     turn_id: str
     request: ConverseRequest
+    deadline: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,7 +8,7 @@ lifecycle, a converse turn streams, an issued command's expiry fires, and ``stop
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -382,6 +382,60 @@ async def test_converse_streams_deltas_that_join_to_the_reply(tmp_path: Path) ->
         assert done.correlation_id is not None
         explanation = await built.views.explanation(_SPACE, done.decision_id)
         assert explanation is not None
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_the_converse_reply_carries_no_deadline_of_the_runtimes_making(
+    tmp_path: Path,
+) -> None:
+    """§8.3.3: the runtime stamps no reply deadline; the engines' own bounds decide.
+
+    The runtime used to stamp one absolute instant here (120 s from arrival) and every leg was
+    measured against it, which is how the API ended up with a fixed slice. The ask carries no
+    deadline now — that is "no caller deadline", not "no bound": the router's local wait bounds the
+    local leg and each engine's own budget bounds its call. Nothing else in the ask changes.
+    """
+    arrived = datetime(2026, 10, 23, 9, 0, tzinfo=UTC)
+
+    def frozen() -> datetime:
+        """A clock that does not move, so anything derived from arrival would be exact."""
+        return arrived
+
+    built = helpers.build_runtime(
+        tmp_path, agent=helpers.fake_agent({"converse.reply": "hi"}, clock=frozen), clock=frozen
+    )
+    await built.runtime.start()
+    try:
+        request = ConverseRequest(app="notes", text="hello")
+        async for _ in built.runtime.converse(_SPACE, request):
+            pass
+        (ask,) = [r for r in built.agent.requests if r.task == "converse.reply"]
+        assert ask.deadline is None, "the runtime adds no fixed reply bound (§8.3.3)"
+        assert ask.budget.max_seconds is None, "and no budget of its own either"
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_converse_reply_names_the_space_it_was_asked_in(tmp_path: Path) -> None:
+    """#773 §20 A06 (§18.3): the turn's space rides on the ask, so its pair is that space's sample.
+
+    Nothing renders the field — it is routing metadata, not prompt material — but it is the only
+    way the shadow store and its profile can keep one space's private samples out of another's,
+    which §18.3 requires. A turn in a second space names the second space, not the first, and a
+    turn in the same space keeps naming it.
+    """
+    built = helpers.build_runtime(tmp_path)
+    await built.runtime.start()
+    try:
+        for space in (_SPACE, "space2", _SPACE):
+            request = ConverseRequest(app="notes", text="hello")
+            async for _ in built.runtime.converse(space, request):
+                pass
+        spaces = [r.space for r in built.agent.requests if r.task == "converse.reply"]
+        assert spaces == [_SPACE, "space2", _SPACE]
     finally:
         await built.runtime.stop()
 
