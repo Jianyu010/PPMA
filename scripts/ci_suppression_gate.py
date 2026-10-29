@@ -26,11 +26,13 @@ def production_roots(root: Path) -> tuple[str, ...]:
     for pattern in members:
         if not isinstance(pattern, str) or not pattern or Path(pattern).is_absolute():
             raise ValueError("invalid uv workspace member")
-        matches = sorted(root.glob(pattern))
+        # A workspace member is a package directory: a README, a licence or a PDF beside the
+        # packages matches the glob without being one, and uv ignores it too (#1981).
+        matches = [path for path in sorted(root.glob(pattern)) if path.is_dir()]
         if not matches:
             raise ValueError(f"unmatched uv workspace member: {pattern}")
         for package in matches:
-            if not package.is_dir() or not package.resolve().is_relative_to(root.resolve()):
+            if not package.resolve().is_relative_to(root.resolve()):
                 raise ValueError(f"invalid uv workspace member path: {pattern}")
             roots.add((package / "src").relative_to(root).as_posix())
     return tuple(sorted(roots))
