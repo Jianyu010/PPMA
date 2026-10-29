@@ -16,6 +16,7 @@ from ppma.core.surface.render import DEFAULT_THRESHOLD
 from ppma.core.surface.size import (
     SIZE_KEY,
     TRIM_RETRY,
+    aim_of,
     complete_record,
     measure,
     next_trigger,
@@ -238,6 +239,35 @@ async def test_rules_shrink_an_oversize_surface_before_any_model_ask() -> None:
     after = int(size.ref.split("after=")[1].split()[0])
     assert after < threshold
     assert "core trim: retired 30 overdue situations" in proposal.rationale
+
+
+async def test_a_rules_only_pass_records_its_aim_but_no_retry_time() -> None:
+    """#1279 F4: the rules brought the surface under the trigger but not down to the aim. The
+    record keeps the aim (so the next trigger cannot ratchet up) and no ``retry_at``: the rules
+    shrank the surface for free, so they must not be throttled like a missed model ask."""
+    kept = [
+        _aged(entry(f"k{n}", text="A situation still in its time " * 30, until=at(30)), -1)
+        for n in range(3)
+    ]
+    overdue = _aged(entry("o1", text="An overdue situation " * 4, until=at(-2)), -30)
+    ingestor, agent, state = build({"ingest.trim": BudgetExhaustedError("must not be asked")})
+    await seed(state, *kept, overdue)
+    loaded = await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)
+    measured = loaded.size()
+    after_rules = loaded.only(tuple(item.entry_id for item in kept)).size()
+    # Over the trigger as measured, under it once the rules let the overdue one go, and still
+    # above the aim: the case the backoff must not fire on.
+    threshold = after_rules + (measured - after_rules) // 2
+
+    proposal = await ingestor.trim(
+        SPACE, measured=measured, threshold=threshold, decision_id=DECISION, caused_by=OVERSIZE
+    )
+
+    assert tasks(agent) == []
+    recorded = delta(proposal, SIZE_KEY)
+    assert recorded["aim"] == aim_of(threshold)
+    assert recorded["after"] <= threshold
+    assert "retry_at" not in recorded
 
 
 async def test_the_core_trim_never_retires_what_it_may_not() -> None:

@@ -193,6 +193,7 @@ class Runner:
         unplaced: UnplacedEvent | Sequence[UnplacedEvent] | None = None,
         trim_threshold: int | None = None,
         trim_failed: Mapping[str, Any] | None = None,
+        trim_waits: bool = True,
     ) -> SurfaceProposal:
         """Apply the pending applications and the fallback, then build the proposal.
 
@@ -217,6 +218,7 @@ class Runner:
             asked=surfaces.asked,
             trim_threshold=trim_threshold,
             trim_failed=trim_failed,
+            trim_waits=trim_waits,
         )
         return await self.replay(replay, surfaces, registered)
 

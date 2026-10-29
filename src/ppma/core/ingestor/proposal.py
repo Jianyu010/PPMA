@@ -113,6 +113,10 @@ class Replay:
     trim_failed: Mapping[str, Any] | None = None
     """For a trim with a failed ask, the ``SIZE_KEY`` value it records instead of its size: the
     last complete trim's result and a retry time, so a failure never moves the trigger (#1148)."""
+    trim_waits: bool = True
+    """Whether a complete trim that missed its aim records a retry time (#1279). False for a
+    rules-only pass, which shrank the surface without a model ask: it keeps the aim (so the
+    trigger cannot ratchet up) but must not throttle the cheap rules that just succeeded (F4)."""
 
 
 @dataclass(frozen=True)
@@ -283,7 +287,12 @@ async def build(
             dict(failed)
             if failed is not None
             # #1279: a pass that could not reach its aim (half the trigger) waits to run again.
-            else complete_record(surfaces.size(), now, aim=aim_of(replay.trim_threshold))
+            else complete_record(
+                surfaces.size(),
+                now,
+                aim=aim_of(replay.trim_threshold),
+                wait=replay.trim_waits,
+            )
         )
         deltas.append(Delta(key=SIZE_KEY, value=size))
 

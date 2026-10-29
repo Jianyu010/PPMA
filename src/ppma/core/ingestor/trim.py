@@ -109,6 +109,9 @@ async def trim(
             ],
             extra_basis=size_basis,
             trim_threshold=threshold,
+            # #1279 F4: the rules did shrink it, for free. Keep the aim (so the trigger cannot
+            # ratchet up) but no retry time: the cheap rules must not throttle themselves.
+            trim_waits=False,
         )
 
     aim = aim_of(threshold)

@@ -680,8 +680,10 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   (half the trigger) leaves a trigger twice what it left, and one that could not leaves the
   trigger it ran at (within rounding): the trigger can fall, but does not rise past the one a trim
   passed, so a surface neither the rules nor the model can shrink does not ratchet it up pass
-  after pass. Such a pass
-  also records `retry_at` one hour ahead, like a failure: it is not trimmed minute after minute. **A failure never moves it** (#1148): a pass with a failed
+  after pass. A pass that asked the model and missed its aim also records `retry_at` one hour
+  ahead, like a failure: it is not trimmed minute after minute. A rules-only pass records no
+  retry time: the rules did shrink the surface, for free, and throttling them would leave it over
+  the trigger with no cheap way back down. **A failure never moves it** (#1148): a pass with a failed
   ask keeps the last
   complete pass's result and records `retry_at`, an hour ahead (`TRIM_RETRY`); no trim runs before
   then, and the next one aims at the same trigger. (Before #1148 a failed pass recorded the size it

@@ -89,13 +89,19 @@ def last_after(record: Mapping[str, Any] | None) -> int | None:
     return after
 
 
-def complete_record(after: int, now: datetime, *, aim: int | None = None) -> dict[str, Any]:
+def complete_record(
+    after: int, now: datetime, *, aim: int | None = None, wait: bool = True
+) -> dict[str, Any]:
     """The ``SIZE_KEY`` value after a trim whose every ask answered: the size it left and the
-    ``aim`` it was given; when it could not reach it, the time it may run again (#1279)."""
+    ``aim`` it was given; when it could not reach it, the time it may run again (#1279).
+
+    ``wait`` is False for a rules-only pass: it keeps the aim (so the trigger cannot ratchet up)
+    but records no retry time, because the cheap rules that brought the surface under the trigger
+    must not throttle themselves for an hour (#1279 F4)."""
     found: dict[str, Any] = {"after": after, "at": now.isoformat(), "complete": True}
     if aim is not None:
         found["aim"] = aim
-        if after > aim:
+        if wait and after > aim:
             found["retry_at"] = (now + TRIM_RETRY).isoformat()
     return found
 
