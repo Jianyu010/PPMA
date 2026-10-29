@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.ci_cadence_audit import download_artifact
+from scripts.ci_cadence_week import TIERS
 from scripts.ci_gate import GitHub
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -349,7 +350,10 @@ def inspect(
                 repeats = scenario.get("repeats_per_case")
                 if (
                     scenario.get("candidate_sha") != nightly_sha
-                    or scenario.get("tier") != "weekly"
+                    # A release-week Tuesday runs the lane as ``biweekly`` (#1284); both
+                    # tiers execute the same cases and stay report-only, so either tier
+                    # may be proven here (#1283 D11).
+                    or scenario.get("tier") not in TIERS
                     or scenario.get("state") != "BLOCKED"
                     or scenario.get("weekly_checkpoint") != "NOT_AUTHORIZED"
                 ):

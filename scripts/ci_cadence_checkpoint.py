@@ -8,6 +8,8 @@ the Weekly lane executes the candidate tree, which must never be able to create 
 
 A checkpoint is a rollback point.  Nothing here freezes a biweekly candidate,
 authorizes a stable release, writes a gate status or replaces the #527 release path.
+A release-week Tuesday runs the biweekly lane instead of Weekly
+(:mod:`scripts.ci_cadence_week`), so that run yields ``SKIPPED`` and no tag.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from scripts.ci_cadence import SHA, weekly
 from scripts.ci_cadence_actions import nightly_from_actions
 from scripts.ci_cadence_audit import download_artifact
 from scripts.ci_cadence_refs import create_weekly_checkpoint
+from scripts.ci_cadence_week import NO_WEEKLY_CHECKPOINT, week
 from scripts.ci_gate import GitHub
 from scripts.ci_weekly_proof import _good_identity, inspect, write_proof_atomic
 
@@ -48,17 +51,15 @@ def _flat(value: Any) -> str:
     return " ".join(str(value).split())[:_MAX_TEXT]
 
 
-def _utc_date(value: Any) -> str | None:
-    """The checkpoint date is the source run's own UTC day, never a caller choice."""
+def _utc_moment(value: Any) -> datetime | None:
+    """The source run's own UTC creation instant, never a caller choice."""
     if not isinstance(value, str):
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if parsed.utcoffset() != UTC.utcoffset(None):
-        return None
-    return parsed.date().isoformat()
+    return parsed if parsed.utcoffset() == UTC.utcoffset(None) else None
 
 
 def _manifest(
@@ -154,9 +155,15 @@ def advance(
             "source Weekly workflow did not complete successfully",
             state="FAIL" if run.get("conclusion") in ("failure", "cancelled") else "BLOCKED",
         )
-    checkpoint_date = _utc_date(run.get("created_at"))
-    if checkpoint_date is None:
+    created = _utc_moment(run.get("created_at"))
+    if created is None:
         return block("source run has no valid UTC creation time")
+    checkpoint_date = created.date().isoformat()
+    if week(created)["tier"] == "biweekly":
+        # A release-week Tuesday runs the biweekly lane (#1284), which is not a Weekly
+        # run: there is no Weekly evidence to prove and no weekly-YYYY-MM-DD tag due.
+        result["checkpoint"] = {"state": "SKIPPED", "reason": NO_WEEKLY_CHECKPOINT, "ref": None}
+        return result
 
     report = inspect(gh, download, repo=repo, run_id=run_id, attempt=attempt, sha=sha)
     if report.get("state") != "OBSERVED_PASS":
@@ -260,6 +267,7 @@ def advance(
 def summary(report: Mapping[str, Any]) -> str:
     """Deterministic Markdown from fixed fields; never tokens, transcripts or ref dumps."""
     checkpoint = report["checkpoint"]
+    ref = checkpoint["ref"] or ("none due" if checkpoint["state"] == "SKIPPED" else "BLOCKED")
     return "\n".join(
         [
             "## Weekly rollback checkpoint (#1284; create-only)",
@@ -267,7 +275,7 @@ def summary(report: Mapping[str, Any]) -> str:
             "A checkpoint is a rollback point, never a release or candidate authorization.",
             "",
             f"- State: {checkpoint['state']}",
-            f"- Planned ref: {checkpoint['ref'] or 'BLOCKED'}",
+            f"- Planned ref: {ref}",
             f"- Proven Nightly SHA: {report['proven_nightly_sha'] or 'BLOCKED'}",
             f"- Source run / attempt: {report['source_run_id']} / {report['source_attempt']}",
             f"- Tag created by this run: {'yes' if report['created'] else 'no'}",
@@ -310,8 +318,10 @@ def main() -> int:
     if step_summary:
         with open(step_summary, "a", encoding="utf-8") as handle:
             handle.write(summary(result))
-    # A refused or failed checkpoint makes the observer visibly red; at most one tag exists.
-    return 0 if result["checkpoint"]["state"] == "PASS" else 1
+    # A refused or failed checkpoint makes the observer visibly red; at most one tag
+    # exists.  A release-week biweekly run has no Weekly checkpoint due, which is a
+    # correct outcome, not a failure (#1283 D11).
+    return 0 if result["checkpoint"]["state"] in ("PASS", "SKIPPED") else 1
 
 
 if __name__ == "__main__":

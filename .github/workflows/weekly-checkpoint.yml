@@ -41,7 +41,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/weekly-checkpoint/scripts"
           chmod 700 "$RUNNER_TEMP/weekly-checkpoint"
           for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py \
-                      ci_cadence_refs.py ci_weekly_proof.py ci_cadence_checkpoint.py; do
+                      ci_cadence_week.py ci_cadence_refs.py ci_weekly_proof.py \
+                      ci_cadence_checkpoint.py; do
             # The bearer token must never appear in curl's argv or logs.
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
               curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
@@ -134,7 +135,7 @@ jobs:
                   or report["stable_release"] != "NOT_AUTHORIZED"
                   or not isinstance(checkpoint, dict)
                   or set(checkpoint) != {"state", "reason", "ref"}
-                  or checkpoint["state"] not in ("PASS", "BLOCKED", "FAIL")
+                  or checkpoint["state"] not in ("PASS", "SKIPPED", "BLOCKED", "FAIL")
                   or not isinstance(checkpoint["reason"], str)
                   or not 0 < len(checkpoint["reason"]) <= 256
                   or not checkpoint["reason"].isascii()
@@ -170,6 +171,12 @@ jobs:
                   or digest is None
                   or report["proven_nightly_sha"] is None
                   or report["proven_nightly_attempt"] is None
+              ):
+                  return False
+              # A release week runs the biweekly lane, so no Weekly checkpoint, no ref
+              # and no proven evidence exist for it; anything else is not a benign skip.
+              if checkpoint["state"] == "SKIPPED" and (
+                  report["created"] or checkpoint["ref"] is not None or digest is not None
               ):
                   return False
               return True

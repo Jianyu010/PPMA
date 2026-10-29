@@ -22,6 +22,7 @@ from typing import Any
 from unittest.mock import patch
 
 from scripts.ci_cadence_checkpoint import _manifest, advance, summary
+from scripts.ci_cadence_week import NO_WEEKLY_CHECKPOINT
 from scripts.ci_weekly_proof import ARTIFACTS
 
 A = "a" * 40  # the main commit the Cadence evidence run executed
@@ -486,6 +487,28 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 assert self.assess()["checkpoint"]["state"] == "BLOCKED"
                 assert self.gh.posts == []
 
+    def test_a_release_week_biweekly_run_skips_before_reading_evidence(self) -> None:
+        for created in ("2026-11-03T15:00:00Z", "2026-11-03T19:58:00Z"):
+            with self.subTest(created_at=created):
+                self.setUp()
+                self.gh.run["created_at"] = created
+                result = self.assess()
+                assert result["checkpoint"] == {
+                    "state": "SKIPPED",
+                    "reason": NO_WEEKLY_CHECKPOINT,
+                    "ref": None,
+                }
+                assert result["created"] is False
+                assert result["proof_manifest_sha256"] is None
+                # No artifact is downloaded and no ref is written for a biweekly week.
+                assert self.gh.downloads == []
+                assert self.gh.posts == []
+                assert self.gh.tags == {}
+                text = summary(result)
+                assert "SKIPPED" in text
+                assert "none due" in text
+                assert "NOT_AUTHORIZED" in text
+
     def test_summary_is_bounded_redacted_and_never_authorizes_release(self) -> None:
         result = self.assess()
         text = summary(result)
@@ -585,6 +608,37 @@ class CheckpointFallbackTests(unittest.TestCase):
         passing = self.passing()
         assert self.fallback(passing, outcome="success") == passing
         assert self.fallback(passing, outcome="failure")["checkpoint"]["state"] == "BLOCKED"
+
+    @staticmethod
+    def skipping() -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "mode": "create-only Weekly rollback checkpoint; no release authorization",
+            "source_run_id": RUN_ID,
+            "source_attempt": ATTEMPT,
+            "source_sha": A,
+            "proven_nightly_sha": None,
+            "proven_nightly_attempt": None,
+            "checkpoint": {"state": "SKIPPED", "reason": NO_WEEKLY_CHECKPOINT, "ref": None},
+            "proof_manifest_sha256": None,
+            "created": False,
+            "biweekly_candidate": "NOT_AUTHORIZED",
+            "stable_release": "NOT_AUTHORIZED",
+        }
+
+    def test_a_release_week_skip_survives_only_without_a_tag(self) -> None:
+        skipping = self.skipping()
+        assert self.fallback(skipping, outcome="success") == skipping
+        for candidate in (
+            {**skipping, "created": True},
+            {**skipping, "checkpoint": {**skipping["checkpoint"], "ref": NAME}},
+            {**skipping, "proof_manifest_sha256": "0" * 64},
+            {**skipping, "checkpoint": {**skipping["checkpoint"], "state": "SKIPS"}},
+        ):
+            with self.subTest(candidate=candidate):
+                assert (
+                    self.fallback(candidate, outcome="success")["checkpoint"]["state"] == "BLOCKED"
+                )
 
     def test_malformed_or_unauthorized_receipts_are_replaced(self) -> None:
         passing = self.passing()

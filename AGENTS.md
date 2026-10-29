@@ -434,7 +434,7 @@ failure locally with the same target.
    `nightly-watchdog.timer` opens one `Nightly missing (date)` issue when no night completed on
    `main` in 26 hours and none is running. Install both with `sh tools/ci/install-nightly-timers`
    (from a checkout of `main`).
-6. **Weekly and biweekly cadences (policy accepted, not built).** The owner decided the three
+6. **Weekly and biweekly cadences (policy accepted; lanes report-only).** The owner decided the three
    cadences on 2026-10-26 (#1283): `docs/specs/regression-scenarios.md` §13 records D1–D11,
    §13.1 is the promotion matrix, and ADR-0021 Amendment 16 aligns the ADR with them. A weekly
    run every
@@ -445,8 +445,14 @@ failure locally with the same target.
    `.github/workflows/weekly-checkpoint.yml` (#1284): a `workflow_run` observer that re-authenticates
    a finished `cadence-evidence.yml` run and its three ZIPs, then creates `weekly-YYYY-MM-DD` once.
    It holds `contents: write`, never checks out candidate or PR code, and cannot freeze a candidate,
-   publish a release or write a gate status; no biweekly workflow, freeze or release binding exists
+   publish a release or write a gate status; no biweekly freeze or release binding exists
    yet, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
+   The two cadences share that one Tuesday lane instead of two: `scripts/ci_cadence_week.py`
+   reads the run's own `created_at` (so a delayed start still runs the tier it was scheduled for)
+   and selects `weekly`, or `biweekly` for the Tuesday before a release Friday
+   (`2026-10-23` + 14 days); the lane stays report-only either way. A biweekly week writes no
+   `weekly-YYYY-MM-DD` tag: the checkpoint observer reports `SKIPPED` and stays green. First
+   biweekly week: 2026-11-03.
 
 | Step | Fails when | Fix |
 |---|---|---|

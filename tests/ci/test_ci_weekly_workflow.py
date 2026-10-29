@@ -23,6 +23,36 @@ def _jobs() -> dict[str, Any]:
     return cast(dict[str, Any], workflow["jobs"])
 
 
+def test_a_release_week_switches_the_tuesday_lane_to_the_biweekly_tier() -> None:
+    """One Tuesday lane: weekly on interval weeks, biweekly on release weeks (#1283 D11)."""
+    jobs = _jobs()
+    tier = jobs["tier"]
+    assert tier["if"] == "${{ github.ref == 'refs/heads/main' }}"
+    # The classifier only reads: it may not write a ref, tag or gate status.
+    assert "permissions" not in tier
+    assert tier["outputs"] == {
+        "tier": "${{ steps.week.outputs.tier }}",
+        "week": "${{ steps.week.outputs.week }}",
+    }
+    fetch = next(step for step in tier["steps"] if step.get("name", "").startswith("Fetch"))
+    assert "ci_cadence_week.py" in fetch["run"]
+    assert "--config -" in fetch["run"]  # token stays out of curl argv
+    decide = next(step for step in tier["steps"] if step.get("id") == "week")
+    # The tier is the run's own created_at, so a delayed start is still its Tuesday.
+    assert "actions/runs/$GITHUB_RUN_ID" in decide["run"]
+    assert "scripts.ci_cadence_week" in decide["run"]
+    assert "--github-output" in decide["run"]
+    for name in ("weekly", "weekly_fake"):
+        job = jobs[name]
+        assert job["needs"] == ["audit", "tier"]
+        assert "needs.tier.result == 'success'" in job["if"]
+        assert job["env"]["CADENCE_TIER"] == "${{ needs.tier.outputs.tier }}"
+        assert job["permissions"] == {"actions": "read", "contents": "read"}
+    # Fail closed: an unknown tier must stop the lane instead of defaulting to one.
+    steps = {step.get("id"): step for step in jobs["weekly"]["steps"] if step.get("id")}
+    assert "unknown cadence tier" in steps["scenarios"]["run"]
+
+
 def test_weekly_is_pinned_to_authenticated_nightly_not_moving_main() -> None:
     jobs = _jobs()
     audit = jobs["audit"]
@@ -31,7 +61,7 @@ def test_weekly_is_pinned_to_authenticated_nightly_not_moving_main() -> None:
     assert "latest_proven_nightly" in next(
         step["run"] for step in audit["steps"] if step.get("id") == "select"
     )
-    assert weekly["needs"] == "audit"
+    assert weekly["needs"] == ["audit", "tier"]
     assert "needs.audit.result == 'success'" in weekly["if"]
     assert weekly["env"]["CANDIDATE_SHA"] == "${{ needs.audit.outputs.sha }}"
     fetch = next(step["run"] for step in weekly["steps"] if step.get("id") == "tree")
@@ -56,7 +86,7 @@ def test_weekly_executes_full_gate_and_fails_closed_without_scenario_runner() ->
     tags_dir = "$RUNNER_TEMP/contract-tags"
     assert tags_dir in steps["tags"]["run"]
     assert tags_dir in steps["check"]["run"]
-    assert "python -m tests.scenarios run --tier weekly" in steps["scenarios"]["run"]
+    assert 'python -m tests.scenarios run --tier "$CADENCE_TIER"' in steps["scenarios"]["run"]
     assert "make soak" in steps["soak"]["run"]
     assert "make live" in steps["live"]["run"]
     assert "steps.scenarios.outcome == 'success'" in steps["soak"]["if"]
@@ -288,7 +318,7 @@ def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
     jobs = _jobs()
     fake = jobs["weekly_fake"]
     live = jobs["weekly"]
-    assert fake["needs"] == "audit"
+    assert fake["needs"] == ["audit", "tier"]
     assert "needs.audit.result == 'success'" in fake["if"]
     assert fake["env"]["CANDIDATE_SHA"] == "${{ needs.audit.outputs.sha }}"
     assert fake["permissions"] == {"actions": "read", "contents": "read"}
@@ -301,7 +331,7 @@ def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
     command = next(
         step["run"] for step in fake["steps"] if "Execute zero-model-call" in step.get("name", "")
     )
-    assert "--tier weekly" in command
+    assert '--tier "$CADENCE_TIER"' in command
     assert "--agent fake --agent-model fake" in command
     assert "--backend fake --platform linux --max-calls 0" in command
     install = next(
