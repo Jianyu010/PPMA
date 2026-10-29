@@ -121,6 +121,34 @@ def test_newest_commit_status_supersedes_previous_context_value() -> None:
     assert summarize(runs) == ("passing", ())
 
 
+@pytest.mark.parametrize(
+    ("suites", "passed"), [((10, 10), True), ((10, 11), False), ((None, None), False)]
+)
+def test_reruns_require_the_same_identified_check_suite(
+    suites: tuple[int | None, int | None],
+    passed: bool,
+) -> None:
+    from ppma_code.checks import gate_evidence
+
+    runs = [
+        {
+            "id": index,
+            "name": "build",
+            "app": {"id": 1},
+            "check_suite": {"id": suite},
+            "head_sha": "sha",
+            "status": "completed",
+            "conclusion": conclusion,
+        }
+        for index, (suite, conclusion) in enumerate(
+            zip(suites, ["failure", "success"], strict=True), 1
+        )
+    ]
+    evidence = gate_evidence(runs, ["build"], "sha", complete=True, draft=False, unchanged=True)
+    assert evidence["passed"] is passed
+    assert len(evidence["runs"]) == (1 if passed else 2)
+
+
 def test_ready_tool_always_requires_confirmation() -> None:
     from ppma_code.manifest import MANIFEST
 

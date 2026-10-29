@@ -251,7 +251,7 @@ class OutboundDelivery:
             # A durable receipt remains authoritative even if the old patch is unavailable.
             return {
                 "dispatch_id": dispatch_id,
-                "target": target,
+                "target": existing.target,
                 "repository": existing.repository,
                 "title": existing.title,
                 "body": existing.body,
@@ -280,7 +280,7 @@ class OutboundDelivery:
         )
         return {
             "dispatch_id": dispatch_id,
-            "target": target,
+            "target": existing.target if existing else target,
             "repository": repository,
             "title": title,
             "body": body,
@@ -292,7 +292,9 @@ class OutboundDelivery:
             "update_of": update_of,
             "expected_head": prior.commit if prior else None,
             "update_url": prior.url if prior else None,
-            "delivery_id": make_delivery_id(dispatch_id, target),
+            "delivery_id": existing.delivery_id
+            if existing
+            else make_delivery_id(dispatch_id, target),
             "commit": None,
         }
 
@@ -364,7 +366,9 @@ class OutboundDelivery:
                 continue
             # Discovery is metadata, not a transcript of every historic PR body.
             preview.pop("body", None)
-            found.append(preview | {"work": row.value.get("work")})
+            # Discovery supplies query-free native-tool args; the preview/confirmation keeps
+            # the adopted receipt's actual target and id, including any recorded base query.
+            found.append(preview | {"target": target, "work": row.value.get("work")})
             if len(found) >= 20:
                 break
         return found

@@ -4,17 +4,30 @@ from typing import Any
 
 
 def current_runs(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep all observed checks; only commit-status context values supersede older values."""
+    """Supersede only identified same-suite reruns or commit-status context values."""
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     for index, run in enumerate(runs):
         raw_app = run.get("app")
         app = raw_app if isinstance(raw_app, dict) else {}
+        raw_suite = run.get("check_suite")
+        suite = raw_suite if isinstance(raw_suite, dict) else {}
         key = (str(run.get("name", "")), str(app.get("id", "")))
-        # Missing identifiers do not establish rerun order: keep both conservatively.
+        if app.get("id") != "commit-status":
+            key = (key[0], f"{app.get('id')}:{suite.get('id')}")
+        # Names/apps alone cannot distinguish workflows. Missing suite identity or run
+        # ordering keeps both observations; a same-named foreign failure must stay visible.
         if (
             not isinstance(run.get("id"), int)
             or isinstance(run.get("id"), bool)
-            or app.get("id") != "commit-status"
+            or (
+                app.get("id") != "commit-status"
+                and (
+                    not isinstance(app.get("id"), int)
+                    or isinstance(app.get("id"), bool)
+                    or not isinstance(suite.get("id"), int)
+                    or isinstance(suite.get("id"), bool)
+                )
+            )
         ):
             key = (key[0], f"unknown-{index}")
         old = latest.get(key)

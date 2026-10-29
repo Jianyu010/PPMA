@@ -51,6 +51,22 @@ async def test_explicit_base_cannot_republish_an_unqualified_receipt() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("target", ["github://Owner/Repo", "github://owner/repo?base=Release"])
+async def test_failed_alias_preview_names_the_recorded_delivery(target: str) -> None:
+    from ppma.common.delivery import DeliveryReceipt
+
+    wired = _Wired()
+    wired.target.receipt = DeliveryReceipt(ok=False, message="temporary failure", retryable=True)
+    first = await wired.request(target=target)
+    preview = await wired.service.preview(_SPACE, _DISPATCH, _TARGET, title="Retry")
+    assert preview["delivery_id"] == first.delivery_id
+    assert preview["target"] == first.target
+    candidate = (await wired.service.candidates(_SPACE))[0]
+    assert candidate["delivery_id"] == first.delivery_id
+    DeliveryArgs(dispatch_id=_DISPATCH, target=candidate["target"], title="Retry")
+
+
+@pytest.mark.anyio
 async def test_inbox_discovery_adopts_base_qualified_publication_without_losing_base() -> None:
     wired = _Wired()
     first = await wired.request(target="github://owner/repo?base=Release")

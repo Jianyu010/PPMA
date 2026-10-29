@@ -41,8 +41,9 @@ GitHub's promotion mutation has no atomic expected-SHA parameter: a concurrent h
 promote the PR, but is reported as an error on readback, never as verified success on the old head.
 
 `code.pr_status` accepts caller-specified `required_checks` and reports their raw check-run and
-commit-status evidence on the observed head. All observed same-named checks are retained; only
-commit-status context values supersede older values. Empty policy, incomplete pagination,
+commit-status evidence on the observed head. Reruns supersede older checks only within the same
+identified suite, app and name; commit-status context values also supersede older values. Distinct
+suites or missing identities retain every observation. Empty policy, incomplete pagination,
 skipped/unknown conclusions, missing checks, a draft
 or a head change never establish `gate.passed`. This is evidence for the named checks, not an
 inferred branch-protection policy or permission to merge.
