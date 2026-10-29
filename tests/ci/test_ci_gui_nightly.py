@@ -136,7 +136,10 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert "--gui" in canonical["run"]
     assert canonical["env"]["CANDIDATE_SHA"] == "${{ github.sha }}"
     verifier = next(step for step in steps if step.get("id") == "verify")
-    assert verifier["if"] == "always()"
+    assert (
+        verifier["if"] == "${{ always() && steps.install.outcome == 'success' "
+        "&& steps.browser.outcome == 'success' }}"
+    )
     assert "python -m tests.scenarios.gui_evidence" in verifier["run"]
     assert ".ppma/gui-results/scenario-runner" in verifier["run"]
     assert verifier["env"]["CANDIDATE_SHA"] == "${{ github.sha }}"
@@ -155,7 +158,10 @@ def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
     validate = next(step for step in steps if step.get("id") == "validate")
     upload = next(step for step in steps if step.get("id") == "upload")
     summary = steps[-1]
-    assert validate["if"] == "always()"
+    assert (
+        validate["if"] == "${{ always() && steps.install.outcome == 'success' "
+        "&& steps.browser.outcome == 'success' }}"
+    )
     assert upload["if"] == "always()"
     assert upload["with"]["if-no-files-found"] == "error"
     assert summary["if"] == "always()"
@@ -195,6 +201,27 @@ def test_a_failed_install_or_browser_leaves_a_receipt_for_the_red_run() -> None:
     summary = steps[-1]
     assert "BLOCKED_OUTCOME" in summary["env"]
     assert "not-run.json" in summary["run"]
+
+
+def test_a_blocked_lane_does_not_re_sync_in_later_steps() -> None:
+    """#1921: run 40803266790 re-downloaded the dev group in `validate` and then locked `verify`."""
+    job = _workflow(GUI)["jobs"]["report"]
+    steps = {step.get("id"): step for step in job["steps"]}
+    gate = (
+        "${{ always() && steps.install.outcome == 'success' "
+        "&& steps.browser.outcome == 'success' }}"
+    )
+    assert steps["validate"]["if"] == gate
+    assert steps["verify"]["if"] == gate
+    # Nothing to execute without an install and a browser, and 24 minutes is too long to spend
+    # proving it.
+    assert steps["execute"]["if"] == (
+        "${{ !cancelled() && steps.install.outcome == 'success' "
+        "&& steps.browser.outcome == 'success' }}"
+    )
+    # A slow CN link needs more than uv's 30-second default per request.
+    uv_steps = [step for step in job["steps"] if "uv " in step.get("run", "")]
+    assert [step["env"]["UV_HTTP_TIMEOUT"] for step in uv_steps] == ["120"] * len(uv_steps)
 
 
 def test_gui_artifact_stays_out_of_the_nightly_findings_download() -> None:

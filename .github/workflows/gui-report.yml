@@ -135,6 +135,10 @@ jobs:
         env:
           UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
+          # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
+          # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
+          # but working link needs more room than that per request.
+          UV_HTTP_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
@@ -152,6 +156,10 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
           UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
+          # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
+          # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
+          # but working link needs more room than that per request.
+          UV_HTTP_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
@@ -193,11 +201,19 @@ jobs:
 
       - name: Execute isolated EN/ZH request-box and Settings control cases
         id: execute
+        # Without the workspace and the browser there is nothing to execute: every case would fail
+        # at launch, and `uv run --group gui` would only re-sync over the link that just failed,
+        # holding a runner for up to 24 minutes on the way to the same receipt (#1921).
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.browser.outcome == 'success' }}
         timeout-minutes: 24
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
           UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
+          # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
+          # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
+          # but working link needs more room than that per request.
+          UV_HTTP_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
@@ -214,15 +230,20 @@ jobs:
 
       - name: Validate both exact-SHA, exact-case report-only contracts
         id: validate
-        # Still validate whichever case produced a report when the other could not be executed.
-        if: always()
-        # `uv run` re-syncs an environment the install just failed to build, over the same network;
-        # unbounded, that can hold the job until its outer cap and the `not-run.json` receipt is
-        # never uploaded (#1921 F3).
+        # Still validate whichever case produced a report when the other could not be executed —
+        # but only when there was an install and a browser to produce reports at all: on the
+        # blocked path `uv run` re-syncs over the link that just failed (run 40803266790 spent
+        # five minutes re-downloading the dev group, then left a lock that failed `verify`), and
+        # it has nothing to validate.
+        if: ${{ always() && steps.install.outcome == 'success' && steps.browser.outcome == 'success' }}
         timeout-minutes: 5
         env:
           UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
+          # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
+          # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
+          # but working link needs more room than that per request.
+          UV_HTTP_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
@@ -251,6 +272,10 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
           UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
+          # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
+          # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
+          # but working link needs more room than that per request.
+          UV_HTTP_TIMEOUT: "120"
         shell: bash
         run: |
           set -euo pipefail
@@ -262,14 +287,19 @@ jobs:
 
       - name: Verify both canonical cases and SHA-bound zero-call receipts
         id: verify
-        if: always()
-        # Same bound as the validator: it is a receipt check, not a place to re-sync for minutes.
+        # Same gate and rationale as the validator, and the same bound: it is a receipt check, not
+        # a place to re-sync for minutes.
+        if: ${{ always() && steps.install.outcome == 'success' && steps.browser.outcome == 'success' }}
         timeout-minutes: 5
         shell: bash
         env:
           CANDIDATE_SHA: ${{ github.sha }}
           UV_CACHE_DIR: ${{ runner.tool_cache }}/ppma-gui-uv
           UV_LOCK_TIMEOUT: "120"
+          # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
+          # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
+          # but working link needs more room than that per request.
+          UV_HTTP_TIMEOUT: "120"
         run: |
           set -euo pipefail
           # Like the validator, the receipt verifier is plain locked Python: with no receipt at
