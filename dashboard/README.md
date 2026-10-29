@@ -207,16 +207,20 @@ default so the vendored unit tests keep testing upstream behaviour; it is never 
 | --- | --- |
 | `gate` | `CI`, `Gate`, `Gate queue` |
 | `daily` | `Nightly` |
-| `weekly` | recognised by name from the collector's defaults (`weekly` / `每周` / `每週`) |
-| `biweekly` | likewise (`bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週`) |
+| `weekly` | pinned: `weekly` / `每周` / `每週` plus `^Cadence evidence`, which draws `Weekly proof (read-only)`, `Weekly checkpoint (create-only)`, `Weekly manual rollback (attested)` and `Cadence evidence (report-only)` |
+| `biweekly` | by the collector's defaults (`bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週`); PPMA has no such workflow yet |
 | `release` | `Release PPMA`, `Release contracts` |
 
-`biweekly` is matched before `weekly`, because "bi-weekly" contains "weekly". The two periodic
-lanes are not listed in `board-config.ppma.json` because PPMA has no such workflow yet, and
-`tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a real workflow
-name. Give a periodic layer a name from the lists above (`Weekly soak`, `Bi-weekly regression`, …)
-and it appears in its lane on the next collection with no code change; pin the name in this config
-once the workflow exists.
+`biweekly` is matched before `weekly`, because "bi-weekly" contains "weekly". A configured kind
+**replaces** the collector's defaults for that kind instead of extending them, so the weekly pin
+repeats the default words and adds `^Cadence evidence`: `Cadence evidence (report-only)` is a
+weekly report-only commitment whose name carries no `weekly`, and a lane that quietly stops
+firing is exactly what the calendar exists to show. `tests/ci/test_dashboard_workflow.py` requires
+every configured pattern to match a real workflow name — the collector's own default words
+excepted, since they name Chinese-titled workflows this repository does not have — and the weekly
+pin to draw all four weekly workflows, so a rename cannot silently drop one. Give the bi-weekly layer a name from its list
+(`Bi-weekly regression`, …) and it appears on the next collection with no code change; pin the
+name in this config once that workflow exists.
 
 Other workflows (`PR hygiene`, `OpenCode Review`, `Perf xdist A/B`, …) still appear in the run
 records and PR checks; they are just not drawn on the lane calendar.

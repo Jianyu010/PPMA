@@ -164,6 +164,23 @@ The publisher path stays closed:
 Basic auth over HTTP keeps the page private but does not encrypt the password on the wire; add a
 TLS terminator (a domain, or a tunnel in front of 8088) before sharing the URL beyond the team.
 
+### Which copy answers
+
+Two copies of the same board read the same `board-config.ppma.json`, so a workflow that is invisible
+on one is invisible on both — but they are not equally fresh:
+
+| Copy | Where | Freshness |
+| --- | --- | --- |
+| Team copy | `http://113.44.239.137:8088/` on `ppma-ci-cn`, behind basic auth | a systemd timer collects every 30 minutes (plus the length of a collection), so it is the copy to read for "what happened this morning" |
+| Workflow snapshot | the `ppma-dashboard` artifact of the newest `Dashboard` run on `main` | one collection a day at 03:17 UTC (11:17 Asia/Shanghai; scheduled jobs can run late), kept 30 days, and it is the only copy without the host's local history cache |
+
+The team copy is the authoritative one: it is collected more often and it keeps
+`dashboard/.cache/<owner>_<name>/history.json` on the host between collections. The artifact is a
+snapshot of one collection and starts with no stored history, so its calendar reaches only as far
+as that collection paged back. If the two disagree, the team copy is the newer read; if the team
+copy is stale by hours, check the timer and the collector's log on the host rather than reading
+the artifact as "today".
+
 ## Use
 
 ```bash
@@ -203,10 +220,19 @@ same coverage for each; a workflow joins its lane by name — `weekly` / `每周
 first. The board therefore shows a layer the day its workflow starts running, and an increasing
 `估算缺 K` is what surfaces a layer that stopped firing.
 
-PPMA has no weekly or bi-weekly workflow yet, so both rows read "窗口内没有 run" until one exists;
-the names are recognised by the collector's defaults rather than by `board-config.ppma.json`,
-because `tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a real
-workflow. Pin the name in the config once the workflow is there.
+PPMA now has weekly workflows — `Weekly proof (read-only)`, `Weekly checkpoint (create-only)`,
+`Weekly manual rollback (attested)` and the report-only `Cadence evidence (report-only)` — so the
+weekly lane is **pinned** in `board-config.ppma.json`, keeping the collector's default words
+(`weekly` / `每周` / `每週`) and adding `^Cadence evidence`, whose name carries no `weekly`. A
+configured kind replaces the collector's defaults rather than extending them, so pinning without
+repeating the words would drop the three `Weekly*` workflows instead. The lane shows a layer once
+its workflow runs, and — because a report-only job that stops firing is the failure nobody
+notices — the pin is what puts `Cadence evidence` on the calendar at all. There is still no
+bi-weekly workflow, so that row reads "窗口内没有 run" until one exists; it is recognised by the
+collector's defaults and can be pinned on the day it lands.
+`tests/ci/test_dashboard_workflow.py` fails if a configured pattern matches no workflow (the
+collector's own default words excepted, since they name Chinese-titled workflows this repository
+does not have), or if the weekly pin stops drawing one of the four.
 
 ### History between collections
 
@@ -253,8 +279,8 @@ names to the lanes:
 | --- | --- |
 | `gate` | `CI`, `Gate`, `Gate queue` |
 | `daily` | `Nightly` |
-| `weekly` | by name from the collector's defaults: `weekly` / `每周` / `每週` |
-| `biweekly` | likewise: `bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週` |
+| `weekly` | pinned: `weekly` / `每周` / `每週` plus `^Cadence evidence` |
+| `biweekly` | by the collector's defaults: `bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週` |
 | `release` | `Release PPMA`, `Release contracts` |
 
 The merge-queue lane is filled by `merge_group` events. Other workflows still appear in run records
