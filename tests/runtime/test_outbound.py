@@ -360,6 +360,10 @@ async def test_feed_receipts_are_cached_and_publication_invalidates_the_cache(
     assert await wired.service.recent(_SPACE) == []
     assert reads == 1
     first = await wired.request()
+    # Publication may read receipts independently to adopt an aliased/base-qualified target.
+    # Measure the Feed refresh separately, then verify subsequent reads reuse that refresh.
+    before_refresh = reads
     assert (await wired.service.recent(_SPACE))[0].url == first.url
+    assert reads == before_refresh + 1
     assert len(await wired.service.recent(_SPACE)) == 1
-    assert reads == 2
+    assert reads == before_refresh + 1

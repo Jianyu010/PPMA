@@ -313,6 +313,10 @@ class FakeGitHub:
                 self.reviews[number] = [r for r in reviews if r["id"] != review_id]
                 self.writes.append(("delete", path, None))
                 return httpx.Response(200, json={})
+        if parts[-1] == "statuses":
+            page = int(request.url.params.get("page", "1"))
+            rows = getattr(self, "status_contexts", {}).get(parts[4], [])
+            return httpx.Response(200, json=rows[(page - 1) * 100 : page * 100])
         if parts[-1] == "check-runs":
             page = int(request.url.params.get("page", "1"))
             runs = self.checks.get(parts[4], [])[(page - 1) * 100 : page * 100]
@@ -328,6 +332,21 @@ class FakeGitHub:
             }
             return httpx.Response(200, json={"data": {"repository": repository}})
         if path == "/graphql":
+            if "markPullRequestReadyForReview" in str(request.content):
+                variables = json.loads(request.content)["variables"]
+                number = int(variables["id"].removeprefix("PR"))
+                self.pulls[number]["draft"] = False
+                self.writes.append(("ready", path, variables))
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "markPullRequestReadyForReview": {
+                                "pullRequest": {"id": variables["id"]}
+                            }
+                        }
+                    },
+                )
             self.writes.append(("thread", path, json.loads(request.content)["variables"]))
             return httpx.Response(200, json={"data": {}})
         return httpx.Response(404)

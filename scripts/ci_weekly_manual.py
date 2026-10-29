@@ -108,6 +108,9 @@ def attest(
     result: dict[str, Any] = {
         "schema_version": 1,
         "mode": "MANUAL_ATTESTATION_ONLY",
+        "operator": actor,
+        "manual_outcome": outcome,
+        "evidence_comment": evidence_url,
         "candidate_sha": candidate_sha if isinstance(candidate_sha, str) else None,
         "tag": None,
         "state": "BLOCKED",
@@ -257,9 +260,12 @@ def main() -> int:
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as stream:
-            stream.write("## Manual Weekly rollback (never automated PASS)\n\n")
+            stream.write("## MANUAL / OVERRULE Weekly rollback (never automated PASS)\n\n")
             stream.write(f"State: {result['state']}\n\n")
             stream.write(f"Candidate SHA: {result['candidate_sha']}\n\n")
+            stream.write(f"Operator: {result['operator']}\n\n")
+            stream.write(f"Manual outcome: {result['manual_outcome']}\n\n")
+            stream.write(f"Evidence comment: {result['evidence_comment']}\n\n")
             stream.write(f"Rollback tag: {result['tag'] or 'BLOCKED'}\n\n")
             stream.write(f"Reason: {result['reason']}\n\n")
             stream.write("Biweekly candidate and release: NOT_AUTHORIZED.\n")

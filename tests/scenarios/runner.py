@@ -16,7 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic_ns
@@ -48,6 +48,50 @@ def _legacy_case_entries(out: Path) -> list[str]:
     if not cases.is_dir():
         return []
     return sorted(entry.name for entry in cases.iterdir() if entry.name != EVIDENCE_LAYOUT)
+
+
+def _capabilities() -> dict[str, Any]:
+    """The session this run can actually prove (#1286 §13), never a claim from a label.
+
+    The record is ``scripts/ci_capability_probe.py``'s own, so a scenario receipt and the
+    release matrix read the same evidence: an interactive desktop needs an attached display,
+    and every unconfirmed answer stays ``headless``. Probing here only records; whether a
+    mismatch refuses the run is ``--verify-runner``'s decision.
+
+    The probe is called while the receipt is being built, before the runner's own error
+    boundary, so a probe that cannot run must still leave a JSON record: the fallback names
+    no platform, which ``--verify-runner`` refuses. A probe failure is never a pass.
+    """
+    fallback = {
+        "schema": 0,
+        "platform": None,
+        "session": "headless",
+        "display": False,
+        "method": "session probe unavailable",
+        "probed_at": datetime.now(UTC).isoformat(),
+    }
+    try:
+        from scripts.ci_capability_probe import capability
+
+        record = capability()
+    except Exception as exc:
+        # Any probe failure proves nothing, so it becomes a refusal, never a pass.
+        fallback["method"] = f"session probe failed ({type(exc).__name__})"
+        return fallback
+    if not isinstance(record, Mapping):
+        fallback["method"] = "session probe returned no record"
+        return fallback
+    return dict(record)
+
+
+def _runner_mismatch(platform: str, capabilities: Mapping[str, Any]) -> str | None:
+    """Why this host may not stand in for the pinned platform, or ``None`` when it may."""
+    probed = capabilities.get("platform")
+    if probed is None:
+        return "runner platform is unknown; no capability check can pass"
+    if probed != platform:
+        return f"runner platform {probed} does not match the pinned {platform}"
+    return None
 
 
 def _d9_attempt(
@@ -377,6 +421,15 @@ FAILURE_CODES = (
 )
 """The child's allowlisted failure kinds: never a raw error, a prompt or model text."""
 
+SOFT_FAILURE_CODES = frozenset({"model_call_refused"})
+"""The failure kinds the case's *own* declared ``budget.calls`` caused (#1284).
+
+Such an attempt costs its sample and its rate slot, but it is no §7.2 hard-invariant breach: the
+cap ending a run says the case was too small for its model's turn count, not that the build broke
+an invariant. ``call_cap_exceeded`` is deliberately absent — a child that reports more calls than
+its cap is reporting the cap was not enforced, which stays hard.
+"""
+
 
 def _receipt_problem(receipt: Any, case: Case, *, backend: str) -> str | None:
     """Why a receipt is not the reviewed shape, or ``None``.
@@ -412,9 +465,15 @@ def _receipt_problem(receipt: Any, case: Case, *, backend: str) -> str | None:
             return f"calls_used is outside the case budget {case.budget.calls}"
         return f"calls_used {spent} is outside the case budget {case.budget.calls}"
     if "failure_code" in receipt:
-        if receipt["hard_invariants"]:
+        # A soft kind may accompany passing hard invariants; the flag still wins when a hard
+        # invariant failed alongside the refusal (#1284). ``failure_code`` is the child's JSON,
+        # so it is probed by equality only: a list or object in it must be refused here, never
+        # raise an unhashable-membership TypeError that aborts the lane (#2016 F1).
+        code = receipt["failure_code"]
+        soft = isinstance(code, str) and code in SOFT_FAILURE_CODES
+        if receipt["hard_invariants"] and not soft:
             return "failure_code accompanies passing hard invariants"
-        if receipt["failure_code"] not in FAILURE_CODES:
+        if code not in FAILURE_CODES:
             return "failure_code is not an allowlisted kind"
     if backend == "fake" and spent != 0:
         return "the fake row cannot spend a call"
@@ -426,7 +485,9 @@ def _nightly_retry_is_allowed(tier: str, observation: dict[str, Any]) -> bool:
 
     A hard invariant, declared step, timeout, cleanup or missing-evidence failure is never
     retried: a second sample cannot launder a broken privacy/auth/causality assertion, and an
-    attempt whose evidence was never verified must not be re-run into a PASS.
+    attempt whose evidence was never verified must not be re-run into a PASS. A case that spent
+    its own declared budget is not retried either (#1284): the second attempt declares the same
+    budget, so the retry would only buy the same refusal as a second failed sample.
     """
     return (
         tier == "nightly"
@@ -661,8 +722,14 @@ def _case_result(
     if not receipt["hard_invariants"]:
         result["hard_invariant_failed"] = True
     # Keep the failure kinds apart: only a predicate-only failure may earn the nightly retry
-    # (spec §7.2), and a step or declared hard assertion must never look retryable.
-    if not all(receipt["steps"]):
+    # (spec §7.2), and a step or declared hard assertion must never look retryable. A refusal
+    # is soft only when nothing else failed hard: the flag, not the kind, decides the veto.
+    if result.get("failure_code") in SOFT_FAILURE_CODES and receipt["hard_invariants"]:
+        # The case's own declared budget ended the attempt: it fails this sample and its rate
+        # slot, which is where a mis-sized budget belongs, and never vetoes the checkpoint as a
+        # product-invariant breach (#1284).
+        result["state"], result["reason"] = "FAIL", "declared call budget exhausted"
+    elif not all(receipt["steps"]):
         result["state"], result["reason"] = "FAIL", "declared step failed"
     elif not receipt["hard_invariants"]:
         reason = "declared hard invariant failed"
@@ -808,13 +875,20 @@ def run(
     sha: str,
     scenario_root: Path | None = None,
     gui: bool = False,
+    verify_runner: bool = False,
+    cancelled: Callable[[], bool] | None = None,
 ) -> int:
     """Emit a bounded redacted receipt even when no case can be executed."""
+    stop = cancelled if cancelled is not None else (lambda: False)
     report: dict[str, Any] = {
         "schema_version": 1,
         "mode": "report-only; no promotion",
         "candidate_sha": sha if SHA.fullmatch(sha) else None,
         "tier": tier,
+        # #1286 §13: what this host could positively prove, and whether the run demanded it.
+        "capabilities": _capabilities(),
+        "runner_verified": False,
+        "cancelled": False,
         "repeats_per_case": (
             WEEKLY_REPEATS if tier in ("weekly", "biweekly") and backend != "fake" else 1
         ),
@@ -856,6 +930,14 @@ def run(
         ):
             report["reason"] = "invalid pinned run identity or execution budget"
             return 2
+        # A pinned platform is a claim about the machine. A lane that asks for the proof
+        # refuses to run where the probe cannot confirm it, before any child or paid call.
+        if verify_runner:
+            mismatch = _runner_mismatch(platform, report["capabilities"])
+            if mismatch is not None:
+                report["reason"] = mismatch
+                return 2
+            report["runner_verified"] = True
         selected_root = (
             scenario_root if scenario_root is not None else root / "tests" / "scenarios"
         ).resolve()
@@ -950,8 +1032,16 @@ def run(
         decisions: list[dict[str, Any]] = []
         verdicts: list[dict[str, Any]] = []
         for scenario, case, digest in selected:
+            if stop():
+                # A cancelled job starts no further attempt; the one already running keeps its
+                # own bounded timeout and its receipt, so nothing is invented on the way out.
+                report["cancelled"] = True
+                break
             passes = hard_failures = decided = 0
             for repeat in range(1, repeats + 1):
+                if stop():
+                    report["cancelled"] = True
+                    break
                 observation = _record_attempt(
                     root=root,
                     out=out,
@@ -968,22 +1058,28 @@ def run(
                     retry=0,
                 )
                 if _nightly_retry_is_allowed(tier, observation):
-                    # The second attempt decides, but the failed first one is never erased.
-                    observation = _record_attempt(
-                        root=root,
-                        out=out,
-                        report=report,
-                        evidence_root=evidence_root,
-                        scenario=scenario,
-                        case=case,
-                        digest=digest,
-                        agent=agent,
-                        model=model,
-                        backend=backend,
-                        platform=platform,
-                        repeat=repeat,
-                        retry=1,
-                    )
+                    if stop():
+                        # The retry is its own paid attempt, so a stop request that arrived
+                        # during the first one ends the run instead of buying a second; the
+                        # first attempt keeps the accounting every observation gets below.
+                        report["cancelled"] = True
+                    else:
+                        # The second attempt decides, but the failed first one is never erased.
+                        observation = _record_attempt(
+                            root=root,
+                            out=out,
+                            report=report,
+                            evidence_root=evidence_root,
+                            scenario=scenario,
+                            case=case,
+                            digest=digest,
+                            agent=agent,
+                            model=model,
+                            backend=backend,
+                            platform=platform,
+                            repeat=repeat,
+                            retry=1,
+                        )
                 decisions.append(observation)
                 decided += 1
                 if observation["state"] == "OBSERVED_PASS":
@@ -995,6 +1091,10 @@ def run(
                 # run. A retry that still failed counts the same way.
                 if observation["state"] != "OBSERVED_PASS" and not rate_bar:
                     break
+            if report["cancelled"]:
+                # The case never reached its planned slots, so it gets no verdict row at all:
+                # a cancelled case is not a failed case and must not be counted as one.
+                break
             verdicts.append(
                 {
                     "scenario_id": scenario.id,
@@ -1008,6 +1108,10 @@ def run(
             report["case_verdicts"] = verdicts
             if verdicts[-1]["state"] != "PASS" and not rate_bar:
                 break
+        if stop():
+            # A signal that arrived while the last attempt ran is still a stop request; the
+            # run must not report a completed pass because its check happened one slot late.
+            report["cancelled"] = True
         observations = report["cases"]
         report["case_verdicts"] = verdicts
         counted = [item for item in verdicts if item["counts"]]
@@ -1050,6 +1154,18 @@ def run(
             )
             else "NOT_VERIFIED"
         )
+        if report["cancelled"]:
+            # Fail closed: a cancelled run never reports success, even when the signal
+            # arrived after the last planned slot was decided, because the operator asked
+            # for the run to stop and no receipt was completed under that request.
+            started_now = sum(1 for item in report["cases"] if item.get("retry") == 0)
+            report["attempts_skipped"] = max(0, report["planned_attempts"] - started_now)
+            report["reason"] = (
+                "run cancelled before every planned attempt started"
+                if len(decisions) != report["planned_attempts"]
+                else "run cancelled after every planned attempt; not a completed run"
+            )
+            return 2
         if rate_bar:
             # §15 decides the Weekly bar, not this stage: every planned slot was decided, so
             # the run reports its rows and rate, and the checkpoint observer refuses a lane

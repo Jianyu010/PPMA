@@ -207,16 +207,21 @@ default so the vendored unit tests keep testing upstream behaviour; it is never 
 | --- | --- |
 | `gate` | `CI`, `Gate`, `Gate queue` |
 | `daily` | `Nightly` |
-| `weekly` | recognised by name from the collector's defaults (`weekly` / `每周` / `每週`) |
-| `biweekly` | likewise (`bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週`) |
+| `weekly` | `Weekly proof`, `Weekly checkpoint`, `Weekly manual rollback` (collector default `weekly`), and `Cadence evidence (report-only)` (pinned here) |
+| `biweekly` | recognised by name from the collector's defaults (`bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週`) |
 | `release` | `Release PPMA`, `Release contracts` |
 
-`biweekly` is matched before `weekly`, because "bi-weekly" contains "weekly". The two periodic
-lanes are not listed in `board-config.ppma.json` because PPMA has no such workflow yet, and
-`tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a real workflow
-name. Give a periodic layer a name from the lists above (`Weekly soak`, `Bi-weekly regression`, …)
-and it appears in its lane on the next collection with no code change; pin the name in this config
-once the workflow exists.
+`biweekly` is matched before `weekly`, because "bi-weekly" contains "weekly". A lane key in this
+file **replaces** the collector's defaults for that kind instead of extending them, so the `weekly`
+pin repeats the default `weekly` word: dropping it would take the three `Weekly*` workflows off the
+calendar. Only patterns that match a real workflow name may be configured —
+`tests/ci/test_dashboard_workflow.py` checks that — which is why the Chinese aliases stay with the
+defaults. The `biweekly` lane is not listed because PPMA has no such workflow yet; give one a
+default name (`Bi-weekly regression`, …) and it appears on the next collection with no code change.
+
+`Cadence evidence (report-only)` is pinned because its name carries no `weekly`, and it is the one
+periodic job whose silence says nothing: a report-only run that stopped firing would leave no
+trace anywhere else.
 
 Other workflows (`PR hygiene`, `OpenCode Review`, `Perf xdist A/B`, …) still appear in the run
 records and PR checks; they are just not drawn on the lane calendar.

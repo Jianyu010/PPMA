@@ -28,9 +28,20 @@ runner's HOME is therefore invisible. The trusted manual workflow sets
 `PLAYWRIGHT_BROWSERS_PATH` to one lane-private directory for Chromium
 installation, the standalone browser reports, and the canonical scenario
 worker; only this non-secret browser-cache path is forwarded to the worker.
-That directory lives in the runner's tool cache (`ppma-gui-browsers`), not in
-`runner.temp`, so the browser is fetched once per runner instead of once per
-night (#1921).
+That directory is one pool-wide path for the six `ppma-ci-cn-check` runners,
+`$HOME/.cache/pw-browsers` on the runner user, written to `$GITHUB_ENV` before
+the install because `$HOME` is not an allowed expression context. It is not
+`runner.temp`, which is wiped between jobs, and not `runner.tool_cache`, which
+is per runner *instance*: that made each of the six fetch the 164.7 MiB
+Chromium separately — dispatch `40836336487` downloaded 122 MiB into
+`actions-runner-03/_work/_tool` and its 15-minute cap killed it at 74%.
+Sharing this directory is safe where sharing uv's cache was not: playwright
+holds its own `__dirlock` around an install and `concurrency:
+gui-controls-report` serialises the lane, so no lock makes one lane wait on
+another. On 2026-10-29 the pool directory already held Chromium build v1200 —
+the build `playwright 1.57.0` pins — with `INSTALLATION_COMPLETE`, laid down on
+2026-10-27 and verified launching a page on that host, so a warm directory makes
+the browser step a no-op (#1921).
 A missing or mismatched Chromium remains a failure, never a skip. Its `OBSERVED_PASS` is a local
 **report-only execution observation**, not a weekly/release credential.
 Default PR `make check` runs offline negative tests only (no Chromium install).
@@ -306,24 +317,40 @@ Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the CN
 tier-1 self-hosted pool (see "Runner platform" below) and install the locked
 optional `gui` dependency group (Playwright `1.57.0`) and matching Chromium
 **only in this workflow**. `UV_CACHE_DIR` is one lane-private directory for the
-whole pool (`$HOME/.cache/ppma-gui-uv` on the runner user), written to
-`$GITHUB_ENV` by a step before the install because `$HOME` is not an allowed
-expression context and job-level `env` may not use the `runner` context (doing
-so makes GitHub reject the workflow file with no job at all). It is not under
+pool (`$HOME/.cache/ppma-gui-uv` on the runner user), written to `$GITHUB_ENV`
+by a step before the install because `$HOME` is not an allowed expression
+context and job-level `env` may not use the `runner` context (doing so makes
+GitHub reject the workflow file with no job at all). It is not under
 `runner.temp`, which is wiped between jobs, and it is not per runner either: the
-six `ppma-ci-cn-check` runners are one host and one user, so a
-`runner.tool_cache` path made the lane fetch the whole lock six times, cold each
-time, over a link measured at ~29 KB/s to `files.pythonhosted.org` on
-2026-10-29 (dispatch `40810200310` unpacked ~50 MB in thirty minutes on the cold
-`actions-runner-06`). Other soak/live jobs use the default cache, and
-`concurrency` already serialises this lane, so the warm copy has no other user
-and the shared-cache lock that once stalled a trusted Nightly for about 55
-minutes cannot recur. `UV_LOCK_TIMEOUT` is 120 seconds, so a lock left by a step
-killed at its cap fails the next step in two minutes instead of holding it for
-five. The 75-minute sync and 15-minute browser step caps remain fail-closed
-bounds for the one cold fetch the pool pays, not proof that Chromium is
-provisioned: at 29 KB/s a ~90 MB lock needs ~53 minutes, which is why 15
-(dispatch `40806366483`) and then 30 (`40810200310`) both fired mid-download.
+six `ppma-ci-cn-check` runners are one host and one user. It is also not uv's
+default `$HOME/.cache/uv`, which the pool does share, because uv locks a cache
+it writes to: one shared directory would let another lane's download fail this
+install after `UV_LOCK_TIMEOUT`, and let a 75-minute GUI fetch stall the night's
+check, soak and live jobs on their own lock timeout.
+
+The private directory is filled from the pool's warm cache by hardlink —
+`archive-v0`, `wheels-v7`, `interpreter-v4`, `simple-v27` and `builds-v0`, but not
+the `sdists-v10` source archives the `gui` group never builds from — so it never
+starts empty. The step tops up on every run (`cp -aln`), not only into an empty
+directory: a cancelled install leaves a partial cache, and an "only if empty"
+guard would read that as already seeded and never fill the gap. `-n` links only
+what the lane lacks, so a warm run costs a walk of 121k entries (~7 s on the
+host) and picks up whatever the pool fetched since, including new pins. No wheel
+bytes are copied and both caches share one copy of them;
+uv's relative `wheels-v7` links resolve inside the copy (checked on the host), and
+the 121k entries cost ~134 MB of directory metadata once. Both earlier choices
+started empty:
+`runner.tool_cache` made the lane fetch the whole lock six times, once per
+runner, and #1978/#1984 introduced the private directory without seeding it, so
+on 2026-10-29 dispatch `40816388356` spent its entire 75-minute install cap over
+a link measured at ~29 KB/s to `files.pythonhosted.org` and still had not
+fetched the 43.8 MiB playwright wheel, while `$HOME/.cache/uv` already held
+`playwright/1.57.0-py3-none-manylinux1_x86_64` from 2026-10-27.
+`UV_LOCK_TIMEOUT` is 120 seconds, so a lock left by a step killed at its cap
+fails the next step in two minutes instead of holding it for five. The 75-minute sync and 15-minute browser step caps remain
+fail-closed bounds, not proof that Chromium is provisioned: at 29 KB/s a cold
+~90 MB lock needs ~53 minutes, which is why 15 (dispatch `40806366483`) and then
+30 (`40810200310`) both fired mid-download.
 The canonical `tests.scenarios` run starts only when
 both the install and the browser step succeeded: otherwise every case fails at
 `BrowserType.launch` and the receipt reports the GUI controls as broken when the
@@ -430,9 +457,10 @@ dnf -y install alsa-lib atk at-spi2-atk at-spi2-core cairo cups-libs \
 
 Verified on 2026-10-27: the downloaded Chromium starts headlessly both as
 root and as the `ppma-ci` runner user (`title: ppma-probe`), and the download
-itself is ~172 MB at ~1 MB/s, so the provisioning step is bounded at 15
-minutes, and the browser is kept in the runner's tool cache so later nights
-on that runner skip the download. A host without these packages fails at browser launch inside the
+itself is ~172 MB — a ~1 MB/s burst over a ~130 KB/s sustained rate — so the
+provisioning step is bounded at 15 minutes, and the browser is kept in one
+pool-wide directory so every runner on the host, and every later night, skips
+the download. A host without these packages fails at browser launch inside the
 case run, not at provisioning.
 
 **First CN-pool execution (2026-10-27):** dispatch

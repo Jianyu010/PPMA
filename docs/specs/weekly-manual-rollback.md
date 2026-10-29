@@ -20,8 +20,10 @@ bash scripts/weekly-manual.sh FULL_MAIN_SHA --publish
 The script clones into a new temporary directory, fetches the candidate and
 `main` history, **rejects a SHA not ancestral to main before executing any
 candidate code**, then checks out the exact detached commit and runs
-`uv sync --locked` plus `make check`. It leaves its checkout and redacted
-Markdown receipt for inspection. With `--publish`, it posts to
+`uv sync --locked` plus `make check`. It leaves its checkout and a redacted
+Markdown receipt naming the candidate SHA, checks, outcome, UTC time, the
+`gh` **operator** and the local evidence path (nothing is uploaded and no
+transcript or secret enters it). With `--publish`, it posts to
 [Issue #1893](https://github.com/Jianyu010/PPMA/issues/1893) **only when the
 signed-in `gh` account is `Jianyu010`**. A tester signed in as another account
 can still run local checks; the receipt remains local for the owner to post.
@@ -57,7 +59,8 @@ outcome. It creates an **annotated**, immutable manual-only tag (one per UTC dat
 and SHA) whose durable message includes actor, evidence URL, evidence body hash,
 reason and provenance warning. Repeating the identical attestation is a
 no-write success; a conflicting one blocks. The run summary and redacted artifact
-say `MANUAL_ATTESTED` or `BLOCKED`.
+identify the channel as **MANUAL / OVERRULE** and carry the operator, the manual
+outcome, the evidence-comment URL and the state (`MANUAL_ATTESTED` or `BLOCKED`).
 
 No human or bot should directly create the **automatic** `weekly-YYYY-MM-DD`
 tag for a failed Weekly. The automatic observer still needs full authenticated

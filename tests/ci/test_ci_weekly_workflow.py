@@ -125,6 +125,30 @@ def test_report_cannot_write_tags_or_authorize_release() -> None:
     assert "cases/" not in upload["with"]["path"]
 
 
+def test_the_receipt_names_why_the_lane_did_not_pass() -> None:
+    """#1922: "declared step failed" is not a cause; the receipt carries the case and check."""
+    weekly = _jobs()["weekly"]
+    receipt = next(
+        step
+        for step in weekly["steps"]
+        if step.get("name") == "Write redacted SHA-bound execution receipt"
+    )
+    # The pre-fetch and contract-tag steps were missing from the step map entirely, so a
+    # failed Electron/stable fetch left no trace in the receipt.
+    assert receipt["env"]["STABLE"] == "${{ steps.stable.outcome }}"
+    assert receipt["env"]["TAGS"] == "${{ steps.tags.outcome }}"
+    assert '"STABLE"' in receipt["run"]
+    assert '"TAGS"' in receipt["run"]
+    # Scenario rows and soak checks are read, not re-derived, and bounded before upload.
+    assert '"causes"' in receipt["run"]
+    assert "scenario-execution.json" in receipt["run"]
+    assert "weekly-soak" in receipt["run"]
+    assert "hard_invariant_failed" in receipt["run"]
+    assert "Why it did not pass" in receipt["run"]
+    upload = weekly["steps"][-1]
+    assert "${{ runner.temp }}/weekly-soak/*.json" in upload["with"]["path"]
+
+
 def test_python_receipts_never_import_from_reused_workspace() -> None:
     """Prevent self-hosted workspace files from shadowing stdlib modules."""
     jobs = _jobs()
@@ -539,3 +563,22 @@ def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "stable ppma-v0.1.0"
+
+
+def test_the_install_prefetch_retries_a_dropped_tls_stream() -> None:
+    """#1922: a plain --retry gave up on "OpenSSL SSL_read: unexpected eof" after three tries.
+
+    The install case gets no release.json when this fetch fails, so the lane spends the install
+    window and reports nothing. Every fetch that feeds it must retry transport errors too.
+    """
+    weekly = _jobs()["weekly"]
+    stable = next(step for step in weekly["steps"] if step.get("id") == "stable")
+    for need in (
+        '"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$sha"',
+        "SHASUMS256.txt",
+        '"${ELECTRON_MIRROR%/}/v$version/$zip"',
+    ):
+        assert need in stable["run"]
+    # One per fetch that feeds the install case: the stable tree, Electron's SHASUMS256.txt
+    # (the one that failed) and the Electron zip from the mirror.
+    assert stable["run"].count("--retry-all-errors") == 3

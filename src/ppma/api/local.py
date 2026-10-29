@@ -260,6 +260,7 @@ class DeliveryConfirmation(BaseModel):
     target: str = Field(min_length=1, max_length=512)
     title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
     body: str = Field(default="", max_length=MAX_BODY_CHARS)
+    update_of: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class MissionOwnerControl(BaseModel):
@@ -342,7 +343,12 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             raise HTTPException(status_code=503, detail="outbound delivery is not wired")
         try:
             record = await outbound.request(
-                space, body.dispatch_id, body.target, title=body.title, body=body.body
+                space,
+                body.dispatch_id,
+                body.target,
+                title=body.title,
+                body=body.body,
+                update_of=body.update_of,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

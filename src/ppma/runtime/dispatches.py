@@ -38,7 +38,7 @@ from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
 from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, Harness
-from ppma.missions.checkout import CheckoutHarness
+from ppma.missions.checkout import CheckoutHarness, CheckoutPreparer
 from ppma.missions.sandbox import Sandbox
 from ppma.missions.worker import run_dispatch
 from ppma.runtime.lanes import LaneItem, Lanes
@@ -76,6 +76,7 @@ class DispatchRunner:
         state: StateReader | None = None,
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        mission_prepare: CheckoutPreparer | None = None,
         profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._core = core
@@ -87,7 +88,12 @@ class DispatchRunner:
         # The approved checkout is staged inside the dispatch, under its own budget, and a
         # checkout that cannot be staged is a FAILED proposal like any other failed run (#1661).
         self._harness = CheckoutHarness(
-            harness, mission_repos or {}, clock=clock, code=mission_code, profiling=profiling
+            harness,
+            mission_repos or {},
+            clock=clock,
+            code=mission_code,
+            profiling=profiling,
+            prepare=mission_prepare,
         )
         self._profiling = profiling
         self._profiler = profiling.profiler

@@ -293,13 +293,13 @@ The existing `POST /test` still tests the active saved model.
 A local model is optional. With none attached, PPMA answers exactly as before; attaching one
 never becomes a precondition for using PPMA.
 
-Current design: [ADR-0051](../adr/0051-optional-local-model-task-routing.md). This section's
+Current design: [ADR-0052](../adr/0052-optional-local-model-task-routing.md). This section's
 original rollout constraints are superseded where the following rules say so: admitted tasks are
 `converse.reply`, `ingest.gate`, and `ingest.extract`; exit checks, intake, jurisdiction,
 Commander decisions and mission execution keep their existing chain. Exit checks remain excluded
 following a synthetic false-retirement counterexample; schema validity is not factual quality.
 
-**One switch, and it never grants data clearance.** `local-first-switch-v4` (ADR-0051
+**One switch, and it never grants data clearance.** `local-first-switch-v4` (ADR-0052
 Amendment 3) replaced the participation dial: `enabled` is one boolean, named 本地优先 / *Local
 first*. On tries an eligible local model first with one API backup, on any explicit local failure
 (unavailable, timeout, transport error, invalid response) and only then. Off is API-only,
@@ -359,7 +359,7 @@ rather than hidden, and an install that wants the stricter identity has routing 
 
 **There is no middle: the two states are the whole policy.** The graded positions, the evidence
 profiles that used to admit them and the cost formula that ranked them were removed with the dial
-(`hyper_agent/adapters/agents/dial.py`, deleted; ADR-0051 Amendment 3). §10.3's `lambda(s)` and its
+(`hyper_agent/adapters/agents/dial.py`, deleted; ADR-0052 Amendment 3). §10.3's `lambda(s)` and its
 `J_local`/`J_api` comparison priced a middle position that no longer exists, and the local model is
 now never admitted or refused on a quality score: a supported request goes local-first when the
 switch is on, and a missing history of scores is not a reason to prefer the API (§8.3.1). What
@@ -1333,7 +1333,7 @@ also works before any tokens are reported. Memory uses binary MB/GB (1024-based)
 and drains the single sampler with its lifespan. Unit/API/GUI tests use fake OS reads and no model
 calls; real macOS verification is recorded separately from untested platforms.
 
-### Native local task routing, context and speed (ADR-0051)
+### Native local task routing, context and speed (ADR-0052)
 
 The `local-tasks-v2` policy is default-off; old policies require saving the preserved preference.
 Ollama bindings use asynchronous native `/api/chat` with `trust_env=false`, redirects disabled,
@@ -1355,9 +1355,9 @@ Polling never starts inference. CPU/RSS still describe the whole listener proces
 Per-task tally rows add separate live/replay input/output totals. Physical calls and reported
 usage include repaired/fallback legs; a failed transport may leave usage unreported. Savings remain
 an avoided-API-token proxy and never claim exact money or correctness. The policy is
-`local-first-switch-v4` (ADR-0051 Amendment 3): one switch, no 1–99 positions and no learned
+`local-first-switch-v4` (ADR-0052 Amendment 3): one switch, no 1–99 positions and no learned
 promotion, because admission no longer consults a quality profile or a price forecast.
-The detailed failure matrix, Core boundaries, state/recovery and test contract live in ADR-0051.
+The detailed failure matrix, Core boundaries, state/recovery and test contract live in ADR-0052.
 
 ### Saved connection summary with Update (#780)
 
@@ -1586,7 +1586,7 @@ given a workspace.
 
 ### Conversation context cost (#1649)
 
-[ADR-0051 Amendment 1](../adr/0051-optional-local-model-task-routing.md#amendment-1--core-owned-conversation-context-and-token-cost-1649-2026-10-27)
+[ADR-0052 Amendment 1](../adr/0052-optional-local-model-task-routing.md#amendment-1--core-owned-conversation-context-and-token-cost-1649-2026-10-27)
 specifies the Core reply view: standalone greetings omit memory, recent file artifacts and Mission
 listings; clearly targeted factual turns use a bounded relevant view, retaining complete
 required/linked/oversized sources and marking partial scope. Broad/temporal/unmatched turns retain
@@ -1597,7 +1597,7 @@ turn or necessary source can still exceed a local window; no silent truncation i
 
 ### Local-first Core coverage and background wait (#1672)
 
-ADR-0047 Amendment 2 supersedes the v2 three-task rollout with `local-first-core-v3`; ADR-0051
+ADR-0047 Amendment 2 supersedes the v2 three-task rollout with `local-first-core-v3`; ADR-0052
 Amendment 3 then replaces that policy's dial with one switch and names the result
 `local-first-switch-v4`. What both share is the cohort: on
 tries local for conversation, gate, extraction, owner intake and Commander decide. Unknown/failed

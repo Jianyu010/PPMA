@@ -497,10 +497,12 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     return {
         "steps": seen["steps"],
         "predicates": predicates,
-        # Spec §7.2 `within_cap`: PPMA asked for more than the case's budget allowed; §8.1
-        # `settles`: a barrier that gave up never reached an idle, still PPMA.
-        "hard_invariants": refused == 0 and _settled(seen),
+        # §8.1 `settles`: a barrier that gave up never reached an idle, still PPMA. A refused
+        # ask is not a hard invariant here either: it is the case's own `budget.calls` ending
+        # the attempt, which the runner fails as a sample (#1284).
+        "hard_invariants": _settled(seen),
         "calls_used": sent,
+        **({"failure_code": "model_call_refused"} if refused else {}),
     }
 
 

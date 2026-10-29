@@ -35,7 +35,7 @@ from ppma.hyper_agent.ports.harness import (
     Harness,
     LiveInput,
 )
-from ppma.missions.checkout import CheckoutHarness
+from ppma.missions.checkout import CheckoutHarness, CheckoutPreparer
 from ppma.missions.execution import StopRequest
 from ppma.missions.executor import MissionExecutor
 from ppma.missions.inbox import MissionProtocolInbox
@@ -108,6 +108,7 @@ class MissionHost:
         clock: Callable[[], datetime],
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        mission_prepare: CheckoutPreparer | None = None,
         profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self.core, self.state, self.gateway = core, state, gateway
@@ -123,6 +124,7 @@ class MissionHost:
             clock=clock,
             code=mission_code,
             profiling=self._profiling,
+            prepare=mission_prepare,
         )
         self.executor = MissionExecutor(
             self._harness,

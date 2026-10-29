@@ -420,7 +420,7 @@ errors are translated to it server-side.
   `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
   `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are
   delivered on `/stream`, never inline.
-- Core selects the read-only conversation view before asking a model (#1649, ADR-0051):
+- Core selects the read-only conversation view before asking a model (#1649, ADR-0052):
   standalone greetings omit memory, recent file artifacts and Mission listings. Clearly targeted
   factual replies may use complete relevant records with explicit partial-view framing; broad,
   temporal or unmatched turns retain the complete memory view. This changes no request/frame
@@ -832,9 +832,31 @@ same branch, commit date, title and body, so the target's commit stays identical
 The routes require loopback plus owner authentication and are outside the published `/v0`
 contract.
 
+Publication progression (#2003, ADR-0051) adds optional `update_of` to the local delivery request
+and `inbox.deliver_mission`. It names a succeeded delivery in this space, fixing the same repository,
+PR URL, branch and expected head. A later completed mission's patch must be based on that head;
+the Feed shows these details and requires a new confirmation. The target verifies the current PR
+and remote head, uses a normal fast-forward push, and never opens a replacement PR for an update.
+Repairs should bind their work to `code://github/<owner>/<repo>/pulls/<number>`: when code execution
+is enabled and the repository is approved, PPMA prepares that open same-repository PPMA PR's exact
+head before the agent runs, without giving it credentials. Preparation and resume require the PR
+URL, repository, branch and SHA to match a successful same-space delivery. Resuming preserves edits.
+
+Delivery records add `requested_via` (`owner_api`, `feed_confirmation`, or `unknown` for old records),
+`command_id`, `decision_id`, `patch_sha256`, `update_of`, `expected_head`, and `update_url`. These
+are local fields, not a north-contract change. A successful direct API call does not establish
+Commander causation. Only the Feed confirmation path supplies originating command/decision ids.
+
+The code connector's additive `code.ready_for_review` tool takes repo, number and expected_head,
+always requires confirmation, and reads back the open PR after promotion. `code.pr_status` accepts
+optional `required_checks` and returns current-head `gate` evidence across check runs and commit
+statuses. It cannot claim a gate pass with no named policy, a draft, missing/skipped/unknown checks,
+incomplete pagination or a changed head. These names are supplied from the repository's actual
+policy, never inferred from whatever checks happened to run. Neither tool merges a PR.
+
 The native inbox manifest also exposes `inbox.list_deliverable_missions` (read-only, up to 20
 results among the latest 100 dispatches, with at most 20 patch reads) and `inbox.deliver_mission` with
-`{dispatch_id, target, title, body?}` (#1952). The latter **prepares** a Feed confirmation; it
+`{dispatch_id, target, title, body?, update_of?}` (#1952, #2003). The latter **prepares** a Feed confirmation; it
 never publishes on receipt. These two native tools stay owner-local in `me` (ADR-0049),
 so their previews need no clearance to an external app; no other inbox tool is exempt. The owner sees the repository, task id, exact title/body, base,
 patch SHA-256 and downloadable persisted patch. `POST /_local/feed/{id}/confirm` uses the existing
@@ -877,7 +899,7 @@ clause and rejects presentation completion percentages/first drafts as full comp
 ### Optional local inference observations (#773)
 
 Local task admission, API-only operation, 120-second interactive bounds and native performance
-observations are specified by [ADR-0051](adr/0051-optional-local-model-task-routing.md) and
+observations are specified by [ADR-0052](adr/0052-optional-local-model-task-routing.md) and
 [the runtime settings spec](specs/hyperagent-runtime-settings.md). They use the existing south
 `ask` boundary and owner-only local settings/metrics routes; no published north-contract endpoint,
 message routing or Core commit authority changes.
@@ -900,3 +922,16 @@ linked-app event matcher). Core alone commits and revises it. App facts continue
 A single reviewed cycle does not complete the continuing task. Commander may extend its time,
 continue analysis after a confirmed stop, or end authorization through revoke. No new app-facing
 command or route is introduced. See ADR-0044 and the prompts spec's Adaptive watches section.
+
+A Mission start takes the space-wide lock an unresolvable resource implies. The owner's terminal
+lifecycle is authoritative: a lock record whose owning task is gone, or is `revoked`, `completed`
+or `failed`, does not block the start and is released by it, even when that task's execution was
+never confirmed stopped (#1994). A revoke whose peer has not acknowledged the stop can leave an
+execution that is still winding down; the Core accepts that overlap rather than let one
+unreconciled revoke freeze the space, and every later cleanup of a task's locks matches on the
+record's `task_id`, so a key another task has since taken is never deleted with it. A lock held by
+a non-terminal task still blocks, exactly as before. A lock, attempt or grant record the Core
+cannot parse is not evidence of retirement: the start waits with a warning instead of failing the
+prepare, and the block names the unreadable record so its owner can repair it. A dispatch the
+start commits is no longer marked as waiting and carries no block summary, on the prepare and the
+resume path alike.

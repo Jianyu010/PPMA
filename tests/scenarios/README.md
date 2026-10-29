@@ -105,8 +105,10 @@ attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.
 `flow.json` (spec §7.3; `flow_policy` is decided only with it). An unsupported step, predicate or
 setup key, a row it cannot build, or an attempt
 whose four required files are missing returns `{"blocked": reason}` — plus `"calls_used": 0`
-where it declined before playing the case — which the runner records as `BLOCKED`; a refused or
-over-budget call fails the hard invariants. Offline tests:
+where it declined before playing the case — which the runner records as `BLOCKED`; a call the
+case's own `budget.calls` refused fails the sample and its rate slot (`declared call budget
+exhausted`) without failing a hard invariant, while an attempt that reports *more* calls than that
+cap does fail `within_cap` (the cap was not enforced). Offline tests:
 `test_live_entrypoint.py`; its one `@pytest.mark.live` smoke runs `core-confidence/clear-command`
 by hand.
 
@@ -125,7 +127,10 @@ A future case marked `automated` or `in-suite` must have a reviewed
 `entrypoint` of the form `path/to/file.py::function`. The bounded child
 calls `function(case_dict, context_dict)` and expects exactly
 `{"steps": [bool, …], "predicates": [bool, …],
-"hard_invariants": bool, "calls_used": int}`, or the declined form
+"hard_invariants": bool, "calls_used": int}`, optionally with an allowlisted `failure_code`
+(`step_failed`, `settle_incomplete`, `driver_problem`, `model_call_refused`,
+`call_cap_exceeded`); `model_call_refused` may accompany passing hard invariants, because the
+case's own budget ending a run is a failed sample, not a §7.2 breach (#1284). Or the declined form
 `{"blocked": <one printable line, ≤ 200 chars>}` with an optional `"calls_used"` when the
 entrypoint really knows what it spent: the runner records `BLOCKED` with the validated reason and
 that spend, and an omitted count stays unaccounted (#1284). A reason that matches a secret shape

@@ -3,7 +3,8 @@
 The entrypoint plays a case's ``request``, ``event``, ``import`` and ``wait: settled`` steps on the
 default path, reads ``ledger`` and ``feed`` predicates, writes the spec §7.3 evidence and honours
 the case's budget. Through the runner, a failing predicate is ``FAIL``, missing evidence or an
-unsupported case is ``BLOCKED``, and a refused call is a failed hard invariant. The one live
+unsupported case is ``BLOCKED``, and a refused call fails its sample as the case's own budget
+ending the attempt, never a hard invariant (#1284). The one live
 smoke runs a checked-in case on the configured OpenAI-compatible engine, by hand only.
 """
 
@@ -171,10 +172,11 @@ def test_a_failing_predicate_is_reported_false(tmp_path: Path) -> None:
     assert receipt["predicates"] == [True, True, False, False, False, True, False, True]
 
 
-def test_the_call_cap_refusal_fails_the_hard_invariants(tmp_path: Path) -> None:
+def test_the_call_cap_refusal_costs_the_sample_not_a_hard_invariant(tmp_path: Path) -> None:
+    """#1284: the case's own declared budget ended the attempt, not a §7.2 invariant."""
     receipt = _attempt(tmp_path, _case(), _acting(), max_calls=1)
-    assert receipt["hard_invariants"] is False
-    assert receipt["failure_code"] == "model_call_refused"
+    assert receipt["hard_invariants"] is True
+    assert receipt["failure_code"] == live.SOFT_FAILURE_CODE
     assert receipt["calls_used"] <= 1
 
 
@@ -333,7 +335,7 @@ def test_the_runner_judges_the_entrypoint_receipt(
     assert (result["state"], result["reason"]) == (state, reason)
 
 
-def test_the_six_live_row_cases_are_automated_on_this_entrypoint() -> None:
+def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
     automated = {
         case.id
         for _, cases in load_reservoir(ROOT / "tests" / "scenarios")
@@ -344,9 +346,12 @@ def test_the_six_live_row_cases_are_automated_on_this_entrypoint() -> None:
         "clear-command",
         "ambiguous-request",
         "url-key-request",
+        "url-key-wording",
         "receiver-only",
         "sender-only",
         "synthetic-note",
+        "synthetic-note-wording",
+        "two-synthetic-notes",
     }
     for case_id in automated:
         _, case = _checked_in(case_id)
@@ -408,7 +413,9 @@ def test_an_unreadable_fixture_is_unsupported(
         ([True], ["driver failed"], 1, 1, 1, 4, "model_call_refused"),
         ([True], ["driver failed"], 1, 1, 0, 4, "driver_problem"),
         ([True], [], 1, 5, 0, 4, "call_cap_exceeded"),
-        ([False], ["driver failed"], 1, 1, 1, 4, "step_failed"),
+        # A refusal is reported before a step that failed after it: the cap ended the run,
+        # so the step cannot be attributed to the product (#1284).
+        ([False], ["driver failed"], 1, 1, 1, 4, "model_call_refused"),
     ],
 )
 def test_redacted_failure_code_precedence_matches_hard_verdict(

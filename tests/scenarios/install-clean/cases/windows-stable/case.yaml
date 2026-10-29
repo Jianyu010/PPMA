@@ -1,0 +1,20 @@
+id: windows-stable
+title: Install the current stable release on Windows
+tier: weekly
+status: probation
+# Documented until a Windows runner executes it: install_entrypoint.py runs the Linux
+# `scripts/install.sh` and no lane has a Windows host, so this case declares the same
+# channel-and-startup outcome for the platform's own installer without claiming a run
+# (#1286 §7).
+implementation: documented
+# A different route from linux-stable: the Windows installer rather than install.sh.
+differs_by: route
+platforms: [windows]
+backends: [any]
+budget: {calls: 1, minutes: 30}
+setup: {profile: clean-install, channel: stable}
+steps:
+  - install: {platform: windows, channel: stable}
+predicates:
+  - install: {channel: stable, startup: succeeds}
+source_tests: [tests/api/test_windows_installer.py, tests/api/test_install_channels.py]

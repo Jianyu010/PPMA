@@ -1,7 +1,7 @@
 """Core-owned reply context: a greeting needs no memory; factual turns get a bounded view.
 
 This chooses information, never an engine. The original turn, labels and deadline stay intact;
-selection cannot retire entries, change their contents or grant data clearance (ADR-0051).
+selection cannot retire entries, change their contents or grant data clearance (ADR-0052).
 """
 
 import re

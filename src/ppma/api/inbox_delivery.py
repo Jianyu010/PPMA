@@ -28,6 +28,7 @@ class DeliveryArgs(BaseModel):
     target: str = Field(pattern=r"^github://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=512)
     title: str = Field(min_length=1, max_length=240)
     body: str = Field(default="", max_length=20000)
+    update_of: Ulid | None = None
 
     @field_validator("target")
     @classmethod
@@ -54,6 +55,8 @@ TOOLS = (
         description=(
             "Prepare an owner confirmation card for publishing one completed mission as a GitHub "
             "draft PR. Use the exact dispatch_id and target from list_deliverable_missions. "
+            "To advance an existing PPMA PR with a later repair, set update_of to its delivery_id; "
+            "the repair must be based on that publication's commit. "
             "This proposal alone never publishes. Only the owner's confirmation publishes; "
             "command.outcome then returns the real PR URL or error. Never claim a PR exists before "
             "that successful outcome. Reuse an existing URL instead of creating duplicate work."
@@ -144,7 +147,7 @@ class InboxDelivery:
                         "kind": "notification",
                         "app": "inbox",
                         "tool": DELIVER,
-                        "decision_id": None,
+                        "decision_id": record.decision_id,
                         "created_at": record.updated_at.isoformat(),
                         "status": "delivered",
                         "severity": "info" if record.url else "warning",
@@ -199,6 +202,9 @@ class InboxDelivery:
                     title=preview["title"],
                     body=preview["body"],
                     expected=(preview["base"], preview["patch_sha256"]),
+                    update_of=preview.get("update_of"),
+                    command_id=command.id,
+                    decision_id=command.decision_id,
                 )
             except ValueError as exc:
                 return await self._finish(command, preview, OutcomeStatus.FAILED, error=str(exc))
@@ -259,14 +265,26 @@ class InboxDelivery:
             f"SHA-256: {preview['patch_sha256']} ({preview['patch_bytes']} bytes)\n"
             f"[mission.patch]({preview['patch_url']})"
         )
+        if preview.get("update_url"):
+            prompt += (
+                f"\nUpdate existing PR: {preview['update_url']}"
+                f"\nExpected head: {preview['expected_head']}"
+            )
         return confirmation_item(
             app="inbox",
             command_id=command.id,
             tool=DELIVER,
-            heading="Publish mission as draft PR?",
+            heading="Update mission PR?"
+            if preview.get("update_of")
+            else "Publish mission as draft PR?",
             prompt=prompt,
             choices=[
-                {"label": "Allow", "effect": "Publish this patch as a draft PR"},
+                {
+                    "label": "Allow",
+                    "effect": "Update the shown PR"
+                    if preview.get("update_of")
+                    else "Publish this patch as a draft PR",
+                },
                 {"label": "Don't allow", "effect": "Do not publish"},
             ],
             decision_id=command.decision_id,

@@ -1,4 +1,4 @@
-"""Native local inference: bounded cancellation, truthful speed and no proxy (ADR-0051)."""
+"""Native local inference: bounded cancellation, truthful speed and no proxy (ADR-0052)."""
 
 import asyncio
 import json

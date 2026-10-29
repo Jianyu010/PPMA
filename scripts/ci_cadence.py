@@ -185,6 +185,33 @@ def immutable_ref(
     return Decision("BLOCKED", "immutable ref already names another SHA", desired_sha, name)
 
 
+CANDIDATE_PINS = (
+    "fixtures",
+    "scenarios",
+    "dependencies",
+    "backend",
+    "model",
+    "judge",
+    "test_spec_revision",
+)
+
+
+def candidate_manifest(*, sha: str, cutoff_at: str, pins: Mapping[str, Any]) -> str | None:
+    """The exact canonical text a frozen candidate is recorded as, or ``None``.
+
+    The tag message and :func:`freeze_candidate`'s digest are the same bytes, so
+    anyone holding only the immutable ref can recompute the digest it claims.
+    """
+    cutoff = _time(cutoff_at)
+    if cutoff is None or not _valid_sha(sha) or not isinstance(pins, Mapping):
+        return None
+    return json.dumps(
+        {"sha": sha, "cutoff": cutoff.isoformat(), "pins": dict(pins)},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
 def freeze_candidate(
     *,
     sha: str,
@@ -213,7 +240,7 @@ def freeze_candidate(
         return Decision("STALE", "Nightly completed after candidate cutoff", sha)
     if existing_sha is not None and existing_sha != sha:
         return Decision("BLOCKED", "candidate already frozen to a different SHA", sha)
-    required = ("fixtures", "scenarios", "dependencies", "backend", "model", "judge")
+    required = CANDIDATE_PINS
     if not isinstance(manifest, Mapping):
         return Decision("BLOCKED", "candidate pin manifest is not a mapping", sha)
     if set(manifest) != set(required) or any(
@@ -221,12 +248,9 @@ def freeze_candidate(
     ):
         return Decision("BLOCKED", "candidate inputs incomplete or unpinned", sha)
     # Accept Mapping implementations while serializing a canonical JSON object.
-    pins = dict(manifest)
-    payload = json.dumps(
-        {"sha": sha, "cutoff": cutoff.isoformat(), "pins": pins},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    payload = candidate_manifest(sha=sha, cutoff_at=cutoff.isoformat(), pins=manifest)
+    if payload is None:
+        return Decision("BLOCKED", "candidate pin manifest is not serializable", sha)
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     # A frozen candidate is its SHA *and* the complete pinned environment/cutoff.
     # Reusing the same SHA with changed fixtures or backend is not idempotent.

@@ -23,7 +23,7 @@
   with it: `UserMessageTrigger.deadline`, `Asks.text(deadline=)` and the runtime's own comment now
   say what the field means rather than what the total used to be.
   `docs/specs/hyperagent-runtime-settings.md` replaces its "One reply, one bound" section with the
-  per-leg rule, and ADR-0051 gains Amendment 4, which records that Amendment 3's deferred
+  per-leg rule, and ADR-0052 gains Amendment 4, which records that Amendment 3's deferred
   slice-arithmetic change landed. The status entry that recorded A29 as "blocked by a configuration
   ceiling" is superseded by mechanism rather than by configuration: the API leg is no longer
   measured against `interactive_deadline_seconds` at all, so a wait past 120 s is not a setting the

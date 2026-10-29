@@ -110,6 +110,9 @@ class OutboundDelivery:
         title: str,
         body: str = "",
         expected: tuple[str, str] | None = None,
+        update_of: str | None = None,
+        command_id: str | None = None,
+        decision_id: str | None = None,
     ) -> DeliveryRecord:
         """Deliver ``dispatch_id``'s patch to ``target``, or return its recorded delivery.
 
@@ -118,15 +121,22 @@ class OutboundDelivery:
         """
         adapter = self._adapter(target)
         delivery = make_delivery_id(dispatch_id, target)
-        async with self._lock(delivery):
-            stored = await self._state.get(space, delivery_key(delivery))
-            existing = (
-                parse_delivery_record(delivery_key(delivery), stored.value)
-                if stored is not None
-                else None
-            )
+        # An unqualified GitHub target can adopt a base-qualified receipt, so both spellings
+        # must serialize before reading/committing that receipt and invoking the adapter.
+        lock_target = _canonical_target(target)
+        if target.startswith("github://"):
+            lock_target = lock_target.partition("?")[0]
+        async with self._lock(make_delivery_id(dispatch_id, lock_target)):
+            existing = await self._existing(space, dispatch_id, target)
+            if existing is not None:
+                delivery = existing.delivery_id
+                target = existing.target  # retries preserve the originally recorded request
             if existing is not None and existing.state is DeliveryState.SUCCEEDED:
+                if existing.update_of != update_of:
+                    raise ValueError("this dispatch was already delivered to another publication")
                 return existing
+            if existing is not None and existing.update_of != update_of:
+                raise ValueError("a retry cannot change the publication being updated")
             title = title.strip()
             body = body.strip()
             if existing is None:
@@ -144,6 +154,10 @@ class OutboundDelivery:
                 title, body = existing.title, existing.body
             repository = await self._dispatch_repository(space, dispatch_id, adapter, target)
             patch, base = await self._patch(space, dispatch_id)
+            digest = hashlib.sha256(patch).hexdigest()
+            if existing is not None and existing.patch_sha256 not in (None, digest):
+                raise ValueError("the retained patch changed after publication was requested")
+            prior = await self._update_source(space, update_of, repository, target, base)
             if existing is not None:
                 base = existing.base
             if expected is not None and expected != (base, hashlib.sha256(patch).hexdigest()):
@@ -156,7 +170,7 @@ class OutboundDelivery:
                 dispatch_id=dispatch_id,
                 target=target,
                 repository=repository,
-                branch=delivery_branch(dispatch_id),
+                branch=prior.branch if prior else delivery_branch(dispatch_id),
                 base=base,
                 title=title,
                 body=body,
@@ -164,6 +178,15 @@ class OutboundDelivery:
                 attempts=(existing.attempts if existing is not None else 0) + 1,
                 created_at=created_at,
                 updated_at=now,
+                update_of=update_of,
+                expected_head=prior.commit if prior else None,
+                update_url=prior.url if prior else None,
+                patch_sha256=digest,
+                requested_via=existing.requested_via
+                if existing
+                else ("feed_confirmation" if command_id and decision_id else "owner_api"),
+                command_id=existing.command_id if existing else command_id,
+                decision_id=existing.decision_id if existing else decision_id,
             )
             await self._commit(record, trigger="delivery.request")
             request = DeliveryRequest(
@@ -178,6 +201,8 @@ class OutboundDelivery:
                 body=body,
                 patch=patch,
                 created_at=created_at,
+                update_url=record.update_url,
+                expected_head=record.expected_head,
             )
             try:
                 receipt = await adapter.deliver(request)
@@ -207,16 +232,26 @@ class OutboundDelivery:
             )
 
     async def preview(
-        self, space: str, dispatch_id: str, target: str, *, title: str, body: str = ""
+        self,
+        space: str,
+        dispatch_id: str,
+        target: str,
+        *,
+        title: str,
+        body: str = "",
+        update_of: str | None = None,
+        receipt_snapshot: Sequence[DeliveryRecord] | None = None,
     ) -> dict[str, Any]:
         """Read the concrete publication without committing or invoking the target."""
         adapter = self._adapter(target)
-        existing = await self._existing(space, dispatch_id, target)
+        existing = await self._existing(space, dispatch_id, target, receipts=receipt_snapshot)
+        if existing is not None and existing.update_of != update_of:
+            raise ValueError("this dispatch already names another publication")
         if existing is not None and existing.state is DeliveryState.SUCCEEDED:
             # A durable receipt remains authoritative even if the old patch is unavailable.
             return {
                 "dispatch_id": dispatch_id,
-                "target": target,
+                "target": existing.target,
                 "repository": existing.repository,
                 "title": existing.title,
                 "body": existing.body,
@@ -225,9 +260,15 @@ class OutboundDelivery:
                 "patch_sha256": None,
                 "patch_bytes": 0,
                 "patch_url": None,
+                "update_of": existing.update_of,
+                "expected_head": existing.expected_head,
+                "update_url": existing.update_url,
+                "delivery_id": existing.delivery_id,
+                "commit": existing.commit,
             }
         repository = await self._dispatch_repository(space, dispatch_id, adapter, target)
         patch, base = await self._patch(space, dispatch_id)
+        prior = await self._update_source(space, update_of, repository, target, base)
         title, body = (existing.title, existing.body) if existing else (title.strip(), body.strip())
         if not title or len(title) > MAX_TITLE_CHARS or len(body) > MAX_BODY_CHARS:
             raise ValueError("a delivery needs a bounded, nonempty title and bounded body")
@@ -239,7 +280,7 @@ class OutboundDelivery:
         )
         return {
             "dispatch_id": dispatch_id,
-            "target": target,
+            "target": existing.target if existing else target,
             "repository": repository,
             "title": title,
             "body": body,
@@ -248,7 +289,40 @@ class OutboundDelivery:
             "patch_bytes": len(patch),
             "patch_url": patch_url,
             "url": existing.url if existing and existing.state is DeliveryState.SUCCEEDED else None,
+            "update_of": update_of,
+            "expected_head": prior.commit if prior else None,
+            "update_url": prior.url if prior else None,
+            "delivery_id": existing.delivery_id
+            if existing
+            else make_delivery_id(dispatch_id, target),
+            "commit": None,
         }
+
+    async def _update_source(
+        self, space: str, update_of: str | None, repository: str | None, target: str, base: str
+    ) -> DeliveryRecord | None:
+        """Only a recorded PPMA publication in this space/repository can be advanced."""
+        if update_of is None:
+            return None
+        row = await self._state.get(space, delivery_key(update_of))
+        if row is None:
+            raise ValueError("the previous publication does not exist in this space")
+        prior = parse_delivery_record(row.key, row.value)
+        if (
+            prior.state is not DeliveryState.SUCCEEDED
+            or prior.space != space
+            or not prior.commit
+            or not prior.url
+            or prior.repository != repository
+            or not _matches_target(prior.target, target)
+            or not prior.branch.startswith(BRANCH_PREFIX)
+        ):
+            raise ValueError("only a succeeded publication in the same repository can be updated")
+        if base != prior.commit:
+            raise ValueError(
+                "repair must be based on the previous PR head; prepare that revision first"
+            )
+        return prior
 
     async def candidates(self, space: str) -> list[dict[str, Any]]:
         """Recent completed repository missions with a usable persisted patch and base."""
@@ -258,6 +332,9 @@ class OutboundDelivery:
             reverse=True,
         )
         found: list[dict[str, Any]] = []
+        by_dispatch: dict[str, list[DeliveryRecord]] = {}
+        for receipt in await self.list(space):
+            by_dispatch.setdefault(receipt.dispatch_id, []).append(receipt)
         prepared = 0
         for row in rows[:100]:
             work = row.value.get("work")
@@ -267,7 +344,8 @@ class OutboundDelivery:
             dispatch = row.key.removeprefix("dispatches/")
             try:
                 target = f"github://{repo}"
-                existing = await self._existing(space, dispatch, target)
+                receipts = by_dispatch.get(dispatch, [])
+                existing = await self._existing(space, dispatch, target, receipts=receipts)
                 if existing is None or existing.state is not DeliveryState.SUCCEEDED:
                     artifacts = await self._artifacts.for_dispatch(space, dispatch)
                     available = {PurePosixPath(a["name"]).name for a in artifacts if a["available"]}
@@ -281,20 +359,59 @@ class OutboundDelivery:
                     dispatch,
                     target,
                     title=str(row.value.get("title") or "Mission result"),
+                    update_of=existing.update_of if existing else None,
+                    receipt_snapshot=receipts,
                 )
             except ValueError:
                 continue
             # Discovery is metadata, not a transcript of every historic PR body.
             preview.pop("body", None)
-            found.append(preview | {"work": row.value.get("work")})
+            # Discovery supplies query-free native-tool args; the preview/confirmation keeps
+            # the adopted receipt's actual target and id, including any recorded base query.
+            found.append(preview | {"target": target, "work": row.value.get("work")})
             if len(found) >= 20:
                 break
         return found
 
-    async def _existing(self, space: str, dispatch_id: str, target: str) -> DeliveryRecord | None:
+    async def _existing(
+        self,
+        space: str,
+        dispatch_id: str,
+        target: str,
+        *,
+        receipts: Sequence[DeliveryRecord] | None = None,
+    ) -> DeliveryRecord | None:
         key = delivery_key(make_delivery_id(dispatch_id, target))
-        stored = await self._state.get(space, key)
-        return parse_delivery_record(key, stored.value) if stored is not None else None
+        if receipts is None:
+            stored = await self._state.get(space, key)
+            if stored is not None:
+                return parse_delivery_record(key, stored.value)
+            receipts = await self.list(space)
+        else:
+            exact = next((r for r in receipts if delivery_key(r.delivery_id) == key), None)
+            if exact is not None:
+                return exact
+        # Older owner API calls stored mixed-case GitHub URIs. Discovery lowercases the repo;
+        # adopt its existing receipt instead of opening a duplicate PR under a new hash.
+        matches = [
+            r
+            for r in receipts
+            if r.dispatch_id == dispatch_id and _matches_target(r.target, target)
+        ]
+        if len(matches) > 1:
+            raise ValueError("multiple previous publications match; inspect their exact targets")
+        if (
+            not matches
+            and target.startswith("github://")
+            and any(
+                r.dispatch_id == dispatch_id
+                and _canonical_target(r.target).partition("?")[0]
+                == _canonical_target(target).partition("?")[0]
+                for r in receipts
+            )
+        ):
+            raise ValueError("this dispatch already has a publication with another base target")
+        return matches[0] if matches else None
 
     async def list(self, space: str) -> list[DeliveryRecord]:
         """Every committed delivery in ``space``, newest first; unreadable rows are skipped."""
@@ -404,6 +521,7 @@ class OutboundDelivery:
             trigger=trigger,
             actor="delivery",
             basis=(record.dispatch_id,),
+            decision_id=record.decision_id,
         )
         self._receipt_epoch[record.space] = self._receipt_epoch.get(record.space, 0) + 1
         self._recent.pop(record.space, None)
@@ -417,3 +535,20 @@ def delivery_branch(dispatch_id: str) -> str:
     """The remote branch one dispatch owns: stable, valid, and namespaced under PPMA."""
     safe = re.sub(r"[^A-Za-z0-9_-]", "-", dispatch_id).strip("-")[:64]
     return f"{BRANCH_PREFIX}{safe or 'workspace'}"
+
+
+def _canonical_target(target: str) -> str:
+    """GitHub repository names ignore case; an optional base-branch query does not."""
+    location, separator, query = target.partition("?")
+    return location.casefold() + separator + query if location.startswith("github://") else target
+
+
+def _matches_target(recorded: str, requested: str) -> bool:
+    """An unqualified inbox target may inherit one recorded base; explicit bases stay exact."""
+    if _canonical_target(recorded) == _canonical_target(requested):
+        return True
+    return (
+        requested.startswith("github://")
+        and "?" not in requested
+        and _canonical_target(recorded).partition("?")[0] == _canonical_target(requested)
+    )

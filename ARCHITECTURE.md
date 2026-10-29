@@ -1099,6 +1099,28 @@ read them through this table.
 `tests/` mirrors the same tree (`tests/core/`, `tests/storage/adapters/`, …). Provenance actor
 strings follow the module path (`ppma.core.memory.surface`).
 
+### Reviewed code publication and CI progression (#2003)
+
+Commander guidance connects reviewed patch discovery to the existing owner-confirmed delivery
+service, then follows the returned PR/head with the code connector. Local delivery records preserve
+the originating command and decision for Feed confirmations, distinguish direct owner API calls,
+and leave old origins unknown. A successful HTTP publication is never autonomous E2E evidence.
+
+A later confirmed repair may name a prior delivery with `update_of`. The stored receipt fixes its
+PR, repository, PPMA branch and expected head; the patch base must match. GitHub revalidates that
+open PR and the remote head, then accepts only a normal fast-forward push. In code-enabled approved
+repositories, work bound to a PR is prepared at its verified same-repository PPMA head before the
+agent starts (`runtime/repair_checkout.py`); the shallow checkout retains no credentials/remotes and
+is preserved on resume. Preparation and resume require the PR URL, repository, branch and SHA to
+match a successful delivery in the same space. Commander never hands a publishing token to Missions.
+
+Draft creation and ready-for-review stay separate. The code connector's `ready_for_review` requires
+owner confirmation and an expected SHA. `pr_status(required_checks=[...])` reports the named gates'
+check-run and commit-status evidence, including `merge-gate` when requested. A skipped/unknown or
+missing check, draft, incomplete read or changed head cannot establish a pass. The list is policy
+input, not an inferred merge authorization. See ADR-0051; real-model autonomous acceptance remains
+separate from the offline regression and local-Git proofs.
+
 ## 4. Memory: entries and surfaces
 
 The decisions are ADR-0025 and ADR-0026; the detail is `docs/specs/epistemic-core-v0.md` §4–§12.
@@ -1505,7 +1527,7 @@ independent of token/status polling. Measurements cover the listener's process t
 work included), not model file size or isolated GPU allocations; unknown/stale gauges stay unknown.
 No new ask port, Core state, model call or durable write is involved.
 
-Local routing details are recorded in [ADR-0051](docs/adr/0051-optional-local-model-task-routing.md):
+Local routing details are recorded in [ADR-0052](docs/adr/0052-optional-local-model-task-routing.md):
 HyperAgent admits conversation, event gating and extraction; exit checks, jurisdiction, intake,
 Commander decisions and mission execution retain their existing chain. Native Ollama uses bounded
 async streaming, a RAM-sized per-request context, and runtime generation counters for tokens/s.
@@ -1549,12 +1571,12 @@ and explicit/linked/oversized relevant sources remain complete. The framing mark
 broad/temporal/unmatched turns retain the full view. Selection changes neither stored memory nor
 action authority. HyperAgent only admits the complete
 result against its model window, now up to the reviewed 40,960 native choice when RAM permits.
-See ADR-0051 Amendment 1 for evidence, privacy/deadline constraints and test requirements.
+See ADR-0052 Amendment 1 for evidence, privacy/deadline constraints and test requirements.
 
 ### Local-first coverage and live observation (#1672)
 
 `local-first-switch-v4` replaces the participation dial with one **本地优先 / Local first**
-switch (ADR-0051 Amendment 3): on attempts the qualified local engine first for conversation,
+switch (ADR-0052 Amendment 3): on attempts the qualified local engine first for conversation,
 gate, extraction, user intake and Commander decide, and off is pure API. Off prohibits local
 inference entirely — no local answer, fallback, shadow, scoring sample or generative warm-up,
 including when the API fails. Attribution,

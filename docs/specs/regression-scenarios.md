@@ -378,12 +378,28 @@ scenario has more than one, all run. The nightly does not rotate cases.
   case's `budget.calls`, mark it `NOT_RUN (cap)` without starting it and make the **run FAIL (cap)**
   (as the soak's `call_cap`), even if other scenarios would otherwise be BLOCKED. Do not silently
   lower a case's budget to `min(budget.calls, remaining run cap)`.
-- `within_cap` checks **only** the case's own `budget.calls`; exceeding that budget is a hard
-  invariant failure. A cap-exhausted run cannot become BLOCKED merely because it has a NOT_RUN case.
+- `within_cap` checks **only** the case's own `budget.calls`: a run that reports **more** calls than
+  that budget is a hard invariant failure (the cap was not enforced). A call the cap itself refused
+  means the case ran out of the budget it declares — that costs the attempt its sample and its rate
+  slot (`declared call budget exhausted`, #1284), never a hard invariant, because the row's size,
+  not the product, ended the run. A cap-exhausted run cannot become BLOCKED merely because it has a
+  NOT_RUN case.
 - `budget.minutes` exceeded: the case run is `FAIL (timeout)`.
 - Failure retry (nightly only, §9): a nightly case that failed **only** on predicates or the judge
   is run once more; both attempts are recorded and the second decides. A hard-invariant failure
   (§8.1) is never retried: it fails the case, and so the scenario, whatever another attempt does.
+- **Runner capability and cancellation (#1286 §13):** every run records the session probe
+  (`scripts/ci_capability_probe.py`) in its receipt under `capabilities` — platform, session,
+  display proof, method and `probed_at` — so a receipt says which machine it came from rather than
+  which label the job ran under. `--verify-runner` turns that record into a gate: a run pinned to
+  `--platform X` is refused before any child or model call when the probe confirms another
+  platform, and refused when it can confirm none; `runner_verified` is `true` only then. A
+  cancelled run (`SIGTERM`/`SIGINT`, or the job's own cancellation) starts no further attempt,
+  keeps the attempts it already observed, records `cancelled: true` and the slots it skipped, and
+  exits non-zero even when every planned slot had been decided — a receipt completed under a stop
+  request is not a completed run. A lane opts into `--verify-runner` only after the nightly it runs
+  carries the flag: a cadence job executes the proven tarball with main's command line, so an older
+  candidate would reject the flag before writing any receipt.
 
 ### 7.3 Results
 

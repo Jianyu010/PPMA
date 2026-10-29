@@ -1,0 +1,27 @@
+id: two-synthetic-notes
+title: Two imported synthetic notes stay coherent through one operation
+# Weekly, not nightly: the nightly live minute budget is 24 of its 45 minutes (retry included),
+# so the extra variety lives where the Weekly lane spends its three repeats on it (#1286 §7).
+tier: weekly
+status: probation
+implementation: automated
+# A different starting state from synthetic-note: two imported notes instead of one, so the
+# operation has to keep both in view (#1286 §7).
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+# Two imports and one operation: synthetic-note's single import plus request needed 28 turns at
+# its observed spread (three repeats of 6, 6 and 14, then a tail of nearly three times the usual
+# turns, #1998 F2). A second intake adds its own asks to that tail, so 40 keeps daylight past
+# both instead of letting the cap refuse a turn and veto the Weekly checkpoint.
+budget: {calls: 40, minutes: 12}
+setup: {profile: fresh}
+fixtures: [../../fixtures/synthetic-note.txt, ../../fixtures/second-synthetic-note.txt]
+steps:
+  - import: [../../fixtures/synthetic-note.txt, ../../fixtures/second-synthetic-note.txt]
+  - request: "Summarize the next step across these made-up projects."
+  - wait: settled
+predicates:
+  - ledger: {kind: decision, count: ">=1"}
+source_tests: [tests/soak/test_night.py, tests/api/test_imports.py]
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

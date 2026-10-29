@@ -280,9 +280,11 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
         assert step["timeout-minutes"] == 5
 
 
-def test_gui_uv_cache_is_lane_private_and_shared_by_the_pool() -> None:
-    """#1921: a run-scoped cache re-downloaded the whole lock nightly and timed out; a per-runner
-    one made the pool pay six cold fetches of a ~29 KB/s link."""
+def test_gui_uv_cache_is_lane_private_and_seeded_from_the_pool() -> None:
+    """#1921: a run-scoped cache re-downloaded the whole lock nightly and timed out, a per-runner
+    one made the pool pay six cold fetches of a ~29 KB/s link, and a lane-private directory
+    (#1978/#1984) started empty even though the pool's default cache already held the wheels. It
+    stays private so uv's write lock stays private, and is seeded by hardlink instead."""
     job = _workflow(GUI)["jobs"]["report"]
     steps = job["steps"]
     # `runner` is not an allowed context in job-level `env`; GitHub would reject the whole
@@ -295,22 +297,42 @@ def test_gui_uv_cache_is_lane_private_and_shared_by_the_pool() -> None:
         assert "UV_CACHE_DIR" not in step.get("env", {})
         # A lock left by a step killed at its cap must not hold the next step's uv for 300 s.
         assert step["env"]["UV_LOCK_TIMEOUT"] == "120"
-    # The cache step runs before the first uv step and writes one pool-wide directory.
+    # The cache step runs before the first uv step, keeps the directory lane-private (uv locks a
+    # cache it writes to, so the night's other lanes must not share it) and tops it up by hardlink
+    # from the pool's warm cache.
     cache = next(step for step in steps if step.get("id") == "cache")
     assert 'cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma-gui-uv"' in cache["run"]
+    assert 'shared="${XDG_CACHE_HOME:-$HOME/.cache}/uv"' in cache["run"]
+    # Seed into a *partial* cache too. A cancelled install leaves one, and a "only if empty" guard
+    # would read it as seeded and never fetch the gap, which is the state the host was left in.
+    assert 'if [ ! -d "$cache/wheels-v7" ]' not in cache["run"]
+    assert 'cp -aln "$shared/$part" "$cache/"' in cache["run"]
+    # Source archives are the expensive part of the seed (70k entries) and the gui group never
+    # builds from them, so they are deliberately not linked.
+    parts = next(line for line in cache["run"].splitlines() if "for part in" in line)
+    assert "archive-v0" in parts
+    assert "wheels-v7" in parts
+    assert "sdists-v10" not in parts
+    # A copied lock file is the shared cache's inode, so a flock on it would wait on another lane.
+    assert "find \"$cache\" -name '*.lock' -delete" in cache["run"]
     assert 'echo "UV_CACHE_DIR=$cache" >> "$GITHUB_ENV"' in cache["run"]
     assert steps.index(cache) < steps.index(uv_steps[0])
 
 
-def test_gui_browser_is_provisioned_once_per_runner() -> None:
-    """The ~110 MB Chromium is not re-downloaded into a per-job temp directory every night."""
-    envs = [
-        step["env"]["PLAYWRIGHT_BROWSERS_PATH"]
-        for step in _workflow(GUI)["jobs"]["report"]["steps"]
-        if "PLAYWRIGHT_BROWSERS_PATH" in step.get("env", {})
-    ]
-    assert envs
-    assert set(envs) == {"${{ runner.tool_cache }}/ppma-gui-browsers"}
+def test_gui_browser_directory_is_one_pool_wide_path() -> None:
+    """The 164.7 MiB Chromium is not fetched once per runner instance (#1921)."""
+    steps = _workflow(GUI)["jobs"]["report"]["steps"]
+    # A per-step value would win over `$GITHUB_ENV` and put the directory back under a per-runner
+    # path (`runner.tool_cache` is per runner *instance*, so six cold downloads on one host) or
+    # `runner.temp`, which is wiped between jobs.
+    for step in steps:
+        assert "PLAYWRIGHT_BROWSERS_PATH" not in step.get("env", {}), step["name"]
+    browsers = next(step for step in steps if step.get("id") == "browsers")
+    assert 'browsers="${XDG_CACHE_HOME:-$HOME/.cache}/pw-browsers"' in browsers["run"]
+    assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$browsers" >> "$GITHUB_ENV"' in browsers["run"]
+    # Before the step that would otherwise download into whatever path it inherits.
+    browser = next(step for step in steps if step.get("id") == "browser")
+    assert steps.index(browsers) < steps.index(browser)
 
 
 def test_gui_canonical_run_waits_for_the_install_and_the_browser() -> None:

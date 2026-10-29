@@ -1,4 +1,4 @@
-"""The shared south-port kit also covers native local transport; no socket opens (ADR-0051)."""
+"""The shared south-port kit also covers native local transport; no socket opens (ADR-0052)."""
 
 import json
 import urllib.error

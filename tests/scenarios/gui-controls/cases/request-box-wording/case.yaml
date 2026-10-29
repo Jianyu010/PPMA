@@ -1,0 +1,31 @@
+id: request-box-wording
+title: A differently worded request still reaches the ledger and answers its question
+# The wording sibling of web-request-box: the same request-box route and the same seeded feed
+# question, submitted with different owner words (#1286 §7). It runs at the weekly tier because
+# the nightly fake budget is already at 44 of its 45 minutes (retry included); `gui-report.yml`'s
+# canonical run selects it with `--tier weekly --gui`. The isolated fake backend's script asks
+# its one fixed question about the first request, so the question and option labels stay the
+# fixture's and both languages click the same name.
+tier: weekly
+status: probation
+# Executed by the D7 report-only fake lane in both languages with zero model calls.
+implementation: automated
+differs_by: wording
+platforms: [linux]
+backends: [fake]
+budget: {calls: 2, minutes: 2}
+setup: {profile: fake, ui: web, languages: [en, zh]}
+steps:
+  - gui: {action: fill, role: textbox, name: {en: Ask PPMA, zh: 交给 PPMA}, value: "Plan a fictional weekend for two."}
+  - gui: {action: click, role: button, name: {en: Ask, zh: 提交}}
+  - wait: settled
+  # The seeded question's options are feed-card buttons; answering one reaches `POST
+  # /_local/feed/{id}/answer`, and its outcome reaches the ledger (the second predicate).
+  - gui: {action: expect, role: button, name: "File it"}
+  - gui: {action: click, role: button, name: "File it"}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: user.request, count: ">=1"}
+  - ledger: {kind: outcome, type: ui.ask, count: ">=1"}
+source_tests: [tests/api/test_gui.py, tests/api/test_inbox_request.py, tests/scenarios/test_gui_entrypoint.py]
+entrypoint: tests/scenarios/gui_entrypoint.py::run_case

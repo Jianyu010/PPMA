@@ -197,6 +197,14 @@ Measure today's state with the same reasons in `ppma.log` (`surface layout rende
 session`) and the per-ask usage line `core ask completed task=… cache_read_tokens=…`
 (epistemic-core-v0-prompts.md).
 
+`scripts/report_soak_cache.py` folds a saved `soak.log` alone into per-task input, reported
+cache-read and uncached input, each task's share of the night's misses, and the night's reported
+read coverage. On the 2026-10-27 18:00 UTC Nightly's 14 asks it reports 8,832 of 50,594 input
+cached (17.5%), 41,762 uncached, `command.decide` 38.9% of the misses and gate plus extract 27.6%
+more. It counts a task's first completed ask as cold and the rest warm, but the log has no prefix,
+session or expiry identity, so that split is a proxy: a warm miss is neither proven nor ruled out,
+and only a controlled run separates a cold prompt from a reused one (#1959).
+
 ## 5. Open follow-ups
 
 The follow-ups the 2026-10-25 session left in #1403 are done except the last two below: #1393
