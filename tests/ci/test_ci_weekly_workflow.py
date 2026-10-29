@@ -125,6 +125,30 @@ def test_report_cannot_write_tags_or_authorize_release() -> None:
     assert "cases/" not in upload["with"]["path"]
 
 
+def test_the_receipt_names_why_the_lane_did_not_pass() -> None:
+    """#1922: "declared step failed" is not a cause; the receipt carries the case and check."""
+    weekly = _jobs()["weekly"]
+    receipt = next(
+        step
+        for step in weekly["steps"]
+        if step.get("name") == "Write redacted SHA-bound execution receipt"
+    )
+    # The pre-fetch and contract-tag steps were missing from the step map entirely, so a
+    # failed Electron/stable fetch left no trace in the receipt.
+    assert receipt["env"]["STABLE"] == "${{ steps.stable.outcome }}"
+    assert receipt["env"]["TAGS"] == "${{ steps.tags.outcome }}"
+    assert '"STABLE"' in receipt["run"]
+    assert '"TAGS"' in receipt["run"]
+    # Scenario rows and soak checks are read, not re-derived, and bounded before upload.
+    assert '"causes"' in receipt["run"]
+    assert "scenario-execution.json" in receipt["run"]
+    assert "weekly-soak" in receipt["run"]
+    assert "hard_invariant_failed" in receipt["run"]
+    assert "Why it did not pass" in receipt["run"]
+    upload = weekly["steps"][-1]
+    assert "${{ runner.temp }}/weekly-soak/*.json" in upload["with"]["path"]
+
+
 def test_python_receipts_never_import_from_reused_workspace() -> None:
     """Prevent self-hosted workspace files from shadowing stdlib modules."""
     jobs = _jobs()

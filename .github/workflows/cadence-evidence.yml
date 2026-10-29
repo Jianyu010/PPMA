@@ -350,6 +350,8 @@ jobs:
           TREE: ${{ steps.tree.outcome }}
           INSTALL: ${{ steps.install.outcome }}
           CHECK: ${{ steps.check.outcome }}
+          TAGS: ${{ steps.tags.outcome }}
+          STABLE: ${{ steps.stable.outcome }}
           SCENARIOS: ${{ steps.scenarios.outcome }}
           SOAK: ${{ steps.soak.outcome }}
           LIVE: ${{ steps.live.outcome }}
@@ -363,7 +365,73 @@ jobs:
           from pathlib import Path
 
           steps = {name: os.environ[name] for name in
-                   ("TREE", "INSTALL", "CHECK", "SCENARIOS", "SOAK", "LIVE")}
+                   ("TREE", "INSTALL", "CHECK", "TAGS", "STABLE",
+                    "SCENARIOS", "SOAK", "LIVE")}
+
+          def bounded(value, limit=200):
+              text = " ".join(str(value).split())
+              return text[:limit]
+
+          def scenario_causes():
+              # #1922: the receipt must name the case and why, not only the step that failed.
+              # The lane already writes every row's verdict; read them instead of re-deriving.
+              path = Path(os.environ["RUNNER_TEMP"], "weekly-scenarios", "scenario-execution.json")
+              try:
+                  rows = json.loads(path.read_text(encoding="utf-8")).get("cases")
+              except (OSError, ValueError, AttributeError):
+                  return []
+              if not isinstance(rows, list):
+                  return []
+              causes = []
+              for row in rows:
+                  if not isinstance(row, dict):
+                      continue
+                  if row.get("state") == "OBSERVED_PASS" and row.get("hard_invariant_failed") is not True:
+                      continue
+                  invariants = row.get("case_invariants")
+                  missing = invariants.get("missing") if isinstance(invariants, dict) else None
+                  causes.append({
+                      "stage": "scenarios",
+                      "scenario_id": bounded(row.get("scenario_id"), 64),
+                      "case_id": bounded(row.get("case_id"), 64),
+                      "state": bounded(row.get("state"), 32),
+                      "reason": bounded(row.get("reason"), 300),
+                      "missing": [bounded(item, 64) for item in (missing or [])][:8],
+                      "hard_invariant_failed": row.get("hard_invariant_failed") is True,
+                      "wall_seconds": row.get("wall_seconds"),
+                      "cpu_active_seconds": row.get("cpu_active_seconds"),
+                  })
+              return causes[:20]
+
+          def soak_causes():
+              # The soak report is written even on FAIL; its failed checks carry the examples.
+              directory = Path(os.environ["RUNNER_TEMP"], "weekly-soak")
+              try:
+                  reports = sorted(directory.glob("*.json"), key=lambda path: path.stat().st_mtime)
+              except OSError:
+                  return []
+              for path in reversed(reports):
+                  try:
+                      checks = json.loads(path.read_text(encoding="utf-8")).get("checks")
+                  except (OSError, ValueError, AttributeError):
+                      continue
+                  if not isinstance(checks, list):
+                      continue
+                  causes = []
+                  for check in checks:
+                      if not isinstance(check, dict) or check.get("ok") is not False:
+                          continue
+                      causes.append({
+                          "stage": "soak",
+                          "group": bounded(check.get("group"), 32),
+                          "check": bounded(check.get("name"), 64),
+                          "details": [bounded(item, 300)
+                                      for item in (check.get("details") or [])][:3],
+                      })
+                  return causes[:10]
+              return []
+
+          causes = scenario_causes() + soak_causes()
           sha = os.environ.get("CANDIDATE_SHA", "")
           source_run = os.environ.get("SOURCE_RUN_ID", "")
           attempt = os.environ.get("SOURCE_ATTEMPT", "")
@@ -379,6 +447,7 @@ jobs:
               "nightly_run_id": int(source_run) if source_run.isdigit() else None,
               "nightly_attempt": int(attempt) if attempt.isdigit() else None,
               "steps": steps,
+              "causes": causes,
               "state": "BLOCKED",
               "reason": ("full Weekly artifact verification and #1283 approval pending"
                          if complete else "one or more mandatory Weekly steps did not pass"),
@@ -398,6 +467,19 @@ jobs:
                   output.write(f"Nightly run/attempt: {report['nightly_run_id']}/{report['nightly_attempt']}\n\n")
                   for name, state in steps.items():
                       output.write(f"- {name}: {state}\n")
+                  if causes:
+                      output.write("\n### Why it did not pass (#1922)\n\n")
+                      for cause in causes:
+                          if cause["stage"] == "scenarios":
+                              detail = cause["reason"] or "no step reason"
+                              if cause["missing"]:
+                                  detail += "; missing " + ", ".join(cause["missing"])
+                              output.write(
+                                  f"- scenarios `{cause['scenario_id']}/{cause['case_id']}`: "
+                                  f"{cause['state']} — {detail}\n")
+                          else:
+                              output.write(f"- soak `{cause['group']}/{cause['check']}`: "
+                                           + "; ".join(cause["details"]) + "\n")
                   output.write("\nWeekly checkpoint / candidate / release: NOT AUTHORIZED.\n")
           PY
 
@@ -409,6 +491,7 @@ jobs:
           path: |
             ${{ runner.temp }}/weekly-execution.json
             ${{ runner.temp }}/weekly-scenarios/scenario-execution.json
+            ${{ runner.temp }}/weekly-soak/*.json
           retention-days: 30
           if-no-files-found: error
 
