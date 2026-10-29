@@ -770,3 +770,26 @@ def test_full_lifecycle_action_matrix(lifecycle: TaskLifecycle, action: Lifecycl
         TaskLifecycle.RUNNING,
         TaskLifecycle.WAITING,
     )
+
+
+# ------------------------------------------------------------------ replay safety
+
+
+@pytest.mark.parametrize("lifecycle", tuple(TaskLifecycle))
+@pytest.mark.parametrize("execution", _EXECUTIONS)
+@pytest.mark.parametrize("action", _ACTIONS)
+def test_applying_an_action_twice_never_moves_the_pair_again(
+    lifecycle: TaskLifecycle,
+    execution: ExecutionCondition | None,
+    action: LifecycleAction,
+) -> None:
+    """At-least-once delivery: the second identical action is answered, never applied again.
+
+    Every inbound control may arrive twice (spec §5), so the step a second delivery produces must
+    land on the very pair the first one reached. A first application that changed nothing and a
+    refusal are both covered: the pair simply stays where it was.
+    """
+    first = next_step(lifecycle, execution, action)
+    second = next_step(first.lifecycle, first.execution, action)
+
+    assert (second.lifecycle, second.execution) == (first.lifecycle, first.execution)

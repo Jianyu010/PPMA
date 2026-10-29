@@ -78,6 +78,29 @@ def test_workspace_member_added_without_editing_allowlist_is_scanned(
     assert any("connectors/new-app" in message for message in scan(tmp_path))
 
 
+def test_a_file_beside_the_packages_is_not_a_workspace_member(tmp_path: Path) -> None:
+    """A README matches ``connectors/*`` without being a package (the connector docs, #1981)."""
+    for package in ("bridge", "connectors/eventkit"):
+        location = tmp_path / package / "src" / "example.py"
+        location.parent.mkdir(parents=True)
+        location.write_text("answer = 42\n", encoding="utf-8")
+    (tmp_path / "connectors/README.md").write_text("# Connectors\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.uv.workspace]\nmembers = ["bridge", "connectors/*"]\n',
+        encoding="utf-8",
+    )
+    assert production_roots(tmp_path) == ("bridge/src", "connectors/eventkit/src", "src")
+
+
+def test_a_glob_that_matches_only_files_still_fails_closed(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.uv.workspace]\nmembers = ["connectors/*"]\n', encoding="utf-8"
+    )
+    (tmp_path / "connectors").mkdir()
+    (tmp_path / "connectors/README.md").write_text("# Connectors\n", encoding="utf-8")
+    assert "unmatched uv workspace member" in scan(tmp_path)[0]
+
+
 def test_unregistered_or_missing_workspace_fails_closed(source: Path, tmp_path: Path) -> None:
     assert "cannot determine production roots" in scan(tmp_path)[0]
     (tmp_path / "pyproject.toml").write_text(

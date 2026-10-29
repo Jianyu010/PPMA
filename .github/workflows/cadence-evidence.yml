@@ -16,6 +16,56 @@ permissions:
   contents: read
 
 jobs:
+  # #1283 D11: release Fridays fall every 14 days from 2026-10-23, so the Tuesday
+  # before one is that cycle's biweekly week and every other Tuesday is weekly.
+  # The decision reads the run's own created_at, so a late start (#1284 measured
+  # 4h58m) still executes the tier it was scheduled for; a manual dispatch, which
+  # no release week was anchored to, stays weekly.
+  tier:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 5
+    outputs:
+      tier: ${{ steps.week.outputs.tier }}
+      week: ${{ steps.week.outputs.week }}
+    steps:
+      - name: Fetch only the trusted week classifier
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/week/scripts"
+          chmod 700 "$RUNNER_TEMP/week"
+          # The bearer token must never appear in curl's argv or logs.
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+              -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/week/scripts/ci_cadence_week.py" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_cadence_week.py?ref=$REF"
+          touch "$RUNNER_TEMP/week/scripts/__init__.py"
+
+      - name: Decide this run's tier from the Tuesday it was scheduled for
+        id: week
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ runner.temp }}/week
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/week"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+              -H "Accept: application/vnd.github+json" \
+              -o "$RUNNER_TEMP/week/run.json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          created=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["created_at"])' "$RUNNER_TEMP/week/run.json")
+          event=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["event"])' "$RUNNER_TEMP/week/run.json")
+          # Only a scheduled run may be a release week; a dispatch stays weekly (#1284 F1).
+          PYTHONSAFEPATH=1 python3 -m scripts.ci_cadence_week \
+            --at "$created" --event "$event" --github-output "$GITHUB_OUTPUT"
+
   audit:
     outputs:
       sha: ${{ steps.select.outputs.sha }}
@@ -103,14 +153,15 @@ jobs:
     outputs:
       resolved_model: ${{ steps.scenarios.outputs.resolved_model }}
       resolved_agent: ${{ steps.scenarios.outputs.resolved_agent }}
-    needs: audit
-    if: ${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
+    needs: [audit, tier]
+    if: ${{ needs.audit.result == 'success' && needs.tier.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 360
     permissions:
       actions: read
       contents: read
     env:
+      CADENCE_TIER: ${{ needs.tier.outputs.tier }}
       CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
       SOURCE_RUN_ID: ${{ needs.audit.outputs.nightly_run_id }}
       SOURCE_ATTEMPT: ${{ needs.audit.outputs.nightly_attempt }}
@@ -267,7 +318,11 @@ jobs:
           fi
           # The checked-out candidate is the only import root. Never inherit
           # PYTHONPATH from the persistent self-hosted runner.
-          env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
+          case "$CADENCE_TIER" in
+            weekly|biweekly) ;;
+            *) echo "::error::BLOCKED: unknown cadence tier"; exit 2 ;;
+          esac
+          env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier "$CADENCE_TIER" \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
             --backend "$BACKEND" --platform linux \
             --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
@@ -319,6 +374,7 @@ jobs:
           report = {
               "schema_version": 1,
               "mode": "report-only; no promotion",
+              "tier": os.environ.get("CADENCE_TIER", ""),
               "candidate_sha": sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None,
               "nightly_run_id": int(source_run) if source_run.isdigit() else None,
               "nightly_attempt": int(attempt) if attempt.isdigit() else None,
@@ -336,7 +392,8 @@ jobs:
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary:
               with open(summary, "a", encoding="utf-8") as output:
-                  output.write("## Weekly execution (report-only, #1284)\n\n")
+                  label = {"biweekly": "Biweekly", "weekly": "Weekly"}.get(report["tier"], "Weekly")
+                  output.write(f"## {label} execution (report-only, #1284)\n\n")
                   output.write(f"Candidate SHA: {report['candidate_sha'] or 'BLOCKED'}\n\n")
                   output.write(f"Nightly run/attempt: {report['nightly_run_id']}/{report['nightly_attempt']}\n\n")
                   for name, state in steps.items():
@@ -358,14 +415,15 @@ jobs:
   # Owner D7: deterministic fake cases run independently of paid live cases.
   # Their observed result is NOT a release proof or a substitute for the live row.
   weekly_fake:
-    needs: audit
-    if: ${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
+    needs: [audit, tier]
+    if: ${{ needs.audit.result == 'success' && needs.tier.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 45
     permissions:
       actions: read
       contents: read
     env:
+      CADENCE_TIER: ${{ needs.tier.outputs.tier }}
       CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
       SOURCE_RUN_ID: ${{ needs.audit.outputs.nightly_run_id }}
       SOURCE_ATTEMPT: ${{ needs.audit.outputs.nightly_attempt }}
@@ -411,6 +469,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Fail closed on the same tier vocabulary as the live lane (#1284 F4): an
+          # unknown or lost tier output must stop this lane, never pick a default.
+          case "$CADENCE_TIER" in
+            weekly|biweekly) ;;
+            *) echo "::error::BLOCKED: unknown cadence tier"; exit 2 ;;
+          esac
           # The fake backend refuses nonzero calls. Strip inherited provider
           # credentials and any Python path from this self-hosted runner.
           env -u PYTHONPATH -u PYTHONSAFEPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
@@ -419,7 +483,7 @@ jobs:
             -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
             -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
             uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
-              --tier weekly --agent fake --agent-model fake \
+              --tier "$CADENCE_TIER" --agent fake --agent-model fake \
               --backend fake --platform linux --max-calls 0 \
               --out "$RUNNER_TEMP/weekly-fake"
 
@@ -452,6 +516,7 @@ jobs:
           report = {
               "schema_version": 1,
               "mode": "report-only; no promotion",
+              "tier": os.environ.get("CADENCE_TIER", ""),
               "candidate_sha": sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None,
               "nightly_run_id": int(run_id) if run_id.isdigit() else None,
               "nightly_attempt": int(attempt) if attempt.isdigit() else None,
