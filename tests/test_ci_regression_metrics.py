@@ -23,6 +23,7 @@ from scripts.ci_regression_metrics import (
     MetricsError,
     _compare_from_snapshot,
     _digest,
+    _escalates,
     _history_lock,
     compare,
     compare_scenario,
@@ -548,8 +549,30 @@ class TestRegressionMetrics(unittest.TestCase):
         assert near["wall_seconds"]["state"] == "OK"
         assert "tuned" in near["wall_seconds"]["note"]
         assert near["input_tokens"]["state"] == "CRITICAL"
+        # Past the bar but inside its escalation margin, a warning stays a warning (#2004 F1).
+        assert self._compare(run(9, 170))["metrics"]["wall_seconds"]["state"] == "WARN"
         far = self._compare(run(8, 200))["metrics"]
         assert far["wall_seconds"]["state"] == "CRITICAL"
+
+    def test_a_warning_escalates_past_its_own_bar_not_a_raw_twenty_percent(self) -> None:
+        # A tuned latency bar above 20% used to consume its whole warning band: WARN was
+        # unreachable for exactly the noisy metrics the tuning exists for (#2004 F1).
+        assert not _escalates(current=170.0, percent=70.0, limit=None, threshold=60.0)
+        assert _escalates(current=173.0, percent=73.0, limit=None, threshold=60.0)
+        # A resource escalates 20% of its calibrated limit past that limit.
+        assert not _escalates(current=450_000.0, percent=12.5, limit=400_000.0, threshold=5.0)
+        assert _escalates(current=481_000.0, percent=20.25, limit=400_000.0, threshold=5.0)
+        # A signed baseline that makes the limit negative escalates by its magnitude, not
+        # towards the baseline.
+        assert not _escalates(current=-60.0, percent=40.0, limit=-70.0, threshold=5.0)
+        assert _escalates(current=-50.0, percent=50.0, limit=-70.0, threshold=5.0)
+        # The default 5% bar keeps the historical 20-point escalation in both directions.
+        assert not _escalates(current=120.0, percent=20.0, limit=None, threshold=5.0)
+        assert _escalates(current=120.1, percent=20.1, limit=None, threshold=5.0)
+        assert _escalates(current=79.0, percent=-21.0, limit=None, threshold=5.0)
+        # A zero bar and an undecidable percentage cannot escalate.
+        assert not _escalates(current=1.0, percent=None, limit=0.0, threshold=5.0)
+        assert not _escalates(current=5.0, percent=None, limit=None, threshold=5.0)
 
     def test_a_stable_latency_keeps_the_proposed_five_percent_bar(self) -> None:
         self._five()

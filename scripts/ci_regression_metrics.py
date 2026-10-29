@@ -787,6 +787,26 @@ def _variability(values: list[float]) -> dict[str, float | int]:
     }
 
 
+def _escalates(
+    *, current: float, percent: float | None, limit: float | None, threshold: float
+) -> bool:
+    """Whether a warning is far enough past *its own* bar to be critical (#1287 F1).
+
+    The bar that raised the warning is what escalation is measured from, not a raw 20% delta:
+    a latency bar tuned above 20% (or a resource limit wider than 20% of its baseline) would
+    otherwise escalate every warning at once, leaving WARN unreachable for exactly the noisy
+    metrics the calibration exists for. A resource escalates 20% of its limit past it, a tuned
+    latency bar 20% past itself, and the default 5% bar keeps the historical 20-point rule.
+    """
+    if limit is not None and limit != 0:
+        return current > limit + 0.2 * abs(limit)
+    if percent is None:
+        return False
+    if threshold != 5.0:
+        return percent > threshold * 1.2
+    return abs(percent) > 20
+
+
 def _comparison_snapshot(
     history: Path, keys: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], dict[str, tuple[datetime | None, set[str]]]]:
@@ -901,7 +921,9 @@ def _compare_from_snapshot(
             state = "WARN" if abs(percent) > 5 else "OK"
         elif name in LATENCY_METRICS or name == "cost_usd":
             state = "WARN" if percent > threshold else "OK"
-        if state == "WARN" and percent is not None and abs(percent) > 20:
+        if state == "WARN" and _escalates(
+            current=float(current), percent=percent, limit=limit, threshold=threshold
+        ):
             state = "CRITICAL"
         report["metrics"][name] = {
             "state": state,

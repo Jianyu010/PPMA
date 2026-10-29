@@ -7,4 +7,7 @@
   `Not judged:` only for metrics without one. Everything stays advisory until #1283 decides
   policy. Tests: `tests/test_ci_regression_metrics.py` covers the tuned bar, the calibrated
   limit, a stable latency that keeps the 5% bar, and the Markdown no longer setting calibrated
-  resources aside.
+  resources aside. Critical escalation is measured from the bar that raised the warning — 20% of
+  a calibrated resource limit past it, or 20% past a tuned latency bar — because escalating on
+  the raw delta made `WARN` unreachable for any bar above 20%; the default 5% bar keeps the
+  historical 20-point rule (`_escalates`, PR #2004 F1).
