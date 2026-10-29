@@ -8,9 +8,11 @@
 # - connectors (every trigger): the newest release without connectors.json gets each connector's
 #   wheel, connectors.json and connectors.json.sig (scripts/ci_connectors.py, #543), signed with
 #   PPMA_CONNECTOR_SIGNING_KEY; the Bridge downloads only from its own version's release.
-# - prepare (schedule and dispatch): while a release is owed, open the release PR on the newest
-#   main commit whose Nightly ran the soak and the live tests and passed, or move the open one
-#   to a newer candidate (never one with `ready`). The candidate first passes the upgrade test from
+# - prepare (schedule and dispatch): while a release is owed, open the release PR on the commit
+#   Tuesday's `biweekly-candidate-YYYY-MM-DD` tag froze, once its full matrix evidence and manual
+#   sign-off are in (ADR-0021 Amendment 16, #1284/#1288); a missing freeze or evidence opens the
+#   owed issue and no PR and no tag. The open one is moved to a newer candidate (never one with
+#   `ready`). The candidate first passes the upgrade test from
 #   the newest `ppma-v*` tag (scripts/ci_upgrade.py: both installed from API tarballs with uv, the
 #   old one seeds a data dir on the fake agent, the candidate takes it over, backs up and restores
 #   the old copy; skipped before the first tag). Both are main's commits, never PR code, and the
@@ -56,13 +58,14 @@ jobs:
     steps:
       - name: Fetch main's release scripts (contents API, not git)
         id: fetch
-        timeout-minutes: 4 # four files of at most 55 s each
+        timeout-minutes: 6 # six files of at most 55 s each
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }} # main's commit this run belongs to: one tree for every file
         run: |
           mkdir -p "$RUNNER_TEMP/release/scripts"
-          for f in ci_gate.py ci_release.py ci_upgrade.py ci_connectors.py; do
+          for f in ci_gate.py ci_release.py ci_upgrade.py ci_connectors.py \
+            ci_cadence.py ci_cadence_refs.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/release/scripts/$f" \
