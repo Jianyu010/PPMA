@@ -494,9 +494,7 @@ def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path
     """Run the workflow selector offline with a newer nightly than stable tag."""
     if shutil.which("bash") is None:
         pytest.skip("Production Weekly runner uses bash on Linux")
-    stable = next(
-        step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable"
-    )
+    stable = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")
     line = next(
         line.strip()
         for line in stable["run"].splitlines()
@@ -506,7 +504,7 @@ def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path
     fake_gh = tmp_path / "gh"
     fake_gh.write_text(
         "#!/bin/sh\n"
-        "case \"$1\" in\n"
+        'case "$1" in\n'
         "  auth) exit 0 ;;\n"
         "  api) printf 'refs/tags/ppma-v0.1.0\\nrefs/tags/ppma-v0.1.13\\n' ;;\n"
         "  *) exit 1 ;;\n"
