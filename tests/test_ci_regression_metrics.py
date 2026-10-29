@@ -23,6 +23,7 @@ from scripts.ci_regression_metrics import (
     MetricsError,
     _compare_from_snapshot,
     _digest,
+    _escalates,
     _history_lock,
     compare,
     compare_scenario,
@@ -518,23 +519,93 @@ class TestRegressionMetrics(unittest.TestCase):
         assert "truncation" in low["metrics"]["input_tokens"]["note"]
         assert low["metrics"]["complete_seconds"]["state"] == "OK"
 
-    def test_accuracy_falls_and_resources_remain_uncalibrated(self) -> None:
+    def test_accuracy_falls_and_resources_use_a_calibrated_limit(self) -> None:
         self._five()
         candidate = run(7)
         for repeat in candidate["scenarios"][0]["cases"][0]["attempts"]:
             repeat["metrics"]["accuracy_score"] = 0.84
-            repeat["metrics"]["peak_rss_bytes"] = 900_000
+            repeat["metrics"]["peak_rss_bytes"] = 450_000
         result = self._compare(candidate)["metrics"]
         assert result["accuracy_score"]["state"] == "WARN"
-        assert result["peak_rss_bytes"]["state"] == "UNCALIBRATED"
+        # The limit is the baseline median plus three MADs, from measured evidence.
+        assert result["peak_rss_bytes"]["limit"] == 400_000
+        assert result["peak_rss_bytes"]["state"] == "WARN"
+        assert "calibrated" in result["peak_rss_bytes"]["note"]
         assert result["cost_usd"]["state"] == "NO_BASELINE"
 
-    def test_latency_noise_cannot_be_used_as_an_untuned_blocker(self) -> None:
+    def test_a_resource_within_its_calibrated_limit_is_not_flagged(self) -> None:
+        self._five()
+        candidate = run(7)
+        for repeat in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            repeat["metrics"]["peak_rss_bytes"] = 400_000
+        assert self._compare(candidate)["metrics"]["peak_rss_bytes"]["state"] == "OK"
+
+    def test_signed_rss_growth_delta_keeps_its_direction_with_a_negative_baseline(self) -> None:
+        # Negative growth means memory shrank; a less-negative candidate is a regression.
+        for i in range(1, 6):
+            baseline = run(i)
+            for attempt in baseline["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["rss_growth_bytes"] = -1000
+            self._ingest(baseline)
+
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["rss_growth_bytes"] = -500
+        increase = self._compare(candidate)["metrics"]["rss_growth_bytes"]
+        assert increase["baseline"]["median"] == -1000
+        assert increase["delta"] == 500
+        assert increase["delta_percent"] == 50
+        assert increase["direction"] == "increase"
+        assert increase["state"] == "CRITICAL"
+
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["rss_growth_bytes"] = -1500
+        decrease = self._compare(candidate)["metrics"]["rss_growth_bytes"]
+        assert decrease["delta"] == -500
+        assert decrease["delta_percent"] == -50
+        assert decrease["direction"] == "decrease"
+        assert decrease["state"] == "OK"
+
+    def test_latency_noise_is_judged_by_a_threshold_tuned_from_its_variance(self) -> None:
         for i, value in enumerate((70, 80, 100, 120, 130), 1):
             self._ingest(run(i, value))
-        result = self._compare(run(7, 160))["metrics"]
-        assert result["wall_seconds"]["state"] == "NOISY"
-        assert result["input_tokens"]["state"] == "CRITICAL"
+        # Relative MAD is 20%, so the tuned bar is 3 x 20% = 60%, never below 5%.
+        near = self._compare(run(7, 160))["metrics"]
+        assert near["wall_seconds"]["threshold_percent"] == 60
+        assert near["wall_seconds"]["state"] == "OK"
+        assert "tuned" in near["wall_seconds"]["note"]
+        assert near["input_tokens"]["state"] == "CRITICAL"
+        # Past the bar but inside its escalation margin, a warning stays a warning (#2004 F1).
+        assert self._compare(run(9, 170))["metrics"]["wall_seconds"]["state"] == "WARN"
+        far = self._compare(run(8, 200))["metrics"]
+        assert far["wall_seconds"]["state"] == "CRITICAL"
+
+    def test_a_warning_escalates_past_its_own_bar_not_a_raw_twenty_percent(self) -> None:
+        # A tuned latency bar above 20% used to consume its whole warning band: WARN was
+        # unreachable for exactly the noisy metrics the tuning exists for (#2004 F1).
+        assert not _escalates(current=170.0, percent=70.0, limit=None, threshold=60.0)
+        assert _escalates(current=173.0, percent=73.0, limit=None, threshold=60.0)
+        # A resource escalates 20% of its calibrated limit past that limit.
+        assert not _escalates(current=450_000.0, percent=12.5, limit=400_000.0, threshold=5.0)
+        assert _escalates(current=481_000.0, percent=20.25, limit=400_000.0, threshold=5.0)
+        # A signed baseline that makes the limit negative escalates by its magnitude, not
+        # towards the baseline.
+        assert not _escalates(current=-60.0, percent=40.0, limit=-70.0, threshold=5.0)
+        assert _escalates(current=-50.0, percent=50.0, limit=-70.0, threshold=5.0)
+        # The default 5% bar keeps the historical 20-point escalation in both directions.
+        assert not _escalates(current=120.0, percent=20.0, limit=None, threshold=5.0)
+        assert _escalates(current=120.1, percent=20.1, limit=None, threshold=5.0)
+        assert _escalates(current=79.0, percent=-21.0, limit=None, threshold=5.0)
+        # A zero bar and an undecidable percentage cannot escalate.
+        assert not _escalates(current=1.0, percent=None, limit=0.0, threshold=5.0)
+        assert not _escalates(current=5.0, percent=None, limit=None, threshold=5.0)
+
+    def test_a_stable_latency_keeps_the_proposed_five_percent_bar(self) -> None:
+        self._five()
+        result = self._compare(run(7, 106))["metrics"]["wall_seconds"]
+        assert result["threshold_percent"] == 5
+        assert result["limit"] is None
+        assert result["state"] == "WARN"
 
     def test_even_repeat_extreme_finite_median_is_safe_to_store_and_read(self) -> None:
         candidate = run(1, repeats=4)
@@ -1136,12 +1207,14 @@ class TestScenarioComparison(unittest.TestCase):
         assert "TOP_SECRET_REAL_PROMPT" not in text
         assert len(text.splitlines()) >= 8
 
-    def test_markdown_lists_uncalibrated_metrics_as_not_judged(self) -> None:
+    def test_markdown_judges_calibrated_resources_instead_of_excluding_them(self) -> None:
         self._five()
         text = scenario_markdown(self._scenario(scenario_run(7, {"respond-once": 100})))
         assert "No metric breached the advisory bar." in text
-        assert "Not judged:" in text
-        assert "`peak_rss_bytes`" in text
+        # Only metrics with no baseline are set aside; a calibrated resource is judged.
+        not_judged = next(line for line in text.splitlines() if line.startswith("Not judged:"))
+        assert "`peak_rss_bytes`" not in not_judged
+        assert "without a baseline" in not_judged
         assert "Baseline runs (newest first, per case):" in text
 
     def test_cli_scenario_report_writes_json_and_markdown(self) -> None:
