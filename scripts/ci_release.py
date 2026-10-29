@@ -604,10 +604,7 @@ def prepare(
     last = last_release_date(changelog)
     if frozen is None or frozen.day > day or (last is not None and frozen.day <= last):
         if frozen is not None and frozen.day > day:
-            stale = (
-                f" (the newest, `{frozen.ref}`, was frozen after the owed release day "
-                f"`{day}`)"
-            )
+            stale = f" (the newest, `{frozen.ref}`, was frozen after the owed release day `{day}`)"
         elif frozen is not None:
             stale = f" (the newest, `{frozen.ref}`, was frozen on or before `{last}`)"
         else:
