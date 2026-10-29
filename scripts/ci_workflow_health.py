@@ -14,7 +14,8 @@ pull request is attached to it:
 - ``pull_request``/``pull_request_target``/``merge_group`` runs are skipped: their failure already
   sits on the pull request as a red check (the merge queue shows its own).
 - ``workflow_call`` children are skipped: the caller that invoked them carries the failure.
-- cancelled, skipped and stale runs are normal concurrency outcomes, not failures.
+- cancelled, skipped and stale runs are normal concurrency outcomes: they are neither a failure
+  nor proof of a green run, so they can neither raise an alarm nor close one.
 - this workflow is skipped: an alarmer that alarms about itself could report nothing else.
 
 A workflow with a run still going after its newest completed run is left alone for that check: a
@@ -54,6 +55,9 @@ from urllib.parse import quote
 WINDOW = timedelta(hours=26)  # a daily sweep with a day of slack: every failure is seen once
 FAILED = frozenset({"failure", "timed_out", "startup_failure"})
 RUNNING = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
+# A completed run that decided nothing: it neither fails nor proves the workflow green, so it can
+# neither raise an alarm nor close one (#2027 review F1).
+INCONCLUSIVE = frozenset({"cancelled", "skipped", "stale", "neutral", "action_required"})
 PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group"})
 OWN_WORKFLOW = "Workflow health"
 LABELS = ["source/routine", "type/ci", "priority/high"]
@@ -111,12 +115,17 @@ class Verdict:
 
     @property
     def red(self) -> bool:
-        """Whether the newest run outside a pull request is still a failure."""
+        """Whether the newest decisive run outside a pull request is still a failure."""
         return silent_failure(self.newest)
 
 
 def judge(runs: list[dict[str, Any]], now: datetime) -> list[Verdict]:
-    """The verdict of every workflow with a completed run in ``WINDOW``, red ones first."""
+    """The verdict of every workflow with a decisive run in ``WINDOW``, red ones first.
+
+    A run that decided nothing — cancelled, skipped, stale, neutral, action_required — is not the
+    workflow's newest run: it neither raises an alarm nor closes one (#2027 review F1), so a
+    failure behind it stays reported.
+    """
     since = now - WINDOW
     completed: dict[str, list[dict[str, Any]]] = {}
     running: dict[str, list[dict[str, Any]]] = {}
@@ -125,7 +134,7 @@ def judge(runs: list[dict[str, Any]], now: datetime) -> list[Verdict]:
             continue
         name = workflow_name(run)
         if run.get("status") == "completed":
-            if finished_at(run) >= since:
+            if finished_at(run) >= since and run.get("conclusion") not in INCONCLUSIVE:
                 completed.setdefault(name, []).append(run)
         elif run.get("status") in RUNNING and parse(str(run["created_at"])) >= since:
             running.setdefault(name, []).append(run)
@@ -201,6 +210,9 @@ def body(verdict: Verdict) -> str:
             "skipped run is concurrency rather than failure, and a `workflow_call` child is "
             "carried by its caller — those are not reported here. This issue closes itself once "
             f"`{verdict.name}` completes a run outside a pull request green (#2027).",
+            "",
+            # The runs above are reported: a later check must not comment them again (#2027 F2).
+            *(run_marker(run) for run in verdict.failing),
         ]
     )
 
@@ -308,31 +320,31 @@ def once(gh: GitHub, method: str, path: str, body: Any = None) -> tuple[bool, An
         return False, None
 
 
-def has_marker(comments: list[dict[str, Any]], wanted: str) -> bool:
-    """Whether any comment already carries ``wanted``."""
-    return any(wanted in str(comment.get("body", "")) for comment in comments)
+def reported(issue: dict[str, Any], comments: list[dict[str, Any]]) -> str:
+    """The issue's body and every comment, as one text to look for a marker in."""
+    bodies = [str(issue.get("body") or ""), *(str(c.get("body") or "") for c in comments)]
+    return "\n".join(bodies)
 
 
 def keep_alarm(gh: GitHub, verdict: Verdict, issue: dict[str, Any], dry_run: bool) -> int:
-    """Comment once per failing run the open alarm has not reported yet; returns the count."""
+    """Comment once per failing run the open alarm has not reported yet; returns the count.
+
+    The body reports the runs the alarm opened with, so it counts as reported too (#2027 F2).
+    """
     number = int(issue["number"])
-    comments = gh.comments(number)
+    seen = reported(issue, gh.comments(number))
     added = 0
     for run in verdict.failing:
-        if has_marker(comments, run_marker(run)):
+        if run_marker(run) in seen:
             continue
         if dry_run:
             added += 1
             continue
-        sent, _ = once(
-            gh, "POST", f"/issues/{number}/comments", {"body": comment_body(verdict, run)}
-        )
-        if not sent:
-            # A lost response may still have posted it; the marker is the proof (#1312).
-            comments = gh.comments(number)
-            if not has_marker(comments, run_marker(run)):
-                raise RuntimeError(f"could not comment on #{number}: the comment is not there")
-        comments = gh.comments(number)
+        once(gh, "POST", f"/issues/{number}/comments", {"body": comment_body(verdict, run)})
+        # Whether or not the response arrived, the marker is the proof (#1312).
+        seen = reported(issue, gh.comments(number))
+        if run_marker(run) not in seen:
+            raise RuntimeError(f"could not comment on #{number}: the comment is not there")
         added += 1
     return added
 
@@ -394,7 +406,8 @@ def check(gh: GitHub, now: datetime, dry_run: bool = False) -> str:
                 )
             else:
                 said.append(open_alarm(gh, verdict, dry_run))
-        elif existing:
+        elif existing and verdict.newest.get("conclusion") == "success":
+            # Only a green run closes the alarm: nothing else proves the workflow works again.
             said.append(close_alarm(gh, verdict, existing[0], dry_run))
     red = [verdict.name for verdict in verdicts if verdict.red and not verdict.running]
     if not said:

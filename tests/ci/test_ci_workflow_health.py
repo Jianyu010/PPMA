@@ -86,6 +86,7 @@ class FakeGitHub(GitHub):
             created = {
                 "number": max([int(a["number"]) for a in self.alarms], default=41) + 1,
                 "title": body["title"],
+                "body": body["body"],
             }
             self.alarms.append(created)
             return created
@@ -194,6 +195,42 @@ def test_a_failure_that_nobody_reran_is_still_reported_on_a_later_check() -> Non
     )
 
 
+INCONCLUSIVE_RESULTS = ["cancelled", "skipped", "stale", "neutral", "action_required"]
+
+
+@pytest.mark.parametrize("conclusion", INCONCLUSIVE_RESULTS)
+def test_an_inconclusive_newest_run_does_not_hide_a_failure(conclusion: str) -> None:
+    """#2027 review F1: a cancel is not a green run, so the failure behind it is still reported."""
+    gh = FakeGitHub(
+        [
+            run("Issue triage", NOW - timedelta(hours=1), conclusion=conclusion, run_id=9),
+            run("Issue triage", NOW - timedelta(hours=6), conclusion="failure", run_id=8),
+        ]
+    )
+    assert check(gh, NOW) == "1 red workflow(s); Issue triage: opened #42"
+
+
+@pytest.mark.parametrize("conclusion", INCONCLUSIVE_RESULTS)
+def test_an_inconclusive_run_does_not_close_an_open_alarm(conclusion: str) -> None:
+    gh = FakeGitHub(
+        [run("Issue triage", NOW - timedelta(hours=1), conclusion=conclusion)],
+        alarms=[alarm(5, "Issue triage")],
+    )
+    assert check(gh, NOW).startswith("ok")
+    assert gh.writes() == []
+
+
+def test_a_green_run_behind_an_inconclusive_one_still_closes_the_alarm() -> None:
+    gh = FakeGitHub(
+        [
+            run("Issue triage", NOW - timedelta(hours=1), conclusion="cancelled", run_id=9),
+            run("Issue triage", NOW - timedelta(hours=3), run_id=8),
+        ],
+        alarms=[alarm(5, "Issue triage")],
+    )
+    assert check(gh, NOW) == "0 red workflow(s); Issue triage: closed #5"
+
+
 # --- a rerun in flight decides for itself
 
 
@@ -263,6 +300,15 @@ def test_a_daily_rerun_comments_nothing_twice() -> None:
     assert check(gh, NOW) == "1 red workflow(s); Issue triage: already reported in #5, 1 new run(s)"
     gh.calls.clear()
     assert check(gh, NOW) == "1 red workflow(s); Issue triage: already reported in #5"
+    assert gh.writes() == []
+
+
+def test_the_issue_body_reports_the_runs_it_opened_with() -> None:
+    """#2027 review F2: the next check must not re-comment runs the body already lists."""
+    gh = FakeGitHub([run("Issue triage", NOW - timedelta(hours=2), conclusion="failure")])
+    assert check(gh, NOW) == "1 red workflow(s); Issue triage: opened #42"
+    gh.calls.clear()
+    assert check(gh, NOW) == "1 red workflow(s); Issue triage: already reported in #42"
     assert gh.writes() == []
 
 
