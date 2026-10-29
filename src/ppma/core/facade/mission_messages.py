@@ -860,37 +860,40 @@ class MissionMessages:
         """Whether a repeated result is a look at this control, and not an answer to another.
 
         The budget ``transport_plan`` spends buys retries of this control, so only a result that
-        answers *this* control may spend it: every attempt it names must be one the control
-        targets, each named once. A result about an attempt the control never asked for observes
-        something else; counting it would empty the budget and block the send intent without a
-        single look at a target (F2). What the answer *says* does not matter — a partial stop, an
-        ``unknown``, or a scoped result naming no disposition all prove nothing on their own, and
-        refusing every one of them is what kept the control in the retry loop (#1939).
+        answers *this* control may spend it. What the answer *says* does not matter — a partial
+        stop, an ``unknown``, or a scoped result naming no disposition all prove nothing on their
+        own, and refusing every one of them is what kept the control in the retry loop (#1939).
+        What it is *about* does: every attempt it names has to be one the control targets, named
+        once, and it has to be the attempt the message says it is — this task's, at the control's
+        epoch, under the dispatch that ran it. That is every fence the answer path applies; a
+        result passing any fewer observes something else, and counting it would empty the budget
+        and block the send intent without a single look at a target (F2, F5).
+
+        A message the protocol reserves for revocation cannot spend a pause's budget either, or
+        the shape would be accepted instead of surfaced (F6).
         """
-        dispositions = [item.attempt_id for item in payload.attempts]
-        if not _unique(dispositions):
+        if payload.task_scoped and control.operation is not ControlOperation.REVOKE:
             return False
-        named = set(dispositions)
+        dispositions = {item.attempt_id: item.dispatch_id for item in payload.attempts}
+        if len(dispositions) != len(payload.attempts):
+            return False
+        named: dict[str, str | None] = dict(dispositions)
         if message.attempt_id is not None:
-            named.add(message.attempt_id)
+            named.setdefault(message.attempt_id, message.dispatch_id)
         if not named:
             # A revoke of the task as a whole names no attempt; there is nothing narrower than
             # the task itself to check the claim against.
             return payload.task_scoped
         targets = _targets(control)
-        if targets:
-            return named <= targets
-        # A task-wide control names no attempt either, so the task's own attempts are its fence —
-        # under the same epoch rule the answer path applies (F3, F4): a disposition can name the
-        # execution that took over after the fence while the envelope still echoes the fenced
-        # epoch, and counting that would spend the budget on an execution the control never saw.
-        for attempt_id in named:
+        if targets and not set(named) <= targets:
+            return False
+        for attempt_id, dispatch_id in named.items():
             attempt = await self._attempt(space, attempt_id)
-            if (
-                attempt is None
-                or attempt.task_id != task.task_id
-                or attempt.owner_epoch != control.target_epoch
-            ):
+            if attempt is None or attempt.task_id != task.task_id:
+                return False
+            if attempt.owner_epoch != control.target_epoch:
+                return False
+            if dispatch_id is not None and dispatch_id != attempt.dispatch_id:
                 return False
         return True
 

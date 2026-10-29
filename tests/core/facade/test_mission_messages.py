@@ -1861,6 +1861,88 @@ def test_a_repeated_answer_for_another_epochs_attempt_is_refused() -> None:
     _run(scenario())
 
 
+def test_a_repeated_answer_naming_the_wrong_dispatch_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            _control(
+                state=ControlState.UNKNOWN,
+                target_attempts=(ATTEMPT_ID,),
+                dispositions=(_disposition(ATTEMPT_ID, result=ControlResultValue.UNKNOWN),),
+                inspects=1,
+            ),
+        )
+        # Naming a target is not enough: an answer claiming the attempt ran a dispatch it did not
+        # observes nothing, and spending the budget on it would block a control nothing has looked
+        # at (F5, §13.2).
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.UNKNOWN,
+                attempts=(
+                    _disposition(
+                        ATTEMPT_ID,
+                        dispatch_id=new_ulid(),
+                        result=ControlResultValue.UNKNOWN,
+                    ),
+                ),
+            )
+        )
+        await harness.handle(message)
+
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "invalid_message"
+        assert (await harness.stored(keys.control_key(CONTROL_ID)))["inspects"] == 1
+
+    _run(scenario())
+
+
+def test_a_task_scoped_retry_on_a_pause_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            _control(
+                operation=ControlOperation.PAUSE,
+                state=ControlState.UNKNOWN,
+                target_attempts=(ATTEMPT_ID,),
+                dispositions=(_disposition(ATTEMPT_ID, result=ControlResultValue.UNKNOWN),),
+                inspects=1,
+            ),
+        )
+        # A task-scoped result answers revocation only; a pause cannot spend its budget on one,
+        # or the invalid shape would be accepted and never surfaced (F6).
+        payload = ControlResultPayload(
+            control_message_id=CONTROL_MESSAGE_ID,
+            result=ControlResultValue.UNKNOWN,
+            task_scoped=True,
+        )
+        message = MissionToCore(
+            message_id=new_ulid(),
+            space=SPACE,
+            task_id=TASK_ID,
+            owner_epoch=0,
+            task_revision=0,
+            dispatch_id=None,
+            attempt_id=None,
+            occurred_at=AT,
+            type=payload.type,
+            payload=payload,
+        )
+        await harness.handle(message)
+
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "invalid_message"
+        assert (await harness.stored(keys.control_key(CONTROL_ID)))["inspects"] == 1
+
+    _run(scenario())
+
+
 def test_a_task_scoped_retry_that_names_no_disposition_is_an_inspection() -> None:
     harness = Harness()
 
