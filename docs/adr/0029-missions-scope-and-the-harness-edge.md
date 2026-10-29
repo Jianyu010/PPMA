@@ -120,7 +120,15 @@ what it may never do, and what a harness must guarantee.
   running turn is queued behind it, and the two answers arrive in order, each naming its own
   `uuid`). `mission_harness` and both roster constructions declare the mailbox; the roster, which
   builds a harness per dispatch, forwards a delivery to the one that is running. A dispatch on
-  codex or opencode declares nothing and refuses the input, so the Core keeps it pending for the
-  mission's next turn — those two engines queue rather than stream.
+  codex or opencode declared nothing at that point and refused the input, so the Core kept it
+  pending for the mission's next turn.
+- Status update (2026-10-29, part of #279): the Codex slice landed, superseding the note above for
+  codex. A codex mission ask that carries a mailbox runs the engine's app server instead of
+  `codex exec`, and adds each later input as `turn/steer` on the running turn, which the server
+  accepts only while `expectedTurnId` names the active turn and refuses once it has ended; the
+  mailbox ends with `turn/completed`. opencode still declares nothing: its CLI is one-shot and its
+  server's one injection point, `prompt_async`, returns before the running turn has seen anything
+  and never says whether it did, so its dispatch refuses the input and the Core keeps it pending
+  for the mission's next turn (ADR-0044 §6.2).
 - The conformance kit (#161) gains `Harness` checks for decision 6 (workspace, cancellation,
   outcomes) when a second harness exists; `AskHarness` is the only one today.
