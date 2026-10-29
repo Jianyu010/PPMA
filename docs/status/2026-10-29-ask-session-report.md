@@ -9,4 +9,7 @@ unknown and stays out of the share rather than counting as a start. `--before` c
 windows. Like `scripts/report_soak_cache.py`, the report keeps no prompts, event text, refs or
 trace tokens, and the offline tests make no model calls. The number itself still needs the
 owner's install: a window that begins mid-session over-counts starts, so before and after windows
-must be of the same kind.
+must be of the same kind. A line that says it completed an ask but does not parse is counted, not
+dropped: any such line makes the run warn that the report is partial, and a log with none of them
+readable exits non-zero before writing `--out`, so an empty or partial report can never pass for a
+measurement.

@@ -155,6 +155,22 @@ def main() -> None:
     parser.add_argument("--before", type=Path, help="compare to a prior JSON report")
     args = parser.parse_args()
     result = report(args.log.read_text(encoding="utf-8"))
+    unparsed = result["totals"]["unparsed_core_completed_lines"]
+    if unparsed:
+        # A partial parse must not read as a complete one (#1999 review F2): the ratios would come
+        # from whatever subset the parser still reads, and a before/after would look like a
+        # behaviour change that is really a logging change. Refuse before writing ``--out``, so a
+        # failed run never replaces a good report.
+        print(
+            f"warning: {unparsed} completion line(s) did not parse; the report is partial",
+            file=sys.stderr,
+        )
+        if not result["totals"]["asks"]:
+            print(
+                "warning: no ask line parsed; the Core's completion message may have changed",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
     if args.before:
         result["comparison"] = compare(json.loads(args.before.read_text(encoding="utf-8")), result)
     output = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
@@ -163,13 +179,6 @@ def main() -> None:
         args.out.write_text(output, encoding="utf-8")
     else:
         print(output, end="")
-    if result["totals"]["unparsed_core_completed_lines"] and not result["totals"]["asks"]:
-        # An empty report must not read as "there were no asks": it means the log's format moved.
-        print(
-            "warning: no ask line parsed; the Core's completion message may have changed",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
 
 
 if __name__ == "__main__":
