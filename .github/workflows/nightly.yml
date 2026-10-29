@@ -83,7 +83,7 @@ on:
         type: boolean
         default: false
       e2e_issue:
-        description: Optional Issue number for owner-only Stage-B diagnosis (requires night=true)
+        description: Optional Issue number for trusted-operator Stage-B diagnosis (requires night=true)
         required: false
         type: string
       e2e_route:
@@ -257,7 +257,7 @@ jobs:
   # no human-supplied digest or untrusted PR content can authorize a receipt.
   e2e-plan:
     needs: [night]
-    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) && (vars.E2E_NIGHTLY_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '')) }}
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) && (vars.E2E_NIGHTLY_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && (github.actor == 'Jianyu010' || github.actor == 'lh913137941') && inputs.night && inputs.e2e_issue != '')) }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 20
     permissions:
@@ -313,10 +313,10 @@ jobs:
         timeout-minutes: 2
         continue-on-error: true
         env:
-          E2E_NIGHTLY_ISSUE: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '' && inputs.e2e_issue) || vars.E2E_NIGHTLY_ISSUE }}
-          E2E_NIGHTLY_ROUTE: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '' && inputs.e2e_route) || vars.E2E_NIGHTLY_ROUTE || 'offline-check' }}
-          E2E_NIGHTLY_MAX_CALLS: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '' && inputs.e2e_max_calls) || vars.E2E_NIGHTLY_MAX_CALLS || '60' }}
-          E2E_NIGHTLY_ALLOW_LIVE: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Jianyu010' && inputs.night && inputs.e2e_issue != '' && (inputs.e2e_allow_live && 'true' || 'false')) || vars.E2E_NIGHTLY_ALLOW_LIVE || 'false' }}
+          E2E_NIGHTLY_ISSUE: ${{ (github.event_name == 'workflow_dispatch' && (github.actor == 'Jianyu010' || github.actor == 'lh913137941') && inputs.night && inputs.e2e_issue != '' && inputs.e2e_issue) || vars.E2E_NIGHTLY_ISSUE }}
+          E2E_NIGHTLY_ROUTE: ${{ (github.event_name == 'workflow_dispatch' && (github.actor == 'Jianyu010' || github.actor == 'lh913137941') && inputs.night && inputs.e2e_issue != '' && inputs.e2e_route) || vars.E2E_NIGHTLY_ROUTE || 'offline-check' }}
+          E2E_NIGHTLY_MAX_CALLS: ${{ (github.event_name == 'workflow_dispatch' && (github.actor == 'Jianyu010' || github.actor == 'lh913137941') && inputs.night && inputs.e2e_issue != '' && inputs.e2e_max_calls) || vars.E2E_NIGHTLY_MAX_CALLS || '60' }}
+          E2E_NIGHTLY_ALLOW_LIVE: ${{ (github.event_name == 'workflow_dispatch' && (github.actor == 'Jianyu010' || github.actor == 'lh913137941') && inputs.night && inputs.e2e_issue != '' && (inputs.e2e_allow_live && 'true' || 'false')) || vars.E2E_NIGHTLY_ALLOW_LIVE || 'false' }}
         run: |
           if [ -n "${E2E_PLAN_SOURCE:-}" ] && [ -f "$E2E_PLAN_SOURCE/scripts/ci_e2e_nightly.py" ]; then
             cd "$E2E_PLAN_SOURCE"
