@@ -80,11 +80,12 @@ def test_manual_gui_report_exercises_the_canonical_fake_scenario_runner() -> Non
     workflow = (_ROOT / ".github" / "workflows" / "gui-report.yml").read_text(encoding="utf-8")
     assert "Execute canonical fake GUI scenario cases (report-only)" in workflow
     # Chromium is installed before the worker swaps HOME to a private directory.
-    # All three install/execute steps must share one trusted cache that outlives the job, so the
-    # browser is fetched once per runner instead of once per night (#1921).
-    shared = "PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers"
-    assert workflow.count(shared) == 3
+    # One pool-wide directory for the six runners on the one host, written to `$GITHUB_ENV` so the
+    # install, the case steps and the canonical run all read the same absolute path, which the HOME
+    # swap cannot move (#1921).
+    assert "PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}" not in workflow
     assert "PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}" not in workflow
+    assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$browsers" >> "$GITHUB_ENV"' in workflow
     assert "CANDIDATE_SHA: ${{ github.sha }}" in workflow
     assert "python -m tests.scenarios run" in workflow
     assert "--tier weekly --backend fake --agent fake --agent-model fake" in workflow

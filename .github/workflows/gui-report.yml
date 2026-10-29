@@ -184,6 +184,30 @@ jobs:
       - name: Validate and map the lock to the CN package mirror
         run: python3 scripts/ci_aliyun_lock.py
 
+      # The same argument as the uv cache above, for the same reason (#1921). `runner.tool_cache`
+      # is per runner *instance*, and the six `ppma-ci-cn-check` runners are one host and one
+      # user, so it made each of them fetch the 164.7 MiB Chromium separately: dispatch
+      # 40836336487 downloaded 122 MiB of it into `actions-runner-03/_work/_tool` and was killed by
+      # the 15-minute cap at 74%. `$HOME/.cache/pw-browsers` already held build v1200 — the one
+      # playwright 1.57.0 pins — with `INSTALLATION_COMPLETE`, from 2026-10-27, and was verified
+      # launching a page on that host. A warm directory makes the browser step a no-op instead of
+      # a download.
+      #
+      # Sharing it is safe where sharing uv's cache was not: playwright takes its own `__dirlock`
+      # around an install, and `concurrency: gui-controls-report` already serialises this lane, so
+      # no flock can make one lane wait on another. `$HOME` is not an allowed expression context,
+      # so the path is written to `$GITHUB_ENV` and every step below inherits it.
+      - name: Point the lane at the pool's Playwright browser directory
+        id: browsers
+        shell: bash
+        run: |
+          set -euo pipefail
+          browsers="${XDG_CACHE_HOME:-$HOME/.cache}/pw-browsers"
+          mkdir -p "$browsers"
+          [[ -w "$browsers" ]] || { echo "::error::browser cache $browsers is not writable"; exit 2; }
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browsers" >> "$GITHUB_ENV"
+          echo "Playwright browsers: $browsers"
+
       - name: Install locked PPMA workspace with the opt-in browser test group
         id: install
         # Bounded: an unbounded sync waiting on the runner's shared uv cache lock once held the
@@ -209,12 +233,14 @@ jobs:
 
       - name: Provision the locked Playwright's matching Chromium
         id: browser
-        # ~170 MB from the Playwright CDN; the CN host measured ~1 MB/s. The browser directory is
-        # kept in the tool cache, so this download happens once per runner, not once per night,
-        # and the cap only has to outlast a slow first fetch without letting a stall hold the lane.
+        # ~170 MB from the Playwright CDN, into the one pool-wide directory `browsers` above sets,
+        # so it happens once for the whole pool rather than once per runner (dispatch 40836336487
+        # re-fetched it into `actions-runner-03/_work/_tool` and the cap killed it at 74%). The
+        # burst rate is ~1 MB/s but the sustained rate measured ~130 KB/s, so the 15-minute cap
+        # only outlasts a warm directory; a *new* playwright build needs one pre-warmed fetch on
+        # the host, and its failure stays visible instead of silently eating the job budget.
         timeout-minutes: 15
         env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
           UV_LOCK_TIMEOUT: "120"
           # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
@@ -267,7 +293,6 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.browser.outcome == 'success' }}
         timeout-minutes: 24
         env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
           UV_LOCK_TIMEOUT: "120"
           # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
@@ -327,7 +352,6 @@ jobs:
         timeout-minutes: 15
         env:
           CANDIDATE_SHA: ${{ github.sha }}
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.tool_cache }}/ppma-gui-browsers
           UV_LOCK_TIMEOUT: "120"
           # uv's default per-request timeout is 30 s. On the CN link a 1.2 MB wheel (distlib) timed
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
