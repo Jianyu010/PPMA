@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import socket
 import unittest
 from types import MappingProxyType
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from scripts.ci_cadence import (
     Decision,
+    candidate_manifest,
     freeze_candidate,
     immutable_ref,
     newest_nightly,
@@ -60,7 +62,16 @@ def week(**changes: Any) -> dict[str, Any]:
 
 def pins() -> dict[str, str]:
     return {
-        field: D for field in ("fixtures", "scenarios", "dependencies", "backend", "model", "judge")
+        field: D
+        for field in (
+            "fixtures",
+            "scenarios",
+            "dependencies",
+            "backend",
+            "model",
+            "judge",
+            "test_spec_revision",
+        )
     }
 
 
@@ -276,6 +287,19 @@ class CandidateTests(unittest.TestCase):
 
     def test_input_pin_required(self) -> None:
         assert frozen(manifest={"fixtures": D}).state == "BLOCKED"
+
+    def test_test_specification_revision_is_a_required_pin(self) -> None:
+        # #1284 requires the test specification revision in the frozen candidate.
+        without_spec = pins()
+        without_spec.pop("test_spec_revision")
+        assert frozen(manifest=without_spec).state == "BLOCKED"
+        assert frozen().state == "PASS"
+
+    def test_recorded_manifest_is_the_digest_source(self) -> None:
+        result = frozen()
+        text = candidate_manifest(sha=A, cutoff_at="2026-10-24T09:00:00Z", pins=pins())
+        assert text is not None
+        assert hashlib.sha256(text.encode()).hexdigest() == result.manifest_digest
 
     def test_valid_non_dict_mapping_can_be_canonically_frozen(self) -> None:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):

@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | `.github/workflows/nightly.yml`, `scripts/ci_nightly.py`, `make nightly/soak/live` | Existing real nightly check/soak/live; nightly tagger (#1303) | This is **not** a full weekly scenario suite |
 | `scripts/ci_cadence_actions.py`, `.github/workflows/cadence-evidence.yml` | Authenticated read-only Nightly Actions/ZIP audit and redacted report | Real successful cadence audit run; full Weekly receipts and artifact retention |
-| `scripts/ci_cadence_refs.py` | Disconnected create-only immutable `weekly-YYYY-MM-DD` helper | Owner approval, trusted full weekly PASS, actual authorized workflow caller and tag evidence |
-| `scripts/ci_cadence.py` | Pure Weekly/candidate/matrix decision predicates | Tuesday immutable on-server candidate manifest; #1288 real matrix/manual receipts |
+| `scripts/ci_cadence_refs.py` | Disconnected create-only immutable `weekly-YYYY-MM-DD` helper, plus a disconnected create-only annotated `biweekly-candidate-YYYY-MM-DD` helper carrying the canonical frozen-candidate manifest | Owner approval, trusted full weekly PASS, actual authorized workflow caller and tag evidence |
+| `scripts/ci_cadence.py` | Pure Weekly/candidate/matrix decision predicates and the canonical candidate manifest | Tuesday scheduled activation of the freeze writer; #1288 real matrix/manual receipts |
 | `scripts/ci_release.py`, `.github/workflows/release-ppma.yml` | Existing #527 newest-green-nightly release PR path | Owner-approved exact frozen candidate/Thursday-Friday release binding and real failing-candidate zero-stable-tag audit |
 | `scripts/ci_cadence_pointer.py` | New disconnected monotonic **read-only** pointer planner | A real server-atomic expected-old-SHA update primitive; no mutable write permitted yet |
 
@@ -47,3 +47,19 @@ python3 -m pytest -q tests/ci/test_ci_cadence_pointer.py
 ```
 
 This is not a claim of a real Weekly PASS or a complete `make check`.
+
+## Candidate freeze ref (not a pointer)
+
+The Tuesday candidate needs no mutable pointer: a date-named annotated tag is
+already immutable and self-identifying. `create_biweekly_candidate` writes
+`refs/tags/biweekly-candidate-YYYY-MM-DD` once (`POST /git/tags`, then one
+`POST /git/refs`, never `PATCH`/`DELETE`, never an automatic retry) and stores
+the canonical frozen-candidate text as the tag message, so the candidate SHA,
+cutoff and all seven pinned inputs (fixtures, scenarios, dependencies, backend,
+model, judge and the test specification revision) are readable from the ref
+alone and a later `main` merge cannot alter them. A re-run is idempotent only
+for identical bytes; a differing SHA or pin set is `BLOCKED`, as is a
+lightweight tag that cannot prove any pins.
+
+It has **no production caller**: `policy_approved` is fail-closed and #1283 has
+not approved the candidate namespace or its Tuesday activation.
