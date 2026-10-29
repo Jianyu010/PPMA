@@ -17,8 +17,10 @@
   same deadline's next report may read again; a read that answered and found no free window is
   not repeated on the same notice, and a proposal that failed or expired may be proposed again
   after the same cooldown, while a declined one stands. One proposal is outstanding at a time: a
-  deadline that moves while the create is still awaiting an answer records nothing new and is
-  planned once that answer lands. The plan of one assignment lives at `planner/deadline/<key>`,
+  deadline that moves while the create is still awaiting an answer is kept on the plan as its
+  pending report and planned as soon as that answer lands, so the change is deferred and not
+  dropped; the slot a proposal names is stored beside the block the calendar already holds, and
+  only a landed write moves it. The plan of one assignment lives at `planner/deadline/<key>`,
   keyed by thread and task, so a restated notice, a replay, a read that is already out and a
   restart all converge on the one plan and one block rather than issuing a second read or a
   second command.

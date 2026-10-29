@@ -347,7 +347,7 @@ async def test_a_changed_deadline_moves_the_block_it_created(tmp_path: Path) -> 
         assert await app.state.runtime.settle(10.0)
 
         moves = await v0.wait_for(lambda: _of_type(app, MOVE))
-        ((_, move),) = moves.items()
+        ((move_key, move),) = moves.items()
         assert move["args"]["upstream_id"] == "ppma-block"
         assert move["args"]["start"] == moved_free[0].isoformat()
         assert move["confidence"] == planner.PROPOSAL_CONFIDENCE
@@ -356,6 +356,17 @@ async def test_a_changed_deadline_moves_the_block_it_created(tmp_path: Path) -> 
         # The stored block keeps naming what the calendar's event names (#1946 F6).
         plan = await _plan(app, notice)
         assert plan["block"]["title"] == (f"Study CS 101: essay (due {earlier.date().isoformat()})")
+
+        # The proposed slot is not the block's yet: a decline leaves it where it really is and
+        # drops the proposal from the plan (#1946 F9).
+        await v0.post(app, _declined(_id_of(move_key)))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "no_proposal"
+        assert plan["block"]["start"] == free[0].isoformat()
+        assert plan["block"]["end"] == (free[0] + planner.BLOCK).isoformat()
+        assert "proposal" not in plan
+        assert "conflicts_avoided" not in plan
 
 
 async def test_a_restated_notice_and_a_restart_converge_on_one_plan(tmp_path: Path) -> None:
@@ -384,8 +395,10 @@ async def test_a_restated_notice_and_a_restart_converge_on_one_plan(tmp_path: Pa
         assert await _count(app, CREATE) == 1, "a restart is not a second block"
 
 
-async def test_an_unanswered_proposal_blocks_a_second_block(tmp_path: Path) -> None:
-    """A changed deadline waits for the open proposal instead of asking for a second block."""
+async def test_an_unanswered_proposal_blocks_a_second_block_and_defers_the_change(
+    tmp_path: Path,
+) -> None:
+    """A changed deadline waits for the open proposal, then is planned once it is answered."""
     agent = _agent()
     now = v0.utcnow().replace(microsecond=0)
     earlier = now + timedelta(days=3)
@@ -400,8 +413,8 @@ async def test_an_unanswered_proposal_blocks_a_second_block(tmp_path: Path) -> N
         ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
         assert await app.state.runtime.settle(10.0)
 
-        # The deadline moves before the owner answers the create: one block at a time, so
-        # nothing new is read or asked while that proposal is open (#1946 F1).
+        # The deadline moves before the owner answers the create: one block at a time, and the
+        # report is kept on the plan rather than consumed without effect (#1946 F1, F7).
         await v0.post(app, _notice(due=later, previous_due=earlier))
         assert await app.state.runtime.settle(10.0)
         assert await _count(app, "resources.read") == 1, "no read while the create is open"
@@ -409,16 +422,30 @@ async def test_an_unanswered_proposal_blocks_a_second_block(tmp_path: Path) -> N
         plan = await _plan(app, notice)
         assert plan["state"] == "proposed"
         assert plan["proposal_id"] == _id_of(proposal_key)
+        assert plan["due"] == earlier.isoformat(), "the plan still names the deadline it planned"
+        assert plan["pending"]["due"] == later.isoformat()
 
-        # Once the calendar answers, the plan owns the event it made.
+        # Once the calendar answers, the plan owns that block and plans the deferred deadline.
         await v0.post(app, _created(_id_of(proposal_key), "ppma-block"))
         assert await app.state.runtime.settle(10.0)
-        assert (await _plan(app, notice))["block"]["upstream_id"] == "ppma-block"
+        plan = await _plan(app, notice)
+        assert plan["block"]["upstream_id"] == "ppma-block"
+        assert plan["due"] == later.isoformat()
+        assert plan["state"] == "reading"
+        assert "pending" not in plan
+        reads = await v0.wait_for(lambda: _of_type(app, "resources.read"))
+        assert len(reads) == 2, "the deferred deadline is planned once the answer lands"
 
-        # The deadline is still later, and is planned again now that nothing is outstanding.
-        await v0.post(app, _notice(due=later, previous_due=earlier))
+        # That read's answer moves the block the plan owns, never a second block.
+        second = next(key for key in reads if key != read_key)
+        moved = (now + timedelta(days=5), now + timedelta(days=5, hours=3))
+        await v0.post(app, _answered(_id_of(second), _free(moved)))
         assert await app.state.runtime.settle(10.0)
-        assert await _count(app, "resources.read") == 2
+        moves = await v0.wait_for(lambda: _of_type(app, MOVE))
+        ((_, move),) = moves.items()
+        assert move["args"]["upstream_id"] == "ppma-block"
+        assert move["args"]["start"] == moved[0].isoformat()
+        assert await _count(app, CREATE) == 1, "still one block"
 
 
 async def test_a_planner_answer_labels_its_command_like_any_other(tmp_path: Path) -> None:
@@ -522,3 +549,66 @@ async def test_a_re_settled_deadline_is_planned_again_after_an_unresolved_report
         await v0.post(app, _notice(due=due))
         assert await app.state.runtime.settle(10.0)
         assert await _count(app, "resources.read") == 2, "the re-confirmed deadline is planned"
+
+
+async def test_an_unresolved_report_waits_for_the_open_proposal_then_stands(
+    tmp_path: Path,
+) -> None:
+    """An unresolved report during the confirmation window is kept, not silently outvoted."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    free = (now + timedelta(hours=2), now + timedelta(hours=4))
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+        assert await app.state.runtime.settle(10.0)
+
+        await v0.post(app, _notice(due=None, reason="conflicting"))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "proposed"
+        assert plan["pending"]["reason"] == "conflicting"
+        assert await _count(app, "resources.read") == 1
+
+        await v0.post(app, _declined(_id_of(proposal_key)))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "waiting"
+        assert plan["reason"] == "conflicting"
+        assert plan["detail"] == "waiting on the date (conflicting)"
+        assert "pending" not in plan
+        assert await _count(app, "resources.read") == 1, "an unresolved date is not read"
+
+
+async def test_a_new_step_does_not_carry_the_last_steps_explanation(tmp_path: Path) -> None:
+    """Each state explains itself: a declined proposal's reason is not the next read's."""
+    agent = _agent()
+    now = v0.utcnow().replace(microsecond=0)
+    due = now + timedelta(days=3)
+    later = now + timedelta(days=6)
+    free = (now + timedelta(hours=2), now + timedelta(hours=4))
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _calendar())
+        notice = _notice(due=due)
+        await v0.post(app, notice)
+        ((read_key, _),) = (await v0.wait_for(lambda: _of_type(app, "resources.read"))).items()
+        await v0.post(app, _answered(_id_of(read_key), _free(free)))
+        ((proposal_key, _),) = (await v0.wait_for(lambda: _of_type(app, CREATE))).items()
+        assert (await _plan(app, notice))["conflicts_avoided"] == 1
+
+        await v0.post(app, _declined(_id_of(proposal_key)))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["detail"] == "the proposal was rejected"
+        assert "conflicts_avoided" not in plan
+
+        await v0.post(app, _notice(due=later, previous_due=due))
+        assert await app.state.runtime.settle(10.0)
+        plan = await _plan(app, notice)
+        assert plan["state"] == "reading"
+        assert plan["detail"] == "reading availability before the deadline"
