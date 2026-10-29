@@ -915,3 +915,76 @@ async def test_a_new_session_of_five_hundred_entries_sends_exactly_the_two_it_se
         marker = f"marker{index:03d}"
         for label, text in carriers.items():
             assert marker not in text, f"{marker} reached {label}"
+
+
+def test_a_must_entry_past_the_budget_arrives_with_its_data_and_holder_whole() -> None:
+    # A06: the row is about one entry that alone outgrows the details budget, and what it claims is
+    # about content — the claim, the structured ``data`` and the holder all arrive whole. A block
+    # that is merely large says nothing about a truncation: a cut that leaves the block still over
+    # the budget would pass a size-only check, so every field is read back rather than measured.
+    from ppma.core.surface.entry import Claim, Hold
+
+    agenda = _body(2000)
+    text = "The named change"
+    item = _plain(entry("named", text)).model_copy(
+        update={
+            "claim": Claim(
+                text=f"{text} {_body(4000)}",
+                data={"agenda": agenda, "room": "B12", "seats": 12, "firm": True},
+            ),
+            "hold": Hold(
+                work="the whole agenda",
+                holder="user",
+                strength="soft",
+                who="alex",
+                event_id="ev1",
+                held_since=at(-1),
+            ),
+        }
+    )
+    view = _view([item])
+
+    part = _read(view, _wake("named"))
+
+    assert estimate_tokens(_block(part, SURFACE_DETAILS_EXTERNAL)) > DETAILS_TOKENS, (
+        "the fixture has to overflow the budget or it proves nothing"
+    )
+    (shown,) = _details(part)
+    assert shown["id"] == "named"
+    assert shown["text"] == item.claim.text, "the claim is whole, not a prefix of itself"
+    assert shown["data"] == {"agenda": agenda, "room": "B12", "seats": 12, "firm": True}
+    holder = shown["holder"]
+    assert isinstance(holder, dict)
+    assert (holder["work"], holder["holder"], holder["strength"]) == (
+        "the whole agenda",
+        "user",
+        "soft",
+    )
+    assert holder["who"] == "alex"
+    note = holder["note"]
+    assert isinstance(note, str)
+    assert note, "rule 15's note rides with the holder, or the model gets the facts without it"
+    assert part.coverage.read_in_full("named")
+
+
+def test_the_optional_entries_give_way_when_the_must_entry_alone_outgrows_the_budget() -> None:
+    # A06: "optional entries give way" is a claim about the arrangement where the must entry has
+    # already spent the whole budget. One wake is read twice over one space, differing only in how
+    # large the named entry is: the optionals are candidates in both readings, so the tight one
+    # shows the budget refusing them rather than a fixture that never tendered them at all.
+    optional = [_plain(entry(f"opt{index}", f"Optional note {index}")) for index in range(3)]
+    wake = _wake("named", text="optional note")
+
+    roomy = _read(_view([_plain(entry("named", "The named change")), *optional]), wake)
+    assert [item["id"] for item in _details(roomy)] == ["named", "opt0", "opt1", "opt2"], (
+        "the optionals are tendered here, or the tight reading below proves nothing"
+    )
+
+    tight = _read(_view([_long("named", "The named change", words=4000), *optional]), wake)
+
+    assert estimate_tokens(_block(tight, SURFACE_DETAILS_EXTERNAL)) > DETAILS_TOKENS
+    assert [item["id"] for item in _details(tight)] == ["named"], "only the must is funded"
+    assert tight.coverage.read_in_full("named")
+    for item in optional:
+        assert item.entry_id in _lines(tight), "a previable entry is still listed in the menu"
+        assert tight.coverage.read_in_full(item.entry_id) is False
