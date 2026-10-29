@@ -1,5 +1,6 @@
 """``Ingestor.trim``: the trimming pass applies verbs as the Core and records the size."""
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,7 +13,14 @@ from ppma.core.ingestor.surfaces import load as load_surfaces
 from ppma.core.ingestor.trim_slices import TRIM_PASS_SECONDS, entry_tokens, slice_ids
 from ppma.core.surface.entry import Entry, EventSource, Hold, Lifecycle, Origin, Tier, Times
 from ppma.core.surface.render import DEFAULT_THRESHOLD
-from ppma.core.surface.size import SIZE_KEY, TRIM_RETRY, complete_record, next_trigger, trigger_of
+from ppma.core.surface.size import (
+    SIZE_KEY,
+    TRIM_RETRY,
+    complete_record,
+    measure,
+    next_trigger,
+    trigger_of,
+)
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.errors import BudgetExhaustedError, PermanentInferenceError
 from ppma_contracts.flow import Sensitivity
@@ -33,6 +41,12 @@ from tests.core.ingestor.helpers import (
 pytestmark = pytest.mark.anyio
 
 OVERSIZE = "01J0000000000000000000OS01"
+
+
+def _size_shown(request: AskRequest) -> int:
+    """The size of the surfaces one ask actually carries."""
+    shown = {block.label: block.content for block in request.context}
+    return measure(shown["SURFACE_EXTERNAL"], shown["SURFACE_INTERNAL"])
 
 
 def _trim(request: AskRequest) -> dict[str, Any]:
@@ -65,7 +79,12 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     labels = [block.label for block in agent.requests[0].context]
     assert labels == ["VERBS", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "SIZE", "NOW"]
     # #1279: the ask is told the size it aims for (half the trigger), not just the current one.
-    assert agent.requests[0].context[3].content == '{"aim": 32000, "tokens": 70000}'
+    asked = json.loads(agent.requests[0].context[3].content)
+    assert asked["aim"] == 32_000
+    # #1279 F1: `measured` is what the commit measured, before the rule pass; the ask is told the
+    # size of what it is actually shown.
+    assert asked["tokens"] == _size_shown(agent.requests[0])
+    assert asked["tokens"] < 70_000
     assert "Compress it as much as\nyou can" in agent.requests[0].instructions
     assert "Aim for about the `aim` size" in agent.requests[0].instructions
 
@@ -83,7 +102,7 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     assert size.ref.endswith("threshold=64000")
     # #953: what the trim left moves the next trigger.
     after = int(size.ref.split("after=")[1].split()[0])
-    assert delta(proposal, SIZE_KEY) == complete_record(after, at(0))
+    assert delta(proposal, SIZE_KEY) == complete_record(after, at(0), aim=32_000)
     # #1279: the pass left the surface below its aim, so the next trim runs at the trigger.
     assert "retry_at" not in delta(proposal, SIZE_KEY)
     decision = delta(proposal, f"skeleton/nodes/{DECISION}")

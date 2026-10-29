@@ -1,6 +1,8 @@
 - 2026-10-29 — **A trim lets the rules shrink the surface first and aims well below its trigger
   (#1279)**: the trimming pass retires what has run its course before any model ask and asks
-  nothing when that alone brings the surface under the trigger; every ask is told the aim (half
-  the trigger), the next trigger is twice what a pass left (was +25%), and a complete pass that
-  could not reach its aim records a retry time, so a surface neither the rules nor the model can
-  shrink is no longer trimmed minute after minute.
+  nothing when that alone brings the surface under the trigger; every ask is told the size it
+  actually carries (measured again after the rules) and the aim (half the trigger); a pass that
+  reached its aim leaves the next trigger twice what it left, one that missed it leaves the
+  trigger it ran at — the trigger can fall but never rise past the one a trim passed — and records
+  a retry time, so a surface neither the rules nor the model can shrink is not trimmed minute
+  after minute.

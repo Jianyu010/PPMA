@@ -673,13 +673,15 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   ask (§8.2, #1244) and the exit check (§9, #1169): no ask reads the whole surface past a size.
   The base sets where the soft forces start.
 - **The trigger moves, with hysteresis** (#953, #1279): each trimming pass whose every ask
-  answered records the size it left (`surface/size`, `{"after": tokens, "complete": true}`), also
-  when it changed nothing. The next trigger is the base or twice that size (`TRIM_HEADROOM`,
-  100%), whichever is larger. Because the pass aims for half the trigger it passed, a pass that
-  reached the aim leaves the trigger where it was; one that could not leaves it at twice what it
-  left, so the next pass is at least that far off. A pass that did not reach its aim also records
-  `retry_at` one hour ahead, like a failure: a surface neither the rules nor the model can shrink
-  is not trimmed minute after minute. **A failure never moves it** (#1148): a pass with a failed
+  answered records the size it left (`surface/size`, `{"after": tokens, "aim": tokens,
+  "complete": true}`), also when it changed nothing. The next trigger is the base or
+  `TRIM_HEADROOM` (100%) above what the pass may count as its leftover, whichever is larger; the
+  leftover is the size it left, or its `aim` when it missed it. So a pass that reached its aim
+  (half the trigger) leaves a trigger twice what it left, and one that could not leaves the
+  trigger it ran at (within rounding): the trigger can fall, but does not rise past the one a trim
+  passed, so a surface neither the rules nor the model can shrink does not ratchet it up pass
+  after pass. Such a pass
+  also records `retry_at` one hour ahead, like a failure: it is not trimmed minute after minute. **A failure never moves it** (#1148): a pass with a failed
   ask keeps the last
   complete pass's result and records `retry_at`, an hour ahead (`TRIM_RETRY`); no trim runs before
   then, and the next one aims at the same trigger. (Before #1148 a failed pass recorded the size it
@@ -694,7 +696,8 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
 - **The Core's own trim** (#835, #953, #1279): before any ask, and again after the asks, the Core
   retires, with no model, every situation whose `until` has passed and that nothing holds: it has
   run its course. When the first, rule-only step alone brings the surface under the trigger, the
-  pass asks no model at all: the rules were enough. It retires nothing still in its time and
+  pass asks no model at all: the rules were enough. When asks do run, they are told the size the
+  rule step left, not the size that triggered the pass. It retires nothing still in its time and
   nothing lasting to make the surface fit, never held work (ADR-0039) and never an entry with open
   work on it. The pass records each failed ask and each rule-only reduction in its rationale; it
   is a failure (§15) only when nothing changed.

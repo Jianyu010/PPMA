@@ -90,9 +90,11 @@ async def trim(
 
     # #1279: deterministic rules first. It retires what has run its course without a model, so
     # the asks see a smaller surface; when it alone brings the surface under the trigger, the
-    # pass asks nothing at all.
+    # pass asks nothing at all. Measured again after the rules, so an ask is told the size of the
+    # surface it is shown, not the size measured before the rules let anything go.
     rules = shrink(surfaces, core_actor(trigger, at=now), now=now)
-    if rules and surfaces.size() <= threshold:
+    current = surfaces.size()
+    if rules and current <= threshold:
         return await runner.finish(
             surfaces,
             registered,
@@ -110,7 +112,7 @@ async def trim(
         )
 
     aim = aim_of(threshold)
-    asker = _Asker(runner, space, labeller, answers, surfaces, registered, now, measured, aim)
+    asker = _Asker(runner, space, labeller, answers, surfaces, registered, now, current, aim)
     asked, resume = await asker.all(resume_slice(last))
     cost = Cost()
     for item in asked:
@@ -174,6 +176,8 @@ class _Asker:
     registered: Registered
     now: datetime
     measured: int
+    """The surface's size once the rule pass let go of what it could (#1279): what every ask is
+    told it carries, never the size measured before those rules ran."""
     aim: int
     """The size the pass aims for (half its trigger, #1279), told to every ask."""
     deadline: float = field(

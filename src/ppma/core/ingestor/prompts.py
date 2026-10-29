@@ -485,10 +485,9 @@ def stable_surface_blocks(
     )
 
 
-def size_block(measured: int, *, aim: int | None = None) -> ContextBlock:
-    """``SIZE``: the surface's measured size and, for a trim, the size it aims for (#1279)."""
-    value = {"tokens": measured} if aim is None else {"tokens": measured, "aim": aim}
-    return json_block("SIZE", value)
+def size_block(measured: int, aim: int) -> ContextBlock:
+    """``SIZE``: the surface's measured size and the size its trim aims for (#1279)."""
+    return json_block("SIZE", {"tokens": measured, "aim": aim})
 
 
 def slice_block(part: int, of: int) -> ContextBlock:

@@ -33,8 +33,8 @@ def test_the_default_threshold_is_the_owners_64k_tokens() -> None:
 
 
 def test_the_next_trigger_is_twice_what_the_last_trim_left_but_never_below_the_base() -> None:
-    """#1279: a trim aims for half the trigger. A pass that got there leaves the trigger where
-    it was (twice what it left); one that could not leaves a trigger twice what it left."""
+    """#1279: a trim aims for half the trigger. A pass that got there leaves a trigger twice what
+    it left; one that missed it cannot raise the trigger past the one it ran at."""
     assert next_trigger(0, 64_000) == 64_000
     assert next_trigger(40_000, 64_000) == 80_000
     assert next_trigger(100_000, 64_000) == round(100_000 * (1 + TRIM_HEADROOM))
@@ -44,6 +44,12 @@ def test_the_next_trigger_is_twice_what_the_last_trim_left_but_never_below_the_b
     assert TRIM_AIM_SHARE == 0.5
     assert aim_of(100_000) == 50_000
     assert aim_of(1) == 1
+    # A recorded aim caps what a near miss can do: 60k over an aim of 50k passed a 100k
+    # trigger, so the next one is 100k again, never 120k.
+    assert next_trigger(60_000, 64_000, aim=50_000) == 100_000
+    assert next_trigger(50_000, 64_000, aim=50_000) == 100_000
+    # A pass that got well below its aim lets the trigger fall, down to the base at least.
+    assert next_trigger(30_000, 64_000, aim=50_000) == 64_000
 
 
 def test_resistance_steps_up_at_the_sticks_and_holds_above_the_last() -> None:
@@ -86,14 +92,16 @@ def test_a_complete_trim_that_missed_its_aim_waits_before_the_next_one() -> None
     surface neither the rules nor the model could shrink is not trimmed on every commit."""
     now = datetime(2026, 10, 29, 6, tzinfo=UTC)
     reached = complete_record(40_000, now, aim=50_000)
-    assert reached == {"after": 40_000, "at": now.isoformat(), "complete": True}
+    assert reached == {"after": 40_000, "at": now.isoformat(), "complete": True, "aim": 50_000}
     assert retry_at(reached) is None
+    assert trigger_of(reached, 64_000) == 80_000
 
     missed = complete_record(60_000, now, aim=50_000)
     assert retry_at(missed) == now + TRIM_RETRY
     assert missed["complete"] is True
     assert missed["after"] == 60_000
-    assert trigger_of(missed, 64_000) == next_trigger(60_000, 64_000)
+    # The pass missed its aim, so the trigger it ran over stays where it was: no ratchet (#1279).
+    assert trigger_of(missed, 64_000) == 100_000
     # A record with no aim, or one written before #1279, records no retry time.
     assert complete_record(60_000, now) == {
         "after": 60_000,
