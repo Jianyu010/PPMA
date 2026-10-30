@@ -83,7 +83,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/cadence/scripts"
           chmod 700 "$RUNNER_TEMP/cadence"
-          for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py; do
+          for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py ci_cadence_refs.py ci_cadence_release_audit.py; do
             # The bearer token must never appear in curl's argv or logs.
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
               curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
@@ -103,6 +103,21 @@ jobs:
           cd "$RUNNER_TEMP/cadence"
           PYTHONSAFEPATH=1 python3 -m scripts.ci_cadence_audit \
             --output "$RUNNER_TEMP/cadence-audit/audit.json"
+
+
+      - name: Inventory recorded Weekly and frozen candidate refs (read-only)
+        # Observational inventory cannot suppress real Weekly/biweekly execution.
+        # The authenticated Nightly select step remains the actual prerequisite.
+        continue-on-error: true
+        shell: bash
+        env:
+          PYTHONPATH: ${{ runner.temp }}/cadence
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/cadence"
+          PYTHONSAFEPATH=1 python3 -m scripts.ci_cadence_release_audit \
+            --nightly-report "$RUNNER_TEMP/cadence-audit/audit.json" \
+            --output "$RUNNER_TEMP/cadence-audit/promotion.json"
 
 
       - name: Pin a fully authenticated Nightly SHA
@@ -141,7 +156,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cadence-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cadence-audit/audit.json
+          path: |
+            ${{ runner.temp }}/cadence-audit/audit.json
+            ${{ runner.temp }}/cadence-audit/promotion.json
           retention-days: 30
           if-no-files-found: warn
 
