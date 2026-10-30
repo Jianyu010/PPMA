@@ -7,4 +7,7 @@
   `date`, `time`, `uuid`, `email`) are now enforced, so the common Pydantic shapes stay
   verifiable; anything else makes the router answer the ask with the API and count the new
   `unverifiable` reason, because a local answer it could not check would leave as a good answer
-  and fail the mission at `model_validate` instead of being re-asked once.
+  and fail the mission at `model_validate` instead of being re-asked once. `pattern` is read the
+  way its owner reads it (review F1): ECMA's `$` is the very end, so an unescaped `$` outside a
+  character class is compiled as `\Z`, and a value ending in a newline is no longer accepted here
+  only to be refused by the owning model.

@@ -412,6 +412,58 @@ def _check_array(
             out.append(f"{child}: unexpected extra item")
 
 
+def _class_end(pattern: str, start: int) -> int | None:
+    """Where the character class opening at ``start`` closes, or ``None`` when it never does.
+
+    A leading ``]`` (or ``]`` after a leading ``^``) is a member of the class, not its end, and a
+    backslash escapes whatever follows it.
+    """
+    index = start + 1
+    if index < len(pattern) and pattern[index] == "^":
+        index += 1
+    if index < len(pattern) and pattern[index] == "]":
+        index += 1
+    while index < len(pattern):
+        if pattern[index] == "\\":
+            index += 2
+            continue
+        if pattern[index] == "]":
+            return index + 1
+        index += 1
+    return None
+
+
+def _ecma_pattern(pattern: str) -> str:
+    """``pattern`` with ``$`` read the way JSON Schema's owner reads it (#2117 review F1).
+
+    ``pattern`` is ECMA-262, where ``$`` matches only at the very end of the string. Python's
+    ``$`` also matches just before one trailing newline, so ``"abc\\n"`` passed a ``^[a-z]+$``
+    check here and was then refused by the owning model — accept-then-fail, the direction this
+    module exists to remove. ``^`` needs no translation: without ``MULTILINE`` Python already
+    anchors it to the start alone. Escapes are copied verbatim and a ``$`` inside a character
+    class is a literal there, so it is left alone too.
+    """
+    out: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            out.append(pattern[index : index + 2])
+            index += 2
+            continue
+        if char == "[":
+            end = _class_end(pattern, index)
+            if end is None:
+                out.append(pattern[index:])
+                break
+            out.append(pattern[index:end])
+            index = end
+            continue
+        out.append(r"\Z" if char == "$" else char)
+        index += 1
+    return "".join(out)
+
+
 def _check_string(schema: Mapping[str, Any], value: str, path: str, out: list[str]) -> None:
     minimum = schema.get("minLength")
     if isinstance(minimum, int) and len(value) < minimum:
@@ -422,7 +474,7 @@ def _check_string(schema: Mapping[str, Any], value: str, path: str, out: list[st
     pattern = schema.get("pattern")
     if isinstance(pattern, str) and pattern:
         try:
-            matches = re.compile(pattern).search(value) is not None
+            matches = re.compile(_ecma_pattern(pattern)).search(value) is not None
         except re.error:
             # A pattern that does not compile cannot be enforced and is not evidence against the
             # value; ``verifiable`` reports it, so a schema carrying one never reaches the local

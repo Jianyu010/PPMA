@@ -386,6 +386,24 @@ def test_a_pattern_is_searched_for_anywhere_in_the_string() -> None:
     assert validate(schema, "item") == ["$: 'item' does not match '[0-9]+'"]
 
 
+def test_a_dollar_anchor_is_the_very_end_the_way_the_owner_reads_it() -> None:
+    """#2117 review F1: Python's ``$`` also matches before one trailing newline; ECMA's does not.
+
+    A model answer ending in ``\\n`` passed this checker as conforming and was then refused by
+    the owning model — the accept-then-fail this gate exists to replace with a local re-ask.
+    """
+    schema = {"type": "string", "pattern": "^[a-z]+$"}
+    assert validate(schema, "abc") == []
+    assert validate(schema, "abc\n") == ["$: 'abc\\n' does not match '^[a-z]+$'"]
+
+    # A character class and an escaped dollar keep their meaning: neither is an anchor.
+    classed = {"type": "string", "pattern": "^[$a-z]+$"}
+    assert validate(classed, "a$b") == []
+    escaped = {"type": "string", "pattern": "^\\$5$"}
+    assert validate(escaped, "$5") == []
+    assert validate(escaped, "$5\n") == ["$: '$5\\n' does not match '^\\\\$5$'"]
+
+
 def test_annotations_cannot_make_a_value_invalid() -> None:
     schema = {
         "type": "string",
