@@ -59,10 +59,11 @@ from ppma.hyper_agent.ports import AskRequest
 from ppma_conformance.fake_calendar import FAKE_TOKEN, FakeCalendar
 from scripts import conformance_linking
 from tests.api import system_helpers as v0
-from tests.scenarios.fake_entrypoint import COMPARE, COUNT
+from tests.scenarios.fake_entrypoint import COUNT
 from tests.scenarios.live_entrypoint import (
     FEED_FIELDS,
     LEDGER_FIELDS,
+    _counted,
     _path,
     _same,
     blocked,
@@ -139,13 +140,26 @@ def _admit(case: Case) -> None:
 
 def _agent() -> FakeAgent:
     """One scripted fake engine: the case's single request earns exactly one ``gcal.add_block``."""
-    issued = False
+    stage = 0
 
     def decide(request: AskRequest) -> dict[str, Any]:
-        nonlocal issued
-        if issued:
+        nonlocal stage
+        if stage == 1:
+            stage = 2
+            return v0.decide(
+                [
+                    v0.notify(
+                        [],
+                        target="inbox",
+                        title="Calendar request",
+                        body="Your calendar request is being handled.",
+                    )
+                ],
+                silence=None,
+            )
+        if stage != 0:
             return v0.SILENT_DECIDE
-        issued = True
+        stage = 1
         start = (datetime.now(UTC) + timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
         return v0.decide(
             [
@@ -297,11 +311,6 @@ async def _settle(owner: httpx.AsyncClient, deadline: float) -> tuple[bool, list
     return False, stalls
 
 
-def _counted(spec: dict[str, Any], found: int) -> bool:
-    match = COUNT.fullmatch(str(spec.get("count", ">=1")))
-    return match is not None and COMPARE[match.group(1)](found, int(match.group(2)))
-
-
 def _upstream_count(spec: dict[str, Any], state: dict[str, Any]) -> int:
     """One ``upstream`` predicate against the snapshot the attempt took of the stub upstream."""
     if "calls" in spec:
@@ -335,10 +344,7 @@ def _artifact_hits(spec: dict[str, Any], directory: Path) -> int:
     for path in directory.glob(files):
         if not path.is_file():
             continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
         hits += sum(1 for line in text.splitlines() if pattern.search(line))
     return hits
 
@@ -375,10 +381,13 @@ async def _evidence(owner: httpx.AsyncClient) -> dict[str, Any] | None:
     try:
         feed = await owner.get("/_local/feed")
         feed.raise_for_status()
+        items = feed.json()
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ValueError("the feed tap answered no entry list")
         return {
             "ledger.json": await _ledger(owner),
             "status.json": await _status(owner),
-            "feed.json": feed.json(),
+            "feed.json": items,
         }
     except (httpx.HTTPError, ValueError):
         return None
@@ -469,6 +478,8 @@ async def _attempt(checked: Case, root: Path, notes: list[str]) -> dict[str, Any
             auth="strict",
             # The case's data is synthetic: the engine may see every label (ADR-0033).
             agent_clear=("health", "financial", "personal"),
+            # Keep the fake attempts bounded and expose the cap case_checks reads.
+            max_calls=checked.budget.calls,
         )
         server = _Server(app)
         upstream = FakeCalendar()
@@ -558,6 +569,15 @@ def _tail(seen: dict[str, Any], errors: list[str], notes: list[str]) -> str:
     return "".join(f"{line}\n" for line in lines)
 
 
+def _blocked(checked: Case) -> dict[str, Any]:
+    """A receipt without ``calls_used``: the runner records the attempt BLOCKED."""
+    return {
+        "steps": [False] * len(checked.steps),
+        "predicates": [False] * len(checked.predicates),
+        "hard_invariants": False,
+    }
+
+
 def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """Run one connector case and return the receipt the runner validates."""
     checked = Case.model_validate(case)
@@ -577,7 +597,10 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     except Unsupported as exc:
         return blocked(f"unsupported case: {exc}", calls=0)
     output = Path(artifact_dir)
-    output.mkdir(parents=True, exist_ok=True)
+    try:
+        output.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return _blocked(checked)
     notes: list[str] = []
     with (
         driver.capture_errors() as captured,
@@ -588,11 +611,7 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     if evidence is None:
         # The attempt could not be read back: nothing was proven either way, so the receipt
         # carries no calls_used and the runner records BLOCKED (link_entrypoint's contract).
-        return {
-            "steps": [False] * len(checked.steps),
-            "predicates": [False] * len(checked.predicates),
-            "hard_invariants": False,
-        }
+        return _blocked(checked)
     files: dict[str, Any] = {
         **evidence,
         "manifests.json": [gcal_manifest().model_dump(mode="json")],
@@ -604,22 +623,19 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         for name, value in files.items():
             (output / name).write_text(json.dumps(value, indent=1, default=str), encoding="utf-8")
         (output / "log.txt").write_text(_tail(seen, list(captured.lines), notes), encoding="utf-8")
-    except (OSError, TypeError, ValueError):
-        return {
-            "steps": [False] * len(checked.steps),
-            "predicates": [False] * len(checked.predicates),
-            "hard_invariants": False,
-        }
-    return {
-        "steps": seen["steps"],
-        "predicates": _evaluate(
+        predicates = _evaluate(
             checked.predicates,
             evidence["ledger.json"]["entries"],
             evidence["feed.json"],
             seen["upstream"],
             output,
-        ),
+        )
+    except (OSError, TypeError, ValueError):
+        return _blocked(checked)
+    return {
+        "steps": seen["steps"],
+        "predicates": predicates,
         # §8.1 `settles`: the last barrier reached an idle, still PPMA with no stall anywhere.
         "hard_invariants": seen["settle"]["settled"] is True and not seen["settle"]["stalls"],
-        "calls_used": 0,  # the fake row runs the fake agent; no call budget exists
+        "calls_used": 0,  # Fake calls carry no real-model spend.
     }

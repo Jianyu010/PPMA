@@ -13,8 +13,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
+from tests.scenarios import case_checks
 from tests.scenarios import connector_entrypoint as connector
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, Scenario, load_reservoir
@@ -50,6 +52,7 @@ def test_the_add_block_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     evidence = {p.name for p in tmp_path.iterdir()}
     assert set(REQUIRED_FILES) <= evidence
     assert {"manifests.json", "upstream.json", "flow.json"} <= evidence
+    assert case_checks.assess(tmp_path).verified()
     upstream = (tmp_path / "upstream.json").read_text(encoding="utf-8")
     assert upstream.count("POST") == 1, "exactly one provider write, verified upstream"
 
@@ -102,6 +105,71 @@ def test_a_misconfigured_fake_row_raises(tmp_path: Path) -> None:
             case,
             {"backend": "fake", "agent": "fake", "max_calls": 1, "artifact_dir": str(tmp_path)},
         )
+
+
+def test_an_unwritable_artifact_directory_is_blocked_before_any_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _checked_in("gcal-add-block-verified-upstream")
+    monkeypatch.setattr(connector, "build", lambda *a, **k: pytest.fail("built a refused case"))
+    not_a_directory = tmp_path / "file"
+    not_a_directory.write_text("x", encoding="utf-8")
+    receipt = connector.run_case(
+        case.model_dump(mode="json"),
+        {**_fake_context(tmp_path), "artifact_dir": str(not_a_directory / "evidence")},
+    )
+    assert receipt == {
+        "steps": [False] * len(case.steps),
+        "predicates": [False] * len(case.predicates),
+        "hard_invariants": False,
+    }
+
+
+@pytest.mark.anyio
+async def test_malformed_feed_evidence_is_blocked() -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"items": []}))
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        assert await connector._evidence(owner) is None
+
+
+def test_an_unreadable_artifact_is_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _checked_in("gcal-add-block-verified-upstream")
+    body = _mutated(
+        case,
+        predicates=[{"artifact": {"pattern": "offline-calendar-upstream-token", "count": 0}}],
+    )
+    seen: dict[str, Any] = {
+        "steps": [True] * len(case.steps),
+        "settle": {"ran": True, "settled": True, "stalls": []},
+        "evidence": {
+            "ledger.json": {"entries": []},
+            "status.json": {"state": "idle"},
+            "feed.json": [],
+        },
+        "flow": None,
+        "upstream": {"requests": [], "records": {}},
+    }
+
+    async def attempt(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return seen
+
+    monkeypatch.setattr(connector, "_attempt", attempt)
+    read_text = Path.read_text
+
+    def unreadable(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == "ledger.json":
+            raise OSError("unreadable evidence")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    receipt = connector.run_case(body, _fake_context(tmp_path))
+    assert receipt == {
+        "steps": [False] * len(case.steps),
+        "predicates": [False],
+        "hard_invariants": False,
+    }
 
 
 @pytest.mark.parametrize(

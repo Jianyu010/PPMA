@@ -13,7 +13,7 @@ entrypoint: tests/scenarios/connector_entrypoint.py::run_case
 differs_by: route
 platforms: [linux]
 backends: [fake]
-budget: {calls: 4, minutes: 6}
+budget: {calls: 12, minutes: 6}
 setup: {connector: gcal}
 steps:
   - request: Put a block on my calendar.

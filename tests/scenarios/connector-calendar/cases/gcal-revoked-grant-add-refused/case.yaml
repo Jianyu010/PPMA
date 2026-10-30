@@ -11,7 +11,7 @@ entrypoint: tests/scenarios/connector_entrypoint.py::run_case
 differs_by: state
 platforms: [linux]
 backends: [fake]
-budget: {calls: 4, minutes: 5}
+budget: {calls: 12, minutes: 5}
 setup: {connector: gcal, grant: revoked}
 steps:
   - request: Put a block on my calendar.
