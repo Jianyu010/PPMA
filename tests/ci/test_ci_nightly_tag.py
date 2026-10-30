@@ -349,9 +349,8 @@ def _imports(name: str, seen: set[str]) -> set[str]:
                 and isinstance(test.value, ast.Name)
                 and test.value.id == "typing"
             )
-            is_constant = isinstance(test, ast.Constant)
-            is_false = is_constant and not test.value
-            is_true = is_constant and bool(test.value)
+            is_false = isinstance(test, ast.Constant) and not test.value
+            is_true = isinstance(test, ast.Constant) and bool(test.value)
             is_not_type_checking = (
                 isinstance(test, ast.UnaryOp)
                 and isinstance(test.op, ast.Not)
