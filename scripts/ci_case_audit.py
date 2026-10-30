@@ -162,6 +162,7 @@ def classify(
         "pr": pr.get("number"),
         "pr_url": pr.get("html_url"),
         "pr_title": pr.get("title"),
+        "merged_at": pr.get("merged_at"),
         "declaration": None,
         "case": None,
         "waiver": None,
@@ -339,6 +340,7 @@ def audit(
                 pr=None,
                 pr_url=None,
                 pr_title=None,
+                merged_at=None,
                 declaration=None,
                 case=None,
                 waiver=None,
@@ -439,11 +441,19 @@ def publish_index(gh: Api, record: dict[str, Any], *, index_issue: int, dry_run:
 
 
 def file_escalations(gh: Api, record: dict[str, Any], *, now: datetime, dry_run: bool) -> list[str]:
-    """One ``source/weekly`` issue per missing case older than 14 days; never a duplicate."""
+    """One ``source/weekly`` issue per missing case older than 14 days; never a duplicate.
+
+    Only a fix merged inside this report's window is escalated. A stale sweep that closes old
+    bugs pulls their long-merged PRs into the report, and nagging about cases those fixes never
+    owed — before the rule existed — would be noise, not an audit.
+    """
+    since, until = parse_time(str(record["since"])), parse_time(str(record["until"]))
     stale = [
         item
         for item in record["entries"]
         if item["classification"] == "missing"
+        and item.get("merged_at")
+        and since <= parse_time(str(item["merged_at"])) <= until
         and now - parse_time(str(item["closed_at"])) > ESCALATE_AFTER
     ]
     if not stale:

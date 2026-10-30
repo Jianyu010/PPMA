@@ -403,19 +403,28 @@ def test_index_comment_is_one_per_week_and_never_closes_the_index() -> None:
     )
 
 
-def _missing(closed: str) -> dict[str, Any]:
+def _missing(closed: str, merged: str = "2026-10-24T00:00:00+00:00") -> dict[str, Any]:
     return {
         "issue": 5,
         "pr": 11,
         "classification": "missing",
         "closed_at": closed,
+        "merged_at": merged,
+    }
+
+
+def _record(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "since": "2026-10-23T00:00:00+00:00",
+        "until": "2026-10-30T00:00:00+00:00",
+        "entries": entries,
     }
 
 
 def test_a_missing_case_escalates_once_after_fourteen_days() -> None:
     now = datetime(2026, 10, 30, tzinfo=UTC)
     gh = FakeGitHub()
-    record = {"entries": [_missing("2026-10-01T00:00:00+00:00")]}
+    record = _record([_missing("2026-10-01T00:00:00+00:00")])
     actions = file_escalations(cast(Api, gh), record, now=now, dry_run=False)
     assert actions == ["opened #501"]
     assert gh.open_issues[0]["labels"] == _labels("source/weekly", "status/needs-info")
@@ -429,7 +438,16 @@ def test_a_missing_case_escalates_once_after_fourteen_days() -> None:
 def test_a_recent_missing_case_is_not_escalated() -> None:
     now = datetime(2026, 10, 30, tzinfo=UTC)
     gh = FakeGitHub()
-    record = {"entries": [_missing("2026-10-25T00:00:00+00:00")]}
+    record = _record([_missing("2026-10-25T00:00:00+00:00")])
+    assert file_escalations(cast(Api, gh), record, now=now, dry_run=False) == []
+    assert gh.writes == []
+
+
+def test_a_fix_merged_before_the_window_is_not_escalated() -> None:
+    # A stale sweep closing an old bug must not file a case issue for a fix that predates the rule.
+    now = datetime(2026, 10, 30, tzinfo=UTC)
+    gh = FakeGitHub()
+    record = _record([_missing("2026-10-01T00:00:00+00:00", merged="2026-06-01T00:00:00+00:00")])
     assert file_escalations(cast(Api, gh), record, now=now, dry_run=False) == []
     assert gh.writes == []
 
