@@ -34,6 +34,7 @@ def commitment(
     *,
     origin: Origin = Origin.USER,
     until: datetime | None = TUESDAY,
+    defaulted: bool = False,
     changed: datetime | None = None,
     retired: bool = False,
     replaced_by: str | None = None,
@@ -48,6 +49,7 @@ def commitment(
         confidence=1.0 if origin is Origin.USER else 0.8,
         tier=Tier.SITUATION,
         until=until,
+        until_default=defaulted,
         lifecycle=Lifecycle(
             state="retired" if retired else "active",
             replaced_by=replaced_by,
@@ -134,6 +136,17 @@ def test_a_plan_step_after_the_entrys_until_is_stale() -> None:
     assert gap.kind == "stale"
     assert "before the plan's next step" in gap.line
     assert gap.stamp == f"{NOW.isoformat()}|v1"
+
+
+def test_an_until_the_core_defaulted_is_never_a_deadline_the_user_stated() -> None:
+    """#1279 review F1, F2: the Core's default is attention, not a date — so it neither uncovers
+    a commitment nor makes a plan about it stale for ending too soon."""
+    entries = {"e1": commitment("e1", until=TUESDAY, defaulted=True)}
+    assert find_gaps(entries, {}, {}, scope=("e1",), now=NOW) == ()
+    late = reminder(at=FRIDAY)  # fires after the Core's default
+    assert find_gaps(entries, {"r1": late}, {}, scope=("e1",), now=NOW) == ()
+    stated = {"e1": commitment("e1", until=TUESDAY)}
+    assert find_gaps(stated, {"r1": late}, {}, scope=("e1",), now=NOW), "a stated end still counts"
 
 
 def test_a_user_commitment_with_no_plan_and_no_command_is_uncovered() -> None:

@@ -559,7 +559,7 @@ async def test_a_users_request_installs_a_pinned_filter_that_holds_routine_code_
     """#1116: "only tell me if a nightly run fails" sets a real filter, not a "Noted"."""
     decide = _Standing()
     agent = helpers.fake_agent({"ingest.gate": _digest, "command.decide": decide})
-    built = helpers.build_runtime(tmp_path, agent=agent, parking=True)
+    built = helpers.build_runtime(tmp_path, agent=agent)
     for app in (_CODE, records.INBOX_APP):
         await built.core.register_manifest(AppManifest(app=app, version="1.0.0", display_name=app))
     await built.runtime.start()
@@ -631,7 +631,7 @@ class _Changing(_Standing):
 async def test_a_changed_user_filter_is_told_as_what_holds_now(tmp_path: Path) -> None:
     """Review F1: a lift and an install of the same match never say "I will tell you again"."""
     agent = helpers.fake_agent({"ingest.gate": _digest, "command.decide": _Changing()})
-    built = helpers.build_runtime(tmp_path, agent=agent, parking=True)
+    built = helpers.build_runtime(tmp_path, agent=agent)
     for app in (_CODE, records.INBOX_APP):
         await built.core.register_manifest(AppManifest(app=app, version="1.0.0", display_name=app))
     await built.runtime.start()

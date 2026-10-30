@@ -7,13 +7,13 @@ out (the model's judgment).
 
 from datetime import timedelta
 
-from ppma.core.ingestor.applying import LANDED_TTL, Pending, apply_all
+from ppma.core.ingestor.applying import DEFAULT_SITUATION_TTL, LANDED_TTL, Pending, apply_all
 from ppma.core.surface.categories import BUILTIN_CATEGORIES, by_name
 from ppma.core.surface.entry import Entries, Origin, Tier
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 from ppma.core.surface.verbs import BUILTIN_VERBS
-from tests.core.surface.helpers import app_actor, counter_ids
+from tests.core.surface.helpers import T0, add, app_actor, counter_ids
 
 VERBS = {verb.name: verb for verb in BUILTIN_VERBS}
 CATEGORIES = by_name(BUILTIN_CATEGORIES)
@@ -115,6 +115,46 @@ def test_a_landed_situation_gets_an_until() -> None:
     [created] = entries.values()
     assert created.tier is Tier.SITUATION
     assert created.until == actor.at + LANDED_TTL
+
+
+def test_a_record_landed_on_an_open_situation_gets_the_default_end() -> None:
+    """#1279 review F3: rule 20's landed results go through the same default pass, so a record
+    landed on an open situation leaves it no more endless than the model's own ``observe``."""
+    entries: Entries = {}
+    add(
+        entries,
+        Actor(event_id="ev0", at=T0, source_app=None, user=False),
+        entry_id="d1",
+        category="decision",
+        text="Builds with uv",
+        data={"owner": "user", "question": "build tool"},
+        origin=Origin.EXTRACTED,
+    )
+    records = (
+        ExtractRecord(
+            category="decision",
+            text="Builds with uv",
+            data={"owner": "user", "question": "build tool"},
+            asserted=True,
+        ),
+    )
+    outcome = apply_all(
+        entries,
+        [
+            Pending(
+                app_actor("notes"),
+                VerbApplication(verb="reinforce", args={"entry": UNKNOWN, "record": 0}, reason="x"),
+                records,
+            )
+        ],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+    )
+    [landed] = outcome.applied
+    assert landed.verb == "reinforce", "the record reinforced the entry it is the same as"
+    assert entries["d1"].until == T0 + DEFAULT_SITUATION_TTL
+    assert entries["d1"].until_default
 
 
 def test_a_landed_record_keeps_the_dropped_tier_and_until() -> None:
