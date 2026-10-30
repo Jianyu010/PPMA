@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.soak.checks import Check
+from tests.soak.fingerprint import comparison as fingerprint_comparison
 from tests.soak.metrics import compare
 
 FORMAT = 1
@@ -47,11 +48,14 @@ def previous_report(
     before: Path | None = None,
     agent: str | None = None,
     agent_model: str | None = None,
+    fingerprint: str | None = None,
 ) -> Path | None:
     """The newest ``soak-*.json`` report in ``out`` (other than ``before``), or ``None``.
 
     With ``agent``, only a report whose run had that agent and ``agent_model`` counts; a report
-    that cannot be read is skipped then.
+    that cannot be read is skipped then. With ``fingerprint``, only a report of the same model
+    counts too (#2097): a night under a new fingerprint starts a new baseline instead of
+    comparing with a different model, and the old reports stay as history.
     """
     reports = sorted(
         path
@@ -62,12 +66,31 @@ def previous_report(
         return reports[-1] if reports else None
     for path in reversed(reports):
         try:
-            run = json.loads(path.read_text(encoding="utf-8")).get("run") or {}
+            loaded = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, AttributeError):
             continue
-        if run.get("agent") == agent and run.get("agent_model") == agent_model:
-            return path
+        if not isinstance(loaded, dict):
+            continue
+        run = loaded.get("run") or {}
+        if run.get("agent") != agent or run.get("agent_model") != agent_model:
+            continue
+        if fingerprint is not None:
+            recorded = (loaded.get("fingerprint") or {}).get("model_fingerprint")
+            if recorded != fingerprint:
+                continue
+        return path
     return None
+
+
+def report_fingerprint(path: Path | None) -> Any:
+    """The ``fingerprint`` object a report recorded, or ``None`` for an old report without one."""
+    if path is None:
+        return None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return loaded.get("fingerprint") if isinstance(loaded, dict) else None
 
 
 def build_report(
@@ -76,13 +99,23 @@ def build_report(
     checks: list[Check],
     metrics: dict[str, Any],
     previous: Path | None,
+    fingerprint: dict[str, Any] | None = None,
+    drift_against: Any = None,
 ) -> dict[str, Any]:
     """The report dict; ``previous`` is read for its ``metrics`` when given.
 
     A previous report that is missing or not valid JSON is treated as no previous night (and
     named in ``previous_error``), so it never costs the night its own report.
+
+    With ``fingerprint``, the night records which model answered and the metrics are compared
+    only with a previous night of the same fingerprint (#2097): a different or unverified model
+    is ``NO_BASELINE`` with its reason, and its breaches are dropped rather than reported against
+    the wrong model. ``drift_against`` is the last night under this name whatever its
+    fingerprint — the baseline is filtered by fingerprint, so only that one still remembers the
+    model the name used to answer with, and only it can name a drift.
     """
     before: dict[str, Any] | None = None
+    previous_fingerprint: Any = None
     previous_error: str | None = None
     if previous is not None:
         try:
@@ -95,6 +128,22 @@ def build_report(
                 before = metrics_before
             else:
                 previous_error = f"{previous}: no metrics object"
+            if isinstance(loaded, dict):
+                previous_fingerprint = loaded.get("fingerprint")
+    comparison = compare(before, metrics)
+    drift = None
+    if fingerprint is not None:
+        verdict = fingerprint_comparison(previous_fingerprint, fingerprint)
+        transition = fingerprint_comparison(drift_against, fingerprint)
+        if transition["state"] == "DRIFT":
+            # The name now answers with another model: nothing this night measures is comparable
+            # with what the name measured before, even if an old baseline of this fingerprint
+            # still exists further back.
+            verdict = transition
+            drift = transition["event"]
+        comparison = {**comparison, "state": verdict["state"], "reason": verdict["reason"]}
+        if verdict["state"] != "COMPARED":
+            comparison = {**comparison, "metrics": {}, "breaches": []}
     return {
         "format": FORMAT,
         "run": run,
@@ -103,7 +152,9 @@ def build_report(
         "metrics": metrics,
         "previous": str(previous) if before is not None else None,
         "previous_error": previous_error,
-        "comparison": compare(before, metrics),
+        "comparison": comparison,
+        "fingerprint": fingerprint,
+        "model_drift": drift,
     }
 
 
@@ -147,9 +198,17 @@ def summary(report: dict[str, Any]) -> str:
     for check in report["checks"]:
         if not check["ok"]:
             lines.append(f"  FAILED {check['group']}/{check['name']}: {check['details'][:3]}")
+    fingerprint = report.get("fingerprint")
+    if isinstance(fingerprint, dict):
+        lines.append(
+            f"  model fingerprint {fingerprint.get('model_fingerprint') or 'none'} "
+            f"({fingerprint.get('state')})"
+        )
     comparison = report["comparison"]
     if report.get("previous_error"):
         lines.append(f"  previous report unreadable, not compared: {report['previous_error']}")
+    elif comparison.get("state") in ("NO_BASELINE", "DRIFT"):
+        lines.append(f"  not compared: {comparison.get('reason')}")
     elif report["previous"] is None:
         lines.append("  no previous report to compare with")
     else:
