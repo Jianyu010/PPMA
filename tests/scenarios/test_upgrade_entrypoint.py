@@ -993,6 +993,20 @@ def test_a_slow_candidate_installer_is_stopped_at_the_budgets_floor(
 ) -> None:
     monkeypatch.setattr(install_entrypoint, "START_RESERVE_S", 10_000.0)
     monkeypatch.setattr(install_entrypoint, "INSTALL_FLOOR_S", 1.0)
+    install = install_entrypoint._install
+
+    def bound_candidate_only(
+        src: Path,
+        ref: str,
+        env: dict[str, str],
+        log: Path,
+        window: float,
+        *,
+        channel: str = "stable",
+    ) -> bool:
+        return install(src, ref, env, log, 30.0 if channel == "stable" else window, channel=channel)
+
+    monkeypatch.setattr(install_entrypoint, "_install", bound_candidate_only)
     receipt = _run(
         tmp_path,
         monkeypatch,
