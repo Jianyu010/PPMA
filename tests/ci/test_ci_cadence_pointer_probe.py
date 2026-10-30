@@ -97,9 +97,9 @@ def test_query_uses_runner_graphql_endpoint_without_network(
 ) -> None:
     monkeypatch.setenv("GITHUB_GRAPHQL_URL", "https://github.example.com/api/graphql")
     with patch("urllib.request.urlopen") as urlopen:
-        urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(
-            good()
-        ).encode("utf-8")
+        urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(good()).encode(
+            "utf-8"
+        )
         assert _query("synthetic-token", REPO) == good()
         request = urlopen.call_args.args[0]
         assert request.full_url == "https://github.example.com/api/graphql"
@@ -107,7 +107,8 @@ def test_query_uses_runner_graphql_endpoint_without_network(
 
 
 def test_http_error_closes_response_and_redacts_receipt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     out = tmp_path / "http-error.json"
     body = BytesIO(b"secret-must-not-appear")
