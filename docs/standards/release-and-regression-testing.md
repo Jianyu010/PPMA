@@ -909,6 +909,16 @@ when the team adopts it. One setting covers the mode for those rows. The reservo
 hard failure from day one, and the index issue is also reopened automatically if it is ever
 closed.
 
+The gate reads the declaration only at merge time. A weekly, read-only audit
+(`scripts/ci_case_audit.py`, the `case-audit` job of `cadence-evidence.yml`, #2104) reads the merged
+record instead: every `type/bug` issue from `source/user` or `source/nightly` that closed in the
+last seven days, the merged PR that fixed it, that PR's declaration and its scenario-tree diff.
+Each bug is classified `added`, `updated`, `waiver`, `missing` or `not-yet-merged`; a docs-only fix,
+a dependency bump and a revert are recorded exclusions rather than missing cases. A `missing` entry
+older than 14 days files one `source/weekly` issue with `status/needs-info`. The audit never
+labels, closes or blocks a merge, and an API failure is `BLOCKED` — never an empty report, because a
+week with no data must not read as a week without bugs.
+
 ### 11.4 Ownership
 
 Each scenario names an owner, mirrored in CODEOWNERS for its directory. The owner reviews case
@@ -922,6 +932,11 @@ page). The tree is the source; the index is generated. When the pinned-issue wri
 it must check the issue state, reopen a closed issue using `issues: write` **before** updating its
 body, and fail visibly if reopening or updating is denied. The hard-failing PR-close rule alone
 cannot repair a direct/manual closure; neither rule is activated by a docs-only change.
+
+The weekly bug→case audit (§11.3) publishes its report as one comment per week on the same pinned
+issue, updating that week's comment instead of adding another. It follows the same reopen rule —
+the index is reopened before the comment is written, and the audit never closes it — so a manual
+closure cannot silently stop the weekly report either.
 
 ### 11.6 How a developer adds a case
 

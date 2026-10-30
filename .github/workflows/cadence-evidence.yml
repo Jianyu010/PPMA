@@ -818,6 +818,59 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # #2104: the weekly bug→regression-case audit. Report-only: it never labels, blocks a merge or
+  # closes anything; it writes one comment per week on the pinned reservoir index (#1370) and one
+  # source/weekly issue for a missing case older than 14 days. It deliberately has no Nightly
+  # dependency — the audit reads issue/PR history only, so a failed Nightly must not hide a
+  # missing regression case.
+  case-audit:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Fetch only the trusted audit scripts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/case-audit/scripts"
+          chmod 700 "$RUNNER_TEMP/case-audit"
+          for name in ci_autolabel.py ci_case_audit.py; do
+            # The bearer token must never appear in curl's argv or logs.
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+                -H "Accept: application/vnd.github.raw" \
+                -o "$RUNNER_TEMP/case-audit/scripts/$name" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$REF"
+          done
+          touch "$RUNNER_TEMP/case-audit/scripts/__init__.py"
+
+      - name: Audit the week's bug fixes against the scenario reservoir
+        shell: bash
+        env:
+          PYTHONPATH: ${{ runner.temp }}/case-audit
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # A BLOCKED fetch (exit 1) stays red: it is never "no bugs this week".
+          cd "$RUNNER_TEMP/case-audit"
+          PYTHONSAFEPATH=1 python3 -m scripts.ci_case_audit \
+            --repo "$GITHUB_REPOSITORY" \
+            --out "$RUNNER_TEMP/case-audit/audit.json"
+
+      - name: Publish the audit record (not release attestation)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: case-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/case-audit/audit.json
+          if-no-files-found: warn
+          retention-days: 30
+
   # #1284 D11: read-only SHA/environment snapshot only, after all automated
   # lanes finish. A fail/skip still yields BLOCKED evidence; no release write.
   candidate-inputs:

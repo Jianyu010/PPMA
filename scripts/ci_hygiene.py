@@ -173,6 +173,10 @@ def _reason_is_meaningful(reason: str) -> bool:
     )
 
 
+# The weekly case audit (#2104) applies the same waiver rule; keep exactly one definition.
+reason_is_meaningful = _reason_is_meaningful
+
+
 def use_case_declaration(body: str) -> tuple[str | None, str | None]:
     """Parse exactly one canonical Use cases line, rejecting unfinished templates."""
     matches = list(USE_CASES_LINE.finditer(body or ""))
