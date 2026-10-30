@@ -107,7 +107,7 @@ def _query(token: str, repo: str) -> object:
     owner, name = repo.split("/", 1)
     payload = {"query": QUERY, "variables": {"owner": owner, "name": name}}
     request = urllib.request.Request(
-        "https://api.github.com/graphql",
+        os.environ.get("GITHUB_GRAPHQL_URL", "https://api.github.com/graphql"),
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {token}",
@@ -136,7 +136,10 @@ def main() -> int:
     else:
         try:
             report = assess(_query(token, repo), repo=repo)
-        except (OSError, ValueError, http.client.HTTPException, urllib.error.URLError):
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            report = assess(None, repo=repo)
+        except (OSError, ValueError, http.client.HTTPException):
             report = assess(None, repo=repo)
     os.umask(0o077)
     args.out.parent.mkdir(parents=True, exist_ok=True)
