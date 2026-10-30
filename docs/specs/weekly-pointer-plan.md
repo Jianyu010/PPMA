@@ -103,8 +103,12 @@ that evidence and the full remote checks are accepted.
 The `promotion.json` alias field is **not** a server-atomic snapshot or a
 promotion verdict. The observer reads the newest complete immutable Weekly
 ref, samples `latest-weekly-pass` twice, then reads the newest Weekly ref
-again. A rollover, invalid ref, API failure or lost repository access during
-those reads yields `BLOCKED` rather than a misleading stale/absent claim.
+again. A rollover invalidates **both** the immutable checkpoint snapshot and
+the mutable alias observation: neither can retain an old
+`RECORDED_UNVERIFIED` value. An invalid ref, API failure or lost access
+likewise blocks the affected observation. A pointer 404 is ambiguous between
+absence and access loss, even if access recovers before the next read, so
+the audit reports "not observed; unverified", never definite absence.
 Only two stable matching inventories permit `RECORDED_UNVERIFIED`; neither
 proves CAS provenance or release eligibility.
 
