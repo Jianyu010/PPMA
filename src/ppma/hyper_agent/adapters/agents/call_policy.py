@@ -103,6 +103,17 @@ class CallPolicy:
 
 DEFAULT_CALL_POLICY = CallPolicy()
 
+LOCAL_RETRY = CallPolicy(max_attempts=2, base_delay=1.0, max_delay=2.0, jitter=0.25)
+"""The local leg's own retry level (#2125): exactly one retry, inside the router's local slice.
+
+A loopback engine fails for reasons that pass in a second - a model load on first use, a cold-start
+read timeout, a daemon restart - and without a retry each of them moved the ask to the paid API with
+the owner's context in it. One retry, not the paid engines' five: the local slice is the scarce
+resource here, and the API still has to get its turn inside the same ask. ``LocalQueueTimeoutError``
+is not retried at all (``is_transient``), because nothing was sent and another attempt would only
+queue behind the send that held the slot.
+"""
+
 
 class CallPolicyAgent:
     """Retries the inner agent's transient failures; see the module docstring."""
@@ -230,13 +241,16 @@ class CallPolicyAgent:
                                 exc.calls += failed_calls - exc.calls
                                 exc.usage = with_unmeasured(failed_usage, unmeasured)
                             raise
+                        # The error's *type* is named, never its text (#773 A05): a provider that
+                        # quotes the prompt back in its error message would otherwise put the
+                        # question in the log, and this line now also covers the local leg (#2125).
                         _LOG.warning(
                             "ask task=%s transient failure (attempt %d/%d), retrying in %.2fs: %s",
                             request.task,
                             attempt,
                             self._policy.max_attempts,
                             delay,
-                            exc,
+                            type(exc).__name__,
                         )
                         with self._profiling.profiler.span(
                             "engine.retry_wait", component=Component.HYPER_AGENT

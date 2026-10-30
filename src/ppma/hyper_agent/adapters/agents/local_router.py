@@ -17,7 +17,7 @@ import asyncio
 import json
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -28,7 +28,8 @@ from ppma.hyper_agent.adapters.agents._render import (
     is_text_attachment,
     with_unmeasured,
 )
-from ppma.hyper_agent.adapters.agents.latency import LocalSpans
+from ppma.hyper_agent.adapters.agents.call_policy import LOCAL_RETRY, CallPolicyAgent
+from ppma.hyper_agent.adapters.agents.latency import LocalSpans, observing, p95, timed_send
 from ppma.hyper_agent.adapters.agents.local_policy import (
     BACKGROUND_TASKS,
     CORE_TASKS,
@@ -103,7 +104,33 @@ An exhausted budget is deliberately not here (§20 R09). Money, tokens and the a
 the owner's policy, not the engine's availability: a leg that refuses for want of budget has not
 failed to answer, and asking the other target would either spend a second budget or dress a
 refusal up as an outage. The reason travels to the Core, which decides what to tell the owner.
+
+The one exception is a *local* leg that used the slice this router granted it (#2125). That slice
+is the router's own reservation, not the caller's budget, and running out of it is exactly the
+"this engine is too slow" case §20 B12 describes - the same failure the adapter used to raise as
+a timeout before the leg had a retry level bound to the same instant. :func:`_survivable` states
+it; every other budget refusal stays terminal, wherever it came from.
 """
+
+
+def _survivable(error: BaseException, target: Target, *, slice_spent: bool) -> bool:
+    """Whether the other target could survive this failure (§20 R03/R07/R09, #2125).
+
+    ``_SWITCHABLE`` plus the one budget refusal that is really about speed: a local leg that ran
+    out of the slice this router granted it. ``CallPolicyAgent`` bounds the local leg's retried
+    sequence with the same instant its adapter is cut at, so a leg that uses the whole slice is
+    usually ended by the policy's own timeout scope and surfaces as ``BudgetExhaustedError``; left
+    terminal, a merely slow local model would end the ask instead of letting the API answer, which
+    is what the leg did before it had a policy at all.
+
+    ``slice_spent`` is the distinction that keeps §20 R09 intact: a budget refusal that arrives
+    while the router's slice still has time left came from the ask's own bound or the engine's own
+    policy, not from this leg being slow, and stays terminal. That is the money refusal B05 is
+    about - it must reach the owner instead of being laundered through the other engine.
+    """
+    if isinstance(error, BudgetExhaustedError):
+        return target == "local" and slice_spent
+    return isinstance(error, _SWITCHABLE)
 
 
 class LocalSends:
@@ -180,11 +207,24 @@ def attempt_window(seconds: float) -> float:
 
 
 def _bounded(request: AskRequest, now: datetime, seconds: float) -> AskRequest:
-    """``request`` ending at the attempt's slice, never later than the caller's own deadline."""
+    """``request`` ending at the attempt's slice, never later than the caller's own bound (#2124).
+
+    Both bounds are stamped, and both are the same number: the absolute deadline the router stops
+    waiting at, and ``budget.max_seconds``, which is what the transport turns into its own read
+    timeout. Stamping only the deadline was the bug - ``OpenAIAgent`` computes
+    ``min(budget.max_seconds or DEFAULT_ASK_SECONDS, remaining)``, so a background ask whose slice
+    is 295 s still reached the socket with the 120 s default and died there, looking like a
+    transient timeout the router then switched to the API (§8.3.3, #2033). A caller's own smaller
+    bound or earlier deadline still wins: this only tightens what was already there.
+    """
     expiry = now + timedelta(seconds=seconds)
-    if request.deadline is not None and request.deadline <= expiry:
-        return request
-    return replace(request, deadline=expiry)
+    deadline = (
+        request.deadline if request.deadline is not None and request.deadline <= expiry else expiry
+    )
+    budget = request.budget
+    if budget.max_seconds is None or budget.max_seconds > seconds:
+        budget = replace(budget, max_seconds=seconds)
+    return replace(request, deadline=deadline, budget=budget)
 
 
 def _read_text(request: AskRequest) -> tuple[str, ...]:
@@ -398,6 +438,30 @@ def _local_identity(view: RoutingView) -> EngineIdentity:
     )
 
 
+class _TimedSend:
+    """One local attempt, timed as a single span unless its client reported the inference (#2125).
+
+    Composed *below* the retry level on purpose: ``CallPolicyAgent`` asks its inner agent once per
+    attempt, so what this records is one send rather than the failed send plus its retry. That is
+    the figure §20 B12's forecast is about - how long this engine's answers take - and a retry is
+    not part of it. Outside an interactive local ask there is no span scope and nothing is timed.
+    """
+
+    def __init__(self, inner: Agent, spans: LocalSpans, clock: Callable[[], datetime]) -> None:
+        self._inner = inner
+        self._spans = spans
+        self._clock = clock
+
+    @property
+    def name(self) -> str:
+        """The wrapped agent's id (provenance names the agent that answered)."""
+        return self._inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        with timed_send(self._spans, self._clock):
+            return await self._inner.ask(request)
+
+
 class LocalRouterAgent:
     """Try the preferred engine, then at most once the other one, each inside its own wait.
 
@@ -422,6 +486,7 @@ class LocalRouterAgent:
         sends: LocalSends | None = None,
         api_peer: Callable[[], Agent | None] | None = None,
         spans: LocalSpans | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         # Named ``_inner`` like every other decorator here, so the chain walks through to the
         # runtime agent it wraps (the API leg) without knowing about this adapter. With routing
@@ -440,7 +505,16 @@ class LocalRouterAgent:
         # How long this process's own local sends took (§20 B12). Shared through the constructor so
         # a caller can inspect it, and empty on a fresh process: nothing is remembered across
         # restarts, and no measurement means no candidate is filtered on speed.
-        self._spans = spans if spans is not None else LocalSpans()
+        self._spans = spans if spans is not None else LocalSpans(clock=clock)
+        # Whether the B12 filter is keeping the local leg out, so the exclusion and the admission
+        # each leave one line in the log rather than one per ask (#2116).
+        self._slow_excluded = False
+        # Whether the "a caller bound, not the slice, decides this leg" line was already said
+        # (#2124).
+        self._bound_logged = False
+        # The local leg's retry backoff (#2125). Injectable like ``CallPolicyAgent``'s own, so a
+        # test of the switch does not have to wait out a real second.
+        self._sleep = sleep
 
     @property
     def name(self) -> str:
@@ -509,24 +583,66 @@ class LocalRouterAgent:
     async def _send(self, target: Target, agent: Agent, request: AskRequest) -> AskAnswer:
         """Ask one target, timing a local send and counting it so an uninstall can wait (§8.2, D15).
 
-        The timing is this process's own observation of the local leg: start and end come from the
-        router's clock, and a failed or timed-out send is recorded too, because "it hit the slice"
-        is exactly the answer that matters for §20 B12. This is the local leg's own duration, read
-        by the B12 filter; an API leg is not timed here, and §16's reply duration is measured once
-        around the whole ask in ``ask`` rather than out of these.
+        The timing is this process's own observation of the local leg, and a failed or timed-out
+        send is recorded too, because "it hit the slice" is exactly the answer that matters for §20
+        B12. What is timed is the inference: a span scope is opened around an interactive send, and
+        the local client reports the time it spent inside the engine rather than waiting for the
+        serialized local slot (#2116). A client that reports nothing - every non-Ollama leg, a
+        fake - falls back to the whole send, which is the old behaviour. The API leg is never timed
+        here, and §16's reply duration is measured once around the whole ask in ``ask``.
         """
         if target != "local":
             return await agent.ask(request)
-        started = self._clock()
         if self._sends is not None:
             self._sends.begin()
         try:
-            return await agent.ask(request)
+            if not _is_interactive(request.task):
+                return await agent.ask(request)
+            # The scope lets the local client report the inference it measured; ``_TimedSend``
+            # below records one span per attempt when it reports nothing (#2116, #2125).
+            with observing(self._spans):
+                return await agent.ask(request)
         finally:
-            if _is_interactive(request.task):
-                self._spans.record((self._clock() - started).total_seconds())
             if self._sends is not None:
                 self._sends.end()
+
+    def _attempt(self, target: Target, agent: Agent, bounded: AskRequest) -> Agent:
+        """The agent one attempt asks, with the local leg's own retry level (#2125).
+
+        Every paid engine is wired as ``retry(reserved(CappedAgent(engine)))``; the local leg was
+        wired outside that, so it had no retry at all and one dropped loopback call - a model load,
+        a cold-start read timeout, a daemon restart - moved the ask to the paid API with the owner's
+        context in it. The policy is composed here rather than in bootstrap because the slice is
+        only known here: it is bounded by this attempt's ``max_seconds`` and by the absolute
+        deadline ``_bounded`` stamped, so one retry and its backoff cannot eat the turn the API is
+        owed. No money and no call cap are added: local inference is free and unmetered.
+        """
+        if target != "local":
+            return agent
+        return CallPolicyAgent(
+            _TimedSend(agent, self._spans, self._clock),
+            clock=self._clock,
+            policy=LOCAL_RETRY,
+            sleep=self._sleep,
+            ask_seconds=bounded.budget.max_seconds or MIN_SLICE_SECONDS,
+        )
+
+    def _note_narrower_bound(self, bound: float, granted: float) -> None:
+        """Say once that the caller's own bound, not the router's slice, decides this leg (#2124).
+
+        After the slice is stamped onto ``budget.max_seconds`` the two can no longer diverge
+        silently: the transport's timeout *is* the slice unless the caller asked for less. Said
+        once per process, because a Worker that bounds every dispatch would otherwise repeat it on
+        every ask.
+        """
+        if self._bound_logged:
+            return
+        self._bound_logged = True
+        logger.info(
+            "routing: the caller bounds the local leg at %.0fs, below its %.0fs slice",
+            bound,
+            granted,
+        )
 
     def _over_window(self, request: AskRequest, view: RoutingView) -> bool:
         """Whether this ask is bigger than the room the local engine really takes (§20 R13).
@@ -540,9 +656,13 @@ class LocalRouterAgent:
         reading, and it is the reason a 6K ask fit a 4K daemon's arithmetic.
 
         ``None`` is "PPMA did not establish this engine's room" — a runtime the owner started that
-        never answered a probe, an attach, a record written before either number was kept — and an
-        unknown size never blocks anything: a guess is not evidence, and treating one as a limit
-        would silently stop using a local model that reads perfectly well.
+        never answered a probe, an attach, a record written before either number was kept, or a
+        model the catalog does not size — and an unknown size never blocks anything: a guess is not
+        evidence, and treating one as a limit would silently stop using a local model that reads
+        perfectly well. That includes a background ask (#2113): the old rule refused every one of
+        them for want of an 8192-token room, so an unknown window silently ended local-first work
+        on any machine this build could not size — which, before ``total_memory`` read Windows, was
+        every Windows box.
 
         A picture the ask carries is weighed here rather than in :func:`request_tokens`, because the
         text estimate is a floor by design and the two questions are different: how much *text* the
@@ -562,10 +682,15 @@ class LocalRouterAgent:
         """
         native_window = view.local.request_context_tokens
         room = native_window if native_window is not None else view.local.context_room
-        if request.task.partition("@")[0] in BACKGROUND_TASKS and (room is None or room < 8192):
-            return True
         if room is None:
-            return request.task.partition("@")[0] in BACKGROUND_TASKS
+            # Unknown is not small (#2113). This used to refuse every background ask here, which
+            # read "nobody told me the window" as "the window is 4K" - true for every model on
+            # Windows, where the memory read failed, and for every model outside the catalog. An
+            # unknown window makes no claim in either direction: no size limit, and no background
+            # refusal on the strength of a number nobody has.
+            return False
+        if request.task.partition("@")[0] in BACKGROUND_TASKS and room < 8192:
+            return True
         needed = _ask_tokens(request)
         if native_window is not None or (
             request.task.partition("@")[0] in BACKGROUND_TASKS
@@ -765,26 +890,42 @@ class LocalRouterAgent:
             wait = min(wait, (request.deadline - started).total_seconds())
         local_slice = attempt_window(wait)
         local_deadline = started + timedelta(seconds=local_slice)
-        if (
+        # §10.3 step 2's deadline filter, and the reason it is here rather than in step 4: a local
+        # leg whose own answers take longer than the local wait cannot answer inside it, so
+        # starting with it would spend the whole wait to learn nothing and then switch - the
+        # "consider a backup only after the bound" behaviour §20 B12 forbids. The rule is about the
+        # candidate, not the switch: it filters before any preference is applied, so it holds in
+        # both states. Only fresh samples count (#2116): while this filter keeps the leg out no new
+        # send arrives, so samples older than ``SPAN_MAX_AGE_SECONDS`` are what lets a recovered
+        # engine compete again without a probe.
+        too_slow = (
             api is not None
             and dropped is None
             and _is_interactive(request.task)
-            and self._spans.over_slice(local_slice)
-        ):
-            # §10.3 step 2's deadline filter, and the reason it is here rather than in step 4: a
-            # local leg whose own answers take longer than the local wait cannot answer inside it,
-            # so starting with it would spend the whole wait to learn nothing and then switch - the
-            # "consider a backup only after the bound" behaviour §20 B12 forbids. The rule is about
-            # the candidate, not the switch: it filters before any preference is applied, so it
-            # holds in both states. Nothing is known about a fresh install, and nothing is known
-            # about a model the owner has just swapped in, so this cannot fire until this engine has
-            # actually been sent something (latency.py).
-            logger.info(
-                "routing: the local leg's own answers take longer than %.0fs; the API answers",
-                local_slice,
-            )
+            and self._spans.over_slice(local_slice, now=self._clock())
+        )
+        if too_slow:
+            if not self._slow_excluded:
+                # Said once on each transition (#2116): the switch counts ``too-slow``, but nothing
+                # said why the filter fired or that it had stopped, so an owner seeing API spend
+                # beside a working local model had no trace to read.
+                fresh = self._spans.fresh(self._clock())
+                logger.info(
+                    "routing: the local leg's p95 %.1fs over %d fresh sends does not fit %.0fs; "
+                    "the API answers",
+                    p95(fresh) if fresh else 0.0,
+                    len(fresh),
+                    local_slice,
+                )
+                self._slow_excluded = True
             dropped = "too-slow"
             order = tuple(entry for entry in order if entry[0] != "local")
+        elif self._slow_excluded and api is not None and _is_interactive(request.task):
+            logger.info(
+                "routing: the local leg fits the %.0fs slice again; it is a candidate",
+                local_slice,
+            )
+            self._slow_excluded = False
         last: BaseException | None = None
         spent_calls = 0
         spent_usage: Usage | None = None
@@ -799,17 +940,17 @@ class LocalRouterAgent:
                 left = (local_deadline - now).total_seconds()
                 if left < MIN_SLICE_SECONDS:
                     break
+                # #2124: the slice reaches the transport as well as the router. The old code
+                # stamped it only for a background ask *and* an explicitly configured owner window,
+                # and that setting defaults to None - so on a default deployment the 300 s window
+                # did not exist and the socket cut the ask at its 120 s default, which then looked
+                # like a transient timeout and moved the ask to the paid API.
                 bounded = _bounded(request, now, left)
                 if (
-                    not _is_interactive(request.task)
-                    and request.budget.max_seconds is None
-                    and request.deadline is None
-                    and view.settings.local_background_deadline_seconds is not None
-                    and view.settings.enabled
+                    request.budget.max_seconds is not None
+                    and request.budget.max_seconds < local_slice
                 ):
-                    # A deployment default selected for local background work must reach the
-                    # physical client too, rather than being silently cut at its old 120s default.
-                    bounded = replace(bounded, budget=replace(bounded.budget, max_seconds=left))
+                    self._note_narrower_bound(request.budget.max_seconds, local_slice)
             else:
                 # §8.3.3: the API leg runs on the caller's own bound, or on its engine's default
                 # when the caller set none - never on what the local phase left of a shared one.
@@ -823,8 +964,28 @@ class LocalRouterAgent:
             try:
                 if target == "local" and not local_allowed(self._state()):
                     raise LocalRoutingDisabled("local inference is disabled by the owner's mode")
-                answer = await self._send(target, agent, bounded)
-            except _SWITCHABLE as exc:
+                answer = await self._send(target, self._attempt(target, agent, bounded), bounded)
+            except (InferenceError, TimeoutError, OSError) as exc:
+                slice_spent = (local_deadline - self._clock()).total_seconds() < MIN_SLICE_SECONDS
+                if isinstance(exc, InferenceError) and not _survivable(
+                    exc, target, slice_spent=slice_spent
+                ):
+                    # A hard refusal stops the route, but does not erase an earlier leg's spend.
+                    own_calls = exc.calls
+                    exc.calls += spent_calls
+                    if spent_usage is not None:
+                        exc.usage = with_unmeasured(
+                            add_known(spent_usage, exc.usage) if own_calls else spent_usage,
+                            unmeasured or (own_calls > 0 and exc.usage is None),
+                        )
+                    self._record(
+                        first,
+                        None,
+                        reason_for(exc),
+                        not_asked=dropped is not None,
+                        latency_ms=self._since(started),
+                    )
+                    raise
                 spent_calls += max(0, int(getattr(exc, "calls", 1)))
                 observed_usage = getattr(exc, "usage", None)
                 if observed_usage is None:
@@ -841,23 +1002,6 @@ class LocalRouterAgent:
                 reasons.append(reason_for(exc))
                 last = exc
                 continue
-            except InferenceError as terminal:
-                # A hard refusal stops the route, but does not erase an earlier leg's spend.
-                own_calls = terminal.calls
-                terminal.calls += spent_calls
-                if spent_usage is not None:
-                    terminal.usage = with_unmeasured(
-                        add_known(spent_usage, terminal.usage) if own_calls else spent_usage,
-                        unmeasured or (own_calls > 0 and terminal.usage is None),
-                    )
-                self._record(
-                    first,
-                    None,
-                    reason_for(terminal),
-                    not_asked=dropped is not None,
-                    latency_ms=self._since(started),
-                )
-                raise
             if index:
                 logger.info("routing: %s answered %s after one switch", target, request.task)
             # The reason belongs to the engine that did not answer, not to the one that did — and

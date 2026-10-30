@@ -1271,6 +1271,11 @@ class EngineManager:
         )
         client: LLMClient
         if binding["provider"] == "ollama":
+            # The window is only what this build can honestly size (#2113): the reviewed catalog
+            # against real memory, or nothing. ``None`` means the client omits ``num_ctx`` and asks
+            # the daemon for the model's own ``context_length`` instead, and the router makes no
+            # room claim, rather than both reading the old 4096 fallback as a measurement. The
+            # client logs once per binding which of the three sources produced the answer.
             self._local_request_context = local_context_window(binding["model"])
             client = OllamaClient(
                 base_url=binding["base_url"],

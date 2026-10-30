@@ -42,10 +42,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
-from ppma.hyper_agent.adapters.agents.latency import MIN_SPANS, LocalSpans
+from ppma.hyper_agent.adapters.agents.latency import MIN_SPANS, SPAN_MAX_AGE_SECONDS, LocalSpans
 from ppma.hyper_agent.adapters.agents.local_router import (
     BACKGROUND_LOCAL_SECONDS,
     FINALIZE_RESERVE_SECONDS,
+    MIN_SLICE_SECONDS,
     LocalRouterAgent,
     LocalSends,
     _ask_tokens,
@@ -56,6 +57,7 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     local_wait,
     request_tokens,
 )
+from ppma.hyper_agent.adapters.agents.ollama_client import LocalQueueTimeoutError
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
@@ -214,6 +216,15 @@ def _run(router: LocalRouterAgent, request: AskRequest | None = None) -> AskAnsw
     return asyncio.run(router.ask(request or _ask()))
 
 
+async def _no_backoff(seconds: float) -> None:
+    """The local leg's retry wait without its wall clock: every test here is offline and instant.
+
+    ``CallPolicyAgent`` bounds its sequence with the event loop's own time, so this is a delay the
+    test never has to pay; what the retry *decides* is what these tests are about (#2125).
+    """
+    return None
+
+
 def _router(
     api: Agent,
     local: Agent | None,
@@ -234,6 +245,7 @@ def _router(
         sends=sends,
         api_peer=peer,
         spans=spans,
+        sleep=_no_backoff,
     )
 
 
@@ -355,13 +367,24 @@ def _rich_ask() -> AskRequest:
     )
 
 
+def _without_slice(request: AskRequest) -> AskRequest:
+    """``request`` with its wall slice removed, so two legs' asks can be compared word for word.
+
+    Each leg is bounded by its own slice - an absolute ``deadline`` and, since #2124, the cap that
+    slice stamps on ``budget.max_seconds`` - so those two fields are the only difference a switch
+    is allowed to make. Everything the Core actually asked for must match exactly.
+    """
+    return replace(request, deadline=None, budget=replace(request.budget, max_seconds=None))
+
+
 def test_the_switch_only_decides_who_is_asked_first() -> None:
     """§20 Q12: a preference is not a fact standard, so it cannot re-cut the question.
 
     The same business ask reaches whichever engine the switch asks first — instructions, question,
     labelled context, shape, budget and labels included — and the other engine is not asked at
     all. The switch is therefore an order, not an edit: nothing here can lower an action threshold
-    or soften what the Core asks for. Only each leg's own deadline slice may differ.
+    or soften what the Core asks for. Only each leg's own wall slice may differ: the absolute
+    deadline and the cap that slice stamps on ``budget.max_seconds`` (#2124).
     """
     request = _rich_ask()
     local_first_api, local_first_local = Leg("api"), Leg("local")
@@ -371,12 +394,15 @@ def test_the_switch_only_decides_who_is_asked_first() -> None:
 
     (local_saw,) = local_first_local.seen
     (api_saw,) = api_only_api.seen
-    assert replace(local_saw, deadline=None) == replace(api_saw, deadline=None), (
+    assert _without_slice(local_saw) == _without_slice(api_saw), (
         "the switch changed the request, not only the order"
     )
     assert local_saw.question == request.question
     assert local_saw.context == request.context
     assert local_saw.sensitivity == request.sensitivity
+    window = attempt_window(local_wait(request, _view().settings))
+    assert local_saw.budget.max_seconds == pytest.approx(window), "capped at its own slice"
+    assert api_saw.budget == request.budget, "the API leg keeps the caller's own budget"
     # The preference really was the only difference: each state asked one engine and not the other.
     assert local_first_api.seen == []
     assert api_only_local.seen == []
@@ -389,12 +415,71 @@ def test_a_local_timeout_switches_once_to_the_api() -> None:
     """§20 R03: the local model is the API's availability fallback (§11.1).
 
     Dial 0 prefers the local engine and does not guard it: when it fails, the API answers, under
-    the same permissions and budget the ask already carried.
+    the same permissions and budget the ask already carried. The local leg gets one retry before
+    that (#2125), and it is the *second* failure that switches.
     """
     api = Leg("api")
     local = Leg("local", error=TransientInferenceError("local engine is not running"))
     answer = _run(_router(api, local, _view()))
     assert answer.provenance.adapter == "api"
+    assert len(local.seen) == 2, "one retry before the switch, and no more"
+    assert len(api.seen) == 1
+    assert answer.calls == 3, "both local attempts and the API call are in the cost basis"
+
+
+def test_one_dropped_local_call_is_retried_locally_and_never_reaches_the_api() -> None:
+    """#2125: the local leg has the retry level every paid engine already had.
+
+    A model load on first use, a cold-start read timeout, a daemon restart - each is one dropped
+    loopback call, and without a retry each one moved the ask to the paid API with the owner's
+    context in it. One retry answers this, inside the local slice, and the failed attempt is still
+    part of the answer's cost basis.
+    """
+
+    class Flaky(Leg):
+        """A local leg whose first send is dropped while the model loads."""
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            if not self.seen:
+                self.seen.append(request)
+                raise TransientInferenceError("the model is loading")
+            return await super().ask(request)
+
+    api, local, stats = Leg("api"), Flaky("local"), SwitchStats()
+    answer = _run(_router(api, local, _view(), stats=stats))
+
+    assert answer.provenance.adapter == "local", "the retry answered; nothing switched"
+    assert api.seen == []
+    assert len(local.seen) == 2
+    assert answer.calls == 2, "the dropped send is in the cost basis"
+    counts = stats.snapshot()
+    assert (counts.switched, counts.reasons, counts.answered_local) == (0, {}, 1)
+
+
+def test_a_queue_timeout_switches_at_once_without_a_retry() -> None:
+    """#2125: nothing was sent, so a retry would only queue behind the send that held the slot."""
+    api = Leg("api")
+    local = Leg("local", error=LocalQueueTimeoutError("the inference slot was busy"))
+    answer = _run(_router(api, local, _view()))
+
+    assert answer.provenance.adapter == "api"
+    assert len(local.seen) == 1, "the queue timeout is not retried"
+    assert len(api.seen) == 1
+
+
+def test_a_slice_too_short_for_the_backoff_switches_without_a_retry() -> None:
+    """#2125's last bound: no retry starts when its wait would outlast the slice.
+
+    ``CallPolicyAgent``'s own rule (``delay >= remaining``) applies to the local leg like any
+    other. A leg that already used most of a two-second slice switches on its first failure rather
+    than spending the rest of the slice asleep.
+    """
+    clock = Clock()
+    api = Leg("api")
+    local = Spends("local", clock=clock, seconds=1.5, error=TransientInferenceError("down"))
+    answer = _run(_router(api, local, _view(seconds=7.0), clock=clock))
+
+    assert answer.text == "from api"
     assert len(local.seen) == 1
     assert len(api.seen) == 1
 
@@ -415,10 +500,10 @@ def test_an_unmeasured_local_leg_keeps_the_apis_cache_counts() -> None:
 def test_a_failure_raised_after_an_unmeasured_leg_states_a_bound() -> None:
     """#2073: the error the caller sees must not present an earlier leg's spend as complete.
 
-    Every leg fails, so the loop's own exit hands its spend to the last error. The local leg
-    reported 7 in and 3 out; the API leg then reported nothing at all, which leaves its part of
-    the spend unknown — not a measured zero — so the total carried out is a lower bound and says
-    so, exactly as a successful reply's does.
+    Every leg fails, so the loop's own exit hands its spend to the last error. The local leg was
+    asked twice (#2125: one retry) and reported 7 in and 3 out each time; the API leg then reported
+    nothing at all, which leaves its part of the spend unknown — not a measured zero — so the total
+    carried out is a lower bound and says so, exactly as a successful reply's does.
     """
     local_error = TransientInferenceError("local engine is not running")
     local_error.usage = Usage(input_tokens=7, output_tokens=3, cost_known=True)
@@ -428,7 +513,7 @@ def test_a_failure_raised_after_an_unmeasured_leg_states_a_bound() -> None:
         _run(_router(api, local, _view()))
     spent = raised.value.usage
     assert spent is not None, "what the local leg reported is still the caller's to record"
-    assert (spent.input_tokens, spent.output_tokens) == (7, 3)
+    assert (spent.input_tokens, spent.output_tokens) == (14, 6), "both local attempts are counted"
     assert spent.cost_known is False, "the API leg reported nothing, so the total is a bound"
 
 
@@ -442,13 +527,17 @@ def test_a_clearance_refusal_still_tries_the_other_target() -> None:
 
 
 def test_both_targets_failing_raises_the_last_failure_and_never_loops() -> None:
-    """§20 R07/R08: the second failure ends the ask; neither target is asked again."""
+    """§20 R07/R08: the second failure ends the ask; neither target is asked again.
+
+    Each leg's own retry level stays inside that leg (#2125): the local leg gets one retry, the
+    API leg has the plain policy here, and the ask ends after the API's first failure.
+    """
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local", error=TransientInferenceError("local is down"))
     router = _router(api, local, _view())
     with pytest.raises(TransientInferenceError, match="api is down"):
         _run(router)
-    assert (len(local.seen), len(api.seen)) == (1, 1), "two attempts, never a third"
+    assert (len(local.seen), len(api.seen)) == (2, 1), "two local attempts, one API, no loop"
 
 
 def test_zero_switches_allowed_keeps_the_first_target_only() -> None:
@@ -631,7 +720,8 @@ def test_a_cancelled_reply_starts_no_second_call_and_is_not_remembered() -> None
         return api, local, again.text
 
     api, local, text = asyncio.run(scenario())
-    assert len(local.seen) == 2, "the first target was asked once in each phase"
+    # One send in the cancelled phase, then the local leg's one retry and the switch (#2125).
+    assert len(local.seen) == 3, "the first target was asked once, then twice in the second phase"
     assert text == "from api", "the next ask still switches: nothing about the cancel was kept"
     assert len(api.seen) == 1
 
@@ -650,7 +740,7 @@ def test_a_cancel_still_ends_an_api_wait_that_has_no_deadline() -> None:
         router = _router(api, local, _view(seconds=30.0), clock=Clock(), stats=stats)
         reply = asyncio.create_task(router.ask(_ask()))
         await asyncio.wait_for(api.waiting.wait(), 1.0)
-        assert len(local.seen) == 1, "the switch already happened; this waits on the API"
+        assert len(local.seen) == 2, "the switch already happened; this waits on the API"
         reply.cancel()
         with pytest.raises(asyncio.CancelledError):
             await reply
@@ -693,6 +783,52 @@ def test_a_generous_background_budget_never_widens_the_owners_figure() -> None:
     assert local_wait(ask, _view().settings) == pytest.approx(BACKGROUND_LOCAL_SECONDS)
     short = replace(ask, budget=AskBudget(max_seconds=20))
     assert local_wait(short, _view(background=45.0).settings) == pytest.approx(20.0)
+
+
+@pytest.mark.parametrize(
+    ("task", "budget", "owner_window", "deadline_after"),
+    [
+        ("converse.reply", None, None, None),
+        ("converse.reply", 30, None, None),
+        ("converse.reply", 600, None, None),
+        ("converse.reply", 600, 600, 60),
+        ("ingest.extract", None, None, None),
+        ("ingest.extract", 30, None, None),
+        ("ingest.extract", 600, None, None),
+        ("ingest.extract", None, 600, None),
+        ("ingest.extract", 600, 600, 60),
+    ],
+)
+def test_the_slice_the_router_grants_is_the_bound_the_adapter_really_gets(
+    task: str, budget: int | None, owner_window: float | None, deadline_after: float | None
+) -> None:
+    """#2124: one number reaches both ends, instead of two that happen to agree.
+
+    The router used to stamp the transport's cap only for a background ask with an explicitly
+    configured owner window - and that setting defaults to ``None``. On a default deployment the
+    local send was therefore cut at the adapter's own 120 s default while the router waited 300 s,
+    and the cut looked like a transient timeout that switched to the paid API. The slice now
+    reaches the physical client on every path, so what the leg is granted and what the adapter
+    enforces are the same figure by construction.
+    """
+    api, local = Leg("api"), Leg("local")
+    view = _view(background=owner_window)
+    deadline = NOW + timedelta(seconds=deadline_after) if deadline_after is not None else None
+    request = replace(_ask(), task=task, budget=AskBudget(max_seconds=budget), deadline=deadline)
+    _run(_router(api, local, view, clock=Clock()), request)
+
+    wait = local_wait(request, view.settings)
+    if deadline is not None:
+        wait = min(wait, (deadline - NOW).total_seconds())
+    granted = attempt_window(wait)
+    (saw,) = local.seen
+    assert granted >= MIN_SLICE_SECONDS, "the leg is started, so the slice is a real bound"
+    assert saw.budget.max_seconds == pytest.approx(granted), "the transport hears the same slice"
+    assert saw.deadline == (
+        deadline
+        if deadline and deadline < NOW + timedelta(seconds=granted)
+        else NOW + timedelta(seconds=granted)
+    )
 
 
 @pytest.mark.parametrize(
@@ -770,7 +906,7 @@ def test_a_queued_turn_never_regains_the_time_it_already_spent() -> None:
     bounded = NOW + timedelta(seconds=25)
     _run(router, _ask(deadline=bounded))
     seen = local.seen + api.seen
-    assert len(seen) == 2
+    assert len(seen) == 3, "the local leg's retry (#2125), then the API"
     assert all(request.deadline is not None for request in seen)
     # Neither leg may be given time the turn no longer has, and the local leg is capped at its
     # own wait rather than at the whole remaining bound.
@@ -792,18 +928,18 @@ def test_a_turn_with_no_time_left_never_starts_a_leg() -> None:
 def test_a_caller_deadline_still_covers_both_legs() -> None:
     """B02/B03: an expiry the caller really set is not recomputed for the backup leg.
 
-    The local target spends 20 s before it fails. The API may then be tried, and it keeps the
-    caller's own instant — an absolute deadline the local leg was already measured against — rather
-    than being handed a fresh share of it. What §8.3.3 rules out is the other direction: the local
-    phase's spend must not decide what the API has left.
+    The local target spends 12 s on each of its two attempts (#2125) before it fails. The API may
+    then be tried, and it keeps the caller's own instant — an absolute deadline the local leg was
+    already measured against — rather than being handed a fresh share of it. What §8.3.3 rules out
+    is the other direction: the local phase's spend must not decide what the API has left.
     """
     clock = Clock()
     down = TransientInferenceError("the first target went away")
     api = Leg("api")
-    local = Spends("local", clock=clock, seconds=20.0, error=down)
+    local = Spends("local", clock=clock, seconds=12.0, error=down)
     deadline = NOW + timedelta(seconds=30)
     _run(_router(api, local, _view(seconds=30), clock=clock), _ask(deadline=deadline))
-    assert (len(local.seen), len(api.seen)) == (1, 1)
+    assert (len(local.seen), len(api.seen)) == (2, 1)
     assert local.seen[0].deadline is not None
     assert local.seen[0].deadline <= deadline
     assert api.seen[0].deadline == deadline, "the caller's own bound, not the local leg's leftover"
@@ -876,8 +1012,9 @@ def test_a_switch_re_sends_the_frozen_prompt_unchanged() -> None:
     _run(router, frozen)
     first, second = local.seen[0], api.seen[0]
     assert second is not first
-    assert replace(second, deadline=first.deadline) == first, "only the deadline differs per leg"
+    assert _without_slice(second) == _without_slice(first), "only the wall slice differs per leg"
     assert replace(second, deadline=None) == frozen, "nothing was reduced, trimmed or restamped"
+    assert local.seen[1].question == first.question, "the retry asks the same words again (#2125)"
 
 
 def test_a_rich_ask_reaches_the_api_leg_unrewritten() -> None:
@@ -899,14 +1036,19 @@ def test_a_rich_ask_reaches_the_api_leg_unrewritten() -> None:
     _run(router, frozen)
 
     (api_saw,) = api.seen
-    (local_saw,) = local.seen
+    local_saw, retry = local.seen
+    assert [retry.instructions, retry.question, retry.context] == [
+        frozen.instructions,
+        frozen.question,
+        frozen.context,
+    ], "the one retry re-sends the same words (#2125)"
     assert local_saw.instructions == frozen.instructions
     assert local_saw.question == frozen.question
     assert local_saw.shape == frozen.shape
     assert [block.label for block in local_saw.context] == ["NOW", "SURFACE_EXTERNAL"]
     assert local_saw.context == frozen.context
     assert local_saw.sensitivity == frozen.sensitivity
-    assert replace(api_saw, deadline=local_saw.deadline) == local_saw, "the API leg saw a rewrite"
+    assert _without_slice(api_saw) == _without_slice(local_saw), "the API leg saw a rewrite"
 
 
 # --- what the owner can see afterwards (#773 §16) -----------------------------------------
@@ -1085,7 +1227,7 @@ def test_a_local_failure_does_not_open_the_api_to_a_label_it_may_not_see() -> No
         _run(router, _ask(sensitivity=frozenset({"health"})))
 
     assert inner.seen == [], "a failed local leg is not a clearance for the API"
-    assert len(local.seen) == 1
+    assert len(local.seen) == 2, "the local leg's own retry is local, so the labels stay local"
 
 
 def test_a_provider_saved_mid_ask_is_never_asked_for_the_old_ask() -> None:
@@ -1114,7 +1256,7 @@ def test_a_provider_saved_mid_ask_is_never_asked_for_the_old_ask() -> None:
 
     assert second.seen == [], "the provider saved mid-ask is never asked about the old ask"
     assert first.seen == [], "the frozen binding is gone, so it is not sent either"
-    assert len(local.seen) == 1, "the local leg was tried once, as the dial asked"
+    assert len(local.seen) == 2, "the local leg's own retry, then the binding check ends the ask"
 
 
 # --- nothing runs beside the answer (§8.3.4): one engine per ask, no comparison ------------
@@ -1739,6 +1881,27 @@ def test_with_no_api_peer_a_slow_local_leg_is_still_asked() -> None:
     assert local.seen != []
 
 
+def test_a_slow_verdict_expires_so_a_recovered_leg_is_tried_again() -> None:
+    """#2116: exclusion cannot be for the life of the process.
+
+    While the filter keeps the local leg out no local send happens, so no new sample arrives to
+    push the old ones out of the window: an engine that got fast again stayed excluded forever, and
+    the only recovery was a restart. Once the samples are older than the window's age they stop
+    counting, the fresh count falls below the floor, and the switch's order stands again.
+    """
+    clock = Clock()
+    view = _view()
+    spans = LocalSpans(
+        identity=_local_identity(view), build=view.local.runtime_version, clock=clock
+    )
+    for _ in range(MIN_SPANS):
+        spans.record(LOCAL_WAIT + 1)
+    router = _router(Leg("api"), Leg("local"), view, clock=clock, spans=spans)
+    clock.now += timedelta(seconds=SPAN_MAX_AGE_SECONDS + 1)
+    answer = _run(router)
+    assert answer.text == "from local", "no fresh sample condemns it, so it is a candidate again"
+
+
 def test_the_deadline_filter_reads_sends_and_not_the_machine() -> None:
     """§20 B12's pressure reading narrows the offer and cannot reach this forecast (latency.py).
 
@@ -1771,9 +1934,11 @@ def test_a_local_send_is_timed_even_when_it_fails() -> None:
     )
     answer = _run(router)
     assert answer.text == "from api"
-    assert len(spans) == 1
-    assert spans.values()[0] == pytest.approx(16.0)
-    assert spans.over_slice(LOCAL_WAIT) is False  # one sample is below the floor
+    # One span per send (#2125): the failed attempt and the retry are each 16 s, not one 32 s
+    # "engine" that never existed.
+    assert len(spans) == 2
+    assert spans.values() == (pytest.approx(16.0), pytest.approx(16.0))
+    assert spans.over_slice(LOCAL_WAIT) is False  # two samples are below the floor
 
 
 # --- a window belongs to one engine (E04) ---------------------------------------------------
@@ -1801,6 +1966,7 @@ def _router_over(
         state=lambda: state.view,
         clock=Clock(),
         spans=spans,
+        sleep=_no_backoff,
     )
 
 

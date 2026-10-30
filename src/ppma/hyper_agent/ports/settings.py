@@ -339,7 +339,10 @@ class LocalEngineView(BaseModel):
 
     Separate from the installation's loaded window and measured input room. The router reserves
     output/framing inside this window; it must not present this request as a measurement.
-    ``None`` keeps the legacy/external-provider admission rules.
+    ``None`` keeps the legacy/external-provider admission rules, and for the native Ollama client
+    it now also means "no window this build can size" (#2113): the request omits ``num_ctx`` so the
+    daemon runs on its own default, and the router makes no room claim rather than reading the old
+    4096 fallback as a measurement.
     """
     media: tuple[str, ...] | None = None
     """The media classes the bound local model reads, when this build's catalog is where it came

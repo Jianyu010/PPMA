@@ -9,19 +9,28 @@ first attempt and only then hand the question to the API, which is the "wait for
 then consider a backup" behaviour §20 B12 forbids.
 
 So the router measures its own local sends and this module answers one question about them: does the
-observed local leg fit inside one attempt's slice? The measurement is the foreground send itself,
-start and end read from the router's clock, which means the first slow sample after a cold start is
+observed local leg fit inside one attempt's slice? The measurement is the inference itself, start
+and end read from the router's clock, which means the first slow sample after a cold start is
 included rather than being excluded as a warm-up oddity - a cold start is exactly what the doc lists
 as a latency signal (§10.1), and hiding it would make the forecast optimistic in the one case that
 hurts most.
 
 Three limits keep the answer honest:
 
-* A window, so a machine that was slow last week stops deciding today - for as long as the window
-  keeps being fed. Nothing is persisted; this is a running observation of this process, and a
-  restart forgets it. Note what the window cannot do on its own: while the filter is keeping the
-  local leg out, no local send happens, so no sample arrives to age the old ones out. The window is
-  what makes a *recovering* leg visible again once something asks it, not a clock that expires.
+* A window with an age, so a machine that was slow last week stops deciding today even when nothing
+  asks the leg any more (#2116). The window alone could not do that: while the filter keeps the
+  local leg out, no local send happens, so no sample arrives to age the old ones out, and a leg that
+  recovered on its own stayed excluded for the life of the process. Samples older than
+  ``SPAN_MAX_AGE_SECONDS`` are therefore not counted at all; when fewer than ``MIN_SPANS`` fresh
+  ones remain the filter makes no claim and the leg is tried again. Nothing is persisted; this is
+  a running observation of this process, and a restart forgets it.
+
+  A span is the inference, not the queue. ``LocalInferenceSlot`` serializes every local send, so a
+  send that waited behind a converse reply is not evidence about this engine: the wait is measured
+  where the slot is acquired (``ollama_client``) and reported through :func:`observing` /
+  :func:`note_inference`, so a 3 s inference behind 30 s of queueing is recorded as 3 s rather than
+  as a 33 s engine. A leg whose client reports no span keeps the whole-send figure the router
+  measures, which is the old behaviour and remains honest for an engine with no queue.
 * One engine. A span is a measurement of one model on one build, so the window carries the
   :class:`EngineIdentity` and runtime build its samples were taken on and starts empty when either
   changes (§20 E04: what was measured about one model is never inherited by another, and the case
@@ -47,12 +56,25 @@ not model the API leg either: that leg's own slice is not observed here.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 from ppma.hyper_agent.ports.types import EngineIdentity
 
 SPAN_WINDOW = 32
 """How many recent local sends one process remembers; older ones fall out of the window."""
+
+SPAN_MAX_AGE_SECONDS = 15 * 60.0
+"""How long a sample stays evidence: older ones are not counted, so a recovered leg returns (#2116).
+
+Fifteen minutes is longer than any local attempt slice (the owner's 300 s background wait at the
+outside) and shorter than the time it takes a swap or a memory-pressure window to pass, which is
+the point: the filter has to stop condemning an engine nobody has asked recently, without giving up
+on evidence that is still about the engine as it is now.
+"""
 
 MIN_SPANS = 5
 """Below this many observations the filter claims nothing, so one slow answer condemns nothing."""
@@ -110,6 +132,12 @@ class LocalSpans:
     part of the same change. ``identity`` is ``None`` until someone says which engine the samples
     belong to; :meth:`retarget` says so, and empties the window when the answer changes, since
     samples that cannot be attributed to this engine must not decide for it.
+
+    Every sample carries when it was taken, and a sample older than ``SPAN_MAX_AGE_SECONDS`` is not
+    counted by :meth:`over_slice`` (#2116): while the filter keeps the local leg out no new sample
+    arrives, so without an age the window could never notice that the engine recovered. A record
+    made without a clock keeps no time and is therefore always counted, which is what a caller that
+    does not age its window asked for.
     """
 
     def __init__(
@@ -118,13 +146,15 @@ class LocalSpans:
         *,
         identity: EngineIdentity | None = None,
         build: str | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         if window < 1:
             raise ValueError("the span window holds at least one observation")
         self._window = window
-        self._spans: deque[float] = deque(maxlen=window)
+        self._spans: deque[tuple[datetime | None, float]] = deque(maxlen=window)
         self._identity = identity
         self._build = build
+        self._clock = clock
 
     @property
     def identity(self) -> EngineIdentity | None:
@@ -159,24 +189,122 @@ class LocalSpans:
         self._build = build
         return emptied
 
-    def record(self, seconds: float) -> None:
+    def record(self, seconds: float, *, at: datetime | None = None) -> None:
         """Keep one send's duration; a negative value is a clock that moved backwards, not a span.
 
         A span is what the router measured between two clock reads, so a value below zero means the
         clock is not monotonic. It is dropped rather than recorded, since a negative duration would
-        pull the percentile down and make a slow leg look fast.
+        pull the percentile down and make a slow leg look fast. ``at`` is when the sample was taken;
+        without it this window's own clock is read, and a window built without one keeps the sample
+        untimed (always counted).
         """
         if seconds < 0:
             return
-        self._spans.append(seconds)
+        if at is None and self._clock is not None:
+            at = self._clock()
+        self._spans.append((at, seconds))
 
     def values(self) -> tuple[float, ...]:
         """The spans still in the window, oldest first."""
-        return tuple(self._spans)
+        return tuple(seconds for _, seconds in self._spans)
+
+    def fresh(
+        self, now: datetime | None = None, *, max_age: float = SPAN_MAX_AGE_SECONDS
+    ) -> tuple[float, ...]:
+        """The spans young enough to still be evidence about the engine as it is now (#2116).
+
+        A sample with no time is counted: the caller chose not to age this window, and dropping it
+        would make "I did not record when" read as "that send is too old".
+        """
+        moment = now if now is not None else (self._clock() if self._clock is not None else None)
+        if moment is None:
+            return self.values()
+        limit = timedelta(seconds=max_age)
+        return tuple(
+            seconds for taken, seconds in self._spans if taken is None or moment - taken <= limit
+        )
 
     def __len__(self) -> int:
         return len(self._spans)
 
-    def over_slice(self, ceiling: float, *, minimum: int = MIN_SPANS) -> bool:
-        """``over_slice`` over this window, so a caller need not pass the values through."""
-        return over_slice(self._spans, ceiling, minimum=minimum)
+    def over_slice(
+        self,
+        ceiling: float,
+        *,
+        now: datetime | None = None,
+        max_age: float = SPAN_MAX_AGE_SECONDS,
+        minimum: int = MIN_SPANS,
+    ) -> bool:
+        """``over_slice`` over this window's fresh samples, so a caller need not pass values in."""
+        return over_slice(self.fresh(now, max_age=max_age), ceiling, minimum=minimum)
+
+
+@dataclass(slots=True)
+class LocalSpanScope:
+    """The window a local send in flight reports its own inference time to (#2116).
+
+    The router opens one around an interactive local ask and the local client notes the inference
+    it measured inside it. ``reported`` counts the figures the client produced, so a caller can
+    tell whether *this* send was measured or only an earlier one was: a local ask that failed once
+    and answered on its retry has two sends, and each is timed on its own (#2125).
+    """
+
+    spans: LocalSpans
+    reported: int = field(default=0)
+
+    @property
+    def recorded(self) -> bool:
+        """Whether the client reported any figure inside this scope at all."""
+        return self.reported > 0
+
+
+_SPAN_SCOPE: ContextVar[LocalSpanScope | None] = ContextVar("ppma_local_span_scope", default=None)
+
+
+@contextmanager
+def observing(spans: LocalSpans) -> Iterator[LocalSpanScope]:
+    """Open a span scope for one local ask: the client's own inference time wins over the send."""
+    scope = LocalSpanScope(spans)
+    token = _SPAN_SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _SPAN_SCOPE.reset(token)
+
+
+def note_inference(seconds: float) -> bool:
+    """Record one send's inference time if a span scope is open; ``False`` when none is.
+
+    Called by the local client with the time between acquiring the inference slot and the response
+    finishing, so queueing behind another send is not charged to the engine. It is a no-op outside
+    a span scope, which is every call the router does not time (a background ask, a direct client
+    call in a test).
+    """
+    scope = _SPAN_SCOPE.get()
+    if scope is None:
+        return False
+    scope.spans.record(seconds)
+    scope.reported += 1
+    return True
+
+
+@contextmanager
+def timed_send(spans: LocalSpans, clock: Callable[[], datetime]) -> Iterator[None]:
+    """Time one local send, unless the client reported this send's inference itself (#2116).
+
+    Opened around a single attempt, not the whole retry sequence (#2125): an ask that failed once
+    and answered on the retry made two sends of real duration, and recording their sum as one span
+    would describe an engine that takes twice as long as it does. With no span scope open - a
+    background ask, a direct call - nothing is recorded at all.
+    """
+    scope = _SPAN_SCOPE.get()
+    if scope is None:
+        yield
+        return
+    before = scope.reported
+    started = clock()
+    try:
+        yield
+    finally:
+        if scope.reported == before:
+            spans.record((clock() - started).total_seconds())

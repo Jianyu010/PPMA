@@ -30,9 +30,6 @@ from pathlib import Path
 
 from ppma.hyper_agent.ports.local_install import HardwareSnapshot
 
-_UNKNOWN_MEMORY = 0
-"""What the probe reports when the platform will not say. Filters every memory-hungry offer."""
-
 _PRESSURE_NORMAL = "normal"
 _PRESSURE_TIGHT = "tight"
 _UNKNOWN_PRESSURE = "unknown"
@@ -42,16 +39,59 @@ _RESERVE_FLOOR = 4 * 1024**3
 """The floor of the reserve §8.5 line 208 names: ``max(4 GiB, 25% of RAM)``."""
 
 
-def _total_memory() -> int:
-    """Physical memory in bytes, or ``0`` when this platform will not report it.
+def _windows_memory() -> int | None:
+    """Physical memory in bytes from ``GlobalMemoryStatusEx``, or ``None`` if Windows will not say.
 
-    ``sysconf`` answers on macOS and Linux, including Apple silicon; Windows is left at ``0`` on
-    purpose rather than reaching for an API this build does not ship.
+    Windows is not optional here (#2113): ``os.sysconf`` does not exist there, so leaving this
+    platform unread made *every* local model look like a 4K one - the window arithmetic below fell
+    back to the smallest answer for a machine that may have 32 GB, and the router then refused
+    background work the box could have run. One read-only kernel call, the same timidity as every
+    other probe here: nothing is started, written or asked of a model.
     """
     try:
-        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+        import ctypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        # ``windll`` exists on Windows builds of CPython only, so it is looked up rather than named:
+        # the static types this file is checked against have no attribute for it.
+        windll = getattr(ctypes, "windll", None)
+        if windll is None or not windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None
+        return int(status.ullTotalPhys) or None
     except (AttributeError, OSError, ValueError):
-        return _UNKNOWN_MEMORY
+        return None
+
+
+def total_memory() -> int | None:
+    """Physical memory in bytes, or ``None`` when this platform will not report it (#2113).
+
+    ``sysconf`` answers on macOS and Linux, including Apple silicon; Windows answers through
+    :func:`_windows_memory`. ``None`` is "not known", never ``0``: a caller deciding whether a model
+    fits must be able to tell "this machine has no memory" (impossible) from "nobody said", and a
+    zero that means unknown has already been read as a measurement in one place that matters - the
+    per-request window, where it selected 4096 for every model on every Windows box.
+    """
+    if sys.platform == "win32":
+        return _windows_memory()
+    try:
+        value = int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    except (AttributeError, OSError, ValueError):
+        return None
+    return value or None
 
 
 def _darwin_pressure() -> str:
@@ -84,7 +124,7 @@ def _darwin_pressure() -> str:
     return _UNKNOWN_PRESSURE
 
 
-def _linux_pressure(memory: int) -> str:
+def _linux_pressure(memory: int | None) -> str:
     """Free memory against the reserve the handoff names: ``max(4 GiB, 25% of RAM)`` (line 208).
 
     ``MemAvailable`` is the kernel's own estimate of what a new workload could take without
@@ -98,12 +138,12 @@ def _linux_pressure(memory: int) -> str:
         free = int(available.split()[1]) * 1024
     except (OSError, ValueError, IndexError, StopIteration):
         return _UNKNOWN_PRESSURE
-    if memory <= 0:
+    if memory is None or memory <= 0:
         return _UNKNOWN_PRESSURE
     return _PRESSURE_TIGHT if free < max(_RESERVE_FLOOR, memory // 4) else _PRESSURE_NORMAL
 
 
-def _memory_pressure(memory: int) -> str:
+def _memory_pressure(memory: int | None) -> str:
     """Whether this machine is short of memory *right now* (§8.5 line 206, §20 B12).
 
     Pressure is weather, like free disk: it moves while the chooser is open, so it is read at every
@@ -154,7 +194,7 @@ def probe(volume: Path | None = None) -> HardwareSnapshot:
     """
     machine = platform.machine() or "unknown"
     accelerator = _accelerator(machine)
-    memory = _total_memory()
+    memory = total_memory()
     free = _free_disk(volume)
     cpu_count = max(1, os.cpu_count() or 1)
     return HardwareSnapshot(
@@ -162,7 +202,10 @@ def probe(volume: Path | None = None) -> HardwareSnapshot:
         platform=sys.platform,
         machine=machine,
         cpu_count=cpu_count,
-        memory_bytes=memory,
+        # The snapshot keeps ``0`` for "this platform would not say", which is the field's own
+        # documented sentinel; ``total_memory`` is where the difference from a real zero lives,
+        # and the arithmetic that must not confuse the two reads that function (#2113).
+        memory_bytes=memory or 0,
         free_disk_bytes=free,
         accelerator=accelerator,
         memory_pressure=_memory_pressure(memory),

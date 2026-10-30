@@ -160,13 +160,29 @@ def test_a_direct_answer_keeps_known_cost_and_cache_counters() -> None:
     assert answer.usage == expected
 
 
-@pytest.mark.parametrize("window", [None, 4096, 8192])
-def test_background_window_admission_keeps_output_room(window: int | None) -> None:
+@pytest.mark.parametrize("window", [4096, 8192])
+def test_background_window_admission_keeps_output_room(window: int) -> None:
     api, local = Leg("api"), Leg("local")
     request = replace(_ask(), task="ingest.extract", question="x" * 20_000)
     answer = _run(_router(api, local, _view(enabled=True, window=window)), request)
     assert answer.provenance.adapter == "api"
     assert not local.seen
+
+
+def test_an_unknown_window_makes_no_room_claim_either_way() -> None:
+    """#2113: "nobody told me the window" is not "the window is 4K", for a background ask too.
+
+    The old rule refused every background ask whose room was unknown, which on Windows was every
+    ask, so the local-first switch could never serve background work there. An unknown window now
+    claims nothing: no size limit on the prompt, and no refusal on the strength of a number nobody
+    measured. The foreground ``window=4096`` case above still refuses the same ask, so this is the
+    absence of a claim rather than the absence of the check.
+    """
+    api, local = Leg("api"), Leg("local")
+    request = replace(_ask(), task="ingest.extract", question="x" * 20_000)
+    answer = _run(_router(api, local, _view(enabled=True, window=None)), request)
+    assert answer.provenance.adapter == "local"
+    assert not api.seen
 
 
 def test_background_without_an_admissible_local_or_api_preserves_the_failure() -> None:
@@ -249,14 +265,15 @@ def test_the_local_background_wait_is_explicit_and_cannot_extend_a_caller_bound(
     )
     _run(_router(api, local, view), request)
     # §8.3.3: 300 s background wait, less the reserve, and the engine hears the same figure.
-    assert local.seen[0].budget.max_seconds == 295
+    assert local.seen[0].budget.max_seconds == pytest.approx(295.0)
     assert local.seen[0].deadline == NOW + timedelta(seconds=295)
     limited = replace(request, deadline=NOW + timedelta(seconds=60))
     _run(_router(api, local, view), limited)
     assert limited.deadline is not None
     assert local.seen[1].deadline == NOW + timedelta(seconds=55)
-    # No budget stamp here: the caller's own instant already reaches the physical client.
-    assert local.seen[1].budget.max_seconds is None
+    # #2124: the slice reaches the transport even when only the caller's instant was set, so the
+    # bound and the router's own slice are one number by construction instead of two that agree.
+    assert local.seen[1].budget.max_seconds == pytest.approx(55.0)
     _run(_router(api, local, view), _ask())
     # An interactive ask still uses the interactive wait, whatever the background one says.
     assert local.seen[2].deadline == NOW + timedelta(seconds=120 - 5)
