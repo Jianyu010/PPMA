@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from scripts.ci_upgrade import UpgradeError
+from scripts.ci_upgrade import Server, UpgradeError
 from tests.scenarios import case_checks, install_entrypoint, runner
 from tests.scenarios.schema import Case, _read_yaml
 
@@ -682,6 +682,7 @@ def test_the_rollback_drill_passes_and_writes_the_receipt(
         }
     ]
     assert written["not_promised"] == ["post-backup data changes", "untested platforms"]
+    assert "rollback" not in written, "temporary rollback paths are not durable receipt evidence"
     assert any("ppma restore" in step for step in written["recovery_instructions"])
     assert case_checks.assess(evidence).decided["settles"] is True
 
@@ -825,6 +826,49 @@ def test_an_empty_status_is_not_usable_evidence() -> None:
     assert install_entrypoint._evidence_ok(
         {"status.json": {"state": "idle"}, "ledger.json": {"head": 0}, "feed.json": []}
     )
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_failed_candidate_step_writes_no_rollback_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install_entrypoint, "_settings_kept", lambda home: False)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        ROLLBACK_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert receipt["steps"][2] is False
+    assert not (tmp_path / "evidence" / "rollback.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_candidate_cleanup_failure_fails_the_drill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop = Server.stop
+    calls = 0
+
+    def fail_candidate_stop(server: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise UpgradeError("the candidate did not stop cleanly")
+        stop(server)
+
+    monkeypatch.setattr(Server, "stop", fail_candidate_stop)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert all(receipt["predicates"])
+    assert receipt["hard_invariants"] is False
+    assert "the candidate did not stop cleanly" in (tmp_path / "evidence" / "log.txt").read_text()
 
 
 @pytest.mark.usefixtures("loopback_only")

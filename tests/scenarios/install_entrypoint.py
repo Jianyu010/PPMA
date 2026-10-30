@@ -1144,7 +1144,15 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 and rollback.work_recorded
                 and rollback.evidence
             )
-            if manifest is not None and not rollback_problems and recovery_proved:
+            if (
+                manifest is not None
+                and not rollback_problems
+                and recovery_proved
+                and not problems
+                and not stalls
+                and _settled_count([stable, candidate_phase, rollback]) == 0
+                and steps[2]
+            ):
                 receipt = rollback_receipt(
                     rollback_version=stable_version,
                     checkpoint=str(stable.checkpoint.get("copy")) if stable.checkpoint else "",
@@ -1159,10 +1167,6 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                     "version": candidate_version,
                     "channel": CANDIDATE_CHANNEL,
                     "ref": candidate_ref,
-                }
-                receipt["rollback"] = {
-                    "home": str(rhome),
-                    "data": str(work / "rollback-data"),
                 }
             if receipt is not None:
                 files["rollback.json"] = receipt
@@ -1191,7 +1195,8 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         # Required §7.3 reads must complete on the installed candidate and, for a rollback,
         # on the restored binary. Successful work alone cannot make absent evidence PASS.
         hard = (
-            not stalls
+            not problems
+            and not stalls
             and _settled_count(list(phases)) == 0
             and candidate_phase.evidence
             and (contract != "rollback" or rollback.evidence)
