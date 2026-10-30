@@ -18,7 +18,7 @@ from scripts.ci_cadence_pointer import CAS_REQUIRED_REASON, plan_latest_weekly_p
 
 ZERO = "0" * 40
 POINTER = "refs/tags/latest-weekly-pass"
-_NODE = re.compile(r"[A-Za-z0-9_-]{8,256}\\Z")
+_NODE = re.compile(r"[A-Za-z0-9_-]{8,256}\Z")
 _MUTATION = (
     "mutation($input:UpdateRefsInput!){"
     "updateRefs(input:$input){clientMutationId}}"
