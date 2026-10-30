@@ -213,6 +213,30 @@ def run_cli(*args: str) -> tuple[int, str]:
 
 
 class ManifestTests(unittest.TestCase):
+    def test_v2_requires_current_windows_install_and_controls_signoff(self) -> None:
+        document = json.loads(
+            (ROOT / "docs/specs/release-matrix-v2.json").read_text(encoding="utf-8")
+        )
+        rows, reason = parse_manifest(document)
+        assert reason == ""
+        row = next(row for row in rows if row.id == "windows-install-and-controls")
+        assert row.required
+        assert row.platform == "windows"
+        hashes = {f"{s.id}/{c.id}": h for s, c, h in load_manual_cases(ROOT / "tests/scenarios")}
+        assert row.case == "core-confidence/desktop-install-and-controls"
+        assert row.case_hash == hashes[row.case]
+        report = judge(document, frozen_at=FROZEN)
+        assert statuses(report)[row.id] == "BLOCKED"
+        assert report.payload()["release_allowed"] is False
+
+        evidence = signoff(case=row.case, case_hash=row.case_hash, checked=[1, 2, 3, 4, 5, 6])
+        assert statuses(judge(document, signoffs=[evidence], frozen_at=FROZEN))[row.id] == "PASS"
+        evidence["candidate_sha"] = OTHER
+        assert statuses(judge(document, signoffs=[evidence], frozen_at=FROZEN))[row.id] == "STALE"
+        evidence["candidate_sha"] = SHA
+        evidence["case_hash"] = "e" * 64
+        assert statuses(judge(document, signoffs=[evidence], frozen_at=FROZEN))[row.id] == "STALE"
+
     def test_the_checked_in_manifest_is_valid(self) -> None:
         document = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         rows, reason = parse_manifest(document)
