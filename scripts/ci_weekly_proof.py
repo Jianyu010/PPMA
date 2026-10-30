@@ -553,11 +553,9 @@ def main() -> int:
             output.write(f"Proven Nightly SHA: {result['proven_nightly_sha'] or 'BLOCKED'}\n\n")
             output.write(f"Observed: {result['state']} — {result['reason']}\n\n")
             output.write("Rollback / candidate / stable release: NOT_AUTHORIZED\n")
-    # A BLOCKED/FAIL verdict exits nonzero so the workflow's fail-closed fallback
-    # can tell a deliberate negative verdict from a crashed verifier; the verify
-    # step carries continue-on-error, so the observer stays green and the verdict
-    # lives in proof.json, not in a red run duplicating the source lane (#2155).
-    return 0 if result["state"] == "OBSERVED_PASS" else 1
+    # A completed observation is successful execution even when its verdict is
+    # FAIL/BLOCKED. Crashes remain nonzero and red; proof.json carries the verdict.
+    return 0
 
 
 if __name__ == "__main__":
