@@ -446,6 +446,43 @@ def test_the_schema_probe_reads_a_uv_tool_launchers_interpreter(tmp_path: Path) 
 
 
 @pytest.mark.usefixtures("loopback_only")
+@pytest.mark.parametrize(
+    ("case_yaml", "failed_read"),
+    [(UPGRADE_YAML, 1), (ROLLBACK_YAML, 2)],
+)
+def test_a_failed_required_evidence_read_never_qualifies(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_yaml: Path,
+    failed_read: int,
+) -> None:
+    """A missing §7.3 read cannot become a green upgrade or rollback (#2049 F1)."""
+    original = install_entrypoint._evidence
+    reads = 0
+
+    def fail_one(server: Any, until: float) -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        if reads == failed_read:
+            raise install_entrypoint.UpgradeError("injected required evidence failure")
+        return original(server, until)
+
+    monkeypatch.setattr(install_entrypoint, "_evidence", fail_one)
+    result = _run(
+        tmp_path,
+        monkeypatch,
+        case_yaml,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert reads >= failed_read
+    assert result["hard_invariants"] is False
+    assert "injected required evidence failure" in (tmp_path / "evidence" / "log.txt").read_text()
+    if case_yaml == ROLLBACK_YAML:
+        assert not (tmp_path / "evidence" / "rollback.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
 def test_a_failed_restore_writes_no_rollback_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
