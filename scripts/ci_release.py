@@ -412,6 +412,7 @@ def collected_evidence(frozen: Frozen) -> tuple[list[dict[str, Any]], dict[str, 
             manifest=json.loads(document),
             listed=gh.pages("/actions/artifacts?per_page=100", key="artifacts"),
             fetch=lambda url: _artifact_bytes(gh, url),
+            run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
         )
     except (KeyError, OSError, ValueError, urllib.error.URLError):
         return [], None
