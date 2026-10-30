@@ -8,6 +8,7 @@ import json
 import zipfile
 from datetime import date
 from typing import Any
+from unittest.mock import patch
 
 from scripts import ci_cadence, ci_release_evidence
 
@@ -236,6 +237,13 @@ def test_artifact_run_identity_mismatch_is_not_release_evidence() -> None:
     assert collect((entry, payload)) == ([], None)
     del entry["workflow_run"]
     assert collect((entry, payload)) == ([], None)
+
+
+def test_json_signoff_with_yaml_suffix_needs_no_pyyaml() -> None:
+    document = signoff()
+    with patch.dict("sys.modules", {"yaml": None}):
+        assert ci_release_evidence._load(json.dumps(document), True) == document
+        assert ci_release_evidence._load("verdict: PASS", True) is None
 
 
 def test_a_tampered_artifact_is_not_evidence() -> None:
