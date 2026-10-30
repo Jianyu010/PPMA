@@ -180,6 +180,23 @@ def collect(
         "\n".join(sorted(digests)).encode() + b"\0" + frozen_sha.encode()
     ).hexdigest()
     by_id = {row.id: row for row in rows}
+    # Optional matrix rows remain visible in the report, but cannot become release
+    # gate inputs or affect the required human sign-off aggregate (D10).
+    required_signoffs = [
+        signoff
+        for signoff in signoffs
+        if any(
+            row.required
+            and row.evidence_kind == "manual-signoff"
+            and signoff.get("case") == row.case
+            and signoff.get("case_hash") == row.case_hash
+            and _same_platform(signoff, row.platform)
+            and signoff.get("backend") == row.backend
+            and signoff.get("agent") == row.agent
+            and signoff.get("model") == row.model
+            for row in rows
+        )
+    ]
     return (
         [
             {
@@ -193,9 +210,9 @@ def collect(
                 "real_desktop": _real_desktop(by_id[result.id], receipts, signoffs),
             }
             for result in report.rows
-            if result.id in by_id
+            if result.id in by_id and by_id[result.id].required
         ],
-        _signoff_binding(signoffs, frozen_sha, frozen_digest),
+        _signoff_binding(required_signoffs, frozen_sha, frozen_digest),
     )
 
 
