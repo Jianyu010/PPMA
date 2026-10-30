@@ -202,8 +202,10 @@ class GitHub:
             return None
 
         def rank(item: dict[str, Any]) -> tuple[int, str]:
+            # `soak-<run>-<attempt>` and `missions-<run>-<attempt>-fake`: the attempt leads.
             tail = str(item.get("name", ""))[len(prefix) :]
-            return (int(tail) if tail.isdigit() else 0, str(item.get("created_at") or ""))
+            attempt = re.match(r"\d+", tail)
+            return (int(attempt.group()) if attempt else 0, str(item.get("created_at") or ""))
 
         newest = max(candidates, key=rank)
         try:
@@ -476,9 +478,9 @@ def comment_body(
     attempt: str,
 ) -> str:
     """The one comment: the culprit (or why not), the range, the probes and a re-run command."""
-    command = (
-        f"python3 scripts/ci_bisect.py --from {green} --to {red} --case {json.dumps(case.label)}"
-    )
+    # The hand command probes the node ids themselves (a missions case's label is an identity).
+    target = ",".join(case.nodes) if case.kind == "pytest" and case.nodes else case.label
+    command = f"python3 scripts/ci_bisect.py --from {green} --to {red} --case {json.dumps(target)}"
     if case.kind == "soak":
         command += " --cassette <the night's synthetic cassette>"
     lines = [f"## Nightly culprit bisect (run {run}, attempt {attempt})", ""]

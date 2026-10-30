@@ -333,6 +333,22 @@ def test_a_soak_probe_replays_and_never_records(tmp_path: Path) -> None:
 # --- the comment --------------------------------------------------------------------------------
 
 
+def test_the_hand_command_probes_node_ids_not_a_case_identity() -> None:
+    case = Case("pytest", "meal/night", nodes=("tests/x/test_y.py::TestY::test_night",))
+    body = comment_body(
+        red="f" * 40,
+        green="a" * 40,
+        case=case,
+        verdict=ci_bisect.Verdict("not_bisectable", reason="budget_exhausted"),
+        repo="o/r",
+        pulls=[],
+        run="9",
+        attempt="1",
+    )
+    assert "tests/x/test_y.py::TestY::test_night" in body
+    assert '"meal/night"' not in body.split("### Re-run by hand", 1)[1]
+
+
 def test_the_comment_names_the_culprit_and_its_pull_request() -> None:
     verdict = ci_bisect.Verdict("culprit", sha="d" * 40)
     body = comment_body(
