@@ -1,0 +1,148 @@
+"""Zero-network GraphQL CAS and competing-writer refusals for #1284."""
+
+from __future__ import annotations
+
+import socket
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from scripts.ci_cadence import Decision
+from scripts.ci_cadence_pointer_cas import POINTER, ZERO, attempt_cas, cas_request
+
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+OLD, NEW = "weekly-2026-10-19", "weekly-2026-10-26"
+PROOF = Decision("PASS", "authenticated full Weekly", B, NEW, "f" * 64)
+NODE = "R_kgDONeWJbw"
+
+
+class FakeCAS:
+    def __init__(self, *, pointer: str | None = A, lose_reply: bool = False) -> None:
+        self.pointer = pointer
+        self.lose_reply = lose_reply
+        self.posts: list[dict[str, Any]] = []
+        self.rereads = 0
+
+    def post(self, payload: dict[str, Any]) -> None:
+        self.posts.append(payload)
+        update = payload["variables"]["input"]["refUpdates"][0]
+        expected = update["beforeOid"]
+        actual = self.pointer if self.pointer is not None else ZERO
+        if actual != expected:
+            raise ValueError("CAS conflict: concurrent writer won")
+        self.pointer = update["afterOid"]
+        if self.lose_reply:
+            raise OSError("response lost after atomic commit")
+
+    def read(self) -> str | None:
+        self.rereads += 1
+        return self.pointer
+
+
+def attempt(gh: FakeCAS, **overrides: Any) -> Decision:
+    options: dict[str, Any] = {
+        "post_graphql": gh.post,
+        "read_pointer": gh.read,
+        "repository_node_id": NODE,
+        "proof": PROOF,
+        "checkpoint_refs": {OLD: A, NEW: B},
+        "current_pointer_sha": A,
+        "current_is_ancestor": True,
+        "refs_complete": True,
+        "policy_approved": True,
+    }
+    options.update(overrides)
+    return attempt_cas(**options)
+
+
+def test_exact_server_atomic_precondition_and_no_rest_patch() -> None:
+    gh = FakeCAS()
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        result = attempt(gh)
+    assert result.state == "PASS"
+    assert gh.pointer == B
+    assert gh.rereads == 1
+    assert len(gh.posts) == 1
+    payload = gh.posts[0]
+    assert "updateRefs" in payload["query"]
+    assert payload["variables"]["input"]["repositoryId"] == NODE
+    assert payload["variables"]["input"]["refUpdates"] == [
+        {"name": POINTER, "beforeOid": A, "afterOid": B, "force": False}
+    ]
+    assert "Authorization" not in str(payload)
+
+
+def test_missing_pointer_uses_zero_oid_create_cas() -> None:
+    gh = FakeCAS(pointer=None)
+    result = attempt(gh, current_pointer_sha=None, current_is_ancestor=None)
+    assert result.state == "PASS"
+    assert gh.posts[0]["variables"]["input"]["refUpdates"][0]["beforeOid"] == ZERO
+
+
+def test_lost_reply_rereads_without_retrying() -> None:
+    gh = FakeCAS(lose_reply=True)
+    assert attempt(gh).state == "PASS"
+    assert len(gh.posts) == 1
+    assert gh.rereads == 1
+
+
+def test_stale_writer_cannot_regress_pointer_and_does_not_retry() -> None:
+    gh = FakeCAS(pointer=C)
+    result = attempt(gh)
+    assert result.state == "BLOCKED"
+    assert gh.pointer == C
+    assert len(gh.posts) == 1
+    assert gh.rereads == 1
+
+
+def test_duplicate_event_never_writes() -> None:
+    gh = FakeCAS(pointer=B)
+    result = attempt(gh, current_pointer_sha=B)
+    assert result.state == "PASS"
+    assert gh.posts == []
+    assert gh.rereads == 0
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"policy_approved": False},
+        {"refs_complete": False},
+        {"current_is_ancestor": False},
+        {"current_is_ancestor": None},
+        {"checkpoint_refs": {OLD: A}},
+        {"checkpoint_refs": {OLD: A, NEW: C}},
+        {"checkpoint_refs": {OLD: A, NEW: B, "weekly-2026-11-02": C}},
+        {"proof": Decision("FAIL", "red", B, NEW, "f" * 64)},
+        {"proof": Decision("PASS", "unproved", B, NEW)},
+    ],
+)
+def test_invalid_or_unproved_input_never_calls_graphql(overrides: dict[str, Any]) -> None:
+    gh = FakeCAS()
+    assert attempt(gh, **overrides).state == "BLOCKED"
+    assert gh.posts == []
+    assert gh.rereads == 0
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "node"),
+    [
+        ("short", B, NODE),
+        (A, "short", NODE),
+        (A, A, NODE),
+        (A, B, "bad node id"),
+        (None, B, ""),
+    ],
+)
+def test_malformed_cas_request_is_refused(
+    before: str | None, after: str, node: str
+) -> None:
+    with pytest.raises(ValueError):
+        cas_request(repository_node_id=node, before_sha=before, after_sha=after)
+
+
+def test_bad_node_id_prevents_any_post() -> None:
+    gh = FakeCAS()
+    assert attempt(gh, repository_node_id="bad node id").state == "BLOCKED"
+    assert gh.posts == []
