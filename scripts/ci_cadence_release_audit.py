@@ -61,6 +61,36 @@ def _latest_ref(
     return max(candidates, key=lambda entry: entry[0]) if candidates else None
 
 
+def _read_weekly_checkpoint(gh: Any) -> dict[str, Any]:
+    """Read the newest immutable Weekly ref; this is not an authenticated PASS."""
+    latest = _latest_ref(gh, "weekly-", _WEEKLY)
+    if latest is None:
+        return {"state": "BLOCKED", "reason": "no recorded Weekly checkpoint"}
+    name, ref = latest
+    obj = ref.get("object")
+    if isinstance(obj, Mapping) and obj.get("type") == "tag":
+        tag_sha = obj.get("sha")
+        if not isinstance(tag_sha, str) or SHA.fullmatch(tag_sha) is None:
+            raise ValueError("invalid annotated Weekly ref")
+        tag = gh.call("GET", f"/git/tags/{tag_sha}")
+        if not isinstance(tag, Mapping) or tag.get("tag") != name:
+            raise ValueError("mismatched annotated Weekly tag")
+        obj = tag.get("object")
+    if (
+        not isinstance(obj, Mapping)
+        or obj.get("type") != "commit"
+        or not isinstance(obj.get("sha"), str)
+        or SHA.fullmatch(obj["sha"]) is None
+    ):
+        raise ValueError("invalid Weekly ref object")
+    return {
+        "state": "RECORDED_UNVERIFIED",
+        "tag": name,
+        "sha": obj["sha"],
+        "reason": "immutable ref exists; authenticated checkpoint receipt required",
+    }
+
+
 def _read_weekly_pointer(gh: Any) -> str | None:
     """Read the exact lightweight alias, never infer it from a prefix match."""
     try:
@@ -114,32 +144,7 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
                 }
 
     try:
-        latest = _latest_ref(gh, "weekly-", _WEEKLY)
-        if latest is not None:
-            name, ref = latest
-            obj = ref.get("object")
-            if isinstance(obj, Mapping) and obj.get("type") == "tag":
-                tag_sha = obj.get("sha")
-                if not isinstance(tag_sha, str) or SHA.fullmatch(tag_sha) is None:
-                    raise ValueError("invalid annotated Weekly ref")
-                tag = gh.call("GET", f"/git/tags/{tag_sha}")
-                if not isinstance(tag, Mapping) or tag.get("tag") != name:
-                    raise ValueError("mismatched annotated Weekly tag")
-                obj = tag.get("object")
-            if (
-                not isinstance(obj, Mapping)
-                or obj.get("type") != "commit"
-                or not isinstance(obj.get("sha"), str)
-                or SHA.fullmatch(obj["sha"]) is None
-            ):
-                raise ValueError("invalid Weekly ref object")
-            # A ref is an observation, not a proof digest or a promotion PASS.
-            report["weekly_checkpoint"] = {
-                "state": "RECORDED_UNVERIFIED",
-                "tag": name,
-                "sha": obj["sha"],
-                "reason": "immutable ref exists; authenticated checkpoint receipt required",
-            }
+        report["weekly_checkpoint"] = _read_weekly_checkpoint(gh)
     except (OSError, ValueError, TypeError, KeyError):
         report["weekly_checkpoint"] = {
             "state": "BLOCKED",
@@ -156,6 +161,11 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         checkpoint = report["weekly_checkpoint"]
         if before != after:
             raise ValueError("Weekly pointer changed during inventory")
+        # Bracket the alias reads with a second full Weekly inventory. This
+        # also distinguishes an absent ref from a 404 caused by lost access.
+        # No two separate GitHub reads form an atomic snapshot.
+        if _read_weekly_checkpoint(gh) != checkpoint:
+            raise ValueError("Weekly checkpoint changed during inventory")
         if after is None:
             report["latest_weekly_pointer"] = {
                 "state": "BLOCKED",
