@@ -143,8 +143,10 @@ def test_no_refs_and_no_nightly_are_not_green() -> None:
 
 def test_api_outage_never_promotes_and_never_leaks_exception_text() -> None:
     gh = FakeGitHub()
+
     def broken(method: str, path: str):
         raise OSError("Authorization: Bearer private-token")
+
     gh.call = broken  # type: ignore[method-assign]
     report = inspect(gh, source())
     assert report["weekly_checkpoint"]["state"] == "BLOCKED"
