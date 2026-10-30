@@ -222,6 +222,12 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         if pointer_error:
             raise ValueError("Weekly pointer read failed")
         if before != after:
+            # Preserve the specific CAS race diagnosis in the redacted audit.
+            # This is not a transport or permission failure.
+            report["latest_weekly_pointer"] = {
+                "state": "BLOCKED",
+                "reason": "Weekly pointer changed during inventory",
+            }
             raise ValueError("Weekly pointer changed during inventory")
         if after is None:
             report["latest_weekly_pointer"] = {
@@ -250,7 +256,10 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         # than an alias GET, invalidated both observations. Never expose the
         # transport exception (which can contain credentials) in the receipt.
         checkpoint_reason = report["weekly_checkpoint"].get("reason")
-        if checkpoint_reason in (
+        pointer_reason = report["latest_weekly_pointer"].get("reason")
+        if pointer_reason == "Weekly pointer changed during inventory":
+            reason = pointer_reason
+        elif checkpoint_reason in (
             "Weekly checkpoint rescan unavailable or malformed",
             "initial Weekly checkpoint inventory unavailable or malformed",
             "Weekly checkpoint changed during inventory",
