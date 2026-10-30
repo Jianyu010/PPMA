@@ -165,10 +165,14 @@ def collect(
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     listed = [entry for entry, _ in archives]
     payloads = {entry["archive_download_url"]: body for entry, body in archives}
-    known_runs = runs if runs is not None else {
-        42: trusted_run(42, signoff_run=False),
-        43: trusted_run(43, signoff_run=True),
-    }
+    known_runs = (
+        runs
+        if runs is not None
+        else {
+            42: trusted_run(42, signoff_run=False),
+            43: trusted_run(43, signoff_run=True),
+        }
+    )
     return ci_release_evidence.collect(
         frozen_sha=sha,
         frozen_digest=digest,
@@ -284,9 +288,7 @@ def test_optional_macos_failure_cannot_block_required_signoff() -> None:
             "required": False,
         }
     )
-    optional = signoff(
-        platform={"os": "macos", "session": "interactive-desktop"}, verdict="FAIL"
-    )
+    optional = signoff(platform={"os": "macos", "session": "interactive-desktop"}, verdict="FAIL")
     rows, signed = collect(
         archive(f"manual-signoff-{SHA}-windows", signoff()),
         archive(f"manual-signoff-{SHA}-macos", optional),
