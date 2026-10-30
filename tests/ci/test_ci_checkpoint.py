@@ -13,10 +13,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from scripts.ci_checkpoint import (
     MANIFEST_DIR,
+    TreeUnreadable,
     build,
     digest_of,
+    git_tree,
     main,
     tier_of,
     verify,
@@ -159,21 +163,29 @@ def test_a_missing_manifest_is_a_distinct_blocked() -> None:
 
 
 def test_an_unauthenticated_artifact_is_blocked_never_verified() -> None:
-    manifest = manifest_of(provenance={"authenticated": False, "run_id": 4099, "run_attempt": 1})
+    # build() refuses such a receipt outright (#2100 review F1), so these three start from a sound
+    # manifest and change the field the verifier must catch.
+    manifest = manifest_of()
+    manifest["provenance"] = {"authenticated": False, "run_id": 4099, "run_attempt": 1}
+    reseal(manifest)
     verdict = verify(WEEKLY, tree=FakeTree(), manifest=manifest, today=NOW)
     assert verdict.state == "BLOCKED"
     assert "not authenticated" in verdict.reason
 
 
 def test_a_run_without_identity_is_blocked() -> None:
-    manifest = manifest_of(provenance={"authenticated": True})
+    manifest = manifest_of()
+    manifest["provenance"] = {"authenticated": True}
+    reseal(manifest)
     verdict = verify(WEEKLY, tree=FakeTree(), manifest=manifest, today=NOW)
     assert verdict.state == "BLOCKED"
     assert "run identity" in verdict.reason
 
 
 def test_a_checkpoint_that_did_not_pass_is_blocked() -> None:
-    manifest = manifest_of(verdict="BLOCKED")
+    manifest = manifest_of()
+    manifest["verdict"] = "BLOCKED"
+    reseal(manifest)
     verdict = verify(WEEKLY, tree=FakeTree(), manifest=manifest, today=NOW)
     assert verdict.state == "BLOCKED"
     assert "not PASS" in verdict.reason
@@ -261,3 +273,63 @@ def test_the_cli_builds_then_verifies_against_a_real_tag(tmp_path: Path) -> None
     # ...only the tag's own tree counts, so tag the new commit to see it change.
     _git(tmp_path, "tag", "-f", WEEKLY)
     assert main(["verify", WEEKLY, *argv, "--today", today]) == 2
+
+
+def test_a_receipt_without_a_pin_cannot_build_a_manifest() -> None:
+    """'None' is a non-empty string: a missing pin must stop the build (#2100 review F1)."""
+    for key in ("backend", "model", "judge", "runner_environment"):
+        broken = receipt()
+        del broken["pins"][key]
+        with pytest.raises(ValueError, match=key.replace("_", " ")):
+            build(WEEKLY, tree=FakeTree(), receipt=broken, sha=A)
+    blank = receipt()
+    blank["pins"]["judge"] = "   "
+    with pytest.raises(ValueError, match="judge pin"):
+        build(WEEKLY, tree=FakeTree(), receipt=blank, sha=A)
+    for key in ("version", "verdict"):
+        broken = receipt()
+        del broken[key]
+        with pytest.raises(ValueError, match=key):
+            build(WEEKLY, tree=FakeTree(), receipt=broken, sha=A)
+
+
+def test_a_build_that_cannot_record_its_environment_publishes_nothing(tmp_path: Path) -> None:
+    said = tmp_path / "receipt.json"
+    said.write_text(json.dumps(receipt(pins={"runner_environment": "f" * 64})), encoding="utf-8")
+    out = tmp_path / "manifest.json"
+    code = main(["build", WEEKLY, "--sha", A, "--receipt", str(said), "--out", str(out)])
+    assert code == 3
+    assert not out.exists()
+
+
+def test_a_tree_git_cannot_read_is_blocked_not_stale(tmp_path: Path) -> None:
+    """An empty listing hashes to a valid-looking digest; a failure is not a digest of nothing."""
+    tree = git_tree(tmp_path)  # not a repository at all
+    with pytest.raises(TreeUnreadable):
+        tree.digest(A, ["tests/scenarios"])
+    manifest = build(WEEKLY, tree=FakeTree(), receipt=receipt(), sha=A)
+    verdict = verify(WEEKLY, tree=tree, manifest=manifest, today=NOW)
+    assert verdict.state == "BLOCKED"
+    assert verdict.reason.startswith("missing tag") or "cannot read the tree" in verdict.reason
+
+
+def test_a_build_against_an_unreadable_tree_is_blocked(tmp_path: Path) -> None:
+    said = tmp_path / "receipt.json"
+    said.write_text(json.dumps(receipt()), encoding="utf-8")
+    out = tmp_path / "manifest.json"
+    code = main(
+        [
+            "build",
+            WEEKLY,
+            "--sha",
+            A,
+            "--receipt",
+            str(said),
+            "--out",
+            str(out),
+            "--root",
+            str(tmp_path),
+        ]
+    )
+    assert code == 3
+    assert not out.exists()

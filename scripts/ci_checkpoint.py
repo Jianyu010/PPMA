@@ -63,6 +63,22 @@ def _flat(value: Any) -> str:
     return " ".join(str(value).split())[:MAX_TEXT]
 
 
+def _required(value: Any, name: str) -> str:
+    """A receipt field a manifest cannot be built without; ``None`` is not the string ``'None'``."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"receipt has no {name}")
+    return _flat(value)
+
+
+class TreeUnreadable(ValueError):
+    """The tree at a ref cannot be read: a missing object, a shallow clone, no repository.
+
+    Not the same as a tree that differs: a digest nobody could compute must never be mistaken
+    for a digest of nothing, so this is an error and verification answers ``BLOCKED``, never
+    ``STALE``.
+    """
+
+
 def _moment(value: Any) -> datetime | None:
     """A UTC instant from ISO text, or ``None`` when the text is not one."""
     if not isinstance(value, str):
@@ -134,11 +150,13 @@ def tree_digest(root: Path, ref: str, paths: Sequence[str]) -> str:
     """A stable digest of the tracked entries under ``paths`` at ``ref``.
 
     ``ls-tree`` prints one sorted line per blob — mode, type, blob ID and path — so the digest
-    covers content and layout without depending on a checkout, file times or line endings.
+    covers content and layout without depending on a checkout, file times or line endings. A ref
+    git cannot read raises :class:`TreeUnreadable`: hashing an empty listing would be a digest of
+    nothing, which looks exactly like a sound one.
     """
     listing = _git(root, "ls-tree", "-r", "-z", ref, "--", *paths)
     if listing is None:
-        return ""
+        raise TreeUnreadable(f"cannot read the tree at {_flat(ref)}")
     return hashlib.sha256(listing.encode("utf-8")).hexdigest()
 
 
@@ -328,11 +346,16 @@ def verify(
     if manifest["sha"] != sha:
         return Verdict("STALE", "tag names another SHA", tag, tier, sha, computed)
     pins = manifest["pins"]
-    expected = {
-        "case_tree": tree.digest(tag, [CASE_TREE]),
-        "dependencies": tree.digest(tag, [DEPENDENCIES]),
-        "fixtures": tree.digest(tag, [FIXTURES]),
-    }
+    try:
+        expected = {
+            "case_tree": tree.digest(tag, [CASE_TREE]),
+            "dependencies": tree.digest(tag, [DEPENDENCIES]),
+            "fixtures": tree.digest(tag, [FIXTURES]),
+        }
+    except TreeUnreadable as err:
+        # The manifest's own shape and digest held, but the tag's tree cannot be read here
+        # (a shallow clone, a missing object). That is not proof the checkpoint changed.
+        return Verdict("BLOCKED", _flat(err), tag, tier, sha, computed)
     for key, actual in expected.items():
         if pins[key] != actual:
             return Verdict(
@@ -396,26 +419,29 @@ def build(
     pins = receipt.get("pins")
     if not isinstance(pins, Mapping):
         raise ValueError("receipt has no pins")
+    # A receipt field that is absent or blank stops the build here: flattening it would write the
+    # string "None" (or "") into the manifest, which _structure() accepts as a pin, so a checkpoint
+    # that never recorded its environment would verify as one that did (#2100 review F1).
     manifest: dict[str, Any] = {
         "schema": SCHEMA,
         "tag": tag,
         "sha": sha,
-        "version": _flat(receipt.get("version")),
+        "version": _required(receipt.get("version"), "version"),
         "created_at": created.isoformat(),
         "pins": {
             "case_tree": tree.digest(sha, [CASE_TREE]),
             "dependencies": tree.digest(sha, [DEPENDENCIES]),
             "fixtures": tree.digest(sha, [FIXTURES]),
-            "runner_environment": _flat(pins.get("runner_environment")),
-            "backend": _flat(pins.get("backend")),
-            "model": _flat(pins.get("model")),
-            "judge": _flat(pins.get("judge")),
+            "runner_environment": _required(pins.get("runner_environment"), "runner environment"),
+            "backend": _required(pins.get("backend"), "backend pin"),
+            "model": _required(pins.get("model"), "model pin"),
+            "judge": _required(pins.get("judge"), "judge pin"),
         },
         "artifacts": {
-            _flat(name): _flat(value)
+            _flat(name): _required(value, f"artifact digest for {_flat(name)}")
             for name, value in dict(receipt.get("artifacts") or {}).items()
         },
-        "verdict": _flat(receipt.get("verdict")),
+        "verdict": _required(receipt.get("verdict"), "verdict"),
         "provenance": dict(receipt["provenance"])
         if isinstance(receipt.get("provenance"), Mapping)
         else {},
@@ -423,6 +449,11 @@ def build(
     if tier == "weekly":
         found = WEEKLY.fullmatch(tag)
         manifest["checkpoint_date"] = found.group(1) if found else ""
+    # The manifest is checked against the same structure the verifier applies, before it is
+    # written and hashed: a build either publishes a manifest that can verify or publishes none.
+    unsound = _structure(manifest, tier, tag)
+    if unsound is not None:
+        raise ValueError(f"receipt cannot make a manifest: {unsound}")
     manifest["manifest_sha256"] = digest_of(manifest)
     return manifest
 
