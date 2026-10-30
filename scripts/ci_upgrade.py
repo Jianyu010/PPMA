@@ -72,6 +72,37 @@ IMPORT_FILE = (
         [{"date": "2026-10-01", "note": "Ran 5 km before work."}, {"date": "2026-10-02"}]
     ).encode(),
 )
+MONEY_PROBE = r"""
+import asyncio
+import json
+import sys
+from datetime import UTC, datetime
+from ppma.storage.adapters.monetary_budget import SqliteMonetaryBudget
+
+AT = datetime(2026, 10, 21, 0, 0, tzinfo=UTC)
+
+async def main():
+    async with SqliteMonetaryBudget(sys.argv[1]) as ledger:
+        if sys.argv[2] == "seed":
+            for attempt, amount in (("sent-unknown", 60), ("crash-pending", 20),
+                                    ("verified-cost", 10), ("never-sent", 10)):
+                await ledger.reserve("owner-space", "dispatch-1", attempt, at=AT,
+                                     daily_ceiling=100, dispatch_ceiling=100, amount=amount)
+            await ledger.mark_unknown("sent-unknown")
+            await ledger.settle("verified-cost", actual=10)
+            await ledger.release_unsent("never-sent")
+        balances = []
+        for balance in (await ledger.daily("owner-space", at=AT),
+                        await ledger.dispatch("dispatch-1")):
+            balances.append([balance.unknown, balance.pending, balance.settled, balance.available])
+        statuses = {}
+        for attempt in ("sent-unknown", "crash-pending", "verified-cost", "never-sent"):
+            row = await ledger.get(attempt)
+            statuses[attempt] = row.status if row is not None else None
+        print(json.dumps({"balances": balances, "statuses": statuses}, sort_keys=True))
+
+asyncio.run(main())
+"""
 
 
 class UpgradeError(RuntimeError):
@@ -85,6 +116,9 @@ class SpaceSnapshot:
     events: frozenset[str]
     entries: frozenset[str]
     files: int
+    commands: frozenset[str] = frozenset()
+    open_work: frozenset[str] = frozenset()
+    credentials: int = 0
 
 
 @dataclass
@@ -156,6 +190,15 @@ def snapshot(zipped: bytes) -> SpaceSnapshot:
             events=frozenset(str(row["message"]["id"]) for row in rows("ledger/events.jsonl")),
             entries=frozenset(str(row["key"]) for row in rows("memory/entries.jsonl")),
             files=int((manifest.get("counts") or {}).get("files", 0)),
+            commands=frozenset(str(row["key"]) for row in rows("commands.jsonl")),
+            open_work=frozenset(
+                str(row["key"])
+                for row in rows("state/other.jsonl")
+                if str(row.get("key", "")).startswith("surface/work/")
+                and isinstance(row.get("value"), dict)
+                and row["value"].get("status") == "open"
+            ),
+            credentials=int((manifest.get("left_out") or {}).get("credentials", 0)),
         )
 
 
@@ -168,16 +211,26 @@ def missing(before: SpaceSnapshot, after: SpaceSnapshot) -> list[str]:
         lost.append(f"{len(gone)} of {len(before.entries)} entries")
     if after.files < before.files:
         lost.append(f"{before.files - after.files} of {before.files} imported files")
+    if gone := before.commands - after.commands:
+        lost.append(f"{len(gone)} of {len(before.commands)} commands")
+    if gone := before.open_work - after.open_work:
+        lost.append(f"{len(gone)} of {len(before.open_work)} open work items")
+    if after.credentials < before.credentials:
+        lost.append(f"{before.credentials - after.credentials} of {before.credentials} credentials")
     return lost
 
 
-def seeded_enough(snap: SpaceSnapshot, *, imported: bool) -> list[str]:
+def seeded_enough(snap: SpaceSnapshot, *, imported: bool, full: bool = False) -> list[str]:
     """Why a seeded space is too thin to prove anything (empty: it is not)."""
     problems = []
     if not snap.events:
         problems.append("no events recorded")
     if imported and snap.files < 1:
         problems.append("the imported file is not held")
+    if full and not snap.commands:
+        problems.append("no pending command is held")
+    if full and not snap.open_work:
+        problems.append("no open work is held")
     return problems
 
 
@@ -241,6 +294,21 @@ def sha256_file(path: Path) -> str | None:
     except OSError:
         return None
     return hashlib.sha256(data).hexdigest()
+
+
+def database_sha256(copy: Path, manifest: dict[str, Any] | None) -> str | None:
+    """Digest the database at the manifest's declared safe relative path."""
+    database = manifest.get("database") if manifest is not None else None
+    name = database.get("path", "ppma.sqlite") if isinstance(database, dict) else "ppma.sqlite"
+    if not isinstance(name, str) or not name or "\\" in name or "\0" in name:
+        return None
+    relative = Path(name)
+    if relative.is_absolute() or any(part in {".", ".."} for part in relative.parts):
+        return None
+    path = (copy / relative).resolve()
+    if not path.is_relative_to(copy.resolve()):
+        return None
+    return sha256_file(path)
 
 
 def rollback_refusals(
@@ -383,6 +451,22 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def installed_python(ppma: Path) -> Path:
+    """The interpreter inside an installed venv or uv-tool environment."""
+    sibling = ppma.parent / "python"
+    if sibling.is_file():
+        return sibling
+    try:
+        shebang = ppma.read_text(encoding="utf-8").splitlines()[0]
+    except (OSError, UnicodeError, IndexError):
+        shebang = ""
+    if shebang.startswith("#!"):
+        named = Path(shebang[2:].strip())
+        if named.is_file():
+            return named
+    raise UpgradeError(f"no Python interpreter found for {ppma}")
+
+
 class Server:
     """One ``ppma serve`` on the default path, spoken to over loopback HTTP."""
 
@@ -402,7 +486,7 @@ class Server:
     def schema(self) -> int:
         """The storage schema this server's build reads (its ``SCHEMA_VERSION``)."""
         command = [
-            str(self.ppma.parent / "python"),
+            str(installed_python(self.ppma)),
             "-c",
             "from ppma.storage.adapters.sqlite import SCHEMA_VERSION; print(SCHEMA_VERSION)",
         ]
@@ -528,6 +612,56 @@ class Server:
         ctype = f"multipart/form-data; boundary={boundary}"
         self.expect(202, "POST", f"/_local/imports?space={space}", body, ctype=ctype)
 
+    def mint_credential(self) -> None:
+        """Mint one synthetic app token; only its non-secret export count is compared."""
+        self.expect(
+            200,
+            "PUT",
+            f"/v0/apps/{APP}/manifest",
+            json.dumps({"app": APP, "version": "1.0.0", "display_name": "Upgrade Check"}).encode(),
+        )
+        self.expect(200, "POST", f"/v0/apps/{APP}/token", b"{}")
+
+    def post_pending(self, space: str) -> None:
+        """Leave one command and its open work unsettled for the migration drill."""
+        message = event(space, "pending", 0)
+        message["type"] = "user.request"
+        message["payload"] = {"text": "remind me to run"}
+        self.expect(
+            202,
+            "POST",
+            f"/v0/spaces/{space}/messages",
+            json.dumps({"messages": [message]}).encode(),
+        )
+
+    def money(self, *, seed: bool = False) -> dict[str, Any]:
+        """Read synthetic monetary obligations through the installed build, without secrets."""
+        status, body = self.call("GET", f"/_local/money?seed={int(seed)}")
+        if status == 200:
+            value = json.loads(body)
+            if not isinstance(value, dict):
+                raise UpgradeError("the money probe answered no object")
+            return value
+        done = subprocess.run(
+            [
+                str(installed_python(self.ppma)),
+                "-c",
+                MONEY_PROBE,
+                str(self.data / "ppma.sqlite"),
+                "seed" if seed else "read",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=self._env(),
+        )
+        if done.returncode != 0:
+            raise UpgradeError(f"the money probe failed: {done.stderr[:300]}")
+        value = json.loads(done.stdout)
+        if not isinstance(value, dict):
+            raise UpgradeError("the money probe answered no object")
+        return value
+
     def settle(self, space: str) -> None:
         body = json.dumps({"timeout": SETTLE_S}).encode()
         self.expect(200, "POST", f"/_local/settle?space={space}", body)
@@ -575,17 +709,29 @@ def upgrade(old_ppma: Path, new_ppma: Path, work: Path) -> tuple[list[str], dict
     old = Server(old_ppma, data, backup, home, work / "old.log")
     old_version = old.version()
     with serving(old):
+        old.mint_credential()
         for space in SPACES:
             old.post_events(space, "seeded", 3)
+        old.post_pending(SPACES[0])
         old.import_file(SPACES[0])
+        old.money(seed=True)
         for space in SPACES:
             old.settle(space)
         settled = datetime.now(UTC)
         before = {space: old.export(space) for space in SPACES}
+        credentials_before = old.export("_ppma")
+        money_before = old.money()
         for space, snap in before.items():
-            if problems := seeded_enough(snap, imported=space == SPACES[0]):
+            if problems := seeded_enough(
+                snap, imported=space == SPACES[0], full=space == SPACES[0]
+            ):
                 raise UpgradeError(f"seeding {space} on {old_version}: {', '.join(problems)}")
+        if credentials_before.credentials < 1:
+            raise UpgradeError("seeding credentials on the old version failed")
         old_copy = old.backed_up_after(settled)
+        copy = backup / str(old_copy.get("copy"))
+        rollback_copy = work / "stable-checkpoint"
+        shutil.copytree(copy, rollback_copy)
     counts = ", ".join(f"{s}: {len(b.events)} events, {len(b.entries)} entries" for s, b in
                        before.items())  # fmt: skip
     checked.append(f"{old_version} seeded {counts}; an import; backup `{old_copy.get('copy')}`")
@@ -596,6 +742,11 @@ def upgrade(old_ppma: Path, new_ppma: Path, work: Path) -> tuple[list[str], dict
         for space in SPACES:
             if lost := missing(before[space], new.export(space)):
                 raise UpgradeError(f"{new_version} lost in {space}: {', '.join(lost)}")
+        if lost := missing(credentials_before, new.export("_ppma")):
+            raise UpgradeError(f"{new_version} lost credentials: {', '.join(lost)}")
+        if new.money() != money_before:
+            raise UpgradeError(f"{new_version} lost monetary liabilities")
+        for space in SPACES:
             new.post_events(space, "after_upgrade", 1)
             new.settle(space)
         started = datetime.now(UTC)
@@ -610,7 +761,6 @@ def upgrade(old_ppma: Path, new_ppma: Path, work: Path) -> tuple[list[str], dict
         raise UpgradeError("; ".join(problems))
     checked.append(f"{new_version} backed up (`{new_copy.get('copy')}`), old copy kept")
 
-    copy = backup / str(old_copy.get("copy"))
     if not copy.is_dir():
         raise UpgradeError(f"the {old_version} copy {copy.name} is gone from the backup directory")
     done = subprocess.run(
@@ -629,8 +779,8 @@ def upgrade(old_ppma: Path, new_ppma: Path, work: Path) -> tuple[list[str], dict
     # The operational rollback drill (#2049): the checkpoint the old version made is restored
     # by the old binary into an isolated environment, which must then hold every seeded space
     # and record new work. Refusals are decided on the copy's manifest before any restore.
-    manifest = read_copy_manifest(copy)
-    digest = sha256_file(copy / "ppma.sqlite")
+    manifest = read_copy_manifest(rollback_copy)
+    digest = database_sha256(rollback_copy, manifest)
     if problems := rollback_refusals(
         manifest, database_sha256=digest, rollback_version=old_version, max_schema=old.schema()
     ):
@@ -639,19 +789,23 @@ def upgrade(old_ppma: Path, new_ppma: Path, work: Path) -> tuple[list[str], dict
     rollback_home = work / "rollback-home"
     rollback_home.mkdir()
     rollback_data = work / "rollback-data"
-    done = subprocess.run(
-        [str(old_ppma), "restore", str(copy), "--data-dir", str(rollback_data)],
-        capture_output=True, text=True, timeout=300, env=old._env(),
-    )  # fmt: skip
-    if done.returncode != 0:
-        raise UpgradeError(f"the {old_version} rollback restore failed: {done.stderr}")
     rollback = Server(
         old_ppma, rollback_data, work / "rollback-backup", rollback_home, work / "rollback.log"
     )
+    done = subprocess.run(
+        [str(old_ppma), "restore", str(rollback_copy), "--data-dir", str(rollback_data)],
+        capture_output=True, text=True, timeout=300, env=rollback._env(),
+    )  # fmt: skip
+    if done.returncode != 0:
+        raise UpgradeError(f"the {old_version} rollback restore failed: {done.stderr}")
     with serving(rollback):
         for space in SPACES:
             if lost := missing(before[space], rollback.export(space)):
                 raise UpgradeError(f"rollback {old_version} lost in {space}: {', '.join(lost)}")
+        if lost := missing(credentials_before, rollback.export("_ppma")):
+            raise UpgradeError(f"rollback {old_version} lost credentials: {', '.join(lost)}")
+        if rollback.money() != money_before:
+            raise UpgradeError(f"rollback {old_version} lost monetary liabilities")
         marker = event(SPACES[0], "after_rollback", 1)
         rollback.expect(
             202,

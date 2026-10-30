@@ -6,6 +6,7 @@ are its pure decisions.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import zipfile
@@ -20,6 +21,7 @@ from scripts.ci_upgrade import (
     Server,
     SpaceSnapshot,
     UpgradeError,
+    database_sha256,
     event,
     kept_previous,
     missing,
@@ -244,3 +246,35 @@ def test_version_ordering_marks_the_candidate_and_its_dev_builds() -> None:
     assert not supersedes("0.4.0", "0.4.0")
     assert not supersedes("0.4.0", "0.5.0.dev1")
     assert not supersedes("0.5.0.dev1", "0.5.0")
+
+
+def test_snapshot_and_missing_cover_credentials_work_and_commands() -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "manifest.json", json.dumps({"counts": {"files": 0}, "left_out": {"credentials": 1}})
+        )
+        archive.writestr("commands.jsonl", json.dumps({"key": "commands/c1"}) + "\n")
+        archive.writestr(
+            "state/other.jsonl",
+            json.dumps({"key": "surface/work/c1", "value": {"status": "open"}}) + "\n",
+        )
+    snap = snapshot(out.getvalue())
+    assert snap.commands == frozenset({"commands/c1"})
+    assert snap.open_work == frozenset({"surface/work/c1"})
+    assert snap.credentials == 1
+    lost = SpaceSnapshot(frozenset(), frozenset(), 0)
+    assert missing(snap, lost) == [
+        "1 of 1 commands",
+        "1 of 1 open work items",
+        "1 of 1 credentials",
+    ]
+    assert seeded_enough(snap, imported=False, full=True) == ["no events recorded"]
+
+
+def test_database_hash_uses_the_safe_manifest_path(tmp_path: Path) -> None:
+    database = tmp_path / "other.sqlite"
+    database.write_bytes(b"database")
+    manifest = {"database": {"path": database.name}}
+    assert database_sha256(tmp_path, manifest) == hashlib.sha256(b"database").hexdigest()
+    assert database_sha256(tmp_path, {"database": {"path": "../other.sqlite"}}) is None

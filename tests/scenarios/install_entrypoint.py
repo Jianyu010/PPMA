@@ -30,8 +30,10 @@ never a PASS.
 ``install-clean/cases/linux-upgrade`` (previous stable → exact candidate) and
 ``install-clean/cases/linux-rollback`` (stop the candidate, restore the checkpoint backup into
 an isolated rollback installation, do useful work again). Both install the pre-fetched previous
-stable into a fresh home, populate it through the installed server's HTTP API (events in two
-spaces, an import, a settings marker), take its automatic checkpoint backup, then hand the
+stable into a fresh home, populate it through the installed server's HTTP API and its own storage
+adapter (events in two spaces, a synthetic app credential, an unanswered command and open work,
+unknown/pending/settled/unsent monetary obligations, an import and a settings marker), take its
+automatic checkpoint backup and preserve a private copy, then hand the
 *candidate* — this entrypoint's own tree at the lane-pinned SHA — to the candidate's installer.
 The drill declines before any install when the pre-fetch is unusable or the candidate tree has no
 installer, and refuses the rollback before any restore on a corrupt or incompatible checkpoint,
@@ -63,13 +65,15 @@ from typing import Any
 
 from scripts.ci_upgrade import (
     Server,
+    SpaceSnapshot,
     UpgradeError,
+    database_sha256,
+    installed_python,
     missing,
     read_copy_manifest,
     rollback_receipt,
     rollback_refusals,
     seeded_enough,
-    sha256_file,
     supersedes,
 )
 from scripts.ci_upgrade import (
@@ -367,6 +371,16 @@ def _evidence(server: Server, until: float) -> dict[str, Any]:
         "ledger.json": server.get(f"/_local/ledger?space={SPACE}", timeout=_window(until)),
         "feed.json": feed.get("items", []) if isinstance(feed, dict) else [],
     }
+
+
+def _evidence_ok(files: dict[str, Any]) -> bool:
+    """Whether all required §7.3 reads returned usable evidence (an empty feed is valid)."""
+    return (
+        isinstance(files.get("status.json"), dict)
+        and bool(files["status.json"])
+        and isinstance(files.get("ledger.json"), dict)
+        and isinstance(files.get("feed.json"), list)
+    )
 
 
 def _flow(server: Server, until: float) -> dict[str, Any] | None:
@@ -740,36 +754,23 @@ def _schema_of(ppma: Path, env: dict[str, str]) -> int | None:
             return int(done.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         pass
-    python = ppma.parent / "python"
-    if not python.is_file():
-        try:
-            shebang = ppma.read_text(encoding="utf-8").splitlines()[0]
-        except (OSError, UnicodeError, IndexError):
-            pass
-        else:
-            # A uv-tool launcher lives in ~/.local/bin; its shebang names the tool env's Python.
-            if shebang.startswith("#!"):
-                named = Path(shebang[2:].strip())
-                if named.is_file():
-                    python = named
-    if python.is_file():
-        try:
-            done = subprocess.run(
-                [
-                    str(python),
-                    "-c",
-                    "from ppma.storage.adapters.sqlite import SCHEMA_VERSION;"
-                    " print(SCHEMA_VERSION)",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                env=env,
-            )
-            if done.returncode == 0 and done.stdout.strip().isdigit():
-                return int(done.stdout.strip())
-        except (OSError, subprocess.SubprocessError):
-            pass
+    try:
+        python = installed_python(ppma)
+        done = subprocess.run(
+            [
+                str(python),
+                "-c",
+                "from ppma.storage.adapters.sqlite import SCHEMA_VERSION; print(SCHEMA_VERSION)",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=env,
+        )
+        if done.returncode == 0 and done.stdout.strip().isdigit():
+            return int(done.stdout.strip())
+    except (OSError, subprocess.SubprocessError, UpgradeError):
+        pass
     return None
 
 
@@ -786,10 +787,14 @@ class _Phase:
         self.started = False
         self.unsettled = False
         self.before: dict[str, Any] = {}
+        self.credentials: SpaceSnapshot | None = None
+        self.money: dict[str, Any] | None = None
         self.checkpoint: dict[str, Any] | None = None
+        self.checkpoint_copy: Path | None = None
         self.preserved = False
         self.work_posted = False
         self.work_recorded = False
+        self.evidence = False
 
     def hold(self, server: Server, stalls: list[dict[str, Any]], until: float, phase: str) -> None:
         """Run the engine-idle barrier and count it; called while the server is still up."""
@@ -801,7 +806,8 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
     """The weekly candidate-upgrade and rollback drill on the pre-fetched previous stable.
 
     Both checked-in cases share one body: install the previous stable into a fresh home, populate
-    it (events in two spaces, an import, a settings marker) and take its checkpoint backup, hand
+    it (events, a synthetic credential, an unanswered command and open work, monetary obligations,
+    an import and a settings marker) and take its checkpoint backup, hand
     the candidate tree to the candidate's installer, and continue useful work on the migrated
     data. The rollback case then stops the candidate, reinstalls the previous stable into an
     isolated rollback home, restores the checkpoint into a fresh data directory and does useful
@@ -863,10 +869,14 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         ran = _install(src, ref, env, install_log, _install_window(until))
         ppma, record_problems = _installed(home, ref) if ran else (None, ["install.sh failed"])
         problems += record_problems
-        steps.append(ran and ppma is not None)
+        steps.append(ran and ppma is not None and not record_problems)
 
         # Phase 2 — populate the previous stable and take its checkpoint backup.
-        if ppma is not None and _merge_settings(home):
+        stable_problem_count = len(problems)
+        settings_merged = ppma is not None and _merge_settings(home)
+        if ppma is not None and not settings_merged:
+            problems.append("the settings marker could not be written")
+        if ppma is not None and settings_merged:
             server = _Installed(
                 ppma,
                 data=work / "data",
@@ -879,9 +889,12 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 server.start()
                 stable.entered = True
                 stable.started = True
+                server.mint_credential()
                 for space in DRILL_SPACES:
                     server.post_events(space, "seeded", 3)
+                server.post_pending(DRILL_SPACES[0])
                 server.import_file(DRILL_SPACES[0])
+                server.money(seed=True)
                 # The checkpoint must capture everything committed so far: take the cutoff only
                 # after every space has reached its quiesce point, or an earlier automatic backup
                 # can satisfy the wait while the last settles are still committing entries.
@@ -889,10 +902,21 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                     server.settle(space)
                 marked = datetime.now(UTC)
                 stable.before = {space: server.export(space) for space in DRILL_SPACES}
+                stable.credentials = server.export("_ppma")
+                stable.money = server.money()
                 for space, snap in stable.before.items():
-                    if reasons := seeded_enough(snap, imported=space == DRILL_SPACES[0]):
+                    if reasons := seeded_enough(
+                        snap, imported=space == DRILL_SPACES[0], full=space == DRILL_SPACES[0]
+                    ):
                         problems.append(f"seeding {space} on the stable: {', '.join(reasons)}")
+                if stable.credentials.credentials < 1:
+                    problems.append("seeding credentials on the stable failed")
                 stable.checkpoint = server.backed_up_after(marked)
+                stable.checkpoint_copy = work / "stable-checkpoint"
+                shutil.copytree(
+                    work / "backup" / str(stable.checkpoint.get("copy")),
+                    stable.checkpoint_copy,
+                )
                 stable.hold(server, stalls, until, "stable")
             except (UpgradeError, OSError, ValueError) as exc:
                 problems.append(f"the stable ppma failed: {exc}")
@@ -903,7 +927,12 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                     problems.append(str(exc))
         populated = (
             stable.started
+            and not record_problems
             and stable.checkpoint is not None
+            and stable.checkpoint_copy is not None
+            and stable.credentials is not None
+            and stable.money is not None
+            and len(problems) == stable_problem_count
             and not any(problem.startswith("seeding") for problem in problems)
         )
         steps.append(populated)
@@ -954,11 +983,20 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 cserver.start()
                 candidate_phase.entered = True
                 candidate_phase.started = True
-                candidate_phase.preserved = True
+                preserved = True
                 for space in DRILL_SPACES:
                     if lost := missing(stable.before[space], cserver.export(space)):
                         problems.append(f"the candidate lost in {space}: {', '.join(lost)}")
-                        candidate_phase.preserved = False
+                        preserved = False
+                if stable.credentials is not None and (
+                    lost := missing(stable.credentials, cserver.export("_ppma"))
+                ):
+                    problems.append(f"the candidate lost credentials: {', '.join(lost)}")
+                    preserved = False
+                if cserver.money() != stable.money:
+                    problems.append("the candidate lost monetary liabilities")
+                    preserved = False
+                candidate_phase.preserved = preserved
                 marker = _drill_event(DRILL_SPACES[0], "after_upgrade")
                 _post_known(cserver, DRILL_SPACES[0], marker)
                 candidate_phase.work_posted = True
@@ -970,7 +1008,8 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                     problems.append("the candidate did not record new work")
                 candidate_phase.hold(cserver, stalls, until, "candidate")
                 read = _evidence(cserver, until)
-                if isinstance(read["status.json"], dict) and read["status.json"]:
+                candidate_phase.evidence = _evidence_ok(read)
+                if candidate_phase.evidence:
                     files = _with_flow(cserver, read, until)
             except (UpgradeError, OSError, ValueError) as exc:
                 problems.append(f"the candidate ppma failed: {exc}")
@@ -1002,10 +1041,10 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
             restore_ok = False
             manifest: dict[str, Any] | None = None
             rollback_problems: list[str] = ["the checkpoint backup was never taken"]
-            if rppma is not None and stable.checkpoint is not None:
-                checkpoint_copy = work / "backup" / str(stable.checkpoint.get("copy"))
+            if rppma is not None and stable.checkpoint_copy is not None:
+                checkpoint_copy = stable.checkpoint_copy
                 manifest = read_copy_manifest(checkpoint_copy)
-                digest = sha256_file(checkpoint_copy / "ppma.sqlite")
+                digest = database_sha256(checkpoint_copy, manifest)
                 max_schema = _schema_of(rppma, renv)
                 if max_schema is None:
                     rollback_problems = ["the rollback binary's readable schema is unknown"]
@@ -1047,13 +1086,24 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                                 rserver.start()
                                 rollback.entered = True
                                 rollback.started = True
-                                rollback.preserved = True
+                                preserved = True
                                 for space in DRILL_SPACES:
                                     if lost := missing(stable.before[space], rserver.export(space)):
                                         problems.append(
                                             f"the rollback lost in {space}: {', '.join(lost)}"
                                         )
-                                        rollback.preserved = False
+                                        preserved = False
+                                if stable.credentials is not None and (
+                                    lost := missing(stable.credentials, rserver.export("_ppma"))
+                                ):
+                                    problems.append(
+                                        f"the rollback lost credentials: {', '.join(lost)}"
+                                    )
+                                    preserved = False
+                                if rserver.money() != stable.money:
+                                    problems.append("the rollback lost monetary liabilities")
+                                    preserved = False
+                                rollback.preserved = preserved
                                 marker = _drill_event(DRILL_SPACES[0], "after_rollback")
                                 _post_known(rserver, DRILL_SPACES[0], marker)
                                 rollback.work_posted = True
@@ -1065,7 +1115,8 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                                     problems.append("the rollback did not record new work")
                                 rollback.hold(rserver, stalls, until, "rollback")
                                 read = _evidence(rserver, until)
-                                if isinstance(read["status.json"], dict) and read["status.json"]:
+                                rollback.evidence = _evidence_ok(read)
+                                if rollback.evidence:
                                     files = _with_flow(rserver, read, until)
                             except (UpgradeError, OSError, ValueError) as exc:
                                 problems.append(f"the rollback ppma failed: {exc}")
@@ -1074,16 +1125,19 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                                     rserver.stop()
                                 except UpgradeError as exc:
                                     problems.append(str(exc))
-            steps.append(rran and rppma is not None and restore_ok)
+            steps.append(rran and rppma is not None and restore_ok and not rproblems)
             steps.append(rollback.work_posted)
             recovery_proved = (
                 populated
                 and candidate_phase.preserved
                 and candidate_phase.work_recorded
+                and candidate_phase.evidence
                 and restore_ok
+                and not rproblems
                 and rollback.preserved
                 and rollback.started
                 and rollback.work_recorded
+                and rollback.evidence
             )
             if manifest is not None and not rollback_problems and recovery_proved:
                 receipt = rollback_receipt(
@@ -1132,18 +1186,18 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         hard = not stalls and _settled_count(list(phases)) == 0
         if contract == "upgrade":
             predicates = [
-                stable.started,
+                stable.started and not record_problems,
                 populated and candidate_phase.preserved,
                 candidate_phase.started,
-                candidate_phase.work_recorded,
+                candidate_phase.work_recorded and candidate_phase.evidence,
             ]
         else:
             predicates = [
-                stable.started,
+                stable.started and not record_problems,
                 populated and candidate_phase.preserved,
-                restore_ok and rollback.preserved,
-                rollback.started,
-                rollback.work_recorded,
+                restore_ok and not rproblems and rollback.preserved,
+                rollback.started and not rproblems,
+                rollback.work_recorded and rollback.evidence,
             ]
         return {
             "steps": steps,

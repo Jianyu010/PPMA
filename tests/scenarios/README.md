@@ -249,8 +249,12 @@ which read as a failed installer (#1284).
 
 `install-clean/linux-upgrade` and `install-clean/linux-rollback` run
 `install_entrypoint.py::run_upgrade_case`: the same pre-fetched previous stable is installed into
-a fresh `HOME`, populated through the installed server's HTTP API (events in two spaces, an
-import, a settings marker in `desktop.json`), and given an automatic checkpoint backup; then the
+a fresh `HOME`, populated through the installed server's HTTP API and its own storage adapter
+(events in two spaces, a synthetic app credential, an unanswered command and its open work,
+unknown/pending/settled/unsent monetary obligations, an import, and a settings marker in
+`desktop.json`), and given an automatic checkpoint backup. The checkpoint is copied to a private
+path before the candidate starts, so later backup rotation cannot change the rollback input. Only
+non-secret export counts and synthetic balances are compared; tokens never enter evidence. Then the
 candidate — the entrypoint's own tree, pinned by the lane to `CANDIDATE_SHA`, handed over as
 `channel: nightly` with the commit in `PPMA_SCENARIO_CANDIDATE_SHA` — is installed over the same
 home by the candidate's own `scripts/install.sh`. The trusted lane resolves that SHA's exact build
@@ -264,7 +268,9 @@ the restore before it starts on a checkpoint that is corrupt, names a newer back
 storage schema than the rollback binary reads, or was made by a different PPMA version. A passing
 rollback writes `rollback.json` beside the §7.3 files: the checkpoint, version/backup/schema
 digests, the recovery point, the exact row the rollback is supported on and the recovery
-instructions, with post-backup changes and untested platforms outside the promise. The physical
+instructions, with post-backup changes and untested platforms outside the promise. Missing or
+failed §7.3 evidence reads fail the case rather than becoming NOT_VERIFIED beside an OBSERVED_PASS.
+The physical
 Linux drill runs on the trusted-main Weekly lane only; until its receipt exists both cases stay
 probation and the lane stays report-only. Offline rehearsals and every refusal path run on a
 stateful loopback stub in `test_upgrade_entrypoint.py`, and the release-time `scripts/ci_upgrade.py`

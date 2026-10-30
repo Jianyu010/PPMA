@@ -12,6 +12,7 @@ model, no GitHub and no connection off loopback.
 from __future__ import annotations
 
 import json
+import shutil
 import socket
 import subprocess
 import sys
@@ -50,7 +51,18 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 SCHEMA = 2
-MARKERS = ("lose-state", "corrupt-checkpoint", "incompatible-checkpoint", "foreign-checkpoint")
+MARKERS = (
+    "lose-state", "lose-credentials", "lose-money", "lose-work",
+    "corrupt-checkpoint", "incompatible-checkpoint", "foreign-checkpoint",
+    "break-ledger", "break-export",
+)
+MONEY = {
+    "balances": [[60, 20, 10, 10], [60, 20, 10, 10]],
+    "statuses": {
+        "sent-unknown": "unknown", "crash-pending": "pending",
+        "verified-cost": "settled", "never-sent": "unsent",
+    },
+}
 
 
 def config_dir():
@@ -206,6 +218,14 @@ def restore(copy, data):
 
 def serve(data, backup, port):
     state = {"spaces": {}} if has_marker("lose-state") else load_state(data)
+    if has_marker("lose-credentials"):
+        state["credentials"] = 0
+    if has_marker("lose-money"):
+        state["money"] = {}
+    if has_marker("lose-work"):
+        for room in state["spaces"].values():
+            room.pop("command", None)
+            room.pop("pending", None)
     state_bytes = save_state(data, state)
     sync_backup(backup, state_bytes)
     apply_markers(backup)
@@ -223,10 +243,17 @@ def serve(data, backup, port):
             self.wfile.write(body)
 
         def do_GET(self):
+            nonlocal state_bytes
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query)
             space = query.get("space", ["me"])[0]
-            if parsed.path == "/_local/status":
+            if parsed.path == "/_local/money":
+                if query.get("seed") == ["1"]:
+                    state["money"] = MONEY
+                    state_bytes = save_state(data, state)
+                    sync_backup(backup, state_bytes)
+                self._send(200, state.get("money", {}))
+            elif parsed.path == "/_local/status":
                 # The real server takes its interval backup independently of mutations; a status
                 # poll is the stub's timer tick, including after a post-settle checkpoint cutoff.
                 sync_backup(backup, save_state(data, state))
@@ -243,6 +270,9 @@ def serve(data, backup, port):
                     "backup": {"last": last},
                 })
             elif parsed.path == "/_local/ledger":
+                if has_marker("break-ledger"):
+                    self._send(500, {})
+                    return
                 events = state["spaces"].get(space, {}).get("events", [])
                 self._send(200, {
                     "entries": [{"kind": "event", "id": e.get("id")} for e in events],
@@ -251,15 +281,35 @@ def serve(data, backup, port):
             elif parsed.path == "/_local/feed":
                 self._send(200, {"items": []})
             elif parsed.path.startswith("/_local/export"):
+                if has_marker("break-export"):
+                    self._send(500, {})
+                    return
                 buffer = io.BytesIO()
                 with zipfile.ZipFile(buffer, "w") as archive:
                     room = state["spaces"].get(space, {})
                     archive.writestr("manifest.json", json.dumps(
-                        {"counts": {"files": room.get("imports", 0)}}))
+                        {"counts": {"files": room.get("imports", 0)},
+                         "left_out": {"credentials": state.get("credentials", 0)
+                                      if space == "_ppma" else 0}}))
                     archive.writestr("ledger/events.jsonl", "".join(
                         json.dumps({"message": event}) + "\\n"
                         for event in room.get("events", [])))
+                    commands = ([{"key": "commands/command-1",
+                                  "value": {"command_id": "command-1"}, "outcomes": []}]
+                                if room.get("command") else [])
+                    work = ([{"key": "surface/work/command-1",
+                              "value": {"status": "open"}}] if room.get("pending") else [])
+                    archive.writestr("commands.jsonl", "".join(
+                        json.dumps(row) + "\\n" for row in commands))
+                    archive.writestr("state/other.jsonl", "".join(
+                        json.dumps(row) + "\\n" for row in work))
                 self._send(200, buffer.getvalue())
+            else:
+                self._send(404, {})
+
+        def do_PUT(self):
+            if urlparse(self.path).path == "/v0/apps/upgradecheck/manifest":
+                self._send(200, {})
             else:
                 self._send(404, {})
 
@@ -273,10 +323,18 @@ def serve(data, backup, port):
             parts = parsed.path.split("/")
             if len(parts) >= 4 and parts[1] == "v0" and parts[2] == "spaces":
                 space = parts[3]
-            if parsed.path.startswith("/v0/spaces/") and parsed.path.endswith("/messages"):
+            if parsed.path == "/v0/apps/upgradecheck/token":
+                state["credentials"] = state.get("credentials", 0) + 1
+                state_bytes = save_state(data, state)
+                sync_backup(backup, state_bytes)
+                self._send(200, {"app": "upgradecheck", "token": "stub-only"})
+            elif parsed.path.startswith("/v0/spaces/") and parsed.path.endswith("/messages"):
                 room = state["spaces"].setdefault(space, {"events": [], "imports": 0})
                 for message in json.loads(body or b'{"messages": []}').get("messages", []):
                     room["events"].append(message)
+                    if message.get("type") == "user.request":
+                        room["command"] = "command-1"
+                        room["pending"] = True
                 state_bytes = save_state(data, state)
                 sync_backup(backup, state_bytes)
                 self._send(202, {})
@@ -331,7 +389,9 @@ set -eu
 env > "{dump}"
 [ ! -f "$PPMA_HANDOVER_SRC/stub-markers/slow-install" ] || sleep 30
 mkdir -p "$HOME/.config/ppma" "$HOME/.local/bin"
-for mark in lose-state corrupt-checkpoint incompatible-checkpoint foreign-checkpoint; do
+for mark in lose-state lose-credentials lose-money lose-work \\
+  corrupt-checkpoint incompatible-checkpoint foreign-checkpoint \\
+  break-ledger break-export; do
   [ ! -f "$PPMA_HANDOVER_SRC/stub-markers/$mark" ] || touch "$HOME/.config/ppma/$mark"
 done
 cp "$PPMA_HANDOVER_SRC/ppma-stub" "$HOME/.local/bin/ppma"
@@ -604,12 +664,33 @@ def test_a_sabotaged_checkpoint_refuses_the_rollback_before_any_restore(
     refusal: str,
 ) -> None:
     """Corrupt, incompatible and foreign checkpoints never reach a restore (#2049)."""
+    copytree = shutil.copytree
+
+    def sabotage(source: Path, destination: Path, *args: Any, **kwargs: Any) -> Any:
+        destination = Path(destination)
+        result = copytree(source, destination, *args, **kwargs)
+        if destination.name != "stable-checkpoint":
+            return result
+        if marker == "corrupt-checkpoint":
+            with (destination / "ppma.sqlite").open("ab") as handle:
+                handle.write(b"junk")
+        else:
+            path = destination / "manifest.json"
+            manifest = json.loads(path.read_text())
+            if marker == "incompatible-checkpoint":
+                manifest["schema"] = 999
+            if marker == "foreign-checkpoint":
+                manifest["ppma_version"] = "9.9.9"
+            path.write_text(json.dumps(manifest))
+        return result
+
+    monkeypatch.setattr(shutil, "copytree", sabotage)
     receipt = _run(
         tmp_path,
         monkeypatch,
         ROLLBACK_YAML,
         release=_release(tmp_path),
-        candidate=_candidate(tmp_path, markers=(marker,)),
+        candidate=_candidate(tmp_path),
     )
     assert receipt["steps"][:3] == [True, True, True]
     assert receipt["steps"][3:] == [False, False]
@@ -656,6 +737,137 @@ def test_a_candidate_that_loses_state_on_migration_fails_the_predicate(
     assert receipt["predicates"] == [True, False, True, True]
     log = (tmp_path / "evidence" / "log.txt").read_text()
     assert "the candidate lost in me:" in log
+
+
+@pytest.mark.usefixtures("loopback_only")
+@pytest.mark.parametrize(
+    ("marker", "problem"),
+    [
+        ("lose-credentials", "the candidate lost credentials"),
+        ("lose-money", "the candidate lost monetary liabilities"),
+        ("lose-work", "open work items"),
+    ],
+)
+def test_a_candidate_that_loses_liabilities_fails_preservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str, problem: str
+) -> None:
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path, markers=(marker,)),
+    )
+    assert receipt["predicates"] == [True, False, True, True]
+    assert problem in (tmp_path / "evidence" / "log.txt").read_text()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_an_evidence_read_failure_cannot_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path, markers=("break-ledger",)),
+    )
+    assert receipt["predicates"] == [True, True, True, False]
+    evidence = tmp_path / "evidence"
+    assert not (evidence / "status.json").exists()
+    assert not (evidence / "ledger.json").exists()
+    assert not (evidence / "feed.json").exists()
+
+
+def test_an_empty_status_is_not_usable_evidence() -> None:
+    assert not install_entrypoint._evidence_ok(
+        {"status.json": {}, "ledger.json": {"head": 0}, "feed.json": []}
+    )
+    assert install_entrypoint._evidence_ok(
+        {"status.json": {"state": "idle"}, "ledger.json": {"head": 0}, "feed.json": []}
+    )
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_an_export_error_does_not_claim_preservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path, markers=("break-export",)),
+    )
+    assert receipt["steps"] == [True, True, True, False]
+    assert receipt["predicates"] == [True, False, True, False]
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_an_install_record_problem_fails_the_stable_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installed = install_entrypoint._installed
+
+    def mismatch(home: Path, ref: str) -> tuple[Path | None, list[str]]:
+        ppma, _ = installed(home, ref)
+        return ppma, ["wrong install record"]
+
+    monkeypatch.setattr(install_entrypoint, "_installed", mismatch)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert receipt["steps"][0] is False
+    assert receipt["predicates"][0] is False
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_settings_merge_failure_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install_entrypoint, "_merge_settings", lambda home: False)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert receipt["steps"][1] is False
+    assert (
+        "the settings marker could not be written"
+        in (tmp_path / "evidence" / "log.txt").read_text()
+    )
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_rollback_restores_the_private_checkpoint_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = subprocess.run
+    restores: list[str] = []
+
+    def observe(command: list[str], **kwargs: Any) -> Any:
+        if len(command) > 1 and command[1] == "restore":
+            restores.append(command[2])
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", observe)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        ROLLBACK_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert all(receipt["predicates"])
+    assert len(restores) == 1
+    assert restores[0].endswith("/stable-checkpoint")
 
 
 @pytest.mark.usefixtures("loopback_only")
