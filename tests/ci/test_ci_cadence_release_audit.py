@@ -11,10 +11,18 @@ from scripts.ci_cadence import candidate_manifest
 from scripts.ci_cadence_release_audit import inspect, summary
 
 A, B = "a" * 40, "b" * 40
-PINS = {key: "c" * 64 for key in (
-    "fixtures", "scenarios", "dependencies", "backend",
-    "model", "judge", "test_spec_revision"
-)}
+PINS = {
+    key: "c" * 64
+    for key in (
+        "fixtures",
+        "scenarios",
+        "dependencies",
+        "backend",
+        "model",
+        "judge",
+        "test_spec_revision",
+    )
+}
 CUTOFF = "2026-11-03T15:00:00+00:00"
 MANIFEST = candidate_manifest(sha=B, cutoff_at=CUTOFF, pins=PINS)
 assert MANIFEST is not None
@@ -23,14 +31,18 @@ assert MANIFEST is not None
 class FakeGitHub:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
-        self.weekly = [{
-            "ref": "refs/tags/weekly-2026-10-29",
-            "object": {"type": "commit", "sha": A},
-        }]
+        self.weekly = [
+            {
+                "ref": "refs/tags/weekly-2026-10-29",
+                "object": {"type": "commit", "sha": A},
+            }
+        ]
         self.candidates: list[dict] = []
-        self.tag = {"tag": "biweekly-candidate-2026-11-03",
-                    "object": {"type": "commit", "sha": B},
-                    "message": MANIFEST + "\n"}
+        self.tag = {
+            "tag": "biweekly-candidate-2026-11-03",
+            "object": {"type": "commit", "sha": B},
+            "message": MANIFEST + "\n",
+        }
 
     def call(self, method: str, path: str):
         assert method == "GET", "an audit must not create, update or delete refs"
@@ -46,16 +58,16 @@ class FakeGitHub:
         raise AssertionError(f"unexpected API path: {path}")
 
     def frozen(self) -> None:
-        self.candidates = [{
-            "ref": "refs/tags/biweekly-candidate-2026-11-03",
-            "object": {"type": "tag", "sha": "d" * 40},
-        }]
+        self.candidates = [
+            {
+                "ref": "refs/tags/biweekly-candidate-2026-11-03",
+                "object": {"type": "tag", "sha": "d" * 40},
+            }
+        ]
 
 
 def source() -> dict:
-    return {"latest_proven_nightly": {
-        "state": "PASS", "sha": A, "run_id": 17, "attempt": 2
-    }}
+    return {"latest_proven_nightly": {"state": "PASS", "sha": A, "run_id": 17, "attempt": 2}}
 
 
 def test_actual_weekly_ref_is_recorded_but_never_claimed_as_full_pass() -> None:
@@ -84,19 +96,23 @@ def test_canonical_frozen_candidate_is_still_not_release_authorization() -> None
 
 def test_invalid_newer_weekly_tag_cannot_fall_back_to_older_green() -> None:
     gh = FakeGitHub()
-    gh.weekly.append({
-        "ref": "refs/tags/weekly-2026-13-01",
-        "object": {"type": "commit", "sha": B},
-    })
+    gh.weekly.append(
+        {
+            "ref": "refs/tags/weekly-2026-13-01",
+            "object": {"type": "commit", "sha": B},
+        }
+    )
     assert inspect(gh, source())["weekly_checkpoint"]["state"] == "BLOCKED"
 
 
 def test_invalid_newest_weekly_object_never_looks_like_proof() -> None:
     gh = FakeGitHub()
-    gh.weekly.append({
-        "ref": "refs/tags/weekly-2026-10-30",
-        "object": {"type": "tag", "sha": B},
-    })
+    gh.weekly.append(
+        {
+            "ref": "refs/tags/weekly-2026-10-30",
+            "object": {"type": "tag", "sha": B},
+        }
+    )
     assert inspect(gh, source())["weekly_checkpoint"]["state"] == "BLOCKED"
 
 
@@ -114,10 +130,15 @@ def test_no_refs_and_no_nightly_are_not_green() -> None:
     gh = FakeGitHub()
     gh.weekly = []
     report = inspect(gh, {"latest_proven_nightly": {"state": "PASS", "sha": "short"}})
-    assert all(report[key]["state"] == "BLOCKED" for key in (
-        "latest_proven_nightly", "weekly_checkpoint",
-        "biweekly_candidate", "stable_release"
-    ))
+    assert all(
+        report[key]["state"] == "BLOCKED"
+        for key in (
+            "latest_proven_nightly",
+            "weekly_checkpoint",
+            "biweekly_candidate",
+            "stable_release",
+        )
+    )
 
 
 def test_api_outage_never_promotes_and_never_leaks_exception_text() -> None:
@@ -133,8 +154,9 @@ def test_api_outage_never_promotes_and_never_leaks_exception_text() -> None:
 
 
 def test_workflow_runs_inventory_on_trusted_main_without_ref_write() -> None:
-    workflow = (Path(__file__).resolve().parents[2] /
-                ".github/workflows/cadence-evidence.yml").read_text()
+    workflow = (
+        Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
+    ).read_text()
     assert "ci_cadence_release_audit.py" in workflow
     assert "--nightly-report" in workflow
     assert "promotion.json" in workflow
