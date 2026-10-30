@@ -1020,6 +1020,17 @@ described here cannot establish full cadence assurance. No workflow is changed b
   a checkpoint. The accepted §17 required bar supersedes that aggregate. The
   Nightly is re-authenticated by run **and** attempt, and both are bound into the proof-manifest
   digest. It freezes no candidate, publishes no release and writes no gate status.
+- **The release-week candidate is frozen by a second post-run observer**
+  (`.github/workflows/biweekly-candidate.yml`, #1284): on a completed `cadence-evidence.yml` run it
+  reads only that run and attempt's `candidate-inputs-*` receipt, requires all seven pinned inputs
+  (fixtures, scenarios, dependencies, backend, model, judge and the test-specification revision),
+  re-authenticates the Nightly through the API (exact SHA, `main` ancestry, `check`/soak/live), and
+  only then creates the annotated `biweekly-candidate-YYYY-MM-DD` once
+  (`scripts/ci_cadence_candidate_freeze.py`, `scripts/ci_cadence_refs.py`). The tag message *is*
+  the canonical manifest, so the candidate SHA, cutoff and pins are readable from the ref alone and
+  a later `main` merge cannot alter them. A Weekly Tuesday, a manual dispatch, a receipt of another
+  attempt, a conflicting existing tag and a non-green Nightly all write nothing; a Weekly Tuesday
+  reports `SKIPPED` and stays green. It publishes no release and writes no gate status.
 - `biweekly.yml` (new, #1284, #1288): on the cutoff Tuesday night, on that day's green nightly SHA
   (the frozen candidate), `TIER=biweekly` on each automated platform/backend row. It replaces that
   week's weekly and, when green, also tags the rollback point; because it stands in for the

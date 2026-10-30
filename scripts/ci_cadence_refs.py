@@ -1,9 +1,10 @@
 """Strict, opt-in, create-only GitHub Weekly checkpoint ref writer (#1284).
 
-The writers have no production caller: #1283 must approve any future one, and GitHub is the
-atomic CAS authority (the only write is POST /git/refs, never PATCH or DELETE, and an ambiguous
-POST is never automatically retried). The reader does: ``scripts.ci_release`` reads the frozen
-``biweekly-candidate-YYYY-MM-DD`` tag to decide which commit a release names.
+Each writer has exactly one approved caller (``weekly-checkpoint.yml`` and
+``biweekly-candidate.yml``, both created by an observer of a completed Cadence evidence run), and
+GitHub is the atomic CAS authority (the only write is POST /git/refs, never PATCH or DELETE, and
+an ambiguous POST is never automatically retried). The reader does: ``scripts.ci_release`` reads
+the frozen ``biweekly-candidate-YYYY-MM-DD`` tag to decide which commit a release names.
 """
 
 from __future__ import annotations
@@ -79,7 +80,8 @@ def create_weekly_checkpoint(
 ) -> Decision:
     """Create-if-absent with one POST at most; never move a checkpoint.
 
-    The policy flag is fail-closed, and no production caller exists. An existing
+    The policy flag is fail-closed; the one approved caller is
+    :func:`scripts.ci_cadence_checkpoint.advance`, run by ``weekly-checkpoint.yml``. An existing
     same-SHA tag is idempotent; a conflicting tag stays immutable. 422 or a lost
     POST response is resolved only by a fresh authoritative GET, not a retry.
     """
@@ -200,8 +202,9 @@ def create_biweekly_candidate(
 
     The tag is annotated and its message is the canonical frozen-candidate text, so
     the pinned SHA, cutoff and inputs are readable from the ref alone and a later
-    ``main`` merge cannot alter them. The policy flag is fail-closed and no
-    production caller exists: #1283 has not approved the candidate namespace.
+    ``main`` merge cannot alter them. The policy flag is fail-closed; the one caller
+    that passes the literal #1283 D11 approval is
+    :func:`scripts.ci_cadence_candidate_freeze.freeze`.
     """
     if policy_approved is not True:
         return Decision("BLOCKED", "#1283 candidate-freeze policy not approved", desired_sha)
