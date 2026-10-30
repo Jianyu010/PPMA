@@ -48,6 +48,17 @@ such a merge the merger dispatches ``release-contracts.yml`` when the PR touched
 (#443) and ``release-ppma.yml`` when it touched ``CHANGELOG.md`` (a stable release PR, #527); a
 merge with the merge token (``PPMA_MERGE_TOKEN``, ``MERGE_WITH_TOKEN``) does both itself.
 
+**The nightly throttle (#2067).** A red ``main`` should not keep taking features. One open issue
+titled ``Nightly red streak (<n>)`` with label ``nightly/red`` (maintained by
+``scripts/ci_nightly.py``) is the state: after ``THROTTLE_AFTER`` consecutive red *scheduled*
+nights, or at once when the latest red night failed soak or live, the merger holds PRs labelled
+``type/feature``, ``type/enhancement``, ``new feature`` or ``type/perf``. Bug fixes, docs, tests,
+CI and ``priority/critical`` security fixes still merge. The owner releases one merge at a time by
+adding ``pr/hold-override``: the merger checks who added it (the repository owner only) before a
+merge, posts one audit comment naming the override and the streak, and removes the label once
+merged. The state is re-read before each merge of a throttled PR, an API error reading it fails
+open with a warning, and a malformed state fails closed for the throttle decision only.
+
 ``--dry-run`` reads everything and prints the steps it would take, writing nothing. ``plan`` is a
 pure function of the PRs' facts, so the rules are tested without GitHub.
 """
@@ -56,9 +67,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,7 +81,12 @@ from scripts.ci_gate import (
     HOLD_NAMES,
     LABEL,
     MERGER_PENDING,
+    OVERRIDE,
     STATUS_LIMIT,
+    THROTTLE_AFTER,
+    THROTTLE_LABEL,
+    THROTTLE_TITLE,
+    THROTTLED_LABELS,
     GitHub,
     codex_problems,
     review_finding_problems,
@@ -81,6 +99,34 @@ BASE = "main"
 RELEASES = (("contracts/", "release-contracts.yml"), ("CHANGELOG.md", "release-ppma.yml"))
 CONFLICT_MARK = "<!-- ci-merge:conflict sha={sha} -->"
 REFUSED_MARK = "<!-- ci-merge:refused-{action} sha={sha} -->"
+OVERRIDE_MARK = "<!-- ci-merge:override sha={sha} -->"
+# #2067: readers of the state issue ci_nightly.py maintains (its STATE_MARK/STATE_STREAK pair).
+THROTTLE_MARK = re.compile(r"<!-- ppma-nightly-state: run=\d+ streak=(\d+) hard=([01]) -->")
+THROTTLE_STREAK = re.compile(r"^Nightly red streak \((\d+)\)$")
+
+
+@dataclass(frozen=True)
+class Throttle:
+    """The nightly's red streak, as the merger reads it from the state issue (#2067).
+
+    ``malformed`` is a state issue that exists but cannot be read: it fails closed for the
+    throttle decision only, never for an ordinary gate. A failed *read* is different: ``throttle``
+    returns an inactive state and the run warns, so a GitHub outage does not stop all work.
+    """
+
+    streak: int = 0
+    hard: bool = False
+    malformed: bool = False
+
+    @property
+    def active(self) -> bool:
+        return self.malformed or self.hard or self.streak >= THROTTLE_AFTER
+
+    def why(self) -> str:
+        if self.malformed:
+            return "the nightly red-streak state cannot be read (the throttle fails closed)"
+        kind = " (soak/live failed)" if self.hard else ""
+        return f"nightly red streak {self.streak}{kind}"
 
 
 @dataclass(frozen=True)
@@ -96,6 +142,10 @@ class Pull:
     conflicts: bool = False
     refusal: str = ""
     """Why a green gate was downgraded (``""`` when the status itself is not success)."""
+    hold: str = ""
+    """Why the nightly throttle holds this PR (``""`` when it does not, #2067)."""
+    override: str = ""
+    """The owner login that released this PR with ``pr/hold-override`` (``""`` otherwise)."""
 
     def blocked(self) -> str | None:
         """Why the merger leaves this PR alone, or ``None`` when it is eligible."""
@@ -105,17 +155,23 @@ class Pull:
             return f"`{HOLD}`"
         if self.conflicts:
             return "conflicts with main"
+        if self.hold:
+            return self.hold
         return None
 
 
 @dataclass(frozen=True)
 class Step:
-    """One thing the merger does: ``merge``, ``conflict``, ``pending`` or ``unqueue``."""
+    """One merger step: ``merge``, ``conflict``, ``pending``, ``throttled`` or ``unqueue``."""
 
     action: str
     number: int
     sha: str
     reason: str
+    override: str = ""
+    """The owner who released this merge with ``pr/hold-override`` (#2067)."""
+    throttle: bool = False
+    """Re-read the nightly state before this merge: it may have changed since ``facts``."""
 
 
 def plan(pulls: list[Pull]) -> list[Step]:
@@ -133,9 +189,82 @@ def plan(pulls: list[Pull]) -> list[Step]:
         if pull.conflicts and not pull.draft and not HOLD_NAMES & pull.labels:
             steps.append(Step("conflict", pull.number, pull.sha, "conflicts with main"))
     for pull in ordered:
+        if (
+            pull.hold
+            and pull.gate == "success"
+            and not pull.draft
+            and not HOLD_NAMES & pull.labels
+            and not pull.conflicts
+        ):
+            steps.append(Step("throttled", pull.number, pull.sha, pull.hold))
+    for pull in ordered:
         if pull.blocked() is None and pull.gate == "success":
-            steps.append(Step("merge", pull.number, pull.sha, f"`{CONTEXT}` green"))
+            reason = f"`{CONTEXT}` green"
+            if pull.override:
+                reason += f"; `{OVERRIDE}` by @{pull.override}"
+            steps.append(
+                Step(
+                    "merge",
+                    pull.number,
+                    pull.sha,
+                    reason,
+                    override=pull.override,
+                    throttle=bool(THROTTLED_LABELS & pull.labels) and not pull.override,
+                )
+            )
     return steps
+
+
+def throttle(gh: GitHub) -> Throttle:
+    """The nightly red streak from its state issue; an API error fails open and warns (#2067)."""
+    try:
+        issues = gh.pages(
+            f"/issues?state=open&labels={urllib.parse.quote(THROTTLE_LABEL)}&per_page=100"
+        )
+    except Exception as exc:
+        print(
+            f"::warning::could not read the nightly red-streak state; feature merges are not "
+            f"throttled ({type(exc).__name__}: {str(exc)[:160]})"
+        )
+        return Throttle()
+    states = [
+        issue
+        for issue in issues
+        if "pull_request" not in issue and str(issue.get("title", "")).startswith(THROTTLE_TITLE)
+    ]
+    if not states:
+        return Throttle()
+    state = states[0]
+    marker = THROTTLE_MARK.search(str(state.get("body") or ""))
+    if marker:
+        return Throttle(int(marker.group(1)), marker.group(2) == "1")
+    title = THROTTLE_STREAK.match(str(state.get("title") or ""))
+    if title:  # its body was edited without the marker; the title still carries the streak
+        return Throttle(int(title.group(1)))
+    return Throttle(malformed=True)
+
+
+def override_actor(gh: GitHub, number: int) -> str:
+    """The login that most recently added ``pr/hold-override`` to ``number`` (``""`` if none)."""
+    actor = ""
+    for event in gh.pages(f"/issues/{number}/events?per_page=100"):
+        if event.get("event") == "labeled" and (event.get("label") or {}).get("name") == OVERRIDE:
+            actor = str((event.get("actor") or {}).get("login") or "")
+    return actor
+
+
+def _throttled(gh: GitHub, number: int, labels: frozenset[str], state: Throttle) -> tuple[str, str]:
+    """``(hold, override)`` for one PR under the nightly throttle (#2067)."""
+    if not state.active or not THROTTLED_LABELS & labels:
+        return "", ""
+    if OVERRIDE in labels:
+        owner = gh.repo.split("/")[0]
+        actor = override_actor(gh, number)
+        if actor and actor == owner:
+            return "", actor
+        who = f"@{actor}" if actor else "nobody recorded"
+        return f"`{OVERRIDE}` is set by {who}, not the owner account", ""
+    return state.why(), ""
 
 
 def _statuses(gh: GitHub, sha: str) -> list[dict[str, Any]]:
@@ -302,6 +431,7 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
     from scripts.ci_pr_relevance import MergeHistory
 
     history = MergeHistory(gh)  # snapshot reused only for queue planning, never for preflight
+    state = throttle(gh)  # #2067: one read for the whole plan; re-read before each merge below
     pulls: list[Pull] = []
     for item in gh.pages(f"/pulls?state=open&base={BASE}"):
         number, sha = int(item["number"]), str(item["head"]["sha"])
@@ -309,6 +439,7 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
         if item.get("draft") or HOLD_NAMES & labels:
             pulls.append(Pull(number, sha, labels, bool(item.get("draft")), "skipped"))
             continue
+        hold, override = _throttled(gh, number, labels, state)
         gate = gate_state(gh, sha)
         refusal = ""
         if gate == "success":
@@ -329,7 +460,17 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
             detail = gh.call("GET", f"/pulls/{number}") or {}
             conflicts = detail.get("mergeable") is False
             pulls.append(
-                Pull(number, sha, labels, False, gate, conflicts=conflicts, refusal=refusal)
+                Pull(
+                    number,
+                    sha,
+                    labels,
+                    False,
+                    gate,
+                    conflicts=conflicts,
+                    refusal=refusal,
+                    hold=hold,
+                    override=override,
+                )
             )
             continue
         pull = gh.pull(number)
@@ -341,6 +482,8 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
                 False,
                 gate,
                 conflicts=pull.get("mergeable") is False,
+                hold=hold,
+                override=override,
             )
         )
     return pulls
@@ -364,6 +507,7 @@ def apply(
     dispatch_release: bool = True,
     required: list[str] | None = None,
     checks: GitHub | None = None,
+    throttle_read: Callable[[], Throttle] | None = None,
 ) -> None:
     """Take the planned steps; a refused merge is commented once per head, not raised.
 
@@ -390,6 +534,20 @@ def apply(
         elif step.action == "pending":
             _pending(gh, n, step.sha, step.reason, run_url)
         elif step.action == "merge":
+            if step.throttle and throttle_read is not None:
+                # #2067: the state was read when the plan was made; a green night may have
+                # lifted it (or a new red night tightened it) while this run merged others.
+                try:
+                    state = throttle_read()
+                except Exception as exc:  # fail open: a read error is never a closure
+                    print(
+                        f"::warning::could not re-read the nightly state for #{n}; merging "
+                        f"({type(exc).__name__}: {str(exc)[:160]})"
+                    )
+                    state = Throttle()
+                if state.active:
+                    print(f"merge: #{n} skipped ({state.why()}, re-read before merging)")
+                    continue
             try:
                 why = still_mergeable(gh, n, step.sha, required=required, checks=checks)
             except Exception as exc:
@@ -408,6 +566,16 @@ def apply(
                 # ``_pending`` re-reads: the PR may have closed or moved since the check.
                 _pending(gh, n, step.sha, why, run_url)
                 continue
+            if step.override:
+                # #2067: one audit comment per override, and the label goes away with the merge
+                # so it cannot release a second one.
+                _comment_once(
+                    gh,
+                    n,
+                    OVERRIDE_MARK.format(sha=step.sha),
+                    f"`{OVERRIDE}` by @{step.override}: merging this PR once while the nightly "
+                    f"red-streak throttle holds feature merges. [Run]({run_url})",
+                )
             try:
                 gh.call("PUT", f"/pulls/{n}/merge", {"merge_method": "merge", "sha": step.sha})
             except urllib.error.HTTPError as exc:
@@ -423,6 +591,17 @@ def apply(
                     f"A person merges it by hand while `{CONTEXT}` is green. [Run]({run_url})",
                 )
                 continue
+            if step.override:
+                try:
+                    gh.call("DELETE", f"/issues/{n}/labels/{urllib.parse.quote(OVERRIDE, safe='')}")
+                except urllib.error.HTTPError as exc:  # already gone: the merge is what matters
+                    if exc.code != 404:
+                        print(f"merge: #{n} merged, override label not removed ({exc.code})")
+                except Exception as exc:
+                    print(
+                        f"merge: #{n} merged, override label not removed "
+                        f"({type(exc).__name__}: {str(exc)[:120]})"
+                    )
             if dispatch_release and len(release) < len(RELEASES):
                 changed = gh.files(n)
                 release |= {
@@ -510,6 +689,7 @@ def main(argv: list[str] | None = None) -> int:
             dispatch_release=not merge_token,
             required=required,
             checks=checks,
+            throttle_read=lambda: throttle(gh),
         )
     return 0
 
