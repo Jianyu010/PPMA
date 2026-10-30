@@ -272,7 +272,10 @@ instructions, with post-backup changes and untested platforms outside the promis
 failed §7.3 evidence reads fail the case rather than becoming NOT_VERIFIED beside an OBSERVED_PASS;
 a rollback attempt never inherits the candidate's evidence files. Each case has a 20-minute
 attempt budget, so the runner's three repeats of both cases take at most 120 of the Weekly job's
-360 minutes, leaving 240 for other scenarios and soak/live. The physical
+360 minutes, leaving 240 for other scenarios and soak/live. Within an attempt, each remaining
+install gets a fair share of the deadline and all three homes share one uv cache, so the rollback
+install is not a second cold download. Restore, schema, evidence, and money probes use the same
+remaining deadline. The physical
 Linux drill runs on the trusted-main Weekly lane only; until its receipt exists both cases stay
 probation and the lane stays report-only. Offline rehearsals and every refusal path run on a
 stateful loopback stub in `test_upgrade_entrypoint.py`, and the release-time `scripts/ci_upgrade.py`

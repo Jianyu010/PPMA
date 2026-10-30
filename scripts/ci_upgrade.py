@@ -82,7 +82,7 @@ from ppma.storage.adapters.monetary_budget import SqliteMonetaryBudget
 AT = datetime(2026, 10, 21, 0, 0, tzinfo=UTC)
 
 async def main():
-    async with SqliteMonetaryBudget(sys.argv[1]) as ledger:
+    async with SqliteMonetaryBudget(sys.argv[1], busy_timeout=float(sys.argv[3])) as ledger:
         if sys.argv[2] == "seed":
             for attempt, amount in (("sent-unknown", 60), ("crash-pending", 20),
                                     ("verified-cost", 10), ("never-sent", 10)):
@@ -639,9 +639,14 @@ class Server:
             json.dumps({"messages": [message]}).encode(),
         )
 
-    def money(self, *, seed: bool = False) -> dict[str, Any]:
+    def money(self, *, seed: bool = False, until: float | None = None) -> dict[str, Any]:
         """Read synthetic monetary obligations through the installed build, without secrets."""
-        status, body = self.call("GET", f"/_local/money?seed={int(seed)}")
+        timeout = (
+            min(SETTLE_S + 30, max(1.0, until - time.monotonic()))
+            if until is not None
+            else SETTLE_S + 30
+        )
+        status, body = self.call("GET", f"/_local/money?seed={int(seed)}", timeout=timeout)
         if status == 200:
             value = json.loads(body)
             if not isinstance(value, dict):
@@ -655,10 +660,11 @@ class Server:
                     MONEY_PROBE,
                     str(self.data / "ppma.sqlite"),
                     "seed" if seed else "read",
+                    str(timeout),
                 ],
                 capture_output=True,
                 text=True,
-                timeout=60,
+                timeout=timeout,
                 env=self._env(),
             )
         except (OSError, subprocess.SubprocessError) as exc:

@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -507,6 +508,39 @@ def test_the_schema_probe_reads_a_uv_tool_launchers_interpreter(tmp_path: Path) 
     assert install_entrypoint._schema_of(ppma, {"PYTHONPATH": str(REPO / "src")}) == 2
 
 
+def test_install_windows_and_probes_share_the_attempt_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(install_entrypoint, "START_RESERVE_S", 90.0)
+    monkeypatch.setattr(install_entrypoint, "INSTALL_FLOOR_S", 20.0)
+    assert install_entrypoint._drill_install_window(1000.0, 3) == 270.0
+    assert install_entrypoint._drill_install_window(1000.0, 2) == 405.0
+    assert install_entrypoint._drill_install_window(1000.0, 1) == 810.0
+    assert install_entrypoint._within(105.0, 300.0) == 5.0
+    assert install_entrypoint._within(100.0, 300.0) == 1.0
+
+    server = Server(
+        tmp_path / "ppma", tmp_path / "data", tmp_path / "backup", tmp_path, tmp_path / "log"
+    )
+    timeouts: list[float] = []
+
+    def answers(
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        ctype: str = "application/json",
+        *,
+        timeout: float,
+    ) -> tuple[int, bytes]:
+        timeouts.append(timeout)
+        return 200, b"{}"
+
+    monkeypatch.setattr(server, "call", answers)
+    assert server.money(until=105.0) == {}
+    assert timeouts == [5.0]
+
+
 @pytest.mark.usefixtures("loopback_only")
 @pytest.mark.parametrize(
     ("case_yaml", "failed_read"),
@@ -690,6 +724,17 @@ def test_the_rollback_drill_passes_and_writes_the_receipt(
     assert "rollback" not in written, "temporary rollback paths are not durable receipt evidence"
     assert any("ppma restore" in step for step in written["recovery_instructions"])
     assert case_checks.assess(evidence).decided["settles"] is True
+    stable_seen = dict(
+        line.split("=", 1)
+        for line in (tmp_path / "release" / "src" / "install-env.txt").read_text().splitlines()
+        if "=" in line
+    )
+    candidate_seen = dict(
+        line.split("=", 1)
+        for line in (tmp_path / "candidate" / "install-env.txt").read_text().splitlines()
+        if "=" in line
+    )
+    assert stable_seen["UV_CACHE_DIR"] == candidate_seen["UV_CACHE_DIR"]
 
 
 @pytest.mark.usefixtures("loopback_only")
@@ -1114,6 +1159,20 @@ def test_an_unresolved_candidate_version_is_blocked_before_install(
     assert receipt["calls_used"] == 0
     assert receipt["blocked"].startswith("PPMA_SCENARIO_CANDIDATE_VERSION")
     assert (tmp_path / "evidence" / "blocked.txt").is_file()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_malformed_candidate_sha_is_blocked_before_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(install_entrypoint.RELEASE_ENV, str(_release(tmp_path)))
+    monkeypatch.setattr(install_entrypoint, "CANDIDATE_ROOT", _candidate(tmp_path))
+    monkeypatch.setenv(install_entrypoint.CANDIDATE_VERSION_ENV, CANDIDATE_VERSION)
+    monkeypatch.setenv(install_entrypoint.CANDIDATE_ENV, "not-a-commit")
+    case = Case.model_validate(_read_yaml(UPGRADE_YAML)).model_dump(mode="json")
+    receipt = install_entrypoint.run_upgrade_case(case, _context(tmp_path))
+    assert receipt["calls_used"] == 0
+    assert receipt["blocked"].startswith("PPMA_SCENARIO_CANDIDATE_SHA is not a 40-hex commit")
 
 
 @pytest.mark.usefixtures("loopback_only")

@@ -445,6 +445,19 @@ def _install_window(until: float) -> float:
     return max(INSTALL_FLOOR_S, until - time.monotonic() - START_RESERVE_S)
 
 
+def _within(until: float, cap: float) -> float:
+    """A subprocess/read timeout capped by the attempt's remaining deadline, never zero."""
+    return min(cap, max(1.0, until - time.monotonic()))
+
+
+def _drill_install_window(until: float, remaining_installs: int) -> float:
+    """One install's fair share of the drill budget, with later installs still reserved."""
+    return max(
+        INSTALL_FLOOR_S,
+        (until - time.monotonic() - START_RESERVE_S) / remaining_installs,
+    )
+
+
 def _settle(
     server: Server, stalls: list[dict[str, Any]], until: float, *, phase: str = "startup"
 ) -> bool:
@@ -739,16 +752,12 @@ def _installed_candidate(
     return ppma, version
 
 
-def _schema_of(ppma: Path, env: dict[str, str]) -> int | None:
-    """The storage schema the installed ``ppma`` reads.
-
-    The installed tool answers a ``schema`` probe of its own when it has one; otherwise the
-    question goes to its venv's interpreter. ``None`` — the answer is unknown — is a refusal,
-    never a guess: a rollback never opens a database whose layout it cannot be shown to read.
-    """
+def _schema_of(ppma: Path, env: dict[str, str], until: float | None = None) -> int | None:
+    """The storage schema the installed ``ppma`` reads, bounded by the attempt deadline."""
+    timeout = _within(until, 60.0) if until is not None else 60.0
     try:
         done = subprocess.run(
-            [str(ppma), "schema"], capture_output=True, text=True, timeout=60, env=env
+            [str(ppma), "schema"], capture_output=True, text=True, timeout=timeout, env=env
         )
         if done.returncode == 0 and done.stdout.strip().isdigit():
             return int(done.stdout.strip())
@@ -764,7 +773,7 @@ def _schema_of(ppma: Path, env: dict[str, str]) -> int | None:
             ],
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=timeout,
             env=env,
         )
         if done.returncode == 0 and done.stdout.strip().isdigit():
@@ -839,11 +848,16 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
             raise Blocked(
                 f"{CANDIDATE_VERSION_ENV} is not set: the candidate version is unresolved"
             )
+        named_candidate = os.environ.get(CANDIDATE_ENV)
+        if named_candidate is not None and not SHA.fullmatch(named_candidate):
+            raise Blocked(f"{CANDIDATE_ENV} is not a 40-hex commit")
+        candidate_ref = named_candidate or _checkout_sha(candidate)
+        if candidate_ref is None:
+            raise Blocked("no exact 40-hex candidate commit is available")
     except Blocked as exc:
         output.mkdir(parents=True, exist_ok=True)
         (output / "blocked.txt").write_text(f"{exc}\n", encoding="utf-8")
         return {"blocked": str(exc), "calls_used": 0}
-    candidate_ref = os.environ.get(CANDIDATE_ENV) or _checkout_sha(candidate) or "candidate"
     match = STABLE_TAG.fullmatch(ref)
     assert match is not None  # _release() matched the tag already
     stable_version = match.group(1)
@@ -868,10 +882,20 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         cache.mkdir(parents=True)
         for archive in sorted((directory / "electron").glob("electron-v*.zip")):
             shutil.copy2(archive, cache / archive.name)
-        env = _environment(home)
+        env = {
+            **_environment(home),
+            "UV_CACHE_DIR": str(work / "uv-cache"),
+        }
+        (work / "uv-cache").mkdir()
         install_log = work / "stable-install.log"
         install_log.write_text(f"installing {ref} ({sha}) from the pre-fetched tree\n")
-        ran = _install(src, ref, env, install_log, _install_window(until))
+        ran = _install(
+            src,
+            ref,
+            env,
+            install_log,
+            _drill_install_window(until, 3 if contract == "rollback" else 2),
+        )
         ppma, record_problems = _installed(home, ref) if ran else (None, ["install.sh failed"])
         problems += record_problems
         steps.append(ran and ppma is not None and not record_problems)
@@ -899,7 +923,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                     server.post_events(space, "seeded", 3)
                 server.post_pending(DRILL_SPACES[0])
                 server.import_file(DRILL_SPACES[0])
-                server.money(seed=True)
+                server.money(seed=True, until=until)
                 # The checkpoint must capture everything committed so far: take the cutoff only
                 # after every space has reached its quiesce point, or an earlier automatic backup
                 # can satisfy the wait while the last settles are still committing entries.
@@ -908,7 +932,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 marked = datetime.now(UTC)
                 stable.before = {space: server.export(space) for space in DRILL_SPACES}
                 stable.credentials = server.export("_ppma")
-                stable.money = server.money()
+                stable.money = server.money(until=until)
                 for space, snap in stable.before.items():
                     if reasons := seeded_enough(
                         snap, imported=space == DRILL_SPACES[0], full=space == DRILL_SPACES[0]
@@ -963,7 +987,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 candidate_ref,
                 env,
                 cinstall_log,
-                _install_window(until),
+                _drill_install_window(until, 2 if contract == "rollback" else 1),
                 channel=CANDIDATE_CHANNEL,
             )
             if cran:
@@ -1001,7 +1025,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 ):
                     problems.append(f"the candidate lost credentials: {', '.join(lost)}")
                     preserved = False
-                if cserver.money() != stable.money:
+                if cserver.money(until=until) != stable.money:
                     problems.append("the candidate lost monetary liabilities")
                     preserved = False
                 candidate_phase.preserved = preserved
@@ -1048,11 +1072,11 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
             rcache.mkdir(parents=True)
             for archive in sorted((directory / "electron").glob("electron-v*.zip")):
                 shutil.copy2(archive, rcache / archive.name)
-            renv = _environment(rhome)
+            renv = {**_environment(rhome), "UV_CACHE_DIR": str(work / "uv-cache")}
             rsrc = work / "src-rollback"
             shutil.copytree(directory / "src", rsrc, symlinks=True)
             rinstall_log.write_text(f"installing the rollback {ref} ({sha}) into a clean home\n")
-            rran = _install(rsrc, ref, renv, rinstall_log, _install_window(until))
+            rran = _install(rsrc, ref, renv, rinstall_log, _drill_install_window(until, 1))
             rppma, rproblems = _installed(rhome, ref) if rran else (None, ["install.sh failed"])
             problems += rproblems
             restore_ok = False
@@ -1062,7 +1086,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 checkpoint_copy = stable.checkpoint_copy
                 manifest = read_copy_manifest(checkpoint_copy)
                 digest = database_sha256(checkpoint_copy, manifest)
-                max_schema = _schema_of(rppma, renv)
+                max_schema = _schema_of(rppma, renv, until)
                 if max_schema is None:
                     rollback_problems = ["the rollback binary's readable schema is unknown"]
                 else:
@@ -1081,7 +1105,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                             [str(rppma), "restore", str(checkpoint_copy), "--data-dir", str(rdata)],
                             capture_output=True,
                             text=True,
-                            timeout=300,
+                            timeout=_within(until, 300.0),
                             env=renv,
                         )
                     except (OSError, subprocess.SubprocessError) as exc:
@@ -1117,7 +1141,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                                         f"the rollback lost credentials: {', '.join(lost)}"
                                     )
                                     preserved = False
-                                if rserver.money() != stable.money:
+                                if rserver.money(until=until) != stable.money:
                                     problems.append("the rollback lost monetary liabilities")
                                     preserved = False
                                 rollback.preserved = preserved
