@@ -22,6 +22,7 @@ from unittest.mock import patch
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+from scripts import ci_weekly_proof
 from scripts.ci_weekly_proof import (
     ARTIFACTS,
     JOBS,
@@ -711,7 +712,10 @@ class WeeklyReceiptTests(unittest.TestCase):
                     "artifact_sha256": {},
                     "weekly_verdict": None,
                 }
-                assert self.fallback(json.dumps(report), outcome="failure") == report
+                assert self.fallback(json.dumps(report), outcome="success") == report
+                crashed = self.fallback(json.dumps(report), outcome="failure")
+                assert crashed["state"] == "BLOCKED"
+                assert crashed["reason"] == "verifier incomplete or invalid; no trusted evidence"
 
     def test_a_negative_verdict_keeps_the_observer_green(self) -> None:
         """A validly observed FAIL/BLOCKED is evidence, not a workflow failure (#2155)."""
@@ -722,11 +726,46 @@ class WeeklyReceiptTests(unittest.TestCase):
         )
         steps = workflow["jobs"]["inspect"]["steps"]
         verify = next(step for step in steps if step.get("id") == "verify")
-        assert verify["continue-on-error"] is True
-        # outcome is read before continue-on-error applies, so the fail-closed
-        # fallback still sees "failure" for a nonzero verifier exit.
+        assert "continue-on-error" not in verify
+        # Valid negative verdicts exit zero; unexpected exceptions remain red.
         fallback = next(step for step in steps if step.get("id") == "fallback")
         assert fallback["env"]["VERIFY_OUTCOME"] == "${{ steps.verify.outcome }}"
+
+    def test_verifier_exit_code_distinguishes_negative_verdict_from_crash(self) -> None:
+        """A completed FAIL/BLOCKED observation is green; an exception is red."""
+        argv = [
+            "ci_weekly_proof",
+            "--run-id", str(RUN_ID),
+            "--attempt", str(ATTEMPT),
+            "--sha", A,
+            "--out", "unused-proof.json",
+        ]
+        env = {
+            "GITHUB_TOKEN": "synthetic-test-token",
+            "GITHUB_REPOSITORY": REPO,
+            "GITHUB_STEP_SUMMARY": "",
+        }
+        for state in ("FAIL", "BLOCKED"):
+            with (
+                patch.dict(os.environ, env),
+                patch.object(sys, "argv", argv),
+                patch("scripts.ci_weekly_proof.GitHub"),
+                patch("scripts.ci_weekly_proof.inspect", return_value={"state": state}),
+                patch("scripts.ci_weekly_proof.write_proof_atomic") as writer,
+            ):
+                assert ci_weekly_proof.main() == 0
+                writer.assert_called_once()
+
+        with (
+            patch.dict(os.environ, env),
+            patch.object(sys, "argv", argv),
+            patch("scripts.ci_weekly_proof.GitHub"),
+            patch("scripts.ci_weekly_proof.inspect", side_effect=RuntimeError("broken")),
+            patch("scripts.ci_weekly_proof.write_proof_atomic") as writer,
+        ):
+            with self.assertRaises(RuntimeError):
+                ci_weekly_proof.main()
+            writer.assert_not_called()
 
     def test_invalid_receipt_removed_if_fallback_publication_fails(self) -> None:
         """An ENOSPC/rename failure cannot upload an invalid old proof (F2)."""
