@@ -219,7 +219,6 @@ def test_api_outage_never_promotes_and_never_leaks_exception_text() -> None:
     assert "private-token" not in json.dumps(report)
 
 
-
 def test_matching_alias_is_observation_only_not_a_cas_or_release_pass() -> None:
     gh = FakeGitHub()
     gh.pointer = A
