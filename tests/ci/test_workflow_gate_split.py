@@ -38,7 +38,9 @@ def test_the_queue_uses_main_for_comment_events_and_keeps_its_jobs() -> None:
     assert re.findall(r"(?m)^  (\w+):", jobs) == ["revoke", "auto", "merge"]
     source = (WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8")
     assert "workflows: [CI, PR hygiene, OpenCode Review, Gate]" in source
-    assert source.count("types: [created, edited, deleted]") == 1
+    # Only a posted comment wakes a job; an edit or a deletion runs nothing at all (#2150).
+    assert source.count("types: [created]\n") == 1
+    assert "edited, deleted" not in source
     assert "workflow_run.name != 'Gate'" in jobs  # the automatic route ignores the Gate run
     assert "types: [completed]" in source  # a tier-1 run that starts wakes nothing (#500)
     assert "github.event.issue.pull_request" in jobs
@@ -95,7 +97,8 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert gate_ran in merge
     main_moved = "workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'"
     assert main_moved in merge
-    # Human PR conversation replies wake both re-evaluation and the merger directly.
+    # One end-of-round summary comment wakes both re-evaluation and the merger directly; plain
+    # answers and thread resolutions accumulate and wait for the sweep (#2150).
     comment = "github.event_name == 'issue_comment' && github.event.issue.pull_request"
     assert comment in auto
     assert comment in merge
@@ -104,6 +107,14 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     merger_mark = "!contains(github.event.comment.body, '<!-- ci-merge:')"
     assert merger_mark in auto
     assert merger_mark in merge
+    # The literal is ci_gate.EVALUATE_MARKER; the status instruction names the same marker.
+    marker = "contains(github.event.comment.body, '<!-- ppma-gate:evaluate -->')"
+    assert marker in auto
+    assert marker in merge
+    from scripts.ci_gate import EVALUATE_MARKER
+
+    assert EVALUATE_MARKER == "<!-- ppma-gate:evaluate -->"
+    assert marker.count(EVALUATE_MARKER) == 1
 
 
 def test_the_runner_timer_dispatches_just_the_sweep() -> None:
@@ -163,12 +174,30 @@ def test_merger_owner_token_comment_negative_cases() -> None:
         assert "github.event.comment.user.type != 'Bot'" in clause
         exclusions = re.findall(r"!contains\(github\.event\.comment\.body, '([^']+)'\)", clause)
         assert exclusions == ["<!-- ci-merge:"]
-        for body, author_type, expected in [
-            ("F5: addressed by the author", "User", True),
-            ("ordinary conversation reply", "User", True),
-            ("bot status", "Bot", False),
-            ("conflict\n<!-- ci-merge:conflict sha=abc -->", "User", False),
-            ("refused\n<!-- ci-merge:refused-merge sha=abc -->", "User", False),
+        # One end-of-round summary comment is the only comment that wakes the jobs (#2150).
+        required = re.findall(r"(?<!!)contains\(github\.event\.comment\.body, '([^']+)'\)", clause)
+        assert required == ["<!-- ppma-gate:evaluate -->"]
+        for action, body, author_type, expected in [
+            ("created", "F5: addressed by the author", "User", False),
+            ("created", "ordinary conversation reply", "User", False),
+            ("created", "summary\nF5: fixed\n<!-- ppma-gate:evaluate -->", "User", True),
+            ("created", "<!-- ppma-gate:evaluate -->", "User", True),
+            # an edit or a deletion is not even a trigger, so the marker cannot wake it (#2150)
+            ("edited", "<!-- ppma-gate:evaluate -->", "User", False),
+            ("deleted", "<!-- ppma-gate:evaluate -->", "User", False),
+            ("created", "<!-- ppma-gate:evaluate -->", "Bot", False),
+            (
+                "created",
+                "conflict\n<!-- ci-merge:conflict sha=abc -->\n<!-- ppma-gate:evaluate -->",
+                "User",
+                False,
+            ),
+            ("created", "refused\n<!-- ci-merge:refused-merge sha=abc -->", "User", False),
         ]:
-            accepted = author_type != "Bot" and all(excluded not in body for excluded in exclusions)
-            assert accepted is expected, (body, author_type)
+            accepted = (
+                action == "created"  # `issue_comment: types: [created]`
+                and author_type != "Bot"
+                and all(excluded not in body for excluded in exclusions)
+                and all(mark in body for mark in required)
+            )
+            assert accepted is expected, (action, body, author_type)
