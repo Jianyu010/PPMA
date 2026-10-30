@@ -22,7 +22,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeGuard
 
-
 try:  # imported by the tests as ``scripts.ci_release_matrix``
     from scripts.ci_capability_probe import session_problem
 except ImportError:  # ``python3 scripts/ci_release_matrix.py``: scripts/ is then sys.path[0]
