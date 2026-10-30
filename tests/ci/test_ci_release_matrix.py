@@ -223,6 +223,9 @@ class ManifestTests(unittest.TestCase):
         assert row.required
         assert row.platform == "windows"
         hashes = {f"{s.id}/{c.id}": h for s, c, h in load_manual_cases(ROOT / "tests/scenarios")}
+        for manual in (r for r in rows if r.evidence_kind == "manual-signoff"):
+            assert manual.case in hashes
+            assert manual.case_hash == hashes[str(manual.case)]
         assert row.case == "core-confidence/desktop-install-and-controls"
         assert row.case_hash == hashes[row.case]
         report = judge(document, frozen_at=FROZEN)
