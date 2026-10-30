@@ -22,8 +22,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeGuard
 
-import yaml  # type: ignore[import-untyped]  # The dev toolchain provides PyYAML (§6 sign-offs).
-
 try:  # imported by the tests as ``scripts.ci_release_matrix``
     from scripts.ci_capability_probe import session_problem
 except ImportError:  # ``python3 scripts/ci_release_matrix.py``: scripts/ is then sys.path[0]
@@ -584,6 +582,12 @@ def _load_json(path: Path) -> Any:
 
 
 def _load_yaml(path: Path) -> Any:
+    # The CLI accepts authored YAML when PyYAML is installed; the trusted release
+    # reader imports this module on a stdlib-only runner and consumes JSON artifacts.
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        return None
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, yaml.YAMLError):
