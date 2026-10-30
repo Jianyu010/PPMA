@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import socket
-from typing import Any
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from scripts.ci_cadence import candidate_manifest
@@ -25,6 +25,8 @@ PINS = {
     )
 }
 CUTOFF = "2026-11-03T15:00:00+00:00"
+
+
 def _manifest() -> str:
     value = candidate_manifest(sha=B, cutoff_at=CUTOFF, pins=PINS)
     assert value is not None
