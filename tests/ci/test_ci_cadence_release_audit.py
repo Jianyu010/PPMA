@@ -321,6 +321,32 @@ def test_checkpoint_appearing_during_alias_inventory_is_not_reported_missing() -
     assert gh.weekly_reads == 2
 
 
+def test_rollover_with_alias_read_error_blocks_both_observations() -> None:
+    """A failed alias GET must not skip the second Weekly inventory (F3)."""
+    gh = FakeGitHub()
+
+    def rollover_and_alias_error(method: str, path: str) -> Any:
+        if path == "/git/ref/tags/latest-weekly-pass":
+            gh.weekly.append(
+                {
+                    "ref": "refs/tags/weekly-2026-10-30",
+                    "object": {"type": "commit", "sha": B},
+                }
+            )
+            raise OSError("Authorization: Bearer private-token")
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = rollover_and_alias_error  # type: ignore[method-assign]
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+    assert "sha" not in report["weekly_checkpoint"]
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert gh.weekly_reads == 2
+    assert "private-token" not in json.dumps(report)
+    assert all(method == "GET" for method, _ in gh.calls)
+
+
 def test_transient_pointer_404_never_claims_definite_absence() -> None:
     gh = FakeGitHub()
     gh.pointer = A
