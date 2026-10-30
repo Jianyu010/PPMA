@@ -1014,8 +1014,13 @@ changes before any linked implementation starts.
    requires `ci_cadence.release_evidence` to PASS for it, and otherwise reports the decision on
    the owed issue and opens no PR and no tag. The newest-green-nightly search is gone, and
    `publish` refuses a release PR whose head is not a frozen candidate plus one commit. The
-   freeze writer itself still has no production caller (#1283 approves the namespace), and the
-   matrix rows and sign-off reader is #1288's, so a release reports BLOCKED until both land.
+   freeze writer now has its approved caller (#1284): `.github/workflows/biweekly-candidate.yml`
+   observes a completed Cadence evidence run, and
+   `scripts/ci_cadence_candidate_freeze.py` re-authenticates the Nightly through the Actions API
+   before `create_biweekly_candidate` writes the one immutable annotated tag. It is create-only
+   and runs on `main` only; a Weekly Tuesday, a manual dispatch and an unapproved run write
+   nothing. The matrix rows and sign-off reader is still #1288's, so a release reports BLOCKED
+   until it lands.
 2. **Immutable checkpoints and the frozen candidate.** A weekly green tags
    `weekly-YYYY-MM-DD`; a green biweekly replaces that week's weekly and also tags the checkpoint.
    A release-week candidate has an immutable freeze record (SHA, case, fixture and model pins,

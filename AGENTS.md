@@ -447,8 +447,12 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
    `.github/workflows/weekly-checkpoint.yml` (#1284): a `workflow_run` observer that re-authenticates
    a finished `cadence-evidence.yml` run and its three ZIPs, then creates `weekly-YYYY-MM-DD` once.
    It holds `contents: write`, never checks out candidate or PR code, and cannot freeze a candidate,
-   publish a release or write a gate status; no biweekly freeze or release binding exists
-   yet, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
+   publish a release or write a gate status. A second `workflow_run` observer,
+   `.github/workflows/biweekly-candidate.yml`, freezes the release-week candidate: it reads only
+   that run and attempt's `candidate-inputs-*` receipt, requires all seven pinned inputs, and
+   re-authenticates the Nightly before creating `biweekly-candidate-YYYY-MM-DD` once. A Weekly
+   Tuesday, a dispatch and a non-green Nightly write nothing. The release binding is still
+   `#1288`'s, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
    The two cadences share that one Tuesday lane instead of two: `scripts/ci_cadence_week.py`
    reads the run's own `created_at` (so a delayed start still runs the tier it was scheduled for)
    and selects `weekly`, or `biweekly` for the Tuesday before a release Friday

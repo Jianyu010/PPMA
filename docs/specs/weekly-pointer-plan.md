@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | `.github/workflows/nightly.yml`, `scripts/ci_nightly.py`, `make nightly/soak/live` | Existing real nightly check/soak/live; nightly tagger (#1303) | This is **not** a full weekly scenario suite |
 | `scripts/ci_cadence_actions.py`, `.github/workflows/cadence-evidence.yml` | Authenticated read-only Nightly Actions/ZIP audit and redacted report | Real successful cadence audit run; full Weekly receipts and artifact retention |
-| `scripts/ci_cadence_refs.py` | Disconnected create-only immutable `weekly-YYYY-MM-DD` helper, plus a disconnected create-only annotated `biweekly-candidate-YYYY-MM-DD` helper carrying the canonical frozen-candidate manifest | Owner approval, trusted full weekly PASS, actual authorized workflow caller and tag evidence |
-| `scripts/ci_cadence.py` | Pure Weekly/candidate/matrix decision predicates and the canonical candidate manifest | Tuesday scheduled activation of the freeze writer; #1288 real matrix/manual receipts |
+| `scripts/ci_cadence_refs.py` | Create-only immutable `weekly-YYYY-MM-DD` helper (called by `weekly-checkpoint.yml`), plus a create-only annotated `biweekly-candidate-YYYY-MM-DD` helper (called by `biweekly-candidate.yml`) carrying the canonical frozen-candidate manifest | Real tag evidence; a mutable pointer still needs an atomic expected-old-SHA primitive |
+| `scripts/ci_cadence.py` | Pure Weekly/candidate/matrix decision predicates and the canonical candidate manifest | #1288 real matrix/manual receipts |
 | `scripts/ci_release.py`, `.github/workflows/release-ppma.yml` | Existing #527 newest-green-nightly release PR path | Owner-approved exact frozen candidate/Thursday-Friday release binding and real failing-candidate zero-stable-tag audit |
 | `scripts/ci_cadence_pointer.py` | New disconnected monotonic **read-only** pointer planner | A real server-atomic expected-old-SHA update primitive; no mutable write permitted yet |
 
@@ -61,5 +61,10 @@ alone and a later `main` merge cannot alter them. A re-run is idempotent only
 for identical bytes; a differing SHA or pin set is `BLOCKED`, as is a
 lightweight tag that cannot prove any pins.
 
-It has **no production caller**: `policy_approved` is fail-closed and #1283 has
-not approved the candidate namespace or its Tuesday activation.
+Its production caller is `.github/workflows/biweekly-candidate.yml`, which observes a completed
+`cadence-evidence.yml` run and calls `scripts/ci_cadence_candidate_freeze.py`; that module
+re-authenticates the Nightly and the run through the Actions API before it passes the literal
+`--policy-approved` (#1283 D11). It writes nothing on a Weekly Tuesday, on a dispatch, or when
+the published receipt and the API disagree. The **mutable** `latest-weekly-pass` pointer is
+still disconnected: `policy_approved` is fail-closed and no atomic expected-old-SHA primitive
+exists.
