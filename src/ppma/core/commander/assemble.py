@@ -1269,6 +1269,8 @@ class _Assembly:
         if reason is None:
             reason = self._read_only_note(answered)
         bound = self.rule15.bound((*answered.about, *answered.premises), (answered.args,))
+        if reason is None:
+            reason = self.rule15.repeat_claim(answered.target, answered.type, bound)
         if holding_tool(answered.target, answered.type, self._view.manifests) is None:
             # telling or asking about the work uses it too: only a claim or release does not
             self.rule15.used.update(bound)
@@ -1370,6 +1372,7 @@ class _Assembly:
         index = len(self.commands) - 1
         for entry_id in self.rule15.claimed_by(answered.target, answered.type, bound):
             self.holds.append(HoldChange(entry_id, "claim", index))
+            self.rule15.claiming.add(entry_id)
         for entry_id in self.rule15.released_by(answered.target, answered.type, bound):
             self.holds.append(HoldChange(entry_id, "release", index))
         return True

@@ -874,6 +874,10 @@ confirmation returns the settled result; after restart, recorded successes are d
 without another external write. A missing token remains an actionable delivery error; these
 tools never provision credentials or merge PRs.
 
+For linked-app confirmations, a transport or upstream response failure is an unknown result,
+not proof that the operation was never sent. The Feed reports that the action may already have
+run and refreshes its state; the owner should check the command outcome before retrying (#2109).
+
 Blocked Mission route observations are retained as reference/reason only, without unauthorized
 content. They do not consume the 1,000 pending-input capacity or eligible delivery batch (#1477).
 Before disabling Missions, reconcile any live/UNKNOWN attempt: off preserves records but does

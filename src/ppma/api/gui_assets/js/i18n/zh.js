@@ -508,6 +508,7 @@ export default {
   "Received": "已收到",
   "Received. PPMA is acting on your reply: {answer}": "已收到，PPMA 正在按你的回复处理：{answer}",
   "Received. PPMA is thinking about it; its answer shows up here.": "已收到。PPMA 正在思考，回复会显示在这里。",
+  "Confirmation result unavailable: {error}": "确认结果暂不可知：{error}",
   "Refresh saved settings": "刷新已保存的设置",
   "Remove": "移除",
   "Removing…": "正在移除…",

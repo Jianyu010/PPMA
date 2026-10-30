@@ -888,7 +888,25 @@ def test_an_apps_confirmation_is_answered_in_the_feed_with_its_digest() -> None:
       only.events.click();
       await flush(); await flush(); await flush();
       assert.deepEqual(posted.at(-1), {action:"dont_allow", digest:"d".repeat(64)});
-      again.dispose(); console.log("ok");
+      again.dispose();
+      // An unavailable response does not prove the app failed to perform the write.
+      upstream = [asked];
+      globalThis.fetch = async (url) => {
+        if (url === "/_local/feed") return Response.json(upstream);
+        if (url === "/_local/feed/events") return new Response(new ReadableStream({start(){}}),
+          {status:200,headers:{"Content-Type":"text/event-stream"}});
+        if (url === "/_local/feed/01ASKED/confirm") {
+          return Response.json({detail:"The action may already have run"}, {status:502});
+        }
+        throw Error("Unexpected " + url);
+      };
+      const uncertain = renderFeed(root,{openApps:()=>{},linked:()=>1});
+      await flush(); await flush();
+      button(card("01ASKED"),"Allow").events.click();
+      await flush(); await flush(); await flush();
+      assert.ok(root.textContent.includes("Confirmation result unavailable:"));
+      assert.ok(!root.textContent.includes("Not sent:"));
+      uncertain.dispose(); console.log("ok");
     """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
     result = subprocess.run(
         ["node", "--input-type=module"],
