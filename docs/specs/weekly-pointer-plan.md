@@ -79,8 +79,10 @@ https://docs.github.com/en/graphql/reference/git#updaterefs
 
 `scripts/ci_cadence_pointer_cas.py` now constructs the exact one-ref
 `updateRefs` request, requires the existing monotonic proof planner to
-accept the candidate, attempts at most one mutation, and re-reads the
-pointer after an ambiguous response. The adapter has no HTTP transport
+accept the candidate, attempts at most one mutation, and re-reads both the
+pointer and the complete immutable checkpoint namespace even for duplicate
+no-write events. A newer checkpoint appearing during CAS yields BLOCKED,
+not a false claim that the alias names the newest rollback point. The adapter has no HTTP transport
 or production caller and **does not move `latest-weekly-pass`**.
 A CAS race, incomplete tag listing, unproved ancestry, stale checkpoint,
 missing approval, or unverifiable result is BLOCKED. A confirmed pointer
