@@ -1,0 +1,162 @@
+"""Read-only, redacted cross-cadence ref inventory for #1284.
+
+A Git ref is not proof that its creating workflow passed. This report labels a
+recorded Weekly ref as RECORDED_UNVERIFIED until a separate authenticated
+checkpoint observer receipt is checked. A canonical candidate tag proves only
+its immutable SHA/pins, not #1288's physical matrix or human sign-off.
+No release or pointer is ever written here.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+from collections.abc import Mapping
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from scripts.ci_cadence import SHA
+from scripts.ci_cadence_refs import read_candidate
+from scripts.ci_gate import GitHub
+
+_WEEKLY = re.compile(r"weekly-(\d{4}-\d{2}-\d{2})\Z")
+_CANDIDATE = re.compile(r"biweekly-candidate-(\d{4}-\d{2}-\d{2})\Z")
+
+
+def _latest_ref(gh: Any, prefix: str, pattern: re.Pattern[str]) -> tuple[str, Mapping[str, Any]] | None:
+    refs = gh.call("GET", f"/git/matching-refs/tags/{prefix}")
+    if not isinstance(refs, list):
+        raise ValueError("invalid ref listing")
+    candidates: list[tuple[str, Mapping[str, Any]]] = []
+    for item in refs:
+        if not isinstance(item, Mapping):
+            raise ValueError("malformed ref entry")
+        full = item.get("ref")
+        if not isinstance(full, str) or not full.startswith(f"refs/tags/{prefix}"):
+            raise ValueError("unexpected ref entry")
+        name = full.removeprefix("refs/tags/")
+        match = pattern.fullmatch(name)
+        if match is None:
+            # An invalid future-looking tag cannot be silently ignored in favor
+            # of an older green one.
+            raise ValueError("invalid cadence ref name")
+        try:
+            if date.fromisoformat(match.group(1)).isoformat() != match.group(1):
+                raise ValueError("noncanonical ref date")
+        except ValueError as exc:
+            raise ValueError("invalid cadence ref date") from exc
+        candidates.append((name, item))
+    return max(candidates, key=lambda entry: entry[0]) if candidates else None
+
+
+def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
+    """Observe refs only; never convert a tag's existence into a release PASS."""
+    report: dict[str, Any] = {
+        "schema_version": 1,
+        "mode": "read-only; recorded refs are not authenticated promotion evidence",
+        "latest_proven_nightly": {"state": "BLOCKED", "reason": "no trusted Nightly report"},
+        "weekly_checkpoint": {"state": "BLOCKED", "reason": "no checkpoint verified"},
+        "biweekly_candidate": {"state": "BLOCKED", "reason": "no frozen candidate verified"},
+        "stable_release": {
+            "state": "BLOCKED",
+            "reason": "physical matrix and manual sign-off not authenticated by this audit",
+        },
+    }
+    if isinstance(nightly, Mapping):
+        source = nightly.get("latest_proven_nightly")
+        if isinstance(source, Mapping) and source.get("state") == "PASS":
+            sha, run_id, attempt = source.get("sha"), source.get("run_id"), source.get("attempt")
+            if (isinstance(sha, str) and SHA.fullmatch(sha)
+                    and type(run_id) is int and run_id > 0
+                    and type(attempt) is int and attempt > 0):
+                report["latest_proven_nightly"] = {
+                    "state": "PASS", "sha": sha, "run_id": run_id, "attempt": attempt
+                }
+
+    try:
+        latest = _latest_ref(gh, "weekly-", _WEEKLY)
+        if latest is not None:
+            name, ref = latest
+            obj = ref.get("object")
+            if (not isinstance(obj, Mapping) or obj.get("type") != "commit"
+                    or not isinstance(obj.get("sha"), str)
+                    or SHA.fullmatch(obj["sha"]) is None):
+                raise ValueError("invalid Weekly ref object")
+            # A lightweight tag has no proof digest: do not claim full PASS.
+            report["weekly_checkpoint"] = {
+                "state": "RECORDED_UNVERIFIED", "tag": name, "sha": obj["sha"],
+                "reason": "immutable ref exists; authenticated checkpoint receipt required",
+            }
+    except (OSError, ValueError, TypeError, KeyError):
+        report["weekly_checkpoint"] = {
+            "state": "BLOCKED", "reason": "Weekly ref inventory unavailable or malformed"
+        }
+
+    try:
+        latest = _latest_ref(gh, "biweekly-candidate-", _CANDIDATE)
+        if latest is not None:
+            name, _ = latest
+            verified = read_candidate(gh, name)
+            if verified is None:
+                raise ValueError("candidate disappeared during read")
+            sha, digest = verified
+            report["biweekly_candidate"] = {
+                "state": "RECORDED_UNVERIFIED", "tag": name, "sha": sha,
+                "manifest_sha256": digest,
+                "reason": "canonical frozen inputs; physical matrix and sign-off not verified",
+            }
+    except (OSError, ValueError, TypeError, KeyError):
+        report["biweekly_candidate"] = {
+            "state": "BLOCKED", "reason": "candidate ref missing or invalid"
+        }
+    return report
+
+
+def summary(report: Mapping[str, Any]) -> str:
+    lines = ["## Release cadence inventory (#1284; read-only)", "",
+             "A recorded tag is not a PASS or release authorization.", ""]
+    for key, label in (
+        ("latest_proven_nightly", "Latest proven Nightly"),
+        ("weekly_checkpoint", "Weekly rollback checkpoint"),
+        ("biweekly_candidate", "Frozen Tuesday candidate"),
+        ("stable_release", "Friday stable release"),
+    ):
+        stage = report[key]
+        line = f"- {label}: {stage['state']}"
+        for field in ("tag", "sha", "manifest_sha256", "run_id", "attempt"):
+            value = stage.get(field)
+            if isinstance(value, (str, int)) and (field not in ("sha", "manifest_sha256")
+                    or re.fullmatch(r"[0-9a-f]{40}" if field == "sha" else r"[0-9a-f]{64}", str(value))):
+                line += f" | {field}={value}"
+        line += f" — {stage.get('reason', 'source audited separately')}"
+        lines.append(line)
+    lines.extend(["", "No stable tag is written or approved by this inventory.", ""])
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--nightly-report", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        nightly = json.loads(args.nightly_report.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        nightly = {}
+    report = inspect(GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]), nightly)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    rendered = summary(report)
+    print(rendered)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+            out.write(rendered)
+    # This is observational: a missing future candidate is not a workflow failure.
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
