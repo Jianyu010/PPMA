@@ -106,6 +106,9 @@ jobs:
 
 
       - name: Inventory recorded Weekly and frozen candidate refs (read-only)
+        # Observational inventory cannot suppress real Weekly/biweekly execution.
+        # The authenticated Nightly select step remains the actual prerequisite.
+        continue-on-error: true
         shell: bash
         env:
           PYTHONPATH: ${{ runner.temp }}/cadence
