@@ -49,7 +49,7 @@ jobs:
   release:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 40 # the upgrade test installs two PPMA versions
+    timeout-minutes: 46 # nine-file fetch plus upgrade test headroom
     permissions:
       actions: read # the Nightly runs that prove a candidate
       contents: write # the tag and the GitHub Release
