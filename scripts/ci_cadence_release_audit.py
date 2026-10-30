@@ -71,11 +71,19 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         source = nightly.get("latest_proven_nightly")
         if isinstance(source, Mapping) and source.get("state") == "PASS":
             sha, run_id, attempt = source.get("sha"), source.get("run_id"), source.get("attempt")
-            if (isinstance(sha, str) and SHA.fullmatch(sha)
-                    and type(run_id) is int and run_id > 0
-                    and type(attempt) is int and attempt > 0):
+            if (
+                isinstance(sha, str)
+                and SHA.fullmatch(sha)
+                and type(run_id) is int
+                and run_id > 0
+                and type(attempt) is int
+                and attempt > 0
+            ):
                 report["latest_proven_nightly"] = {
-                    "state": "PASS", "sha": sha, "run_id": run_id, "attempt": attempt
+                    "state": "PASS",
+                    "sha": sha,
+                    "run_id": run_id,
+                    "attempt": attempt,
                 }
 
     try:
@@ -83,18 +91,24 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         if latest is not None:
             name, ref = latest
             obj = ref.get("object")
-            if (not isinstance(obj, Mapping) or obj.get("type") != "commit"
-                    or not isinstance(obj.get("sha"), str)
-                    or SHA.fullmatch(obj["sha"]) is None):
+            if (
+                not isinstance(obj, Mapping)
+                or obj.get("type") != "commit"
+                or not isinstance(obj.get("sha"), str)
+                or SHA.fullmatch(obj["sha"]) is None
+            ):
                 raise ValueError("invalid Weekly ref object")
             # A lightweight tag has no proof digest: do not claim full PASS.
             report["weekly_checkpoint"] = {
-                "state": "RECORDED_UNVERIFIED", "tag": name, "sha": obj["sha"],
+                "state": "RECORDED_UNVERIFIED",
+                "tag": name,
+                "sha": obj["sha"],
                 "reason": "immutable ref exists; authenticated checkpoint receipt required",
             }
     except (OSError, ValueError, TypeError, KeyError):
         report["weekly_checkpoint"] = {
-            "state": "BLOCKED", "reason": "Weekly ref inventory unavailable or malformed"
+            "state": "BLOCKED",
+            "reason": "Weekly ref inventory unavailable or malformed",
         }
 
     try:
@@ -106,20 +120,27 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
                 raise ValueError("candidate disappeared during read")
             sha, digest = verified
             report["biweekly_candidate"] = {
-                "state": "RECORDED_UNVERIFIED", "tag": name, "sha": sha,
+                "state": "RECORDED_UNVERIFIED",
+                "tag": name,
+                "sha": sha,
                 "manifest_sha256": digest,
                 "reason": "canonical frozen inputs; physical matrix and sign-off not verified",
             }
     except (OSError, ValueError, TypeError, KeyError):
         report["biweekly_candidate"] = {
-            "state": "BLOCKED", "reason": "candidate ref missing or invalid"
+            "state": "BLOCKED",
+            "reason": "candidate ref missing or invalid",
         }
     return report
 
 
 def summary(report: Mapping[str, Any]) -> str:
-    lines = ["## Release cadence inventory (#1284; read-only)", "",
-             "A recorded tag is not a PASS or release authorization.", ""]
+    lines = [
+        "## Release cadence inventory (#1284; read-only)",
+        "",
+        "A recorded tag is not a PASS or release authorization.",
+        "",
+    ]
     for key, label in (
         ("latest_proven_nightly", "Latest proven Nightly"),
         ("weekly_checkpoint", "Weekly rollback checkpoint"),
@@ -130,12 +151,13 @@ def summary(report: Mapping[str, Any]) -> str:
         line = f"- {label}: {stage['state']}"
         for field in ("tag", "sha", "manifest_sha256", "run_id", "attempt"):
             value = stage.get(field)
-            if isinstance(value, (str, int)) and (field not in ("sha", "manifest_sha256")
-                    or re.fullmatch(
-                        r"[0-9a-f]{40}" if field == "sha" else r"[0-9a-f]{64}",
-                        str(value),
-                    )
-                ):
+            if isinstance(value, (str, int)) and (
+                field not in ("sha", "manifest_sha256")
+                or re.fullmatch(
+                    r"[0-9a-f]{40}" if field == "sha" else r"[0-9a-f]{64}",
+                    str(value),
+                )
+            ):
                 line += f" | {field}={value}"
         line += f" — {stage.get('reason', 'source audited separately')}"
         lines.append(line)
