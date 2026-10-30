@@ -37,6 +37,8 @@ from urllib.parse import quote
 
 LABEL = "source/nightly"
 TITLE_PREFIX = "Nightly failed ("
+RED_MARK = "<!-- nightly-red: sha={sha} run={run} -->"
+"""#2063: how ``scripts/ci_bisect.py`` finds the issue of this red night (and its run id)."""
 REPORT_LABELS = ["type/ci", LABEL, "priority/high"]
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 SUMMARY_LIMIT = 6000
@@ -72,7 +74,12 @@ def collect_summaries(directory: Path | None) -> str:
 
 
 def report_body(
-    failed: list[str], run_url: str, compare_url: str | None, summaries: str, sha: str
+    failed: list[str],
+    run_url: str,
+    compare_url: str | None,
+    summaries: str,
+    sha: str,
+    run: str,
 ) -> str:
     """The issue body (or comment) for a failed night."""
     lines = [
@@ -89,6 +96,10 @@ def report_body(
     lines += [
         "",
         "The next green nightly closes this issue. Reproduce locally with `make nightly`.",
+        "",
+        # #2063: the culprit bisect finds this red night's issue by this marker, and keys its
+        # one-comment-per-attempt rule on the run id.
+        RED_MARK.format(sha=sha, run=run),
     ]
     return "\n".join(lines)
 
@@ -326,7 +337,7 @@ def run(gh: GitHub, needs: dict[str, Any], summaries: str, env: dict[str, str]) 
         return f"green; closed #{number}"
     green = gh.last_green_sha(env.get("NIGHTLY_WORKFLOW", "nightly.yml"))
     compare = f"{server}/{gh.repo}/compare/{green}...{sha}" if green and green != sha else None
-    body = report_body(failed, run_url, compare, summaries, sha)
+    body = report_body(failed, run_url, compare, summaries, sha, env.get("GITHUB_RUN_ID", ""))
     if issue is not None:
         gh.call("POST", f"/issues/{issue['number']}/comments", {"body": body})
         return f"failed; commented on #{issue['number']}"

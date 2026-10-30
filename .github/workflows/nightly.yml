@@ -997,6 +997,8 @@ jobs:
       actions: read
       contents: read
       issues: write
+      # #2063: the culprit comment names the pull requests a commit reached main through.
+      pull-requests: read
     steps:
       - name: Fetch main's nightly script (contents API, not git)
         # As the gate fetches ci_gate.py (#510): a checkout hung for 2x 136 s and the job timed out
@@ -1101,6 +1103,43 @@ jobs:
           fi
           python3 "$RUNNER_TEMP"/nightly/scripts/ci_nightly_findings.py \
             --artifacts "$RUNNER_TEMP/findings"
+
+      - name: Fetch the bisect script (never gates)
+        # #2063: bounded like the findings fetch, with the same `rm` guard, so a half-fetched
+        # script can never run and this step's own timeout keeps the last step's time.
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          script="$RUNNER_TEMP/nightly/scripts/ci_bisect.py"
+          rm -f "$script"
+          if curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            -o "$script" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_bisect.py?ref=$REF"; then
+            exit 0
+          fi
+          rm -f "$script"
+          echo "::warning::could not fetch scripts/ci_bisect.py; the culprit bisect will skip"
+
+      - name: Name the culprit merge (never gates)
+        # #2063: replay-first and bounded. It bisects only the commits since the last green
+        # nightly, at most eight probes with their own wall timeouts, and stops at its own budget
+        # (budget_exhausted). It comments once per (run, attempt, red SHA), moves no tag and makes
+        # no live model call; a failure here is a warning, never the night's verdict.
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          if [ ! -s "$RUNNER_TEMP/nightly/scripts/ci_bisect.py" ]; then
+            echo "::warning::the bisect script was not fetched; skipping the culprit bisect"
+            exit 0
+          fi
+          python3 "$RUNNER_TEMP"/nightly/scripts/ci_bisect.py --needs "$NEEDS"
 
       - name: The report did not finish
         # The report could not run or finish (the fetch or the API failed, or the job was
