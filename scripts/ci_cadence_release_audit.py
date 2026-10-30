@@ -156,9 +156,17 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
     # Re-read around the comparison so a concurrent update cannot be called
     # a stable observation; this is still not an atomic snapshot.
     try:
-        before = _read_weekly_pointer(gh)
-        after = _read_weekly_pointer(gh)
         checkpoint = report["weekly_checkpoint"]
+        # A failed alias GET must not bypass the second Weekly inventory.
+        # The checkpoint could roll over while the alias endpoint is failing;
+        # both observations must then be BLOCKED rather than showing an old SHA.
+        pointer_error = False
+        try:
+            before = _read_weekly_pointer(gh)
+            after = _read_weekly_pointer(gh)
+        except (OSError, ValueError, TypeError, KeyError):
+            pointer_error = True
+            before = after = None
         # Bracket the alias reads with a second full Weekly inventory.
         # If the namespace changes or becomes unreadable, invalidate BOTH
         # observations: retaining the old checkpoint would mislead consumers.
@@ -177,6 +185,8 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
                 "reason": "Weekly checkpoint changed during inventory",
             }
             raise ValueError("Weekly checkpoint changed during inventory")
+        if pointer_error:
+            raise ValueError("Weekly pointer read failed")
         if before != after:
             raise ValueError("Weekly pointer changed during inventory")
         if after is None:
