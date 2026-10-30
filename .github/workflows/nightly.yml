@@ -239,6 +239,9 @@ jobs:
             --tier "$TIER" --backend "$BACKEND" --output .ppma/missions-cadence
       - name: Publish diagnostics (not release attestation)
         if: always()
+        # preflight reads this job's result as the deterministic verdict, so an artifact-service
+        # hiccup here must not be the reason soak and live never run (#2096 review F5).
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: missions-${{ github.run_id }}-${{ github.run_attempt }}-fake
@@ -247,7 +250,7 @@ jobs:
             .ppma/missions-cadence/*/missions.json
             .ppma/missions-cadence/*/junit.xml
             .ppma/missions-cadence/*/pytest.log
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
 
   # #2096: cheap-first stage chain. `check` and the fake-backend missions make no model call, so
@@ -257,8 +260,11 @@ jobs:
   # produces the receipt and the reason.
   preflight:
     needs: [night, check, missions-fake]
-    if: ${{ !cancelled() && needs.night.outputs.run != 'false' }}
-    runs-on: [self-hosted, ppma-gate] # main's code only (#342): runners that never run PR code
+    # main's code only (#342, #2096 review F4): the job fetches and runs `github.sha`'s script, so
+    # a dispatch from a branch or tag must not reach the trusted runner. Its siblings gate the same
+    # way, so no night is lost.
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
     # F1/F2 of the review: the fetch and the record have their own two minutes each, and the
     # receipt upload (never gating, `continue-on-error`) must not be what a 5-minute job timeout
     # cuts off. A generous cap here is still far below the soak it gates.

@@ -86,6 +86,8 @@ def test_preflight_runs_the_deterministic_stages_first() -> None:
     assert set(UPSTREAM) <= set(preflight["needs"])
     assert "always()" in preflight["if"] or "!cancelled()" in preflight["if"]
     assert preflight["runs-on"] == ["self-hosted", "ppma-gate"]
+    # It fetches and runs `github.sha`'s script, so it is main-only like its siblings (#2096 F4).
+    assert "github.ref == 'refs/heads/main'" in preflight["if"]
     assert "ci_nightly_stage.py" in preflight["steps"][0]["run"]
     record = preflight["steps"][1]
     assert record["id"] == "stage"
@@ -125,3 +127,13 @@ def test_the_report_and_the_tag_see_the_stage() -> None:
     assert carries, "the report step does not carry the stage summary"
     assert carries[0]["env"]["PREFLIGHT_SUMMARY"] == "${{ needs.preflight.outputs.summary }}"
     assert "$summaries/preflight/summary.md" in carries[0]["run"]
+
+
+def test_the_deterministic_diagnostics_never_gate_the_night() -> None:
+    """preflight reads `missions-fake`'s result, so its artifact upload cannot be the verdict."""
+    missions = _jobs()["missions-fake"]
+    uploads = [step for step in missions["steps"] if "upload-artifact" in str(step.get("uses"))]
+    assert uploads, "missions-fake publishes diagnostics"
+    for step in uploads:
+        assert step.get("continue-on-error") is True, step["name"]
+        assert step["with"]["if-no-files-found"] == "warn", step["name"]
