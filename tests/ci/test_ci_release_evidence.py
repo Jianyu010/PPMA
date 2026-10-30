@@ -208,6 +208,48 @@ def test_a_failure_verdict_wins_over_a_pass() -> None:
     assert signed["result"] == "FAIL"
 
 
+def test_optional_macos_failure_cannot_block_required_signoff() -> None:
+    declared = manifest()
+    declared["rows"].append(
+        {
+            **declared["rows"][1],
+            "id": "macos-semester-trace",
+            "platform": "macos",
+            "required": False,
+        }
+    )
+    optional = signoff(
+        platform={"os": "macos", "session": "interactive-desktop"}, verdict="FAIL"
+    )
+    rows, signed = collect(
+        archive(f"manual-signoff-{SHA}-windows", signoff()),
+        archive(f"manual-signoff-{SHA}-macos", optional),
+        rows=declared,
+    )
+    assert signed is not None and signed["result"] == "PASS"
+    assert {row["id"] for row in rows} == {
+        "linux-offline-check",
+        "windows-semester-trace",
+    }
+    assert {row["id"]: row["result"] for row in rows}["windows-semester-trace"] == "PASS"
+
+
+def test_optional_only_signoff_cannot_satisfy_required_manual_proof() -> None:
+    declared = manifest()
+    declared["rows"].append(
+        {
+            **declared["rows"][1],
+            "id": "macos-semester-trace",
+            "platform": "macos",
+            "required": False,
+        }
+    )
+    optional = signoff(platform={"os": "macos", "session": "interactive-desktop"})
+    rows, signed = collect(archive(f"manual-signoff-{SHA}-macos", optional), rows=declared)
+    assert signed is None
+    assert {row["id"]: row["result"] for row in rows}["windows-semester-trace"] == "NOT_RUN"
+
+
 def test_a_desktop_row_needs_the_session_the_document_claims() -> None:
     """A sign-off silent about its session cannot prove a native-GUI row."""
     unsigned_platform = signoff(platform={"os": "windows"})
