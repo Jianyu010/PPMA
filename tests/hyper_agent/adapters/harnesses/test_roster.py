@@ -797,6 +797,24 @@ async def test_a_fallback_that_declares_no_commands_is_not_advertised_as_one() -
 
 
 @pytest.mark.anyio
+async def test_code_capabilities_do_not_promise_commands_without_a_command_engine() -> None:
+    """#1466 F6: the checkout paragraph follows the same declared ability as the level hints."""
+    harness = RosterHarness(
+        FixedSource([]),
+        WorkspaceHarness(lambda workspace: RecordingAgent("x"), clock=lambda: datetime.now(UTC)),
+        clock=lambda: datetime.now(UTC),
+        claude=lambda workspace, model: RecordingAgent("claude-code"),
+        cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
+        repos=("owner/repo",),
+        code=True,
+    )
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "shallow clone" in hint
+    assert "cannot run tests or commit locally" in hint
+    assert "make local commits on a `mission/" not in hint
+
+
+@pytest.mark.anyio
 async def test_decide_capabilities_report_the_chosen_engine_at_each_difficulty() -> None:
     # #1466: both native CLI engines can execute; only advertise their actual capabilities.
     source = FixedSource([_cli("claude-code"), _cli("codex")])

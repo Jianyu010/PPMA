@@ -768,7 +768,9 @@ The backend still validates the Git worktrees; restart it after editing desktop 
 
 Claude Code missions use the CLI default native tools, including shell execution and supported
 web tools, in every workspace (#1466, ADR-0047 Amendment 1). No Git checkout or per-task switch
-is required. Web fetch and search are approved only for a dispatch whose sensitivity labels are
+is required: the mission's own framing authorizes commands in the workspace as a whole, and only
+an engine without shell tools is told to stay file-only. Web fetch and search are approved only
+for a dispatch whose sensitivity labels are
 all general: a dispatch carrying a health, financial or personal label is denied them, and
 unstamped content counts as sensitive (fail closed, ADR-0033). Shell commands still run with the
 engine's network as the outer sandbox leaves it, so they can reach hosts the web tools cannot;

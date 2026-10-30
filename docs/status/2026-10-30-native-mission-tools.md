@@ -9,3 +9,9 @@
   with no health, financial or personal label (unstamped counts as sensitive), and capability
   hints state the restriction. `WorkspaceHarness` declares whether its engine runs commands, so
   the roster no longer infers command execution from the class.
+- 2026-10-30 — **Mission framing and checkout hint follow the declared engine (#1466 F5/F6)**:
+  a command-capable engine is told it may run commands in the whole workspace (an empty
+  workspace or an archive export has no `.git` to authorize them by) and may initialize a local
+  repository; a file-only engine is told to read and edit files only. Code-mode capability text
+  promises commands and local commits only when some engine the deployment can dispatch to runs
+  commands.

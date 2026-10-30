@@ -33,14 +33,27 @@ from ppma.hyper_agent.ports.ask import Agent
 WORKSPACE_RULE = (
     "You work in the current directory, which is this task's private workspace. You may read "
     "and write files there and must not write anywhere else. If it holds a `repo` directory, "
-    "it is this task's repository checkout: read and change it in place. If that checkout has "
-    "a `.git` directory, you may run shell commands inside it (tests, linters, git) and commit "
-    "locally on the branch it started on. Never push, never add or change a remote, and never "
-    "rewrite its history: PPMA decides after review whether the work reaches GitHub. Name "
-    "every file you created or changed under `artifacts`, with its path relative to the "
-    "current directory."
+    "it is this task's repository checkout: read and change it in place. Name every file you "
+    "created or changed under `artifacts`, with its path relative to the current directory."
 )
-"""This harness's sandbox rule (prompts doc §8), appended to the Core's mission framing."""
+"""The sandbox rule for an engine with no shell tools, appended to the Core's framing."""
+
+WORKSPACE_COMMAND_RULE = (
+    "You work in the current directory, which is this task's private workspace. You may read "
+    "and write files there, run shell commands there (tests, generators, installers, git) and "
+    "must not write anywhere else. If it holds a `repo` directory, it is this task's repository "
+    "checkout: work there. If that checkout has a `.git` directory, commit locally on the "
+    "branch it started on; if it does not, you may initialize a local Git repository. Never "
+    "push, never add or change a remote, and never rewrite its history: PPMA decides after "
+    "review whether the work reaches GitHub. Name every file you created or changed under "
+    "`artifacts`, with its path relative to the current directory."
+)
+"""The sandbox rule for an engine that runs commands, appended to the Core's mission framing.
+
+It authorizes commands in the whole workspace, not only inside a `.git` checkout: an empty
+workspace or an archive export has no history, and that is where the artifact generators this
+policy exists for run (#1466 F5).
+"""
 
 
 class WorkspaceHarness(MissionHarness):
@@ -61,7 +74,8 @@ class WorkspaceHarness(MissionHarness):
 
         The factory may wrap an agent with no tools at all, so this class must not assume
         command execution from its own shape (#1466 F3): bootstrap's native-tool factory and
-        the roster's CLI agents declare it; anything else stays file-only in capability hints.
+        the roster's CLI agents declare it; anything else stays file-only in the capability
+        hints and in the workspace rule the mission is given (#1466 F5).
         """
         super().__init__(clock=clock, money=money, live=live)
         self._make = agent_for
@@ -81,8 +95,9 @@ class WorkspaceHarness(MissionHarness):
         return self._make(envelope.workspace)
 
     def _instructions(self, envelope: DispatchEnvelope) -> str:
-        """The Core's framing plus this harness's workspace rule."""
-        return f"{envelope.instructions}\n\n{WORKSPACE_RULE}"
+        """The Core's framing plus this harness's workspace rule for the declared engine."""
+        rule = WORKSPACE_COMMAND_RULE if self._runs_commands else WORKSPACE_RULE
+        return f"{envelope.instructions}\n\n{rule}"
 
     def _schema(self, envelope: DispatchEnvelope) -> dict[str, Any]:
         """The Core's answer schema plus ``artifacts``, the field only this harness can fill."""
