@@ -79,9 +79,7 @@ def test_cli_transport_failure_writes_redacted_blocked_receipt(
 ) -> None:
     out = tmp_path / "probe.json"
     monkeypatch.setenv("GITHUB_TOKEN", "secret-must-not-appear")
-    monkeypatch.setattr(
-        "sys.argv", ["probe", "--repo", REPO, "--out", str(out)]
-    )
+    monkeypatch.setattr("sys.argv", ["probe", "--repo", REPO, "--out", str(out)])
     with patch(
         "scripts.ci_cadence_pointer_probe._query",
         side_effect=OSError("secret-must-not-appear"),
