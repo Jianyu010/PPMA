@@ -735,10 +735,14 @@ class WeeklyReceiptTests(unittest.TestCase):
         """A completed FAIL/BLOCKED observation is green; an exception is red."""
         argv = [
             "ci_weekly_proof",
-            "--run-id", str(RUN_ID),
-            "--attempt", str(ATTEMPT),
-            "--sha", A,
-            "--out", "unused-proof.json",
+            "--run-id",
+            str(RUN_ID),
+            "--attempt",
+            str(ATTEMPT),
+            "--sha",
+            A,
+            "--out",
+            "unused-proof.json",
         ]
         env = {
             "GITHUB_TOKEN": "synthetic-test-token",
