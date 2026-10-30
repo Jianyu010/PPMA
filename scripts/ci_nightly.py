@@ -352,8 +352,11 @@ def main(argv: list[str] | None = None) -> int:
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     needs = json.loads(args.needs)
     env = dict(os.environ)
+    # #2067: read the report issue before `run`, which closes it on a green night; a verified
+    # marker left on that issue must still lift a hand-run throttle (review F1).
+    night_issue = gh.open_issue()
     print(run(gh, needs, collect_summaries(args.summaries), env))
-    print(update_state(gh, needs, args.summaries, env, night_issue=gh.open_issue()))
+    print(update_state(gh, needs, args.summaries, env, night_issue=night_issue))
     return 0
 
 

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml  # type: ignore[import-untyped]  # dev toolchain provides PyYAML.
 
+import scripts.ci_nightly as nightly
 from scripts.ci_nightly import (
     REPORT_LABELS,
     STATE_LABELS,
@@ -359,6 +362,38 @@ def test_the_marker_on_the_red_night_issue_also_lifts(tmp_path: Path) -> None:
     assert update_state(gh, FULL, _full_dir(tmp_path), HAND_ENV, night_issue=gh.issue) == (
         "green (hand run, verified); state #99 closed"
     )
+
+
+def test_a_green_hand_run_reads_the_marker_before_it_closes_the_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review F1: `run()` closes the report issue, so `main` reads it first."""
+    directory = _full_dir(tmp_path)
+
+    class ClosesOnGreen(FakeGitHub):
+        """The green night closes the report issue through `run`, as the real script does."""
+
+        def open_issue(self) -> dict[str, Any] | None:
+            issue, self.issue = self.issue, None
+            return issue
+
+    gh = ClosesOnGreen(
+        issue={"number": 5, "title": TITLE_PREFIX + "2026-10-17): soak"},
+        state=_state(2),
+        comments={5: [VERIFIED]},
+    )
+    monkeypatch.setattr(nightly, "GitHub", lambda *args, **kwargs: gh)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    for key, value in HAND_ENV.items():
+        monkeypatch.setenv(key, value)
+    argv = ["--needs", json.dumps(FULL), "--summaries", str(directory)]
+    assert nightly.main(argv) == 0
+    closed = [
+        body for method, path, body in gh.writes() if (method, path) == ("PATCH", "/issues/99")
+    ]
+    assert closed
+    assert closed[0]["state"] == "closed"
 
 
 def test_a_malformed_state_is_healed_by_the_next_red_night(tmp_path: Path) -> None:
