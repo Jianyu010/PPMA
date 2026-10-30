@@ -323,8 +323,11 @@ def _imports(name: str, seen: set[str]) -> set[str]:
 
         def visit_Import(self, node: ast.Import) -> None:
             self.follow(
-                [alias.name.split(".")[1] for alias in node.names
-                 if alias.name.startswith("scripts.")]
+                [
+                    alias.name.split(".")[1]
+                    for alias in node.names
+                    if alias.name.startswith("scripts.")
+                ]
             )
 
         def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
@@ -378,6 +381,7 @@ def _imports(name: str, seen: set[str]) -> set[str]:
 
     LoadTimeImports().visit(tree)
     return seen
+
 
 def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
