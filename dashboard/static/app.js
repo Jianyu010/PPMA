@@ -53,7 +53,9 @@
   const loadViews = () => { try { return { issues: 'table', prs: 'table', ...JSON.parse(localStorage.getItem(VIEW_KEY) || '{}') }; } catch (e) { return { issues: 'table', prs: 'table' }; } };
   const loadLine = () => { try { return localStorage.getItem(LINE_KEY); } catch (e) { return null; } };
   const loadCovSort = () => { try { return localStorage.getItem(COV_SORT_KEY) === 'lines' ? 'lines' : 'name'; } catch (e) { return 'name'; } };
-  const STATE = { snap: null, status: null, tab: 'overview', views: loadViews(), line: loadLine(), covOpen: new Set(), covSort: loadCovSort(), sort: {}, filters: { issueQ: '', issueLabel: '', issueAssignee: '', runBranch: '' }, ageFilter: { issues: null, prs: null }, coverageWeekOffset: 0, e2e: null, e2eSteps: {}, e2eFilter: { status: '', q: '' }, e2eLoading: new Set(), e2eErrors: new Set(), e2eCollapsed: new Set(), pollTimer: null };
+  const STATE = { snap: null, status: null, tab: 'overview', views: loadViews(), line: loadLine(), covOpen: new Set(), covSort: loadCovSort(), sort: {}, filters: { issueQ: '', issueLabel: '', issueAssignee: '', runBranch: '' }, ageFilter: { issues: null, prs: null }, coverageWeekOffset: 0, e2e: null, e2eSteps: {}, e2eFilter: { status: '', q: '' }, e2eLoading: new Set(), e2eErrors: new Set(), e2eCollapsed: new Set(), pollTimer: null,
+    // The hosted copy's two dispatch buttons: null until GET api/run answers (a static copy 404s).
+    run: null, runConfirm: null, runBusy: null, runResult: null };
   const returnParams = new URLSearchParams(location.search);
   const returnFocus = { line: returnParams.get('returnLine'), caseName: returnParams.get('returnCase'), pending: !!returnParams.get('returnCase'),
     e2eKey: returnParams.get('returnE2E'), e2ePending: !!returnParams.get('returnE2E') };
@@ -615,6 +617,37 @@
       + '</dd></dl><p class="muted small">配额数据是各资源最后一次响应快照，不是未来请求的保证；历史范围仅代表已存储的证据。</p></div>';
   }
 
+  // The hosted copy can dispatch a Nightly or a Weekly run from the overview. A published static
+  // copy has no server behind /api/run, so STATE.run stays unavailable there and no button shows.
+  const RUN_LANES = [['nightly', 'Nightly'], ['weekly', 'Weekly 检查点']];
+  function runResultText(result) {
+    if (!result) return 'Nightly 使用与定时运行相同的默认输入；Weekly 是 report-only 的 cadence evidence，消费最近一次通过鉴定的 Nightly。派发会消耗 CI 与模型配额。';
+    const name = (RUN_LANES.find(([key]) => key === result.lane) || ['', result.lane])[1];
+    if (result.ok) return `已派发 ${esc(name)}${result.runUrl ? ` · ${link(result.runUrl, '查看运行')}` : '，运行记录稍后出现在车道里'}。`;
+    const why = { already_running: '该车道已有运行进行中，未重复派发', unknown_lane: '未知车道', no_token: '看板没有派发令牌',
+      unavailable: '读不到该工作流' }[result.error] || result.error || '派发失败';
+    return `派发 ${esc(name)} 失败：${esc(why)}${result.detail ? `（${esc(result.detail)}）` : ''}。`;
+  }
+  function runPanel() {
+    const run = STATE.run;
+    if (!run || !run.available) return '';
+    const busy = STATE.runBusy;
+    const rows = RUN_LANES.map(([key, name]) => {
+      const lane = (run.lanes || {})[key] || {}, last = lane.latest;
+      const state = lane.error ? `不可读取（${esc(lane.error)}）`
+        : last ? `${last.url && last.status === 'completed' ? conclusionBadge(last.conclusion) : badge('运行中', 'info')} ${link(last.url, '最近一次')} <span class="muted">${ago(last.created_at)} · ${last.event === 'workflow_dispatch' ? '手动' : '定时'}</span>`
+        : '<span class="muted">还没有运行记录</span>';
+      let action;
+      if (lane.active) action = last?.url ? link(last.url, '查看运行') : badge('运行中', 'info');
+      else if (STATE.runConfirm === key) action = `<button class="btn small primary" type="button" data-run-lane="${key}" data-run-confirm="1"${busy ? ' disabled' : ''}>确认运行 ${esc(name)}</button> <button class="btn small" type="button" data-run-cancel="1">取消</button>`;
+      else action = `<button class="btn small primary" type="button" data-run-lane="${key}"${busy || !run.can_dispatch ? ' disabled' : ''}${lane.workflow_url ? ` data-tip="${esc(lane.workflow_url)}"` : ''}>运行 ${esc(name)}</button>`;
+      return `<li><code>${esc(lane.workflow || key)}</code><span>${state}</span><span class="grow"></span>${busy === key ? '<span class="spinner"></span>' : ''}${action}</li>`;
+    }).join('');
+    return card('一键运行', `<ul class="checks run-lanes">${rows}</ul>
+      <p class="muted small">${run.can_dispatch ? runResultText(STATE.runResult) : '看板进程没有配置 GITHUB_TOKEN，只能查看，不能派发。'}</p>`,
+    { sub: `在 <code>${esc(run.ref || 'main')}</code> 上触发 GitHub Actions` });
+  }
+
   function renderOverview(snap) {
     const S = snap.sections;
     const iss = S.issues?.data, prs = S.prs?.data, ci = S.ci?.data, tests = S.tests?.data, ops = S.ops?.data;
@@ -705,6 +738,8 @@
     };
     html += sectionHead('流水线', L ? `最近一次运行的结论；成功率 = 成功 ÷（成功 + 失败）${(snap.lines || []).length > 1 ? `；此处为 ${esc(snap.lines[0].ref)} 分支线，其他分支线在 CI 页切换` : ''}` : '');
     html += tiles([laneTile('pr', 'PR 门禁', '#ci'), laneTile('main', '主干', '#ci'), laneTile('daily', '每日构建', '#ci'), laneTile('release', '版本构建', '#ci')]);
+    const panel = runPanel();
+    if (panel) html += `<div class="grid one" style="margin-top:12px">${panel}</div>`;
     if (L) html += `<div class="grid one" style="margin-top:12px">${card('近 14 天', ciLanes(recentLanes(L, Math.min(14, L.days.length)), { notes: false, history: ci?.history }), { sub: `每格一次运行，颜色为结论；<a href="#ci">完整 ${L.window_days} 天与 job 明细</a>` })}</div>`;
 
     // Delivery and quality at a glance.
@@ -2059,6 +2094,38 @@
       clearTimeout(timer);
     }
   }
+  // ------------------------------------------------------------ dispatch buttons
+  // GET api/run is what makes the overview's two buttons real; a static copy answers 404 and the
+  // panel stays hidden. The POST carries a header a form cannot send, the server's CSRF guard.
+  async function loadRunState() {
+    let next = { available: false };
+    try {
+      const res = await fetch('./api/run?ts=' + Date.now(), { cache: 'no-store' });
+      if (res.ok) next = { available: true, ...(await res.json()) };
+    } catch (err) { /* static copy or offline: the panel stays hidden */ }
+    const was = !!(STATE.run && STATE.run.available);
+    STATE.run = next;
+    if (was !== next.available && STATE.tab === 'overview') renderTabs();
+  }
+  async function dispatchRun(lane) {
+    STATE.runConfirm = null; STATE.runBusy = lane; STATE.runResult = null;
+    renderTabs();
+    let result;
+    try {
+      const res = await fetch('./api/run', { method: 'POST', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-PPMA-Run': '1' },
+        body: JSON.stringify({ lane }) });
+      const doc = await res.json().catch(() => ({}));
+      result = res.ok && doc.ok ? { lane, ok: true, runUrl: doc.run && doc.run.url }
+        : { lane, ok: false, error: doc.error || `HTTP ${res.status}`, detail: doc.message || '' };
+    } catch (err) {
+      result = { lane, ok: false, error: String(err && err.message ? err.message : err) };
+    }
+    STATE.runBusy = null; STATE.runResult = result;
+    await loadRunState();
+    renderTabs();
+  }
+
   async function load() {
     try {
       const doc = await fetchJson('./data/snapshot.json?ts='+Date.now());
@@ -2082,6 +2149,8 @@
     } catch (err) {
       showRenderError(err);
     }
+    // Only the overview shows the panel, so a reader on another tab costs no API calls.
+    if (STATE.tab === 'overview') loadRunState();
     schedulePoll();
   }
   function schedulePoll() {
@@ -2126,6 +2195,19 @@
       if (direction === 'older') STATE.coverageWeekOffset += 1;
       if (direction === 'newer') STATE.coverageWeekOffset = Math.max(0, STATE.coverageWeekOffset - 1);
       if (direction === 'latest') STATE.coverageWeekOffset = 0;
+      renderTabs();
+      return;
+    }
+    const runButton = ev.target.closest('[data-run-lane]');
+    if (runButton && !runButton.disabled) {
+      ev.preventDefault();
+      const lane = runButton.dataset.runLane;
+      if (runButton.dataset.runConfirm) dispatchRun(lane);
+      else { STATE.runConfirm = lane; STATE.runResult = null; renderTabs(); }
+      return;
+    }
+    if (ev.target.closest('[data-run-cancel]')) {
+      STATE.runConfirm = null;
       renderTabs();
       return;
     }
@@ -2193,7 +2275,7 @@
   $('#refresh-btn').addEventListener('click', refresh);
   // Browsers throttle timers in background tabs; re-sync as soon as the tab is visible again.
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { clearTimeout(STATE.pollTimer); load(); } });
-  window.addEventListener('hashchange', () => { STATE.tab = activeTab(); renderShell(); mountBoard(); document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${STATE.tab}`)); pinLanes(); drawTrends(); loadE2EHistory(); });
+  window.addEventListener('hashchange', () => { STATE.tab = activeTab(); renderShell(); mountBoard(); document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${STATE.tab}`)); pinLanes(); drawTrends(); loadE2EHistory(); if (STATE.tab === 'overview') loadRunState(); });
   // Tooltip layer: any element with data-tip.
   const tipEl = $('#tooltip');
   // Beside an element (for keyboard focus); a trend chart anchors it to its crosshair instead.
