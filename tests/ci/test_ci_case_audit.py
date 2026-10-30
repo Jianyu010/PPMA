@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
+import urllib.error
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -36,13 +38,25 @@ def test_the_audit_job_writes_only_its_report_and_leaves_the_weekly_lane_pinned(
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     jobs = cast(dict[str, Any], workflow["jobs"])
     job = jobs["case-audit"]
-    # The weekly comment and the escalation issue are the only writes it may make.
-    assert job["permissions"] == {"contents": "read", "issues": "write"}
+    # The weekly comment and the escalation issue are the only writes it may make; reading
+    # /pulls and /contents in a private repository needs the Pull requests permission.
+    assert job["permissions"] == {
+        "contents": "read",
+        "issues": "write",
+        "pull-requests": "read",
+    }
     # It must not wait on the Nightly proof: a red Nightly cannot hide a missing case.
     assert "needs" not in job
     fetch = next(step for step in job["steps"] if step.get("name", "").startswith("Fetch"))
     assert "ci_case_audit.py" in fetch["run"]
     assert "--config -" in fetch["run"]  # the token never enters curl's argv
+    # There is no checkout: every module the audit imports must be fetched, or the job dies
+    # on ModuleNotFoundError before main() can report BLOCKED.
+    module = Path(__file__).resolve().parents[2] / "scripts/ci_case_audit.py"
+    imports = set(re.findall(r"from scripts\.(\w+) import", module.read_text(encoding="utf-8")))
+    assert imports  # the audit does share the gate's grammar
+    for name in imports:
+        assert f"{name}.py" in fetch["run"], f"{name}.py is imported but never fetched"
     audit_step = next(
         step for step in job["steps"] if "python3 -m scripts.ci_case_audit" in step.get("run", "")
     )
@@ -98,6 +112,7 @@ def _pr(
         "title": title,
         "body": body,
         "merged_at": merged,
+        "merge_commit_sha": "c" * 40,
         "user": {"login": author},
         "html_url": f"https://github.com/o/r/pull/{number}",
     }
@@ -117,6 +132,7 @@ class FakeGitHub:
         index_state: str = "open",
         index_comments: list[dict[str, Any]] | None = None,
         open_issues: list[dict[str, Any]] | None = None,
+        contents: dict[str, str] | None = None,
     ) -> None:
         self.repo = "o/r"
         self.issues = issues or []
@@ -124,6 +140,7 @@ class FakeGitHub:
         self.pulls = pulls or {}
         self.files = files or {}
         self.reviews = reviews or {}
+        self.contents = contents or {}
         self.index_state = index_state
         self.comments = [dict(item) for item in index_comments or []]
         self.open_issues = [dict(item) for item in open_issues or []]
@@ -161,6 +178,12 @@ class FakeGitHub:
         match = re.fullmatch(r"/pulls/(\d+)", path)
         if match:
             return self.pulls[int(match.group(1))]
+        match = re.fullmatch(r"/contents/(.+?)\?ref=.*", path)
+        if match:
+            text = self.contents.get(match.group(1))
+            if text is None:
+                raise urllib.error.HTTPError(path, 404, "Not Found", None, None)  # type: ignore[arg-type]
+            return {"content": base64.b64encode(text.encode()).decode()}
         raise AssertionError(path)
 
     def _write(self, method: str, path: str, body: Any) -> Any:
@@ -201,6 +224,7 @@ def _one_bug(
     files: list[dict[str, Any]] | None = None,
     reviews: list[dict[str, Any]] | None = None,
     pr: dict[str, Any] | None = None,
+    contents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     gh = FakeGitHub(
         issues=[_bug(5)],
@@ -208,6 +232,7 @@ def _one_bug(
         pulls={11: pr or _pr(11, body)},
         files={11: files if files is not None else [{"filename": CASE, "status": "added"}]},
         reviews={11: reviews or []},
+        contents=contents,
     )
     return cast(dict[str, Any], _audit(gh)["entries"][0])
 
@@ -279,6 +304,110 @@ def test_a_claim_without_a_tree_change_is_missing() -> None:
     entry = _one_bug(files=[{"filename": "src/parser.py", "status": "modified"}])
     assert entry["classification"] == "missing"
     assert "changes no file under tests/scenarios" in entry["reason"]
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "tests/scenarios/family/scenario.yaml",
+        "tests/scenarios/family/README.md",
+        "tests/scenarios/family/cases/case/fixtures/notes.md",
+    ],
+)
+def test_a_scenario_file_or_undeclared_fixture_is_not_a_regression_case(filename: str) -> None:
+    # Scenario metadata and stray files prove nothing: only a case.yaml or a fixture the
+    # merged case.yaml declares counts, exactly as the merge gate decides (#2104).
+    entry = _one_bug(files=[{"filename": filename, "status": "modified"}])
+    assert entry["classification"] == "missing"
+
+
+def test_a_fixture_the_case_declares_widens_the_case() -> None:
+    entry = _one_bug(
+        files=[
+            {"filename": "tests/scenarios/family/cases/case/fixtures/extra.json", "status": "added"}
+        ],
+        contents={
+            "tests/scenarios/family/cases/case/case.yaml": "fixtures:\n  - fixtures/extra.json\n"
+        },
+    )
+    assert entry["classification"] == "updated"
+    assert entry["case"] == "family/case"
+
+
+def test_the_window_continues_from_the_previous_published_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prior = {
+        "id": 900,
+        "body": (
+            f"{MARKER}2026-10-23 -->\n## Bug → regression case audit (2026-10-23)\n\n"
+            "Window: `2026-10-16T00:00:00+00:00` → `2026-10-23T00:00:00+00:00`. "
+            "Report-only; this audit never blocks a merge."
+        ),
+    }
+    gh = FakeGitHub(index_comments=[prior])
+
+    class Stub:
+        def __init__(self, repo: str, token: str) -> None:
+            self.repo = repo
+
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            return gh.call(method, path, body)
+
+    monkeypatch.setattr(case_audit, "GitHub", Stub)
+    out = tmp_path / "audit.json"
+    code = case_audit.main(
+        [
+            "--repo",
+            "o/r",
+            "--token",
+            "t",
+            "--until",
+            "2026-10-30T00:00:00Z",
+            "--out",
+            str(out),
+            "--dry-run",
+        ]
+    )
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert code == 0
+    # Not `until - 7 days`: a drifted start must not leave a gap or re-audit a covered day.
+    assert record["since"] == "2026-10-23T00:00:00+00:00"
+
+
+def test_an_explicit_since_overrides_the_previous_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = FakeGitHub()
+
+    class Stub:
+        def __init__(self, repo: str, token: str) -> None:
+            self.repo = repo
+
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            return gh.call(method, path, body)
+
+    monkeypatch.setattr(case_audit, "GitHub", Stub)
+    out = tmp_path / "audit.json"
+    code = case_audit.main(
+        [
+            "--repo",
+            "o/r",
+            "--token",
+            "t",
+            "--since",
+            "2026-10-20T00:00:00Z",
+            "--until",
+            "2026-10-30T00:00:00Z",
+            "--out",
+            str(out),
+            "--dry-run",
+        ]
+    )
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert code == 0
+    assert record["since"] == "2026-10-20T00:00:00+00:00"
+    assert not any("comments" in path for _, path, _ in gh.calls)
 
 
 def test_a_waiver_needs_an_approved_maintainer_review() -> None:

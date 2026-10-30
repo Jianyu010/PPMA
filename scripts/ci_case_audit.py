@@ -18,6 +18,7 @@ An API failure is `BLOCKED`, never an empty report: the caller must not read a f
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -32,18 +33,21 @@ from scripts.ci_autolabel import GitHub
 from scripts.ci_hygiene import (
     CLOSING_REF,
     USE_CASES_LINE,
+    declared_fixture,
     reason_is_meaningful,
     use_case_declaration,
 )
 
 MARKER = "<!-- ppma-case-audit: "
 MISSING_MARKER = "<!-- ppma-case-audit-missing: "
+WINDOW = re.compile(r"Window: `([^`]+)` → `([^`]+)`")
 INDEX_ISSUE = 1370
 ESCALATION_LABEL = "source/weekly"
 NEEDS_INFO = "status/needs-info"
 ESCALATE_AFTER = timedelta(days=14)
 MAINTAINERS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 CASE_PATH = re.compile(r"^tests/scenarios/([^/]+)/cases/([^/]+)/case\.yaml$")
+FIXTURE_PATH = re.compile(r"^tests/scenarios/([^/]+)/cases/([^/]+)/fixtures/(.+)$")
 REFERENCES = re.compile(r"#(\d+)\b")
 ROOT_DOCS = frozenset({"README.md", "CHANGELOG.md", "ARCHITECTURE.md", "AGENTS.md", "CLAUDE.md"})
 DEPENDENCY = frozenset({"uv.lock", "pyproject.toml", "package-lock.json"})
@@ -116,24 +120,75 @@ def _is_revert(pr: dict[str, Any]) -> bool:
 
 
 def _case_change(files: Sequence[dict[str, Any]]) -> tuple[str | None, str | None]:
-    """``("added" | "updated", "scenario/case")`` from a merged PR's file list."""
+    """``("added" | "updated", "scenario/case")`` from a merged PR's file list.
+
+    Only a case's own ``case.yaml`` or one of its declared fixtures counts, as in the gate's
+    ``_scenario_case_change``: a scenario.yaml, a README or an undeclared stray file under
+    ``tests/scenarios/`` proves no regression case.
+    """
     added: str | None = None
     updated: str | None = None
     for item in files:
         name = str(item.get("filename") or "")
         status = str(item.get("status") or "")
-        if not name.startswith("tests/scenarios/") or status == "removed":
+        if status == "removed":
             continue
         match = CASE_PATH.match(name)
-        if status == "added" and match and added is None:
-            added = f"{match.group(1)}/{match.group(2)}"
-        elif updated is None:
-            updated = f"{match.group(1)}/{match.group(2)}" if match else name
+        if match is not None:
+            identity = f"{match.group(1)}/{match.group(2)}"
+            if status == "added" and added is None:
+                added = identity
+            elif updated is None:
+                updated = identity
+            continue
+        fixture = FIXTURE_PATH.match(name)
+        if fixture is not None and updated is None:
+            updated = f"{fixture.group(1)}/{fixture.group(2)}"
     if added is not None:
         return "added", added
     if updated is not None:
         return "updated", updated
     return None, None
+
+
+def _merged_case_yaml(gh: Api, path: str, ref: str) -> str | None:
+    """The ``case.yaml`` text at the merge commit, or None when the PR added no such file."""
+    if not ref:
+        return None
+    try:
+        entry = gh.call("GET", f"/contents/{path}?ref={ref}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    if not isinstance(entry, dict) or not isinstance(entry.get("content"), str):
+        return None
+    return base64.b64decode(entry["content"]).decode("utf-8", "replace")
+
+
+def _declared_files(
+    gh: Api, pr: dict[str, Any], files: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Drop fixture changes the merged case.yaml does not declare (#2104).
+
+    The gate accepts a fixture only when the case's own ``case.yaml`` lists it; an arbitrary
+    file under ``fixtures/`` proves nothing, so the audit applies the same test.
+    """
+    ref = str(pr.get("merge_commit_sha") or "")
+    cache: dict[str, str | None] = {}
+    kept: list[dict[str, Any]] = []
+    for item in files:
+        match = FIXTURE_PATH.match(str(item.get("filename") or ""))
+        if match is None or str(item.get("status") or "") == "removed":
+            kept.append(item)
+            continue
+        path = f"tests/scenarios/{match.group(1)}/cases/{match.group(2)}/case.yaml"
+        if path not in cache:
+            cache[path] = _merged_case_yaml(gh, path, ref)
+        text = cache[path]
+        if text is not None and declared_fixture(text, f"fixtures/{match.group(3)}"):
+            kept.append(item)
+    return kept
 
 
 def _approved(reviews: Iterable[dict[str, Any]], author: str) -> str | None:
@@ -351,7 +406,7 @@ def audit(
             )
         else:
             pr, files, reviews = fix
-            base.update(classify(pr, files, reviews, issue_number=number))
+            base.update(classify(pr, _declared_files(gh, pr, files), reviews, issue_number=number))
         entries.append(base)
     counts = {
         name: sum(1 for item in entries if item["classification"] == name)
@@ -496,6 +551,39 @@ def file_escalations(gh: Api, record: dict[str, Any], *, now: datetime, dry_run:
     return actions
 
 
+def previous_window_end(gh: Api, *, index_issue: int) -> datetime | None:
+    """The newest published report's window end, so consecutive weeks neither gap nor overlap.
+
+    Scheduled starts drift (the workflow allows a multi-hour late start), so ``now - 7 days``
+    both misses fixes closed between the previous ``until`` and this run and re-audits days an
+    earlier report already covered (#2104).
+    """
+    newest: tuple[str, datetime] | None = None
+    for item in _pages(gh, f"/issues/{index_issue}/comments"):
+        body = str(item.get("body") or "")
+        if not body.startswith(MARKER):
+            continue
+        found = WINDOW.search(body)
+        if found is None:
+            continue
+        try:
+            until = parse_time(found.group(2))
+        except ValueError:
+            continue
+        week = body[len(MARKER) :].split(" -->", 1)[0]
+        if newest is None or week > newest[0]:
+            newest = (week, until)
+    return newest[1] if newest is not None else None
+
+
+def default_since(gh: Api, *, index_issue: int, until: datetime) -> datetime:
+    """Continue the audit where the last report ended; only the first run takes a full week."""
+    previous = previous_window_end(gh, index_issue=index_issue)
+    if previous is not None and previous < until:
+        return previous
+    return until - timedelta(days=7)
+
+
 def run(
     gh: Api,
     *,
@@ -527,17 +615,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="report and plan, write nothing")
     args = parser.parse_args(argv)
     until = parse_time(args.until) if args.until else datetime.now(UTC)
-    since = parse_time(args.since) if args.since else until - timedelta(days=7)
-    if since >= until:
-        print("case audit: --since must be before --until", file=sys.stderr)
-        return 2
+    explicit_since = parse_time(args.since) if args.since else None
+    since = explicit_since if explicit_since is not None else until - timedelta(days=7)
     week = args.week or until.date().isoformat()
     record: dict[str, Any]
     try:
         if not args.repo or not args.token:
             raise ValueError("GITHUB_REPOSITORY and GITHUB_TOKEN are required")
+        gh = GitHub(args.repo, args.token)
+        if explicit_since is None:
+            since = default_since(gh, index_issue=args.index_issue, until=until)
+        if since >= until:
+            print("case audit: --since must be before --until", file=sys.stderr)
+            return 2
         record = run(
-            GitHub(args.repo, args.token),
+            gh,
             since=since,
             until=until,
             week=week,

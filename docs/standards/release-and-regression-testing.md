@@ -911,13 +911,15 @@ closed.
 
 The gate reads the declaration only at merge time. A weekly, read-only audit
 (`scripts/ci_case_audit.py`, the `case-audit` job of `cadence-evidence.yml`, #2104) reads the merged
-record instead: every `type/bug` issue from `source/user` or `source/nightly` that closed in the
-last seven days, the merged PR that fixed it, that PR's declaration and its scenario-tree diff.
-Each bug is classified `added`, `updated`, `waiver`, `missing` or `not-yet-merged`; a docs-only fix,
-a dependency bump and a revert are recorded exclusions rather than missing cases. A `missing` entry
-older than 14 days files one `source/weekly` issue with `status/needs-info`. The audit never
-labels, closes or blocks a merge, and an API failure is `BLOCKED` — never an empty report, because a
-week with no data must not read as a week without bugs.
+record instead: every `type/bug` issue from `source/user` or `source/nightly` that closed since the
+previous published report (a full week only on the first run), the merged PR that fixed it, that
+PR's declaration and its scenario-tree diff. Each bug is classified `added`, `updated`, `waiver`,
+`missing` or `not-yet-merged`; a docs-only fix, a dependency bump and a revert are recorded
+exclusions rather than missing cases. Only a case's own `case.yaml` or a fixture that `case.yaml`
+declares counts as a real case, as in the merge gate. A `missing` entry older than 14 days files
+one `source/weekly` issue with `status/needs-info`. The audit never labels, closes or blocks a
+merge, and an API failure is `BLOCKED` — never an empty report, because a week with no data must
+not read as a week without bugs.
 
 ### 11.4 Ownership
 
