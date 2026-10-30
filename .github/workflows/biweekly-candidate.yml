@@ -233,5 +233,6 @@ jobs:
         with:
           name: biweekly-candidate-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
           path: ${{ runner.temp }}/biweekly-candidate-result/candidate.json
-          retention-days: 30
+          # #2100: a frozen candidate outlives two stable releases, never under a year.
+          retention-days: 365
           if-no-files-found: warn
