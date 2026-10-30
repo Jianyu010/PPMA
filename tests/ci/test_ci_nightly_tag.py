@@ -6,6 +6,7 @@ tag's night publishes, all offline (invariant 12).
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import re
@@ -304,13 +305,43 @@ SCRIPTS = WORKFLOW.parents[2] / "scripts"
 
 
 def _imports(name: str, seen: set[str]) -> set[str]:
-    """``name`` and every ``scripts`` module it imports at load time, transitively."""
+    """All scripts modules imported during module initialization, transitively.
+
+    Parse *every* name in "from scripts import a, b, c", including imports
+    inside top-level try/except blocks. The old regex silently missed b/c.
+    Function-local imports are not needed by the initial runner import.
+    """
     if name in seen:
         return seen
     seen.add(name)
-    text = (SCRIPTS / f"{name}.py").read_text(encoding="utf-8")
-    for match in re.finditer(r"^from scripts(?:\.(\w+))? import (\w+)", text, re.MULTILINE):
-        _imports(match.group(1) or match.group(2), seen)
+    tree = ast.parse((SCRIPTS / f"{name}.py").read_text(encoding="utf-8"))
+
+    def walk(statements: list[ast.stmt]) -> None:
+        for node in statements:
+            modules: list[str] = []
+            if isinstance(node, ast.ImportFrom):
+                if node.module == "scripts":
+                    modules = [alias.name for alias in node.names]
+                elif node.module and node.module.startswith("scripts."):
+                    modules = [node.module.split(".")[1]]
+            elif isinstance(node, ast.Import):
+                modules = [
+                    alias.name.split(".")[1]
+                    for alias in node.names
+                    if alias.name.startswith("scripts.")
+                ]
+            elif isinstance(node, (ast.Try, ast.If)):
+                walk(node.body)
+                walk(node.orelse)
+                if isinstance(node, ast.Try):
+                    for handler in node.handlers:
+                        walk(handler.body)
+                    walk(node.finalbody)
+            for module in modules:
+                if (SCRIPTS / f"{module}.py").is_file():
+                    _imports(module, seen)
+
+    walk(tree.body)
     return seen
 
 
@@ -328,3 +359,18 @@ def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).split())  # type: ignore[union-attr]
     assert {f"{name}.py" for name in _imports("ci_nightly_tag", set())} <= listed
     assert "scripts.ci_nightly_tag" in tag["steps"][1]["run"]
+
+
+def test_release_job_fetches_its_transitive_imports() -> None:
+    workflow = WORKFLOW.with_name("release-ppma.yml")
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+    release = jobs["release"]
+    assert release["runs-on"] == ["self-hosted", "ppma-gate"]
+    fetch = release["steps"][0]["run"]
+    match = re.search(r"for f in ([^;]+);", fetch)
+    assert match is not None
+    listed = set(match.group(1).split())
+    required = {f"{name}.py" for name in _imports("ci_release", set())}
+    required |= {f"{name}.py" for name in _imports("ci_connectors", set())}
+    assert {"ci_release_evidence.py", "ci_release_matrix.py", "ci_capability_probe.py"} <= required
+    assert required <= listed
