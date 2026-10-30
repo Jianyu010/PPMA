@@ -132,12 +132,13 @@ def model_fingerprint(
 ) -> dict[str, Any] | None:
     """Which model answers behind the configured name, or ``None`` when no live call may be made.
 
-    Only a live openai night has a gateway to ask: a record or replay night makes no model call
-    at all, so its fingerprint is absent rather than invented (#2097). A gateway error is
-    recorded as ``NO_DATA`` by the probes and never costs the night its report.
+    Only an openai night that reaches the gateway has one to ask: ``record`` calls the model too
+    (it just writes the answers to a cassette, which is what the nightly does), while ``replay``
+    makes no call at all, so its fingerprint is absent rather than invented (#2097). A gateway
+    error is recorded as ``NO_DATA`` by the probes and never costs the night its report.
     """
     base_url = os.environ.get("PPMA_LLM_BASE_URL", "").strip()
-    if args.inference != "live" or args.agent != "openai" or not base_url:
+    if args.inference == "replay" or args.agent != "openai" or not base_url:
         return None
     model = args.agent_model or DEFAULT_LLM_MODEL
     send = transport or _probe_transport(min(_ask_seconds(args), 60.0))
@@ -169,12 +170,13 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
     previous = args.previous or previous_report(
         report_path.parent, before=report_path, fingerprint=key, **keyed
     )
-    # Only the newest night whatever its fingerprint still remembers the model this name used to
-    # answer with; the baseline above is filtered by fingerprint and would hide a drift.
+    # Only the last night whose probes actually named the model still remembers what this name
+    # used to answer with; the baseline above is filtered by fingerprint and would hide a drift,
+    # and a night that recorded nothing (NO_DATA, no version field) must not hide one either.
     latest = (
         previous
         if args.previous is not None
-        else previous_report(report_path.parent, before=report_path, **keyed)
+        else previous_report(report_path.parent, before=report_path, verified_only=True, **keyed)
     )
     started = datetime.now(UTC)
     stall_seconds = _stall_seconds(args)

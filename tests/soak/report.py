@@ -49,20 +49,23 @@ def previous_report(
     agent: str | None = None,
     agent_model: str | None = None,
     fingerprint: str | None = None,
+    verified_only: bool = False,
 ) -> Path | None:
     """The newest ``soak-*.json`` report in ``out`` (other than ``before``), or ``None``.
 
     With ``agent``, only a report whose run had that agent and ``agent_model`` counts; a report
     that cannot be read is skipped then. With ``fingerprint``, only a report of the same model
     counts too (#2097): a night under a new fingerprint starts a new baseline instead of
-    comparing with a different model, and the old reports stay as history.
+    comparing with a different model, and the old reports stay as history. With ``verified_only``,
+    only a night whose probes named the model counts: that is the night a drift is measured
+    against, so one ``NO_DATA`` or unverified night cannot hide a swap behind it.
     """
     reports = sorted(
         path
         for path in out.glob(f"{PREFIX}*.json")
         if not path.name.endswith(".cassette.json") and path != before
     )
-    if agent is None:
+    if agent is None and fingerprint is None and not verified_only:
         return reports[-1] if reports else None
     for path in reversed(reports):
         try:
@@ -72,12 +75,16 @@ def previous_report(
         if not isinstance(loaded, dict):
             continue
         run = loaded.get("run") or {}
-        if run.get("agent") != agent or run.get("agent_model") != agent_model:
+        if agent is not None and (
+            run.get("agent") != agent or run.get("agent_model") != agent_model
+        ):
             continue
-        if fingerprint is not None:
-            recorded = (loaded.get("fingerprint") or {}).get("model_fingerprint")
-            if recorded != fingerprint:
-                continue
+        recorded = loaded.get("fingerprint")
+        recorded = recorded if isinstance(recorded, dict) else {}
+        if fingerprint is not None and recorded.get("model_fingerprint") != fingerprint:
+            continue
+        if verified_only and recorded.get("state") != "verified":
+            continue
         return path
     return None
 

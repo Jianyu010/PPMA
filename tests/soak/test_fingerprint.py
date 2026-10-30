@@ -279,16 +279,33 @@ def _args(**overrides: Any) -> argparse.Namespace:
     return argparse.Namespace(**base)
 
 
-def test_no_live_call_is_made_off_a_live_night(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_probe_is_made_where_the_night_calls_no_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PPMA_LLM_BASE_URL", "https://models.example/v1")
 
     def never(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
         raise AssertionError("a probe call was made where the night makes no live call")
 
-    for inference, agent in (("record", "openai"), ("replay", "openai"), ("live", "fake")):
+    for inference, agent in (("replay", "openai"), ("live", "fake")):
         assert model_fingerprint(_args(inference=inference, agent=agent), transport=never) is None
     monkeypatch.delenv("PPMA_LLM_BASE_URL")
     assert model_fingerprint(_args(), transport=never) is None, "no gateway, no fingerprint"
+
+
+def test_a_record_night_probes_because_the_nightly_runs_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`record` calls the model too (it only writes a cassette), and is what `make soak` runs."""
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", "https://models.example/v1")
+    seen: list[dict[str, Any]] = []
+
+    def fake(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+        seen.append(body)
+        return _payload()
+
+    document = model_fingerprint(_args(inference="record"), transport=fake)
+    assert len(seen) == len(fingerprint.PROBES)
+    assert document is not None
+    assert document["state"] == "verified"
 
 
 def test_a_live_night_records_the_fingerprint_without_its_key(
@@ -310,3 +327,30 @@ def test_a_live_night_records_the_fingerprint_without_its_key(
     assert document is not None
     assert document["state"] == "verified"
     assert "sk-secret" not in json.dumps(document)
+
+
+def test_a_night_that_recorded_nothing_does_not_hide_a_drift(tmp_path: Path) -> None:
+    """The drift is measured against the last night whose probes named the model."""
+    old = _document(version="fp-a")
+    (tmp_path / "soak-20260101T000000000000Z.json").write_text(
+        json.dumps({"run": {"agent": "openai", "agent_model": "m"}, "fingerprint": old}),
+        encoding="utf-8",
+    )
+    blind = {"state": "NO_DATA", "model_fingerprint": None}
+    (tmp_path / "soak-20260102T000000000000Z.json").write_text(
+        json.dumps({"run": {"agent": "openai", "agent_model": "m"}, "fingerprint": blind}),
+        encoding="utf-8",
+    )
+    assert (
+        previous_report(tmp_path, agent="openai", agent_model="m", verified_only=True)
+        == tmp_path / "soak-20260101T000000000000Z.json"
+    )
+
+
+def test_a_fingerprint_field_that_is_not_an_object_is_skipped(tmp_path: Path) -> None:
+    (tmp_path / "soak-20260101T000000000000Z.json").write_text(
+        json.dumps({"run": {"agent": "openai", "agent_model": "m"}, "fingerprint": "x"}),
+        encoding="utf-8",
+    )
+    assert previous_report(tmp_path, agent="openai", agent_model="m", fingerprint="0" * 64) is None
+    assert previous_report(tmp_path, fingerprint="0" * 64) is None, "no agent, still filtered"
