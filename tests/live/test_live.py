@@ -487,10 +487,21 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
     or after it."""
     started = time.monotonic()
     async with live_backend(tmp_path) as (app, agent):
+        # The zone PPMA itself writes the user's times in (#668): pinned, detected or the host's.
+        response = await helpers.request(app, "GET", "/_local/timezone", headers=AUTH)
+        assert response.status == 200, response.body
+        tz = ZoneInfo(str(response.json()["zone"]))
+        now = datetime.now(tz)
+        tomorrow = (now + timedelta(days=1)).date()
+        friday = tomorrow + timedelta(days=(4 - tomorrow.weekday()) % 7)
+        # #2136: spoken on a Friday, "Friday" already means today, so the model may correctly
+        # move the reminder to today while the assertions below name the *coming* Friday. "Next
+        # Friday" keeps the utterance and the expected date the same on every run day.
+        when = "next Friday" if now.weekday() == 4 else "Friday"
         # The way the owner asks: the PPMA inbox's request box, in space ``me`` (#653).
         for text in (
             "Remind me to call my mother tomorrow evening.",
-            "Move that reminder to Friday instead.",
+            f"Move that reminder to {when} instead.",
         ):
             response = await helpers.request(
                 app,
@@ -507,12 +518,6 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
                 await asyncio.sleep(2.0)
 
         state = app.state.views._state
-        # The zone PPMA itself writes the user's times in (#668): pinned, detected or the host's.
-        response = await helpers.request(app, "GET", "/_local/timezone", headers=AUTH)
-        assert response.status == 200, response.body
-        tz = ZoneInfo(str(response.json()["zone"]))
-        tomorrow = (datetime.now(tz) + timedelta(days=1)).date()
-        friday = tomorrow + timedelta(days=(4 - tomorrow.weekday()) % 7)
         print(f"\n[live] moved reminder: tomorrow={tomorrow} friday={friday} zone={tz}")
 
         pending = [
