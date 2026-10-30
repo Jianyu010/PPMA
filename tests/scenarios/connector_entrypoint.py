@@ -452,7 +452,8 @@ async def _play(
             steps[index] = settled
         elif kind == "sync":
             try:
-                steps[index] = await connector.sync()
+                await connector.sync()
+                steps[index] = True
             except (ProviderError, IncompleteSync, AuthorizationError) as exc:
                 notes.append(f"step {index + 1}: sync raised {type(exc).__name__}")
                 steps[index] = False
@@ -606,7 +607,10 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         driver.capture_errors() as captured,
         tempfile.TemporaryDirectory(prefix="ppma-connector-case-") as directory,
     ):
-        seen = asyncio.run(_attempt(checked, Path(directory).resolve(), notes))
+        try:
+            seen = asyncio.run(_attempt(checked, Path(directory).resolve(), notes))
+        except (OSError, RuntimeError, httpx.HTTPError):
+            return _blocked(checked)
     evidence = seen["evidence"]
     if evidence is None:
         # The attempt could not be read back: nothing was proven either way, so the receipt

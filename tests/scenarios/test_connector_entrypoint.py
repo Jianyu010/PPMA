@@ -15,7 +15,9 @@ from typing import Any
 
 import httpx
 import pytest
+from ppma_gcal import CalendarConnector
 
+from ppma_conformance.fake_calendar import FAKE_TOKEN
 from tests.scenarios import case_checks
 from tests.scenarios import connector_entrypoint as connector
 from tests.scenarios.invariants import REQUIRED_FILES
@@ -170,6 +172,53 @@ def test_an_unreadable_artifact_is_blocked(tmp_path: Path, monkeypatch: pytest.M
         "predicates": [False],
         "hard_invariants": False,
     }
+
+
+@pytest.mark.parametrize("error", [OSError("data dir"), RuntimeError("no server")])
+def test_attempt_infrastructure_errors_are_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    case = _checked_in("gcal-add-block-verified-upstream")
+
+    def fail_build(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(connector, "build", fail_build)
+    receipt = connector.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt == {
+        "steps": [False] * len(case.steps),
+        "predicates": [False] * len(case.predicates),
+        "hard_invariants": False,
+    }
+
+
+def test_a_sync_without_a_return_value_still_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _checked_in("gcal-add-block-verified-upstream")
+
+    async def sync_without_result(self: Any) -> None:
+        return None
+
+    monkeypatch.setattr(CalendarConnector, "sync", sync_without_result)
+    receipt = connector.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * len(case.steps)
+    assert all(type(step) is bool for step in receipt["steps"])
+
+
+@pytest.mark.parametrize(
+    ("case_id", "token"),
+    [
+        ("gcal-add-block-verified-upstream", FAKE_TOKEN),
+        ("gcal-revoked-grant-add-refused", connector.REVOKED_TOKEN),
+    ],
+)
+def test_token_leak_predicates_use_the_actual_tokens(case_id: str, token: str) -> None:
+    case = _checked_in(case_id)
+    patterns = [
+        predicate["artifact"]["pattern"] for predicate in case.predicates if "artifact" in predicate
+    ]
+    assert patterns == [token]
 
 
 @pytest.mark.parametrize(
