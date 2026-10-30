@@ -296,6 +296,15 @@ async def tally_deltas(
         versions = {
             key: Tally(value.correct, value.total) for key, value in historical.versions.items()
         }
+        # ``fit`` leaves out a version whose judged labels are all fast-phase, so a row the v2
+        # backfill wrote for one is absent from the recomputed mapping. Writing only the buckets
+        # that mapping names would leave that mixed count readable, and the next ``adjust`` would
+        # lazily load it onto a normal-phase label. Zero every persisted version row the new fit
+        # does not produce, so the materialized tallies equal ``fit`` again (#1802 review F3).
+        version_prefix = f"{TALLIES_PREFIX}version/"
+        for row in await state.list(space, prefix=version_prefix):
+            if row.value is not None:
+                versions.setdefault(unquote(row.key.removeprefix(version_prefix)), Tally())
     else:
         tools = {}
         bands = {}
@@ -374,7 +383,11 @@ async def tallied_fit(state: StateReader, space: str) -> Fit:
             if row.value is None:
                 continue
             bucket = unquote(row.key.removeprefix(prefix))
-            data[bucket] = Tally(int(row.value["correct"]), int(row.value["total"]))
+            tally = Tally(int(row.value["correct"]), int(row.value["total"]))
+            # An emptied bucket is not evidence of anything: keep it out of the fit so the
+            # materialized mapping stays equal to the one ``fit`` derives from the pairs.
+            if tally.total > 0:
+                data[bucket] = tally
         mappings.append(data)
     return Fit(tools=mappings[0], bands=mappings[1], versions=mappings[2])
 

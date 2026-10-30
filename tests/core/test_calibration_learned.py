@@ -570,6 +570,49 @@ def test_fast_phase_labels_do_not_qualify_a_versions_raw_rating() -> None:
     asyncio.run(exercise())
 
 
+def test_the_v3_backfill_clears_a_fast_only_versions_stale_tally() -> None:
+    """#1802 review F3: a space backfilled at v2 held a version row for labels ``fit`` no longer
+    counts. The upgrade must clear it instead of leaving a mixed count that opens the gate."""
+
+    async def exercise() -> None:
+        state = InMemoryStateStore(clock=_clock)
+        calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=2))
+        draft = _versioned("claude-sonnet-5-5")
+        await _history(state, calibrator, draft, [("executed", "asked")] * 2, phase=FAST)
+        # What the v2 backfill left behind: fast-phase labels counted toward the version.
+        await _commit(
+            state,
+            [
+                StateChange(tally_key("version", "claude-sonnet-5-5"), {"correct": 2, "total": 2}),
+                StateChange("calibration/tallies_ready", {"version": 2}),
+            ],
+        )
+        issued = await calibrator.learn(state, SPACE, [draft], [0.5], ["c0007"])
+        await _commit(state, [StateChange(r.key, dict(r.value or {})) for r in issued.records])
+        # The upgrade runs on the next labelled commit, here one normal-phase label for the same
+        # version: it must replace the stale row rather than add to it.
+        await _materialized_commit(
+            state,
+            (
+                Delta(
+                    "calibration/labels/c0007",
+                    {"status": "executed", "path": "asked", "outcome_id": "o7"},
+                ),
+            ),
+        )
+        marks = await state.get(SPACE, "calibration/tallies_ready")
+        assert marks is not None
+        assert marks.value["version"] == 3
+        materialized = await tallied_fit(state, SPACE)
+        assert materialized == fit(await judged_pairs(state, SPACE))
+        assert materialized.versions == {"claude-sonnet-5-5": Tally(1, 1)}, (
+            "only the normal-phase label qualifies the version, not the stale v2 count"
+        )
+        assert not materialized.recalibrated("claude-sonnet-5-5", Learning(min_labels=2))
+
+    asyncio.run(exercise())
+
+
 def test_a_space_backfilled_before_the_version_tallies_gains_them_once() -> None:
     """#156: the backfill marker names the kinds it covered, so an older space backfills again
     rather than reading a version fit that never existed."""
