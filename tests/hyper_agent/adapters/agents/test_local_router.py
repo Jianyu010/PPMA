@@ -1983,7 +1983,9 @@ def test_a_local_send_is_timed_even_when_it_fails() -> None:
     # One span per send (#2125): the failed attempt and the retry are each 16 s, not one 32 s
     # "engine" that never existed.
     assert len(spans) == 2
-    assert spans.values() == (pytest.approx(16.0), pytest.approx(16.0))
+    first, second = spans.values()
+    assert first == pytest.approx(16.0)
+    assert second == pytest.approx(16.0)
     assert spans.over_slice(LOCAL_WAIT) is False  # two samples are below the floor
 
 

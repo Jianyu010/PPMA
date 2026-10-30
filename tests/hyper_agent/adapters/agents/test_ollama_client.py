@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -77,7 +78,7 @@ async def test_an_explicit_thinking_switch_wins_over_the_low_effort_heuristic() 
     The heuristic only ever turns thinking off for a low-effort ``qwen3:`` ask. An explicit
     choice must reach the body for any model, and must not be overridden by that heuristic.
     """
-    bodies: list[dict[str, object]] = []
+    bodies: list[dict[str, Any]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         bodies.append(json.loads(request.content))
@@ -242,7 +243,7 @@ async def test_an_unknown_window_is_asked_of_the_runtime_once_and_then_sent() ->
     sent as a 4096 guess and the engine really ran at 4K. The daemon knows the model it loaded, so
     ``/api/show`` is asked once and the answer is sent instead.
     """
-    bodies: list[dict[str, object]] = []
+    bodies: list[dict[str, Any]] = []
     shows: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -267,7 +268,7 @@ async def test_an_unknown_window_is_asked_of_the_runtime_once_and_then_sent() ->
 @pytest.mark.anyio
 async def test_a_runtime_that_cannot_size_the_model_omits_num_ctx() -> None:
     """#2113: unknown is not 4096. Nothing is sent, so the daemon keeps its configured window."""
-    bodies: list[dict[str, object]] = []
+    bodies: list[dict[str, Any]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/show":
