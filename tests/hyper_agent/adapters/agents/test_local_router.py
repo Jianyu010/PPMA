@@ -823,7 +823,13 @@ def test_the_slice_the_router_grants_is_the_bound_the_adapter_really_gets(
     granted = attempt_window(wait)
     (saw,) = local.seen
     assert granted >= MIN_SLICE_SECONDS, "the leg is started, so the slice is a real bound"
-    assert saw.budget.max_seconds == pytest.approx(granted), "the transport hears the same slice"
+    # The local leg's retry wrapper re-stamps each attempt with what is *left* of the ask's
+    # wall clock (#2125), so the transport hears the slice less the microseconds spent reaching
+    # it. The tolerance is wall clock, not arithmetic: a loaded runner must not read as a
+    # different slice.
+    assert saw.budget.max_seconds == pytest.approx(granted, abs=1.0), (
+        "the transport hears the same slice"
+    )
     assert saw.deadline == (
         deadline
         if deadline and deadline < NOW + timedelta(seconds=granted)
