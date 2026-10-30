@@ -641,8 +641,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   is final (completed, failed, cancelled) the Runtime removes it; a run left in flight keeps it
   for its next attempt, and a start clears leftovers of final or unknown dispatches (#455).
 - **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
-  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash
-  unless the workspace holds an approved code checkout, see below; no web) in its workspace, under
+  own process, Claude Code with its default native tools, including command execution and
+  supported web tools, even without a repository checkout (#1466). Web fetch and search are
+  approved only for a dispatch whose sensitivity labels are all general; one carrying a health,
+  financial or personal label is denied them (ADR-0047 Amendment 1). It runs in its workspace under
   `_sandbox.confined`: it cannot read PPMA's config or data dir and
   writes only to the workspace and the engine's own state. The worker's deadline kills the
   process group, so nothing the agent started outlives the mission. A roster-checked-in codex or
@@ -654,7 +656,8 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   (`{"owner/repo": "/absolute/worktree"}`), the Runtime stages its tracked `HEAD` at `repo/` in
   the workspace before the harness runs (`missions/checkout.py`). The agent reads and edits it in
   place and names changed files as artifacts; the checkout carries no `.git` directory and no
-  credentials, so it cannot commit or push, and the result is still a proposal. The export runs
+  credentials. It can run scripts or initialize local Git history, but publication still requires
+  separate approval; the result remains a proposal. The export runs
   inside the dispatch under its own wall clock (300 s at most, 512 MiB at most) and is moved into
   place only when complete, so a resumed attempt keeps the checkout it was working on and never
   adopts a torn tree. A staging failure becomes a failed result for Core review on both the
@@ -665,8 +668,8 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   saved approvals do not disable isolation, enable managed Missions or authorize publishing.
 - **Code execution in an approved checkout (#1466, `PPMA_MISSION_CODE=on`):** with the owner's
   opt-in, an approved checkout is instead a shallow clone with its own `.git` and a `mission/...`
-  branch, and the harness's tool scope gains `Bash` (only when the workspace really holds a
-  `.git`, `bootstrap/wiring.py`). The clone carries its own Git identity and no remote, so the
+  branch. This controls Git staging and automatic patch collection, not native tool availability
+  (ADR-0047 Amendment 1). The clone carries its own Git identity and no remote, so the
   agent can run tests and linters and commit locally, but still holds no credentials and cannot
   push. Its work reaches the Core as PPMA-collected artifacts — `mission.patch` (the whole work
   tree against the clone's base), `mission-base.txt` (that base commit) and

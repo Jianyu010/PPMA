@@ -21,7 +21,8 @@ permanently rather than run unsandboxed.
 
 A mission's agent (``tools``, #164) gets those CLI tools, pre-approved with ``--allowedTools``
 (a headless run cannot ask), and its fixed ``cwd`` as the one added directory; bootstrap gives
-it a stricter sandbox (``_sandbox.confined``) that lets it write only there.
+it a stricter sandbox (``_sandbox.confined``) that lets it write only there. The default set is
+approved in full, and web fetch/search only for a dispatch with no sensitive label (#1466).
 
 The CLI's ``--max-budget-usd`` is not a proven hard pre-egress cap: a provider
 can charge for a call before returning ``error_max_budget_usd``. Thus a live ask with
@@ -91,6 +92,7 @@ from ppma.hyper_agent.adapters.agents._subprocess import (
 )
 from ppma.hyper_agent.ports import (
     DEFAULT_ASK_SECONDS,
+    SENSITIVE,
     AskAnswer,
     AskRequest,
     BudgetExhaustedError,
@@ -122,6 +124,70 @@ _MAX_NAME = 100
 
 INLINE_TEXT = 256 * 1024
 """Bytes of attachment text one prompt carries inline, in total; past it a text file is Read."""
+
+_WEB_TOOL_APPROVALS = ("WebFetch", "WebSearch")
+"""The approvals that let a mission move data on the owner's behalf, not just inside the
+workspace. They are withheld from a dispatch that carries a sensitive label (below)."""
+
+_NATIVE_DEFAULT_TOOLS = (
+    "Bash",
+    "PowerShell",
+    "Read",
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "Glob",
+    "Grep",
+    "NotebookRead",
+    "NotebookEdit",
+    "BashOutput",
+    "KillShell",
+    "Task",
+    "Agent",
+    "TodoWrite",
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskGet",
+    "TaskList",
+    "TaskStop",
+    "Skill",
+    "AskUserQuestion",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+)
+"""Every native tool the CLI's default preset can expose, as named approvals (#1466).
+
+``--tools default`` selects the CLI's tools, but a headless run cannot ask for permission, so
+a tool missing here is denied: the list must cover the whole preset, not a subset. It follows
+the CLI's current built-in tool names (CLI 2.1.314) plus the legacy names older versions
+still accept (``NotebookRead``, ``BashOutput``, ``KillShell``, ``MultiEdit``); an approval the
+installed version does not know is ignored. ``Bash`` covers ``PowerShell`` on every version
+that has it. Neither ``default`` nor ``*`` is a valid all-tools allow rule. Managed deny rules
+and the outer mission sandbox still apply. Host MCP servers, hooks and settings are
+deliberately not inherited.
+"""
+
+_NATIVE_TOOL_APPROVALS = tuple(
+    tool for tool in _NATIVE_DEFAULT_TOOLS if tool not in _WEB_TOOL_APPROVALS
+)
+"""The same approvals without web tools: the subset a sensitive dispatch gets (#1466 F1)."""
+
+
+def _native_approvals(sensitivity: frozenset[str] | None) -> tuple[str, ...]:
+    """The headless approvals for one ask (#1466 F1).
+
+    Web tools are the one capability that moves mission data off the machine on the mission's
+    own initiative, so they are approved only for a dispatch stamped with no sensitive label.
+    An unstamped request (``None``) counts as every sensitive label, as it does for engine
+    clearance: fail closed (ADR-0033). Shell, file and notebook tools stay approved either
+    way, because a sensitive task still needs to execute its own workspace code; their writes
+    stay inside the confined sandbox, while their network remains the engine's own.
+    """
+    if sensitivity is not None and not (sensitivity & SENSITIVE):
+        return _NATIVE_DEFAULT_TOOLS
+    return _NATIVE_TOOL_APPROVALS
+
 
 _PROVIDER_SETTINGS_ENV = frozenset(
     {
@@ -394,7 +460,12 @@ class ClaudeCodeAgent:
         if live:  # the session's input stays open for the mission's live input (#279)
             argv += ["--input-format", "stream-json"]
         if self._tools:
-            argv += ["--allowedTools", tools, "--add-dir", str(workdir)]
+            approvals = (
+                ",".join(_native_approvals(request.sensitivity))
+                if "default" in self._tools
+                else tools
+            )
+            argv += ["--allowedTools", approvals, "--add-dir", str(workdir)]
         elif with_files:
             argv += ["--add-dir", str(workdir)]
         if isinstance(request.shape, JsonShape) and _native_json_schema(
