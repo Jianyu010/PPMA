@@ -326,12 +326,23 @@ def set_confidence(entries: Entries, actor: Actor, entry_id: str, value: float) 
 def set_tier(
     entries: Entries, actor: Actor, entry_id: str, tier: Tier, reason: str | None
 ) -> Entry:
-    """Move the entry between profile and situation; moving to profile drops its ``until``."""
+    """Move the entry between profile and situation; moving to profile drops its ``until``.
+
+    A move to a situation keeps both the end and its mark: the entry is still open, so an end
+    the Core defaulted still is the Core's own horizon, not one the user stated (#1279 review F6).
+    """
     entry = _changeable(entries, entry_id)
     _not_held(entry, actor)
-    until = entry.until if tier is Tier.SITUATION else None
+    stays = tier is Tier.SITUATION
+    until = entry.until if stays else None
     return _changed(
-        entries, entry, actor, tier=tier, tier_reason=reason, until=until, until_default=False
+        entries,
+        entry,
+        actor,
+        tier=tier,
+        tier_reason=reason,
+        until=until,
+        until_default=entry.until_default if stays else False,
     )
 
 

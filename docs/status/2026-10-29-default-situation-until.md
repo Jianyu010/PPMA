@@ -20,14 +20,17 @@ whose next step falls after the entry ends. Without the mark, a commitment the u
 undated got a week from the Core, and the check read that week as the user's deadline — reporting
 it uncovered on the very pass that created it, which woke the Commander a second time and issued
 the same command again (the wake test in `tests/api/test_mission_effect_provenance.py` read two
-commands where it asserts one). A real `set_until` clears the mark, and so does a move to profile,
-so only the Core's own attention default is ever skipped.
+commands where it asserts one). A real `set_until` clears the mark; a move to profile drops the end
+and the mark, while a `set_tier` that leaves the entry a situation keeps both, so only the Core's
+own attention default is ever skipped.
 
 Rule 20 (#1318) lands a record whose every binding application was dropped, and those results now
 go through the same default pass (its held entry keeps rule 9's end). Situations already open when
 this reaches a store are covered once at start by `core/facade/default_until.py`: a
 `migrations/default-until-v1` marker, one decision, each entry with its `until` timer, a minute
-apart in `first_seen` order so the exit check does not see them all at once.
+apart in `first_seen` order so the exit check does not see them all at once. The backfill moves no
+`last_changed` — the end is the Core's attention, not an edit to what the entry claims — so rule 16
+never reports a backfilled situation as changed after its plan and due again.
 
 Every situation with an `until` arms a `until` timer, so a pass that now ends a situation it would
 have left open also commits one. `tests/runtime/helpers.build_runtime` therefore always sleeps
