@@ -1,21 +1,26 @@
 """Cancellable native Ollama chat behind the existing completion interface (ADR-0052).
 
 One request, no policy retry, no proxy/redirect, no tools. Native final counters supply
-generation tokens/s and explicit per-request context avoids an external daemon's 4K default.
+generation tokens/s. The per-request context is sent only when this build actually knows it: a
+window the runtime reports, or one the reviewed catalog sizes for this machine's memory. When
+neither answers, ``num_ctx`` is omitted and the daemon runs on its own default, because a guess
+sent as ``num_ctx`` is not a neutral number - it *is* the window the engine enforces, and a 4K
+guess cuts a prompt the model would otherwise have read (#2113).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_client_cost
+from ppma.hyper_agent.adapters.agents.latency import note_inference
 from ppma.hyper_agent.adapters.agents.llm_client import (
     MAX_RESPONSE_BYTES,
     Completion,
@@ -25,24 +30,40 @@ from ppma.hyper_agent.adapters.agents.llm_client import (
 )
 from ppma.hyper_agent.adapters.agents.local_policy import LocalRoutingDisabled
 from ppma.hyper_agent.adapters.local.catalog import CATALOG, MEMORY_HEADROOM
+from ppma.hyper_agent.adapters.local.hardware import total_memory
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
 from ppma.hyper_agent.adapters.local.performance import PerformanceObserver
 from ppma.hyper_agent.adapters.local.slot import LocalInferenceSlot
 from ppma.hyper_agent.ports import Usage
 
+logger = logging.getLogger(__name__)
+
 MAX_EVENT_BYTES = 128 * 1024
 
+RUNTIME_QUERY_SECONDS = 10.0
+"""How long ``/api/show`` may take: a metadata read from the loopback daemon, never an inference."""
 
-def local_context_window(model: str, memory_bytes: int | None = None) -> int:
-    """A requested window fitting reviewed geometry, not a claimed measurement of usable room."""
+
+def local_context_window(model: str, memory_bytes: int | None = None) -> int | None:
+    """The window the reviewed catalog sizes for this machine, or ``None`` when it cannot say.
+
+    ``None`` replaces the old 4096 answer for the two cases that were not measurements at all
+    (#2113): a model the shipped catalog does not list, and a platform that would not report its
+    memory — every Windows box, until :func:`total_memory` read ``GlobalMemoryStatusEx``. Returning
+    the smallest number instead made the caller send ``num_ctx: 4096`` to the engine, so the engine
+    really ran at 4K and the router refused every background ask for want of an 8192-token room.
+
+    A catalogued model on a machine whose memory is known keeps the reviewed answer unchanged,
+    4096 included: there the number is not a stand-in for "unknown" but the smallest window the
+    reviewed geometry allows, and changing it would change every POSIX install's behaviour for a
+    reason this issue does not name. The runtime query in :meth:`OllamaClient._ask_runtime_window`
+    answers the cases the table cannot.
+    """
     if memory_bytes is None:
-        try:
-            memory_bytes = int(os.sysconf("SC_PHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
-        except (OSError, ValueError, AttributeError):
-            memory_bytes = 0
+        memory_bytes = total_memory()
     candidate = next((c for c in CATALOG if c.model == model), None)
     if candidate is None or not memory_bytes:
-        return 4096
+        return None
     for window in (40960, 32768, 16384, 8192, 4096):
         if (
             window <= candidate.context_tokens
@@ -50,6 +71,8 @@ def local_context_window(model: str, memory_bytes: int | None = None) -> int:
             <= memory_bytes * MEMORY_HEADROOM
         ):
             return window
+    # Known model, known memory, nothing fits: the smallest reviewed window is still the answer, as
+    # it was before #2113 - this branch is a judgement about a machine, not an unknown.
     return 4096
 
 
@@ -106,7 +129,18 @@ class LocalTimeoutError(LLMTransientError, TimeoutError):
 
 
 class LocalQueueTimeoutError(LocalTimeoutError):
-    """No physical send started before the existing attempt deadline."""
+    """No physical send started before the existing attempt deadline.
+
+    Not retryable (#2125): the ``LocalInferenceSlot`` was busy, so nothing was sent and trying again
+    inside the same slice would queue behind the same send that held it. The router switches to the
+    other engine instead, which is the only target that can answer now.
+    """
+
+    retryable = False
+
+
+_UNRESOLVED = object()
+"""``self._runtime_window`` before the daemon was asked: distinct from an unknown answer."""
 
 
 class OllamaClient(LLMClient):
@@ -121,7 +155,7 @@ class OllamaClient(LLMClient):
         *,
         base_url: str,
         model: str,
-        context_tokens: int,
+        context_tokens: int | None = None,
         observer: PerformanceObserver | None = None,
         allowed: Callable[[], bool] = lambda: True,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -129,9 +163,82 @@ class OllamaClient(LLMClient):
     ) -> None:
         super().__init__(base_url=base_url, model=model)
         self._url = _native_url(base_url)
+        # What the catalog sized for this machine, or ``None`` when it could not (#2113). A window
+        # the runtime reports is asked for lazily, once, and only when this is ``None``.
         self.context_tokens = context_tokens
+        self._runtime_window: object = _UNRESOLVED
+        self._logged_window = False
         self._observer, self._allowed, self._transport = observer, allowed, transport
         self._slot = slot if slot is not None else LocalInferenceSlot()
+
+    async def _window(self) -> int | None:
+        """The window to request, and the one-line record of which source produced it (#2113).
+
+        Three sources, in the order this build can trust them: the reviewed catalog sized against
+        real memory, the runtime's own ``/api/show`` report, and nothing. ``None`` is an answer -
+        it means the caller must not send ``num_ctx`` at all, so the daemon keeps whatever window
+        it was configured with instead of being squeezed into a guess.
+        """
+        if self.context_tokens is not None:
+            self._log_window("catalog+memory", self.context_tokens)
+            return self.context_tokens
+        if self._runtime_window is _UNRESOLVED:
+            self._runtime_window = await self._ask_runtime_window()
+        window = self._runtime_window
+        answer = window if isinstance(window, int) else None
+        self._log_window("runtime" if answer is not None else "unknown", answer)
+        return answer
+
+    def _log_window(self, source: str, window: int | None) -> None:
+        """Say once per binding which source produced the window, so a 4K engine is visible."""
+        if self._logged_window:
+            return
+        self._logged_window = True
+        if window is None:
+            logger.info(
+                "local window for model=%s: unknown (%s); num_ctx is omitted",
+                self._model,
+                source,
+            )
+        else:
+            logger.info("local window for model=%s: %d tokens (%s)", self._model, window, source)
+
+    async def _ask_runtime_window(self) -> int | None:
+        """Ask the daemon for the model's own context length; ``None`` when it does not answer.
+
+        ``/api/show`` reports the geometry the loaded model was built with, which is the only fact
+        about a model the shipped catalog has never seen - an owner's own pull, a fine-tune, a new
+        tag (#2113). Best effort: a daemon that is down, slow or answers something unexpected leaves
+        the window unknown, and an unknown window costs nothing but the omission of ``num_ctx``.
+        """
+        url = self._url[: -len("/api/chat")] + "/api/show"
+        try:
+            async with httpx.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                transport=self._transport,
+                timeout=RUNTIME_QUERY_SECONDS,
+            ) as client:
+                response = await client.post(url, json={"model": self._model})
+            if response.status_code != 200:
+                return None
+            document = response.json()
+        except (httpx.HTTPError, ValueError, RecursionError):
+            return None
+        info = document.get("model_info") if isinstance(document, Mapping) else None
+        if not isinstance(info, Mapping):
+            return None
+        for key, value in info.items():
+            # Ollama names it after the architecture (``llama.context_length`` and the like), so
+            # the suffix is the stable part.
+            if (
+                isinstance(key, str)
+                and key.endswith(".context_length")
+                and type(value) is int
+                and value > 0
+            ):
+                return value
+        return None
 
     async def complete(
         self,
@@ -150,7 +257,12 @@ class OllamaClient(LLMClient):
         # so no admission holds the cap and the client-level guard is the honest one (#157).
         refuse_unverified_client_cost(max_cost_usd)
         seconds = timeout if timeout is not None else self.timeout
-        options: dict[str, Any] = {"temperature": temperature, "num_ctx": self.context_tokens}
+        options: dict[str, Any] = {"temperature": temperature}
+        window = await self._window()
+        if window is not None:
+            # Only a window this build knows is sent: an unknown one is not 4096, and sending a
+            # guess would impose it on the engine (#2113).
+            options["num_ctx"] = window
         if max_tokens is not None:
             options["num_predict"] = max_tokens
         body: dict[str, Any] = {
@@ -175,6 +287,8 @@ class OllamaClient(LLMClient):
         final: dict[str, Any] | None = None
         observed = False
         sent = False
+        loop = asyncio.get_running_loop()
+        inference_started: float | None = None
         try:
             position = (
                 self._slot.use(task) if isinstance(self._slot, LocalInferenceSlot) else self._slot
@@ -186,6 +300,11 @@ class OllamaClient(LLMClient):
                     self._observer.start()
                     observed = True
                 sent = True
+                # The span starts here, after the slot was acquired (#2116): the time this send
+                # spent queued behind another is not a property of the engine, so the router's
+                # latency forecast must not be charged for it. ``note_inference`` is a no-op
+                # outside a span scope, which is every call the router does not time.
+                inference_started = loop.time()
                 final, content = await self._chat(body, seconds)
         except (TimeoutError, httpx.TimeoutException) as exc:
             kind = LocalTimeoutError if sent else LocalQueueTimeoutError
@@ -197,6 +316,8 @@ class OllamaClient(LLMClient):
             error.calls = 1 if sent else 0
             raise error from None
         finally:
+            if inference_started is not None:
+                note_inference(loop.time() - inference_started)
             if observed and self._observer is not None:
                 self._observer.finish(final)
         model = final.get("model")

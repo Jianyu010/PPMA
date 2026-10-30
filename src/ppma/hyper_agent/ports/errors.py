@@ -15,6 +15,12 @@ from ppma.hyper_agent.ports.types import Usage
 class InferenceError(Exception):
     """Base class for a failure raised by a south-port adapter (model or harness).
 
+    ``retryable`` is the adapter's own answer to "would another attempt, now, be a different
+    question?". It is ``True`` by default and only a transient failure ever reaches the retry
+    policy; an adapter clears it on a transient subtype when the reason for the failure is not
+    going to change within the attempt — a local send that never left the queue, say (#2125) —
+    so the policy switches engines instead of re-queueing behind the same send.
+
     ``calls`` counts engine calls made *within the invocation that raised this error*.
     A raw failing transport attempt reports only its own egress (0 for a proven unsent
     preflight refusal, otherwise 1 unless known more). An outer shape re-ask or retry wrapper
@@ -30,6 +36,7 @@ class InferenceError(Exception):
 
     calls: int = 1
     reason: str | None = None
+    retryable: bool = True
     usage: Usage | None = None
     """Reported usage observed before failure, if available; may be partial for failed sends.
 
@@ -121,6 +128,10 @@ def is_transient(exc: BaseException) -> bool:
     """Whether ``exc`` is a transient south-port failure worth retrying.
 
     Only an explicit :class:`TransientInferenceError` is transient; every other exception
-    (including a bare ``TimeoutError`` an adapter forgot to wrap) is treated as permanent.
+    (including a bare ``TimeoutError`` an adapter forgot to wrap) is treated as permanent. A
+    transient error whose adapter cleared ``retryable`` is not retried either: the adapter is the
+    one place that knows a second attempt would ask nothing new (``LocalQueueTimeoutError``: the
+    send never started because the local slot was busy, so the retry would queue behind the same
+    send and only spend the slice the other engine needed).
     """
-    return isinstance(exc, TransientInferenceError)
+    return isinstance(exc, TransientInferenceError) and exc.retryable

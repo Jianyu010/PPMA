@@ -1,11 +1,12 @@
 """Tests for the stdlib JSON-Schema checker in ``ppma.hyper_agent.adapters.agents._schema``."""
 
+from datetime import datetime
 from typing import Any, Literal
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from ppma.hyper_agent.adapters.agents._schema import validate
+from ppma.hyper_agent.adapters.agents._schema import validate, verifiable
 
 
 class _Record(BaseModel):
@@ -241,3 +242,178 @@ def test_negation_can_distinguish_a_known_verb_from_an_unknown_one() -> None:
     assert validate(schema, "unknown") == []
     assert validate(schema, "observe")
     assert validate({"not": {"$ref": "#/$defs/missing"}}, "anything")
+
+
+# --- #2117: what "no problems" is allowed to mean -------------------------------------------
+
+
+class _Dated(BaseModel):
+    """The two keywords Pydantic's schema writes and its ``model_validate`` really enforces."""
+
+    at: datetime
+    slug: str = Field(pattern="^[a-z]+$")
+
+
+def test_a_schema_the_owner_enforces_is_one_this_file_verifies() -> None:
+    """The point of the pair: everything Pydantic asserts, this file now checks (#2117).
+
+    Before, ``validate`` said "conforms" for an answer ``model_validate`` then refused, so the
+    router returned a wrong shape as a good answer and the mission failed instead of the local leg
+    being re-asked once. The claim is exact: ``verifiable`` empty means the two agree.
+    """
+    schema = _Dated.model_json_schema()
+    assert verifiable(schema) == ()
+    assert validate(schema, {"at": "2026-10-30T12:00:00Z", "slug": "abc"}) == []
+    assert _Dated.model_validate({"at": "2026-10-30T12:00:00Z", "slug": "abc"})
+    # And the two reject the same values, which is the direction that used to be missing.
+    assert validate(schema, {"at": "yesterday", "slug": "abc"}) != []
+    assert validate(schema, {"at": "2026-10-30T12:00:00Z", "slug": "ABC"}) != []
+
+
+def test_a_shape_with_only_covered_keywords_needs_no_room_for_doubt() -> None:
+    assert verifiable(SCHEMA) == (), "the model every other test uses asserts nothing unchecked"
+    assert verifiable({"type": "string", "format": "date-time"}) == ()
+    assert verifiable({}) == ()
+
+
+@pytest.mark.parametrize(
+    ("subschema", "keyword"),
+    [
+        ({"type": "array", "uniqueItems": True}, "uniqueItems"),
+        ({"type": "object", "minProperties": 1}, "minProperties"),
+        ({"type": "object", "maxProperties": 3}, "maxProperties"),
+        ({"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}}, "propertyNames"),
+        ({"type": "object", "dependentRequired": {"a": ["b"]}}, "dependentRequired"),
+        ({"type": "array", "contains": {"type": "integer"}}, "contains"),
+        ({"type": "integer", "multipleOf": 2}, "multipleOf"),
+        ({"type": "string", "format": "duration"}, "format"),
+        ({"type": "string", "format": "binary"}, "format"),
+        ({"type": "string", "pattern": "("}, "pattern"),
+    ],
+)
+def test_an_asserted_keyword_this_file_cannot_check_is_reported(
+    subschema: dict[str, Any], keyword: str
+) -> None:
+    """One schema per unchecked keyword, so the report names it rather than "something"."""
+    schema = {"type": "object", "properties": {"x": subschema}}
+    assert verifiable(schema) == (keyword,)
+
+
+@pytest.mark.parametrize(
+    ("schema", "reported"),
+    [
+        ({"type": "array", "items": {"type": "string", "format": "duration"}}, ("format",)),
+        ({"type": "array", "prefixItems": [{"format": "duration"}]}, ("format",)),
+        ({"type": "object", "additionalProperties": {"format": "duration"}}, ("format",)),
+        ({"anyOf": [{"type": "integer"}, {"format": "duration"}]}, ("format",)),
+        ({"allOf": [{"type": "integer"}, {"multipleOf": 3}]}, ("multipleOf",)),
+        ({"oneOf": [{"type": "integer"}, {"format": "duration"}]}, ("format",)),
+        ({"not": {"format": "duration"}}, ("format",)),
+        ({"$defs": {"At": {"format": "duration"}}, "$ref": "#/$defs/At"}, ("format",)),
+        (
+            {"properties": {"b": {"format": "duration"}, "a": {"multipleOf": 2}}},
+            ("format", "multipleOf"),
+        ),
+    ],
+    ids=[
+        "items",
+        "prefixItems",
+        "additionalProperties",
+        "anyOf",
+        "allOf",
+        "oneOf",
+        "not",
+        "$defs",
+        "sorted",
+    ],
+)
+def test_a_doubtful_keyword_is_found_wherever_a_schema_nests_one(
+    schema: dict[str, Any], reported: tuple[str, ...]
+) -> None:
+    assert verifiable(schema) == reported
+
+
+def test_a_schema_that_refers_to_itself_is_walked_once_and_terminates() -> None:
+    schema = {
+        "$defs": {
+            "Node": {
+                "type": "object",
+                "properties": {"next": {"anyOf": [{"$ref": "#/$defs/Node"}, {"type": "null"}]}},
+            }
+        },
+        "$ref": "#/$defs/Node",
+    }
+    assert verifiable(schema) == ()
+
+
+def test_an_uncompilable_pattern_is_not_evidence_against_a_value() -> None:
+    """A pattern nobody can compile is reported as uncheckable, not enforced by a guess."""
+    schema = {"type": "string", "pattern": "("}
+    assert verifiable(schema) == ("pattern",)
+    assert validate(schema, "anything") == []
+
+
+def test_an_unimplemented_format_is_left_to_the_owner_rather_than_the_checker() -> None:
+    schema = {"type": "string", "format": "binary"}
+    assert verifiable(schema) == ("format",)
+    assert validate(schema, "anything") == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "good", "bad"),
+    [
+        ("date-time", "2026-10-30T12:00:00Z", "yesterday"),
+        ("date-time", "2026-10-30T12:00:00+08:00", "2026-13-01T00:00:00"),
+        ("date", "2026-10-30", "2026-02-30"),
+        ("time", "12:00:00", "25:00:00"),
+        ("uuid", "b3f0f2f4-3a4d-4c1e-9c0a-1f3e5d7a9b2c", "not-a-uuid"),
+        ("email", "owner@example.invalid", "owner"),
+        ("email", "owner@example.invalid", "owner@example"),
+    ],
+)
+def test_the_owner_enforced_formats_are_read(kind: str, good: str, bad: str) -> None:
+    schema = {"type": "string", "format": kind}
+    assert validate(schema, good) == []
+    (problem,) = validate(schema, bad)
+    assert problem.startswith("$: ")
+    assert kind in problem, "the problem names the format it is about"
+
+
+def test_a_pattern_is_searched_for_anywhere_in_the_string() -> None:
+    """JSON Schema's ``pattern`` is a search, not a full match; the owner parses it that way."""
+    schema = {"type": "string", "pattern": "[0-9]+"}
+    assert validate(schema, "item 12") == []
+    assert validate(schema, "item") == ["$: 'item' does not match '[0-9]+'"]
+
+
+def test_a_dollar_anchor_is_the_very_end_the_way_the_owner_reads_it() -> None:
+    """#2117 review F1: Python's ``$`` also matches before one trailing newline; ECMA's does not.
+
+    A model answer ending in ``\\n`` passed this checker as conforming and was then refused by
+    the owning model — the accept-then-fail this gate exists to replace with a local re-ask.
+    """
+    schema = {"type": "string", "pattern": "^[a-z]+$"}
+    assert validate(schema, "abc") == []
+    assert validate(schema, "abc\n") == ["$: 'abc\\n' does not match '^[a-z]+$'"]
+
+    # A character class and an escaped dollar keep their meaning: neither is an anchor.
+    classed = {"type": "string", "pattern": "^[$a-z]+$"}
+    assert validate(classed, "a$b") == []
+    escaped = {"type": "string", "pattern": "^\\$5$"}
+    assert validate(escaped, "$5") == []
+    assert validate(escaped, "$5\n") == ["$: '$5\\n' does not match '^\\\\$5$'"]
+
+
+def test_annotations_cannot_make_a_value_invalid() -> None:
+    schema = {
+        "type": "string",
+        "title": "Slug",
+        "description": "a lower-case word",
+        "default": "abc",
+        "examples": ["abc"],
+        "$comment": "not asserted",
+        "deprecated": True,
+        "readOnly": False,
+    }
+    assert verifiable(schema) == ()
+    assert validate(schema, "anything") == []

@@ -6,24 +6,34 @@ What is proved here is the arithmetic and the refusal: nearest-rank percentiles,
 the strict comparison, the window, that nothing is claimed from too little data, and that the window
 belongs to one engine - a leg that was too slow for one model says nothing about the next one
 (§20 E04), so `retarget` empties it when the identity changes and leaves it alone when it does not.
-What is *not* proved is memory pressure, which has no signal in this build, and the cold start as a
-separate measurement - it is only ever inside a span, because a span is a whole send.
+Two more rules belong to this window since #2116: a sample older than ``SPAN_MAX_AGE_SECONDS`` stops
+counting, because while the filter keeps the leg out no new sample arrives to age the old ones out;
+and a span is the *inference*, reported by the client from where it acquired the local slot, so a
+send that queued behind another is not recorded as a slow engine. What is *not* proved is memory
+pressure, which has no signal in this build, and the cold start as a separate measurement - it is
+only ever inside a span.
 
 Offline: no clock, no engine and no socket is involved; these are numbers a caller passes in.
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from ppma.hyper_agent.adapters.agents.latency import (
     MIN_SPANS,
     P95_FRACTION,
+    SPAN_MAX_AGE_SECONDS,
     SPAN_WINDOW,
     LocalSpans,
+    note_inference,
+    observing,
     over_slice,
     p95,
     percentile,
+    timed_send,
 )
 from ppma.hyper_agent.ports.types import EngineIdentity
 
@@ -189,3 +199,93 @@ def test_retargeting_an_empty_window_reports_nothing_dropped() -> None:
     spans = LocalSpans(identity=_ENGINE_A)
     assert spans.retarget(_ENGINE_B) is False
     assert spans.identity == _ENGINE_B
+
+
+# --- a window with an age, and a span that ends where the inference ends (#2116) -------------
+
+
+def test_a_sample_stops_being_evidence_once_it_is_old_enough() -> None:
+    """#2116: the filter cannot be permanent, because nothing arrives while it is on.
+
+    A leg that measured slow keeps the local leg out of every ask, so no new send happens and no
+    new sample arrives to age the old ones out: before the age, an engine that recovered on its own
+    stayed excluded for the life of the process. Past ``SPAN_MAX_AGE_SECONDS`` the samples stop
+    counting, the fresh count falls below the floor and the leg is a candidate again.
+    """
+    now = [datetime(2026, 10, 30, 12, 0, tzinfo=UTC)]
+    spans = LocalSpans(clock=lambda: now[0])
+    for _ in range(MIN_SPANS):
+        spans.record(90.0)
+    assert spans.over_slice(15.0) is True
+
+    now[0] += timedelta(seconds=SPAN_MAX_AGE_SECONDS - 1)
+    assert spans.over_slice(15.0) is True, "still inside the age, so still evidence"
+
+    now[0] += timedelta(seconds=2)
+    assert spans.fresh() == ()
+    assert spans.over_slice(15.0) is False, "an old sample makes no claim about the engine now"
+
+
+def test_a_window_without_a_clock_never_ages_its_samples() -> None:
+    # A record made without a time is counted: the caller chose not to age this window, and
+    # "I did not record when" must not read as "that send is too old".
+    spans = LocalSpans()
+    for _ in range(MIN_SPANS):
+        spans.record(90.0)
+    assert spans.fresh(datetime(2030, 1, 1, tzinfo=UTC)) == (90.0,) * MIN_SPANS
+    assert spans.over_slice(15.0) is True
+
+
+def test_a_stamped_sample_ages_from_when_it_was_taken() -> None:
+    taken = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
+    spans = LocalSpans(clock=lambda: taken + timedelta(hours=1))
+    spans.record(90.0, at=taken)
+    assert spans.fresh() == (), "the window's own clock is an hour later than the sample"
+    spans.record(90.0)
+    assert spans.fresh() == (90.0,)
+
+
+def test_the_clients_inference_time_wins_over_the_whole_send() -> None:
+    """#2116: the span is the inference, not the wait for the serialized local slot.
+
+    ``LocalInferenceSlot`` lets one send at a time, so a send that queued behind a converse reply
+    was not slow - the engine was busy. The client measures from the slot and reports it; the router
+    times the whole send only as a fallback.
+    """
+    spans = LocalSpans()
+    ticks = [0.0]
+    start = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
+
+    def clock() -> datetime:
+        return start + timedelta(seconds=ticks[0])
+
+    with observing(spans) as scope, timed_send(spans, clock):
+        ticks[0] = 30.0  # queued behind another send
+        assert note_inference(3.0) is True
+        ticks[0] = 33.0
+    assert spans.values() == (3.0,), "the queue wait is not charged to the engine"
+    assert scope.recorded is True
+
+
+def test_a_send_whose_client_reports_nothing_is_timed_as_a_whole() -> None:
+    spans = LocalSpans()
+    ticks = [0.0]
+    start = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
+
+    def clock() -> datetime:
+        return start + timedelta(seconds=ticks[0])
+
+    with observing(spans) as scope, timed_send(spans, clock):
+        ticks[0] = 4.0
+    assert spans.values() == (4.0,)
+    assert scope.recorded is False
+
+
+def test_a_send_outside_a_scope_is_not_measured() -> None:
+    # A background ask and a direct client call are not offers; timing them would let a caller who
+    # never asked the router about speed decide the filter for the asks that do.
+    spans = LocalSpans()
+    with timed_send(spans, lambda: datetime(2026, 10, 30, 12, 0, tzinfo=UTC)):
+        pass
+    assert spans.values() == ()
+    assert note_inference(5.0) is False
