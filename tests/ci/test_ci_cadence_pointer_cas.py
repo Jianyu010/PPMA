@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from scripts.ci_cadence import Decision
-from scripts.ci_cadence_pointer_cas import POINTER, ZERO, attempt_cas, cas_request
+from scripts.ci_cadence_pointer_cas import POINTER, ZERO, TransportError, attempt_cas, cas_request
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 OLD, NEW = "weekly-2026-10-19", "weekly-2026-10-26"
@@ -26,11 +26,13 @@ class FakeCAS:
         lose_reply: bool = False,
         runtime_reply: bool = False,
         newer_after_post: bool = False,
+        read_node: str = NODE,
     ) -> None:
         self.pointer = pointer
         self.lose_reply = lose_reply
         self.runtime_reply = runtime_reply
         self.newer_after_post = newer_after_post
+        self.read_node = read_node
         self.refs = {OLD: A, NEW: B}
         self.posts: list[Mapping[str, Any]] = []
         self.rereads = 0
@@ -42,22 +44,22 @@ class FakeCAS:
         expected = update["beforeOid"]
         actual = self.pointer if self.pointer is not None else ZERO
         if actual != expected:
-            raise ValueError("CAS conflict: concurrent writer won")
+            raise TransportError("CAS conflict: concurrent writer won")
         self.pointer = update["afterOid"]
         if self.newer_after_post:
             self.refs["weekly-2026-11-02"] = C
         if self.runtime_reply:
-            raise RuntimeError("transport response lost")
+            raise TransportError("transport response lost")
         if self.lose_reply:
             raise OSError("response lost after atomic commit")
 
-    def read(self) -> str | None:
+    def read(self) -> tuple[str, str | None]:
         self.rereads += 1
-        return self.pointer
+        return self.read_node, self.pointer
 
-    def read_refs(self) -> tuple[Mapping[str, str], bool]:
+    def read_refs(self) -> tuple[str, Mapping[str, str], bool]:
         self.ref_reads += 1
-        return dict(self.refs), True
+        return self.read_node, dict(self.refs), True
 
 
 def attempt(gh: FakeCAS, **overrides: Any) -> Decision:
@@ -83,7 +85,8 @@ def test_exact_server_atomic_precondition_and_no_rest_patch() -> None:
         result = attempt(gh)
     assert result.state == "PASS"
     assert gh.pointer == B
-    assert gh.rereads == 1
+    assert gh.rereads == 2
+    assert gh.ref_reads == 2
     assert len(gh.posts) == 1
     payload = gh.posts[0]
     assert "updateRefs" in payload["query"]
@@ -105,7 +108,7 @@ def test_lost_reply_rereads_without_retrying() -> None:
     gh = FakeCAS(lose_reply=True)
     assert attempt(gh).state == "PASS"
     assert len(gh.posts) == 1
-    assert gh.rereads == 1
+    assert gh.rereads == 2
 
 
 def test_stale_writer_cannot_regress_pointer_and_does_not_retry() -> None:
@@ -113,7 +116,7 @@ def test_stale_writer_cannot_regress_pointer_and_does_not_retry() -> None:
     result = attempt(gh)
     assert result.state == "BLOCKED"
     assert gh.pointer == C
-    assert len(gh.posts) == 1
+    assert gh.posts == []
     assert gh.rereads == 1
 
 
@@ -138,14 +141,14 @@ def test_newer_checkpoint_arriving_during_cas_blocks_latest_claim() -> None:
     assert attempt(gh).state == "BLOCKED"
     assert gh.pointer == B
     assert len(gh.posts) == 1
-    assert gh.ref_reads == 1
+    assert gh.ref_reads == 2
 
 
 def test_runtime_transport_error_after_commit_is_rechecked() -> None:
     gh = FakeCAS(runtime_reply=True)
     assert attempt(gh).state == "PASS"
     assert len(gh.posts) == 1
-    assert gh.rereads == 1
+    assert gh.rereads == 2
 
 
 @pytest.mark.parametrize(
@@ -189,4 +192,52 @@ def test_malformed_cas_request_is_refused(before: str | None, after: str, node: 
 def test_bad_node_id_prevents_any_post() -> None:
     gh = FakeCAS()
     assert attempt(gh, repository_node_id="bad node id").state == "BLOCKED"
+    assert gh.posts == []
+
+
+@pytest.mark.parametrize("snapshot", [A, B])
+def test_repository_mismatch_blocks_write_and_duplicate(snapshot: str) -> None:
+    gh = FakeCAS(pointer=snapshot, read_node="R_kgDOOTHER")
+    result = attempt(
+        gh,
+        current_pointer_sha=snapshot,
+        current_is_ancestor=True if snapshot == A else None,
+    )
+    assert result.state == "BLOCKED"
+    assert "repository identity mismatch" in result.reason
+    assert gh.posts == []
+
+
+def test_invalid_repository_id_blocks_duplicate_without_any_reads() -> None:
+    gh = FakeCAS(pointer=B)
+    result = attempt(gh, current_pointer_sha=B, repository_node_id="invalid node id")
+    assert result.state == "BLOCKED"
+    assert gh.posts == []
+    assert gh.rereads == 0
+
+
+def test_malformed_read_callback_is_a_programming_error_not_transport_block() -> None:
+    gh = FakeCAS()
+    with pytest.raises((TypeError, ValueError)):
+        attempt(gh, read_pointer=lambda: "wrong callback shape")
+    assert gh.posts == []
+
+
+def test_programming_error_in_post_is_not_hidden() -> None:
+    gh = FakeCAS()
+
+    def bad_post(_payload: Mapping[str, Any]) -> None:
+        raise RuntimeError("programming error")
+
+    with pytest.raises(RuntimeError, match="programming error"):
+        attempt(gh, post_graphql=bad_post)
+    assert gh.pointer == A
+
+
+def test_namespace_changed_before_write_refuses_without_mutation() -> None:
+    gh = FakeCAS()
+    gh.refs["weekly-2026-11-02"] = C
+    result = attempt(gh)
+    assert result.state == "BLOCKED"
+    assert "namespace changed" in result.reason
     assert gh.posts == []
