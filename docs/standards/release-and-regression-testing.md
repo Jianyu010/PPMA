@@ -567,8 +567,35 @@ entry for each individually omitted case instead. Such cases are absent from the
 counted or marked BLOCKED. Counted manual cases use sign-off-derived PASS/FAIL/BLOCKED in
 `scenarios[].cases`, not fabricated runner attempts or `NOT_RUN (manual)` votes.
 
-Results are published as run artifacts (kept at least 30 days) and fed to the baseline store. Only
-synthetic recordings are published.
+Results are published as run artifacts and fed to the baseline store. Only synthetic recordings are
+published.
+
+**Retention tiers.** An artifact is not the record: it expires. The record is the *checkpoint
+manifest*, one small JSON document per Weekly checkpoint and biweekly candidate, published with the
+tag and verifiable forever without the artifacts:
+
+| Tier | Artifact retention | Evidence must outlive |
+|---|---|---|
+| nightly | 30 days | the night; its proof is the `ppma-vX.Y.Z` tag |
+| weekly (`weekly-YYYY-MM-DD`) | 365 days | one year, at least |
+| biweekly (`biweekly-candidate-YYYY-MM-DD`) | 365 days | two stable releases after the candidate, and never less than one year |
+
+A manifest records the commit, the version, the digests of the case tree (`tests/scenarios`), the
+dependency lock (`uv.lock`) and the fixtures, the backend/model/judge pins, the runner-environment
+digest, the artifact digests and the aggregate verdict, plus the provenance identity (run ID and
+attempt) the Actions API authenticated. Its own digest is `sha256` over the canonical JSON of every
+field except `manifest_sha256`, and a tag annotation records it as `manifest-sha256: <digest>`, so
+anyone holding only the tag can check the document it names. It lives under
+`docs/status/checkpoints/<tag>.json` in the tag's own tree, or as a release asset of the same tag;
+it never carries secrets, raw transcripts or personal data.
+
+`python -m scripts.ci_checkpoint verify <tag>` recomputes every digest from the tag's tree and
+answers `VERIFIED`, `STALE` (the tag names another commit, or the manifest, case tree, lock or
+fixtures changed under it) or `BLOCKED` (missing tag or manifest, malformed manifest, an artifact
+whose provenance was never authenticated, a non-PASS checkpoint, or an expired window, which names
+the tier and the date it ended). A missing manifest is a distinct `BLOCKED (missing manifest)`. The
+verifier never writes and never fetches; until #1283's policy is approved it is report-only and the
+release path is unchanged.
 
 ## 9. Judging a case
 
@@ -963,7 +990,7 @@ the scenarios replacing them have proved themselves.
 | nightly time | 02:00 local | |
 | weekly | Saturday, on the latest green nightly | may be moved, e.g. to the cutoff day (3.1) |
 | biweekly | candidate on the second Tuesday; stamp Thursday; release Friday | skip the release if not re-proved by Friday |
-| artifact retention | 30 days | |
+| artifact retention | nightly 30 days; weekly and biweekly 365 days | the checkpoint manifest outlives the artifacts (§8.4) |
 | PR gate mode | report-only until adopted | one switch for all rows except the reservoir-close rule, which always fails |
 
 > **Origin.** Consolidated on 2026-10-23 from the team's release-cadence proposal, the owner's

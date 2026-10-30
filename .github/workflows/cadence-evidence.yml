@@ -619,7 +619,8 @@ jobs:
             ${{ runner.temp }}/weekly-execution.json
             ${{ runner.temp }}/weekly-scenarios/scenario-execution.json
             ${{ runner.temp }}/weekly-soak-redacted/*.json
-          retention-days: 30
+          # #2100: a Weekly receipt is checkpoint evidence; the standard keeps it a year.
+          retention-days: 365
           if-no-files-found: error
 
   # Owner D7: deterministic fake cases run independently of paid live cases.
@@ -1000,7 +1001,8 @@ jobs:
         with:
           name: candidate-inputs-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate-pins-receipt.json
-          retention-days: 30
+          # #2100: a frozen candidate outlives two stable releases, never under a year.
+          retention-days: 365
           if-no-files-found: error
       - name: Surface missing or invalid candidate evidence
         if: ${{ always() }}
