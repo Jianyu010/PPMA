@@ -95,7 +95,10 @@ def attempt_cas(
         return decision
     if not isinstance(decision.sha, str) or SHA.fullmatch(decision.sha) is None:
         return Decision("BLOCKED", "planner returned invalid CAS target")
-    if not isinstance(repository_node_id, str) or _NODE.fullmatch(repository_node_id) is None:
+    if (
+        not isinstance(repository_node_id, str)
+        or _NODE.fullmatch(repository_node_id) is None
+    ):
         return Decision("BLOCKED", "invalid repository identity", decision.sha)
 
     def confirm() -> Decision:
@@ -104,9 +107,13 @@ def attempt_cas(
             pointer_repo, observed = read_pointer()
             refs_repo, refs_after, complete_after = read_checkpoints()
         except (OSError, HTTPException, TransportError):
-            return Decision("BLOCKED", "post-CAS transport evidence unavailable", decision.sha)
+            return Decision(
+                "BLOCKED", "post-CAS transport evidence unavailable", decision.sha
+            )
         if pointer_repo != repository_node_id or refs_repo != repository_node_id:
-            return Decision("BLOCKED", "post-CAS repository identity mismatch", decision.sha)
+            return Decision(
+                "BLOCKED", "post-CAS repository identity mismatch", decision.sha
+            )
         if observed != decision.sha:
             return Decision("BLOCKED", "pointer differs from planned SHA", decision.sha)
         verified = plan_latest_weekly_pass(
@@ -136,13 +143,17 @@ def attempt_cas(
         pointer_repo, pointer_before = read_pointer()
         refs_repo, refs_before, complete_before = read_checkpoints()
     except (OSError, HTTPException, TransportError):
-        return Decision("BLOCKED", "pre-CAS transport evidence unavailable", decision.sha)
+        return Decision(
+            "BLOCKED", "pre-CAS transport evidence unavailable", decision.sha
+        )
     if pointer_repo != repository_node_id or refs_repo != repository_node_id:
         return Decision("BLOCKED", "pre-CAS repository identity mismatch", decision.sha)
     if pointer_before != current_pointer_sha:
         return Decision("BLOCKED", "pointer changed since planning", decision.sha)
     if complete_before is not True or refs_before != checkpoint_refs:
-        return Decision("BLOCKED", "checkpoint namespace changed since planning", decision.sha)
+        return Decision(
+            "BLOCKED", "checkpoint namespace changed since planning", decision.sha
+        )
     try:
         payload = cas_request(
             repository_node_id=repository_node_id,
