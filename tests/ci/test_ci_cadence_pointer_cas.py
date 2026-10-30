@@ -247,3 +247,24 @@ def test_namespace_changed_before_write_refuses_without_mutation() -> None:
     assert result.state == "BLOCKED"
     assert "namespace changed" in result.reason
     assert gh.posts == []
+
+
+def test_repository_switch_after_write_blocks_confirmation() -> None:
+    gh = FakeCAS()
+
+    def post_then_switch(payload: Mapping[str, Any]) -> None:
+        gh.post(payload)
+        gh.read_node = "R_kgDOOTHER"
+
+    result = attempt(gh, post_graphql=post_then_switch)
+    assert result.state == "BLOCKED"
+    assert "repository identity mismatch" in result.reason
+    assert gh.pointer == B
+    assert len(gh.posts) == 1
+
+
+def test_bad_checkpoint_callback_shape_is_not_hidden() -> None:
+    gh = FakeCAS()
+    with pytest.raises((TypeError, ValueError)):
+        attempt(gh, read_checkpoints=lambda: (dict(gh.refs), True))
+    assert gh.posts == []
