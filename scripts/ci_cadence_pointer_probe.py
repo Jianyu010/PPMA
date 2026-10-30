@@ -26,7 +26,7 @@ QUERY = """query($owner: String!, $name: String!) {
     kind inputFields { name }
   }
 }"""
-_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\Z")
+_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
 
 def _names(value: object) -> set[str] | None:
