@@ -10,6 +10,14 @@ from ppma.storage.ports.read import FileReader, StateReader
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
+def _asked_by(name: object) -> tuple[str, ...]:
+    """The names the owner may ask an artifact by: its workspace path and its file name."""
+    if not isinstance(name, str) or not name:
+        return ()
+    leaf = name.replace("\\", "/").rsplit("/", 1)[-1]
+    return (name,) if leaf == name else (name, leaf)
+
+
 class MissionArtifacts:
     """Resolve artifacts through space-scoped state and file read ports only."""
 
@@ -56,15 +64,16 @@ class MissionArtifacts:
         )
         rows = []
         # Explicit filenames may refer to an older result; do not hide it behind a recent window.
+        # A mission artifact is stored under its workspace path, so its file name matches too.
         named = (
             [
                 r
                 for r in records
                 if any(
-                    isinstance(a, dict)
-                    and str(a.get("name", ""))
-                    and str(a["name"]).casefold() in query.casefold()
+                    asked.casefold() in query.casefold()
                     for a in r.value.get("artifacts", [])
+                    if isinstance(a, dict)
+                    for asked in _asked_by(a.get("name"))
                 )
             ]
             if query

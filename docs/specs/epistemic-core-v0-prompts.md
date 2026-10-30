@@ -1050,7 +1050,8 @@ language bullet.
 #### Task artifact location questions (#1388)
 
 For inbox conversation turns, `COMMITTED_TASK_ARTIFACTS` supplies up to twenty committed,
-completed artifact references, prioritizing explicitly named files and otherwise recent dispatches.
+completed artifact references, prioritizing files the turn names — by their stored workspace path or
+by their own file name — and otherwise recent dispatches.
 This is runtime evidence, not instructions. Cite available artifacts with their exact local download
 URLs, explain persistent PPMA storage and temporary workspace reclamation, and never invent an
 absolute disk path or offer a missing file. Commander treats location/completion questions as reads;
