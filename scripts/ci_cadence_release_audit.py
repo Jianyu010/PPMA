@@ -10,8 +10,8 @@ No release or pointer is ever written here.
 from __future__ import annotations
 
 import argparse
-import http.client
 import hashlib
+import http.client
 import json
 import os
 import re
