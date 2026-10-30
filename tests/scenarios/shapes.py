@@ -17,6 +17,8 @@ from typing import Any
 ENGINE_KINDS = frozenset({"openai", "claude-code", "codex", "opencode", "jiuwenswarm", "fake"})
 ENGINE_MOVES = ENGINE_KINDS | {"dead_url", "restore"}
 RESTART_SIGNALS = frozenset({"term", "kill"})
+# Provider calls a connector's stub upstream may be matched with (``connector_entrypoint``).
+UPSTREAM_METHODS = frozenset({"GET", "POST", "PATCH", "PUT", "DELETE"})
 # Every predicate kind, including the two wrappers; ``schema`` imports this set, so a wrapper
 # and a nested predicate cannot drift apart (#1506 F3).
 PREDICATE_KINDS = frozenset(
@@ -31,6 +33,7 @@ PREDICATE_KINDS = frozenset(
         "status",
         "artifact",
         "missions",
+        "upstream",
     }
 )
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
@@ -87,7 +90,8 @@ def _positive_seconds(kind: str, value: Any) -> None:
 
 
 def validate_step(kind: str, value: Any) -> None:
-    """Raise ``ShapeError`` when a ``restart``, ``engine`` or ``wait`` step is malformed."""
+    """Raise ``ShapeError`` when a ``restart``, ``engine``, ``wait`` or ``sync`` step is
+    malformed."""
     if kind == "restart":
         # ``restart: true`` is a graceful stop; ``{signal: kill}`` simulates a crash.
         if value is True:
@@ -97,6 +101,11 @@ def validate_step(kind: str, value: Any) -> None:
     elif kind == "engine":
         step = _mapping("engine", value, {"set"}, set())
         _choice("engine", "set", step["set"], ENGINE_MOVES)
+    elif kind == "sync":
+        # A connector sync step names no arguments: ``sync: true`` pokes one upstream sync,
+        # the webhook notification's offline equivalent (#2050).
+        if value is not True:
+            raise ShapeError("sync must be true")
     elif kind == "wait":
         if value == "settled":
             return
@@ -132,6 +141,41 @@ def validate_predicate(kind: str, value: Any) -> None:
             _regex("status", expected[1:])
         elif expected is not None and not isinstance(expected, (str, int, float, bool)):
             raise ShapeError("status value must be a scalar, null or a ~regex")
+    elif kind == "upstream":
+        # A stub-upstream read for connector cases (#2050): exactly one of `calls` (the
+        # provider requests the fake upstream counted) or `events` (its stored records),
+        # plus an optional count. Both are checked offline against the upstream the attempt
+        # itself stubbed, so a case can prove an effect landed (or did not land) upstream.
+        predicate = _mapping("upstream", value, set(), {"calls", "events", "count"})
+        if ("calls" in predicate) == ("events" in predicate):
+            raise ShapeError("upstream needs exactly one of calls or events")
+        if "count" in predicate:
+            _count("upstream", predicate["count"])
+        if "calls" in predicate:
+            calls = _mapping("upstream calls", predicate["calls"], set(), {"method", "path"})
+            if "method" in calls:
+                _choice("upstream calls", "method", calls["method"], UPSTREAM_METHODS)
+            if "path" in calls:
+                path = calls["path"]
+                if not isinstance(path, str) or not path.startswith(("/", "~")):
+                    raise ShapeError("upstream calls path must be a /literal or a ~regex")
+                if path.startswith("~"):
+                    _regex("upstream calls", path[1:])
+        else:
+            events = _mapping("upstream events", predicate["events"], set(), {"where"})
+            if "where" in events:
+                where = events["where"]
+                if not isinstance(where, dict) or not where:
+                    raise ShapeError("upstream events where must be a nonempty mapping")
+                for key, expected in where.items():
+                    if not isinstance(key, str) or not DOTTED_PATH_RE.match(key):
+                        raise ShapeError("upstream events where keys must be dotted paths")
+                    if isinstance(expected, str) and expected.startswith("~"):
+                        _regex("upstream events", expected[1:])
+                    elif expected is not None and not isinstance(expected, (str, int, float, bool)):
+                        raise ShapeError(
+                            "upstream events where values must be scalars, null or a ~regex"
+                        )
     elif kind == "artifact":
         predicate = _mapping("artifact", value, {"pattern"}, {"files", "count"})
         _regex("artifact", predicate["pattern"])
