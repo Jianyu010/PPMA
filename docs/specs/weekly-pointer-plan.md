@@ -97,3 +97,28 @@ the workflow's `contents: write` token only in the observer, and test
 the real GraphQL schema/permission against a non-release disposable ref.
 Keep the current create-only checkpoint and release path unchanged until
 that evidence and the full remote checks are accepted.
+
+## Read-only alias audit consistency (2026-10-30)
+
+The `promotion.json` alias field is **not** a server-atomic snapshot or a
+promotion verdict. The observer reads the newest complete immutable Weekly
+ref, samples `latest-weekly-pass` twice, then reads the newest Weekly ref
+again. A rollover invalidates **both** the immutable checkpoint snapshot and
+the mutable alias observation: neither can retain an old
+`RECORDED_UNVERIFIED` value. An invalid ref, API failure or lost access
+likewise blocks the affected observation. A pointer 404 is ambiguous between
+absence and access loss, even if access recovers before the next read, so
+the audit reports "not observed; unverified", never definite absence.
+The audit now hashes the sorted, validated **entire** Weekly ref namespace
+(name, object type, object SHA), including non-newest tags. A change to an
+older checkpoint therefore blocks both observations as well. If the first
+inventory fails but the second succeeds, the report records an initial-read
+failure, not a fabricated rollover. Only two stable matching inventories
+permit `RECORDED_UNVERIFIED`; neither proves CAS provenance or release eligibility.
+
+The prospective GraphQL `updateRefs` writer targets a **lightweight**
+`refs/tags/latest-weekly-pass` pointing directly to a commit. Annotated
+aliases are outside that writer contract and remain `BLOCKED` in the
+read-only audit, rather than silently dereferencing an unsupported form.
+The immutable dated Weekly checkpoint may still be annotated and is
+validated/dereferenced separately. No production pointer write is enabled.
