@@ -22,6 +22,8 @@ from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.lanes import LaneItem, Lanes
+from ppma.storage.adapters.memory import InMemoryFileStore
+from ppma.storage.ports.read import FileRef
 from tests.profiling_support import RecordingProfiler
 
 
@@ -30,11 +32,21 @@ class RecordingCore:
 
     def __init__(self) -> None:
         self.statuses: list[tuple[str, Any, int | None]] = []
+        self.files = InMemoryFileStore()
 
     async def dispatch_status(
-        self, space: str, dispatch_id: str, status: Any, *, attempt: int | None = None
+        self,
+        space: str,
+        dispatch_id: str,
+        status: Any,
+        *,
+        attempt: int | None = None,
+        artifacts: Any = None,
     ) -> None:
         self.statuses.append((dispatch_id, status, attempt))
+
+    async def store_file(self, space: str, data: bytes, **kwargs: Any) -> FileRef:
+        return await self.files.put(space, data, **kwargs)
 
 
 class CapturingHarness:

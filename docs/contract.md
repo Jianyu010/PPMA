@@ -874,6 +874,12 @@ confirmation returns the settled result; after restart, recorded successes are d
 without another external write. A missing token remains an actionable delivery error; these
 tools never provision credentials or merge PRs.
 
+Completed legacy dispatches retain their result artifacts in the space-scoped file store
+before review and workspace cleanup (#2128). Patch and base references remain discoverable
+through the same artifact and delivery interfaces as managed Missions. If file persistence
+fails, the result is reported as failed; a completed agent report alone cannot establish a
+successful artifact handoff. Artifact-free results remain valid, including no-change work.
+
 For linked-app confirmations, a transport or upstream response failure is an unknown result,
 not proof that the operation was never sent. The Feed reports that the action may already have
 run and refreshes its state; the owner should check the command outcome before retrying (#2109).

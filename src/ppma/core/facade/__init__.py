@@ -560,13 +560,20 @@ class EpistemicCore:
         progress: float | None = None,
         summary: str | None = None,
         attempt: int | None = None,
+        artifacts: Sequence[Mapping[str, Any]] | None = None,
     ) -> Applied:
         """Advance a dispatch record to ``status`` and emit ``ppma.dispatch_updated``.
 
         ``attempt`` is set when a resumed run starts, so only a run that started counts (#171).
         """
         return await self._committer.update_dispatch(
-            space, dispatch_id, status=status, progress=progress, summary=summary, attempt=attempt
+            space,
+            dispatch_id,
+            status=status,
+            progress=progress,
+            summary=summary,
+            attempt=attempt,
+            artifacts=artifacts,
         )
 
     async def store_file(
