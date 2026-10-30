@@ -316,7 +316,8 @@ def test_optional_only_signoff_cannot_satisfy_required_manual_proof() -> None:
     optional = signoff(platform={"os": "macos", "session": "interactive-desktop"})
     rows, signed = collect(archive(f"manual-signoff-{SHA}-macos", optional), rows=declared)
     assert signed is None
-    assert {row["id"]: row["result"] for row in rows}["windows-semester-trace"] == "NOT_RUN"
+    # A missing required manual sign-off is BLOCKED, not NOT_RUN (D10).
+    assert {row["id"]: row["result"] for row in rows}["windows-semester-trace"] == "BLOCKED"
 
 
 def test_a_desktop_row_needs_the_session_the_document_claims() -> None:
