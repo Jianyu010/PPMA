@@ -250,6 +250,65 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # #2096: cheap-first stage chain. `check` and the fake-backend missions make no model call, so
+  # they run first; this stage records what they proved, and `soak` and `live` require it. A
+  # broken deterministic case then stops the night before the soak can spend 300 calls, instead of
+  # being discovered after them. `!cancelled()` (not plain success) so a failed upstream still
+  # produces the receipt and the reason.
+  preflight:
+    needs: [night, check, missions-fake]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' }}
+    runs-on: [self-hosted, ppma-gate] # main's code only (#342): runners that never run PR code
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      summary: ${{ steps.stage.outputs.summary }}
+    steps:
+      - name: Fetch main's stage script (contents API, not git)
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/preflight"
+          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            -o "$RUNNER_TEMP/preflight/ci_nightly_stage.py" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_nightly_stage.py?ref=$REF"
+
+      - name: Record the stage chain
+        id: stage
+        timeout-minutes: 2
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          summary="$RUNNER_TEMP/preflight/summary.md"
+          set +e
+          python3 "$RUNNER_TEMP/preflight/ci_nightly_stage.py" \
+            --needs "$NEEDS" --out "$RUNNER_TEMP/preflight/preflight-stage.json" \
+            > "$summary" 2>&1
+          status=$?
+          set -e
+          cat "$summary"
+          {
+            echo "summary<<PPMA_STAGE_EOF"
+            cat "$summary"
+            echo "PPMA_STAGE_EOF"
+          } >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Publish the stage receipt
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/preflight/preflight-stage.json
+            ${{ runner.temp }}/preflight/summary.md
+          if-no-files-found: error
+          retention-days: 30
+
   #988 Stage B: only a real trusted Nightly may plan and call bounded E2E evidence.
   # Scheduled nights stay off until the owner configures E2E_NIGHTLY_ENABLED=true
   # and E2E_NIGHTLY_ISSUE=N; an owner may instead choose one Issue on a manually
@@ -459,8 +518,11 @@ jobs:
           retention-days: 30
 
   soak:
-    needs: [night, caps]
-    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
+    # #2096: the deterministic stages must have passed first — a broken `make check` or a broken
+    # fake-backend case stops the night here, before up to 300 model calls are spent.
+    needs: [night, caps, preflight]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main'
+            && needs.preflight.result == 'success' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job must outlast both of the night's phases (history and operations), each with its own
     # phase and drain guard, or the driver's own guard can never fire before GitHub cancels it: 60
@@ -718,11 +780,12 @@ jobs:
 
   live:
     name: Live model (synthetic inputs, real engine)
-    needs: [soak, caps]
+    needs: [soak, caps, preflight]
     # `!cancelled()`, not `always()`: it still runs after a failed soak, but not in a run the
     # `night` guard cancelled as a duplicate, whose soak is `cancelled`, not `skipped`
     # (2026-10-25: the late schedule's duplicate ran every live test against the model, #1325).
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.soak.result != 'skipped' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.soak.result != 'skipped'
+            && needs.preflight.result == 'success' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job runs every live test in order, so it must outlast the sum of their own outer waits:
     # meal 3 x WAIT, request WAIT, language 3 x WAIT + SETTLE, moved reminder 6 x SETTLE, health
@@ -888,7 +951,7 @@ jobs:
           python3 -m scripts.ci_status_summary pr
 
   report:
-    needs: [check, soak, live, missions-fake]
+    needs: [check, soak, live, missions-fake, preflight]
     if: ${{ always() && github.ref == 'refs/heads/main' && needs.check.result != 'skipped' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 21
@@ -944,11 +1007,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
+          PREFLIGHT_SUMMARY: ${{ needs.preflight.outputs.summary }}
           SOAK_SUMMARY: ${{ needs.soak.outputs.summary }}
           LIVE_SUMMARY: ${{ needs.live.outputs.summary }}
         run: |
           summaries="$RUNNER_TEMP/summaries"
-          rm -rf "$summaries" && mkdir -p "$summaries/soak" "$summaries/live"
+          rm -rf "$summaries" && mkdir -p "$summaries/preflight" "$summaries/soak" \
+            "$summaries/live"
+          if [ -n "$PREFLIGHT_SUMMARY" ]; then
+            printf '%s\n' "$PREFLIGHT_SUMMARY" > "$summaries/preflight/summary.md"
+          fi
           if [ -n "$SOAK_SUMMARY" ]; then
             printf '%s\n' "$SOAK_SUMMARY" > "$summaries/soak/summary.md"
           fi
@@ -1025,7 +1093,7 @@ jobs:
   # `continue-on-error`: a failed tag or release call must not turn the night red, or the release
   # job (which needs a successful run) would lose a proved candidate; the job's error still shows.
   tag:
-    needs: [check, soak, live, missions-fake]
+    needs: [check, soak, live, missions-fake, preflight]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
     timeout-minutes: 10 # six-minute fetch, two-minute tagging, plus runner setup

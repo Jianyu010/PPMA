@@ -806,6 +806,13 @@ These run in every PR's checks, with no model calls and no network:
     own jobs are bounded by their timeouts, and a large weekly grid would otherwise reject a valid
     tree. The live jobs never select them, and a backend wildcard never matches the no-model
     backend. Each such job's verdict is part of its cadence's verdict.
+  - **Stages run cheapest first.** A cadence runs its model-free jobs — the repository's checks
+    and its deterministic cases — before any job that spends a model call, and every live job
+    requires their success. A failure there stops the cadence before a call is spent, and the
+    stopped stage is recorded as a stage receipt (`stage`, `started_at`, `spent_calls`,
+    `skipped_reason`, `artifact_digest`) in the run summary and the run's artifacts. A stage that
+    did not run is **not proven**: a skipped stage never counts as green, and it is labelled
+    differently from a stage the owner turned off.
   - **Future M4 work.** Repeat-aware admission is part of the approved target, not current
     behaviour: the existing validator still assumes the ordinary one-attempt/one-retry shape.
     #2039/#2054 must implement the effective-repeat and per-case-retry formula before any pack is

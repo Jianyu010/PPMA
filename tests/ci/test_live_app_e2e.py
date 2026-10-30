@@ -195,8 +195,8 @@ def test_real_app_lane_not_in_release_needs_and_not_on_pr_ci() -> None:
     assert "Live model (synthetic inputs" in workflow
     assert "github.ref == 'refs/heads/main'" in workflow
     assert "(github.event_name == 'schedule' || inputs.night)" in workflow
-    assert "needs: [check, soak, live, missions-fake]" in workflow
-    assert "needs: [check, soak, live, missions-fake, live-app-e2e]" not in workflow
+    assert "needs: [check, soak, live, missions-fake, preflight]" in workflow
+    assert ", live-app-e2e]" not in workflow
 
 
 def test_the_classifier_is_installed_only_after_a_complete_download() -> None:
