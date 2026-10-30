@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+from collections.abc import Mapping
 from typing import Any
 from unittest.mock import patch
 
@@ -21,10 +22,10 @@ class FakeCAS:
     def __init__(self, *, pointer: str | None = A, lose_reply: bool = False) -> None:
         self.pointer = pointer
         self.lose_reply = lose_reply
-        self.posts: list[dict[str, Any]] = []
+        self.posts: list[Mapping[str, Any]] = []
         self.rereads = 0
 
-    def post(self, payload: dict[str, Any]) -> None:
+    def post(self, payload: Mapping[str, Any]) -> None:
         self.posts.append(payload)
         update = payload["variables"]["input"]["refUpdates"][0]
         expected = update["beforeOid"]
