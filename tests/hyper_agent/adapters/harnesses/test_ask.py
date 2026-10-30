@@ -30,6 +30,7 @@ from ppma.hyper_agent.ports import (
 from ppma.hyper_agent.ports.ask import JsonShape
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
+    InferenceError,
     PermanentInferenceError,
     TransientInferenceError,
     UnverifiableBudgetError,
@@ -226,7 +227,7 @@ def test_permanent_failure_is_a_failed_proposal(tmp_path: Path) -> None:
     ],
 )
 def test_a_failed_ask_keeps_the_usage_the_engine_reported(
-    tmp_path: Path, outcome: DispatchOutcome, error: Exception
+    tmp_path: Path, outcome: DispatchOutcome, error: InferenceError
 ) -> None:
     """#2115: tokens a failed ask spent are the result's, not silently zero.
 
