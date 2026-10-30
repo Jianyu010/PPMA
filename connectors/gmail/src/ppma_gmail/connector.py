@@ -184,6 +184,65 @@ def _restates(previous: dict[str, Any], content: dict[str, Any]) -> bool:
     return _assignment_state(previous) == _assignment_state({**content, "due": settled})
 
 
+def _same_words(wanted: set[str], other: set[str]) -> bool:
+    """Whether two task slugs name one assignment: one contains the other's words, and what the
+    longer adds is not a number that tells two tasks apart ("Problem Set 3" vs "Problem Set 4").
+
+    Course words are taken out before this (#1279 review F3): a course number names the course,
+    and "CS 101 Quiz" and "CS 101 Quiz 2" are two assignments.
+    """
+    if not wanted or not other:
+        return False
+    if wanted <= other:
+        differing = other - wanted
+    elif other <= wanted:
+        differing = wanted - other
+    else:
+        return False
+    return not any(char.isdigit() for word in differing for char in word)
+
+
+def _task_words(slug: str, course: str | None) -> set[str]:
+    """A task slug without its course's words, so the course never decides a fold.
+
+    "CS 101 Problem Set 3" and a reply's "Problem Set 3" name one assignment, and the added "101"
+    names the course rather than another task (#1279 review F2, F3).
+    """
+    words = set(slug.split())
+    if course:
+        words -= set(education.task_slug(course).split())
+    return words
+
+
+def _keeps_identity(previous: dict[str, Any], content: dict[str, Any]) -> dict[str, Any]:
+    """``content`` with the identity the thread's assignment already has, when the mail says it.
+
+    A reply that repeats the task without the course ("Re: Problem Set 3") is the same
+    assignment, so it must not erase the course it was first reported with (#1279 review F5):
+    the stored course is what tells a later task of another course in the same thread apart, and
+    a course-less reply that dropped it would let that task fold onto this one again. Nor may it
+    rewrite the task to its shorter wording, which would report a change that changed nothing and
+    lose the course from the task's text (#1279 review F6): a mail whose task words, once the
+    course is out, are the stored ones keeps the task and evidence the assignment already has.
+    The same holds for a restatement that adds a non-numeric modifier ("— revised", "reminder"):
+    the fold reads it as the same assignment, so the stored task stays and the mail reports
+    nothing (#1279 review F8).
+    """
+    stored_course = previous.get("course")
+    course = stored_course if isinstance(stored_course, str) else None
+    if content.get("course") is None and course is not None:
+        content = {**content, "course": course}
+    mine = _task_words(education.task_slug(str(content.get("task") or "")), course)
+    theirs = _task_words(education.task_slug(str(previous.get("task") or "")), course)
+    if mine and content.get("task") != previous.get("task") and _same_words(mine, theirs):
+        return {
+            **content,
+            "task": previous.get("task"),
+            "task_evidence": previous.get("task_evidence"),
+        }
+    return content
+
+
 class _InstallChanged(Exception):
     """A move to another PPMA install reset sensing while this sync was running."""
 
@@ -425,6 +484,8 @@ class GmailConnector:
         previous = _stored(row[1]) if row is not None else None
         content = notice.fact()
         if previous is not None:
+            content = _keeps_identity(previous, content)
+        if previous is not None:
             sent = _when(previous)
             arrived = notice.received_at
             if (
@@ -453,6 +514,11 @@ class GmailConnector:
             return
         body = {
             **content,
+            # The assignment's own id (ADR-0046 point 2): every report of this thread-and-task is
+            # the same item, so PPMA updates the entry the first one made instead of adding one
+            # per state (#1279). The stored key, so a task the connector already holds keeps its
+            # id when a reply rewords it.
+            "id": key,
             "change": "new" if previous is None else "changed",
             "previous_due": None if previous is None else _due_at(previous),
         }
@@ -475,22 +541,38 @@ class GmailConnector:
     ) -> tuple[Any, ...] | None:
         """The stored assignment ``notice`` extends, when one thread holds the same task.
 
-        A reply keeps the thread and usually most of the subject; the task's words decide, so
-        "Problem Set 3" and "Problem set 3 — revised" stay one assignment while "Homework 3" and
-        "Homework 4" in one thread stay two.
+        A reply keeps the thread and usually most of the subject; the task's words decide, with
+        the course's taken out. A reword adds or drops modifiers, so one slug's words contain the
+        other's: "Problem Set 3" and "Problem set 3 — revised" stay one assignment, and so does a
+        reply that drops the course prefix ("CS 101 Problem Set 3" then "Problem Set 3"). A word
+        only one side has that carries a number names a different task, so "Homework 3" and
+        "Homework 4", "CS 101 Problem Set 3" and "CS 101 Problem Set 4", and "CS 101 Quiz" and
+        "CS 101 Quiz 2" stay two. Two courses' tasks that share a task name are two as well, so
+        when both sides name a course and the courses differ, nothing folds (#1279 review F1, F2,
+        F3, F4). A notice that names no course and fits two courses' tasks fits neither, so it
+        folds onto no stored assignment rather than whichever came first (#1279 review F7).
         """
-        wanted = set(notice.slug.split())
-        best: tuple[float, tuple[Any, ...]] | None = None
+        wanted = _task_words(notice.slug, notice.course)
+        wanted_course = education.task_slug(notice.course) if notice.course else None
+        found: list[tuple[int, tuple[Any, ...], str | None]] = []
         for key, slug, payload in conn.execute(
             "SELECT key, slug, payload FROM gmail_assignments WHERE thread_id=?",
             (notice.thread_id,),
         ).fetchall():
-            other = set(str(slug).split())
-            union = wanted | other
-            overlap = len(wanted & other) / len(union) if union else 0.0
-            if overlap >= 0.5 and (best is None or overlap > best[0]):
-                best = (overlap, (key, payload))
-        return best[1] if best is not None else None
+            stored = _stored(payload) or {}
+            raw_course = stored.get("course")
+            raw_course = raw_course if isinstance(raw_course, str) else None
+            stored_course = education.task_slug(raw_course) if raw_course else None
+            if wanted_course and stored_course and wanted_course != stored_course:
+                continue
+            other = _task_words(str(slug), raw_course)
+            if not _same_words(wanted, other):
+                continue
+            found.append((len(wanted & other), (key, payload), stored_course))
+        courses = {course for _, _, course in found if course is not None}
+        if len(courses) > 1:
+            return None
+        return max(found, key=lambda match: match[0])[1] if found else None
 
     async def sync(self) -> bool:
         async with self._lock:
