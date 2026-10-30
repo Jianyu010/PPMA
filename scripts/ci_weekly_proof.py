@@ -43,7 +43,7 @@ JOBS = {
         "Execute every applicable Weekly scenario",
         "Full live-model soak (make soak)",
         "Full live system tests (make live)",
-        "Publish redacted Weekly receipt (no raw model transcripts)",
+        "Publish redacted Weekly receipt and bounded soak checks (no raw model transcripts)",
     ),
     # These are the labels ``cadence-evidence.yml`` really gives the fake-profile steps. A
     # shorter label here made the proof refuse every completed lane, so the names are pinned
