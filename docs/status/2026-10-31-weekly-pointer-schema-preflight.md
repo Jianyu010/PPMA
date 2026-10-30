@@ -2,7 +2,7 @@
 
 Added an optional main-only workflow and offline parser tests for the first safe
 production-CAS preflight. The workflow uses a read-only GitHub Actions token to
-query GraphQL schema introspection and repository identity, then uploads a
+fetch only trusted main code and query GraphQL schema introspection and repository identity, then uploads a
 redacted artifact. It performs **no GraphQL mutation or ref/tag write**.
 
 A `SCHEMA_OBSERVED` receipt proves only that the `updateRefs` name and
