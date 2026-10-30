@@ -26,7 +26,7 @@ class TransportError(Exception):
     """Explicit transport failure/ambiguous response, never a programming error."""
 
 
-_NODE = re.compile(r"[A-Za-z0-9_-]{8,256}\Z")
+_NODE = re.compile(r"[A-Za-z0-9_+/=-]{8,256}\Z")
 _MUTATION = "mutation($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}"
 
 
@@ -104,10 +104,19 @@ def attempt_cas(
         try:
             pointer_repo, observed = read_pointer()
             refs_repo, refs_after, complete_after = read_checkpoints()
+            # A competing CAS writer can advance the pointer between these
+            # reads. Re-read once; never claim a stale alias as confirmed.
+            final_repo, final_observed = read_pointer()
         except (OSError, HTTPException, TransportError):
             return Decision("BLOCKED", "post-CAS transport evidence unavailable", decision.sha)
-        if pointer_repo != repository_node_id or refs_repo != repository_node_id:
+        if (
+            pointer_repo != repository_node_id
+            or refs_repo != repository_node_id
+            or final_repo != repository_node_id
+        ):
             return Decision("BLOCKED", "post-CAS repository identity mismatch", decision.sha)
+        if final_observed != observed:
+            return Decision("BLOCKED", "pointer changed during post-CAS confirmation", decision.sha)
         if observed != decision.sha:
             return Decision("BLOCKED", "pointer differs from planned SHA", decision.sha)
         verified = plan_latest_weekly_pass(
