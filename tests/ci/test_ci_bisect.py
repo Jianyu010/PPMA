@@ -6,6 +6,7 @@ import argparse
 import io
 import json
 import subprocess
+import urllib.error
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -397,6 +398,48 @@ def test_bisect_night_comments_once_with_the_culprit(monkeypatch: pytest.MonkeyP
     assert "First bad commit: `c3` (#7)." in body["body"]
 
 
+def test_a_failed_pull_lookup_still_comments_the_culprit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review F1: a 403 on ``/commits/{sha}/pulls`` must not lose the comment."""
+    _stub_probes(monkeypatch, "c3")
+    gh = red_night()
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        if path.endswith("/pulls"):
+            raise urllib.error.HTTPError(path, 403, "Forbidden", {}, None)
+        return FakeGitHub.call(gh, method, path, body)
+
+    monkeypatch.setattr(gh, "call", call)
+    assert bisect_night(gh, CHECK, ENV, dry_run=False) == "culprit c3; commented on #5"
+    ((_, _, body),) = gh.writes()
+    assert "no pull request" in body["body"]
+
+
+def test_a_probe_is_capped_by_what_the_budget_has_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review F2: the budget must bound the probe itself, not only the next probe's start."""
+    timeouts: list[float] = []
+
+    def fake(gh: Any, sha: str, case: Any, work: Any, timeout: float, lock: str) -> bool:
+        timeouts.append(timeout)
+        return sha != "c3"
+
+    monkeypatch.setattr(ci_bisect, "run_case", fake)
+    gh = red_night()
+    assert bisect_night(gh, CHECK, {**ENV, "BISECT_BUDGET_S": "60"}, dry_run=False).startswith(
+        "culprit"
+    )
+    assert timeouts
+    assert max(timeouts) <= 60
+
+
+def test_the_bisect_budget_fits_inside_its_step() -> None:
+    """Review F2: a budget above the step's timeout would be killed before it could comment."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / ".github" / "workflows" / "nightly.yml").read_text())
+    steps = workflow["jobs"]["report"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Name the culprit merge (never gates)")
+    assert step["timeout-minutes"] * 60 >= ci_bisect.DEFAULT_BUDGET_S + 60
+
+
 def test_a_duplicate_attempt_comments_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _stub_probes(monkeypatch, "c3")
     gh = red_night()
@@ -417,13 +460,48 @@ def test_a_dry_run_holds_a_listing_and_writes_nothing(monkeypatch: pytest.Monkey
     assert gh.writes() == []
 
 
-def test_a_red_night_with_no_earlier_green_is_not_bisectable(
+def test_a_red_night_with_no_earlier_green_comments_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review F3: a reason must reach the issue, not only the run log."""
+    _stub_probes(monkeypatch, "c3")
+    gh = red_night(green=None)
+    assert bisect_night(gh, CHECK, ENV, dry_run=False) == (
+        "not bisectable (no earlier green nightly); commented on #5"
+    )
+    ((_, _, body),) = gh.writes()
+    assert "**Not bisectable**: `no earlier green nightly`." in body["body"]
+    assert "there is no earlier green nightly" in body["body"]
+    assert "<!-- ppma-nightly-bisect: run=9 attempt=1 sha=c3 -->" in body["body"]
+
+
+def test_a_range_that_does_not_connect_comments_the_reason(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_probes(monkeypatch, "c3")
+    gh = red_night(parents={})
+    assert "not a first-parent descendant" in bisect_night(gh, CHECK, ENV, dry_run=False)
+    ((_, _, body),) = gh.writes()
+    assert "last green `c0`" in body["body"]
+
+
+def test_a_live_only_night_comments_why_it_cannot_bisect(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_probes(monkeypatch, "c3")
+    gh = red_night()
+    assert "live-only" in bisect_night(gh, {"live": {"result": "failure"}}, ENV, dry_run=False)
+    ((_, _, body),) = gh.writes()
+    assert "No commit was probed" in body["body"]
+
+
+def test_a_reason_is_commented_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_probes(monkeypatch, "c3")
     gh = red_night(green=None)
-    assert bisect_night(gh, CHECK, ENV, dry_run=False) == "not bisectable: no earlier green nightly"
-    assert gh.writes() == []
+    bisect_night(gh, CHECK, ENV, dry_run=False)
+    writes = len(gh.writes())
+    assert (
+        bisect_night(gh, CHECK, ENV, dry_run=False) == "already bisected for this run and attempt"
+    )
+    assert len(gh.writes()) == writes
 
 
 def test_a_red_night_with_no_issue_is_not_bisectable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -475,6 +553,8 @@ def test_the_report_job_bisects_after_the_report_and_never_gates() -> None:
     assert bisect_step["timeout-minutes"] <= 10
     assert '--needs "$NEEDS"' in bisect_step["run"]
     assert bisect_step["env"]["NEEDS"] == "${{ toJSON(needs) }}"
+    # Review F1: the culprit comment lists the pulls, so the job must be allowed to read them.
+    assert workflow["jobs"]["report"]["permissions"]["pull-requests"] == "read"
     # The report runs first (it files the issue the bisect comments on); the red step stays last.
     assert names.index("Open, update or close the nightly issue") < names.index(
         "Name the culprit merge (never gates)"

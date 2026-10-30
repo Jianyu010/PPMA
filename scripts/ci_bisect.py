@@ -17,15 +17,17 @@ A failure is *replayable* when it can be decided without a model:
 
 Everything else is ``not_bisectable`` with its reason and is never guessed: a ``live`` failure, a
 soak failure whose cassette was not published, a cancelled duplicate-guard or skipped night, a
-night with no earlier green nightly, a case that does not reproduce at the red commit, and a case
-that already fails at the last green.
+night with no earlier green nightly, a range that does not connect, a case that does not
+reproduce at the red commit, and a case that already fails at the last green. Each of those still
+comments its reason once, so the issue never leaves the reader to open the run log.
 
 Each probe fetches the tarball through the contents API (the same "no git" pattern as
 ``nightly.yml``), installs from ``uv.lock`` and runs only the failing case under a wall timeout,
 with ``PPMA_LLM_API_KEY``, ``PPMA_LLM_BASE_URL`` and ``PPMA_LLM_MODEL`` unset. At most
-``MAX_PROBES`` probes run; when the job budget runs out the bisect stops and says
-``budget_exhausted``. It never moves a tag, merges, edits code or spends a live model call, and a
-bisect failure is a ``::warning::`` that never changes the night's verdict.
+``MAX_PROBES`` probes run, each capped by the smaller of ``PROBE_TIMEOUT_S`` and the budget left;
+when the budget runs out the bisect stops and says ``budget_exhausted``. It never moves a tag,
+merges, edits code or spends a live model call, and a bisect failure is a ``::warning::`` that
+never changes the night's verdict.
 
 Commenting is idempotent per (run id, attempt, red SHA), and every comment is redacted: tokens,
 absolute home paths and probe output never leave the runner.
@@ -69,8 +71,8 @@ MAX_PROBES = 8
 MAX_COMMITS = 100
 PROBE_TIMEOUT_S = 240.0
 """One probe's wall clock: a fetch, a locked install and the failing case."""
-DEFAULT_BUDGET_S = 720.0
-"""The report job's 21-minute cap, less its own report and findings work (#2063)."""
+DEFAULT_BUDGET_S = 480.0
+"""The bisect's own budget: well inside its 10-minute step, leaving room for the comment (#2063)."""
 RETRY_DELAYS_S = (1.0, 2.0, 4.0)
 REPORT = re.compile(r"soak-[0-9]{8}T[0-9]{12}Z\.json$")
 BEARER = re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{10,}")
@@ -255,8 +257,13 @@ class GitHub:
         return list(reversed(chain))
 
     def pull_numbers(self, sha: str) -> list[int]:
-        """The pull requests a commit reached ``main`` through."""
-        pulls = self.call("GET", f"/commits/{sha}/pulls") or []
+        """The pull requests a commit reached ``main`` through; a failed lookup names none."""
+        try:
+            pulls = self.call("GET", f"/commits/{sha}/pulls") or []
+        except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+            # A 403 (no `pull-requests: read`) or a transient error must not lose the comment.
+            print(f"::warning::could not list the pull requests of {sha[:7]}: {type(exc).__name__}")
+            return []
         return [int(pull["number"]) for pull in pulls if "number" in pull]
 
 
@@ -530,26 +537,61 @@ def last_green(gh: GitHub, workflow: str) -> str | None:
     return str(found[0]["head_sha"]) if found else None
 
 
+def reason_body(*, red: str, green: str | None, reason: str, run: str, attempt: str) -> str:
+    """The comment when no range can be probed: the night's reason, so the issue says it."""
+    lines = [
+        f"## Nightly culprit bisect (run {run}, attempt {attempt})",
+        "",
+        f"**Not bisectable**: `{reason}`.",
+        "",
+    ]
+    if green:
+        lines.append(f"Red commit `{red[:7]}`, last green `{green[:7]}`.")
+    else:
+        lines.append(f"Red commit `{red[:7]}`; there is no earlier green nightly to compare it to.")
+    lines += [
+        "",
+        "No commit was probed, so no live model call was made and no code was changed. Re-run "
+        "by hand with `python3 scripts/ci_bisect.py --from <green> --to <red> --case <node>` "
+        "once the reason above is fixed.",
+        "",
+        BISECT_MARK.format(run=run, attempt=attempt, sha=red),
+    ]
+    return redact("\n".join(lines))
+
+
 def bisect_night(gh: GitHub, needs: dict[str, Any], env: dict[str, str], *, dry_run: bool) -> str:
     """Classify, bisect and comment once; returns what it did (the report job only prints it)."""
     run = env.get("GITHUB_RUN_ID", "")
     attempt = env.get("GITHUB_RUN_ATTEMPT", "1")
     red = env.get("GITHUB_SHA", "")
-    case = classify(needs, gh, run)
-    if isinstance(case, str):
-        return f"not bisectable: {case}"
     issue = gh.open_issue(red)
     if issue is None:
         return "not bisectable: no open nightly issue to comment on"
+    number = int(issue["number"])
     marker = BISECT_MARK.format(run=run, attempt=attempt, sha=red)
-    if any(marker in text for text in gh.comments(int(issue["number"]))):
+    if any(marker in text for text in gh.comments(number)):
         return "already bisected for this run and attempt"
+
+    def no_culprit(reason: str, green: str | None) -> str:
+        """Comment the reason the night cannot be bisected, once, like a verdict (#2063 F3)."""
+        if dry_run:
+            return f"would comment not bisectable ({reason}) on #{number}"
+        body = reason_body(red=red, green=green, reason=reason, run=run, attempt=attempt)
+        gh.call("POST", f"/issues/{number}/comments", {"body": body})
+        return f"not bisectable ({reason}); commented on #{number}"
+
+    case = classify(needs, gh, run)
+    if isinstance(case, str):
+        return no_culprit(case, None)
     green = last_green(gh, env.get("NIGHTLY_WORKFLOW", "nightly.yml"))
     if green is None:
-        return "not bisectable: no earlier green nightly"
+        return no_culprit("no earlier green nightly", None)
     chain = gh.first_parent(red, green)
     if not chain:
-        return "not bisectable: the red commit is not a first-parent descendant of the last green"
+        return no_culprit(
+            "the red commit is not a first-parent descendant of the last green", green
+        )
     if dry_run:
         return (
             f"would bisect {len(chain)} commits ({green[:7]}...{red[:7]}) for "
@@ -559,12 +601,15 @@ def bisect_night(gh: GitHub, needs: dict[str, Any], env: dict[str, str], *, dry_
     lock = os.environ.get("PPMA_UV_LOCK") or "--locked"
 
     def probe(sha: str) -> bool | None:
-        if time.monotonic() >= deadline:
+        left = deadline - time.monotonic()
+        if left <= 0:
             return None
         with tempfile.TemporaryDirectory(prefix="ppma-bisect-") as directory:
             work = Path(directory) / sha[:12]
             work.mkdir()
-            return run_case(gh, sha, case, work, PROBE_TIMEOUT_S, lock)
+            # The probe's own wall clock is the smaller of its cap and what the budget has left,
+            # so a slow probe cannot outlive the step that runs it (#2063 F2).
+            return run_case(gh, sha, case, work, min(PROBE_TIMEOUT_S, left), lock)
 
     verdict = bisect(chain, probe)
     body = comment_body(
@@ -577,10 +622,10 @@ def bisect_night(gh: GitHub, needs: dict[str, Any], env: dict[str, str], *, dry_
         run=run,
         attempt=attempt,
     )
-    gh.call("POST", f"/issues/{issue['number']}/comments", {"body": body})
+    gh.call("POST", f"/issues/{number}/comments", {"body": body})
     if verdict.state == "culprit":
-        return f"culprit {verdict.sha}; commented on #{issue['number']}"
-    return f"not bisectable ({verdict.reason}); commented on #{issue['number']}"
+        return f"culprit {verdict.sha}; commented on #{number}"
+    return f"not bisectable ({verdict.reason}); commented on #{number}"
 
 
 def hand_case(args: argparse.Namespace) -> Case:

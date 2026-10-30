@@ -997,6 +997,8 @@ jobs:
       actions: read
       contents: read
       issues: write
+      # #2063: the culprit comment names the pull requests a commit reached main through.
+      pull-requests: read
     steps:
       - name: Fetch main's nightly script (contents API, not git)
         # As the gate fetches ci_gate.py (#510): a checkout hung for 2x 136 s and the job timed out
