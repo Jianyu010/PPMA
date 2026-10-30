@@ -99,7 +99,8 @@ Bootstrap adds the data dir (the database and imported files) when there is one 
 
 MISSION_TOOLS = ("default",)
 """Use the CLI's native tool set for every mission, including an empty workspace (#1466).
-The HyperAgent adapter handles headless approvals; the process sandbox enforces isolation.
+The HyperAgent adapter handles headless approvals and withholds web tools from a dispatch that
+carries a sensitive label (#1466 F1); the process sandbox enforces isolation.
 Repository checkout mode controls staging and patch collection, not tool availability."""
 
 
@@ -532,7 +533,7 @@ def mission_harness(
         # every retry the policy makes (#1793 F1).
         return wrap(CallPolicyAgent(admit(cleared), clock=clock))
 
-    return WorkspaceHarness(agent_for, clock=clock, money=money, live=True)
+    return WorkspaceHarness(agent_for, clock=clock, money=money, live=True, runs_commands=True)
 
 
 class CheckedInClaude:

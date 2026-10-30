@@ -108,6 +108,16 @@ clone, local branch and automatic patch/commit collection. Archive exports and e
 can execute scripts and install dependencies in the workspace without that switch. Repository
 approval still controls which owner files are staged, not which tools the engine exposes.
 
+Web fetch and search are the one approval withheld by dispatch sensitivity: the adapter approves
+`WebFetch`/`WebSearch` only when the dispatch's labels are all general, and an unstamped dispatch
+counts as sensitive, as it does for clearance (ADR-0033). Shell, file and notebook tools stay
+approved for every dispatch, because a sensitive task still needs to execute its own workspace
+code. Bounding shell egress by host would need an OS network policy no supported sandbox backend
+provides — unprivileged bubblewrap cannot filter hosts, Seatbelt cannot match hostnames, and
+native Windows has no mission sandbox — so the confined process's network stays as the engine
+needs it and that residual is the owner-directed policy recorded here, not a promise that
+clearance bounds egress. The capability hints name the web restriction.
+
 The existing Missions -> HyperAgent Harness call path is sufficient. Do not remove Missions'
 workspace, lifecycle, budget, cancellation or staging responsibilities. Do not assume all
 third-party CLIs provide equivalent isolation: Claude uses PPMA's outer confined process;

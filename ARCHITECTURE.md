@@ -642,7 +642,9 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   for its next attempt, and a start clears leftovers of final or unknown dispatches (#455).
 - **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
   own process, Claude Code with its default native tools, including command execution and
-  supported web tools, even without a repository checkout (#1466). It runs in its workspace under
+  supported web tools, even without a repository checkout (#1466). Web fetch and search are
+  approved only for a dispatch whose sensitivity labels are all general; one carrying a health,
+  financial or personal label is denied them (ADR-0047 Amendment 1). It runs in its workspace under
   `_sandbox.confined`: it cannot read PPMA's config or data dir and
   writes only to the workspace and the engine's own state. The worker's deadline kills the
   process group, so nothing the agent started outlives the mission. A roster-checked-in codex or

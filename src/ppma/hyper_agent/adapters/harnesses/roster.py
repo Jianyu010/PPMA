@@ -533,11 +533,17 @@ class RosterHarness:
                     if isinstance(self._fallback, WorkspaceHarness):
                         ability = (
                             "no checked-in engine qualifies; the fallback can read and edit "
-                            "workspace files and run commands (subject to its own clearance)"
+                            "workspace files"
                         )
+                        if self._fallback.runs_commands:
+                            ability += (
+                                " and run commands; native web tools are withheld when the "
+                                "dispatch carries health, financial or personal labels"
+                            )
+                        ability += " (subject to its own clearance)"
                         ability += (
                             " and, in an approved repository, run commands and commit locally"
-                            if self._code and self._repos
+                            if self._code and self._repos and self._fallback.runs_commands
                             else ""
                         )
                     elif isinstance(self._fallback, AskHarness):
@@ -566,7 +572,8 @@ class RosterHarness:
                 elif picked.kind == "claude-code":
                     ability = (
                         "can read and edit files and run commands; native web tools are available "
-                        "where the selected engine supports them"
+                        "where the selected engine supports them and the dispatch carries no "
+                        "health, financial or personal label"
                     )
                 else:
                     ability = "can read and edit files and run commands"
@@ -770,6 +777,9 @@ class RosterHarness:
             clock=self._clock,
             money=self._money,
             live=self._live and candidate.kind in ("claude-code", "codex"),
+            # Every CLI candidate runs in the workspace with its own tools (shell included);
+            # an openai slot never reaches this branch.
+            runs_commands=True,
         )
 
     def _agent_for(self, choice: Choice, candidate: Candidate, envelope: DispatchEnvelope) -> Agent:

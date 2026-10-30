@@ -4,9 +4,10 @@
 it the same ``mission.run`` ask ``AskHarness`` puts, with a framing that says the agent works in
 the current directory and may write only there, and an answer that may name the files it
 produced (``artifacts``, relative to the workspace). Bootstrap's agent for it is Claude Code with
-file tools in an OS sandbox that hides PPMA's config and data dirs and lets it write only to the
-workspace and the engine's own state; the worker kills it, with everything it started, on the
-mission's wall time or deadline. The files are proposals like the rest of the answer: the worker
+the CLI's native tools in an OS sandbox that hides PPMA's config and data dirs and lets it write
+only to the workspace and the engine's own state (web tools only for dispatches without a
+sensitive label, #1466 F1); the worker kills it, with everything it started, on the mission's
+wall time or deadline. The files are proposals like the rest of the answer: the worker
 drops any path that escapes the workspace and staging any file that does not exist.
 
 The framing and answer shape are the Core's (ADR-0028 decision 4, #763). This harness only adds
@@ -54,9 +55,22 @@ class WorkspaceHarness(MissionHarness):
         clock: Callable[[], datetime],
         money: MoneyPolicy | None = None,
         live: bool = False,
+        runs_commands: bool = False,
     ) -> None:
+        """``runs_commands`` is declared by whoever knows the engine behind ``agent_for``.
+
+        The factory may wrap an agent with no tools at all, so this class must not assume
+        command execution from its own shape (#1466 F3): bootstrap's native-tool factory and
+        the roster's CLI agents declare it; anything else stays file-only in capability hints.
+        """
         super().__init__(clock=clock, money=money, live=live)
         self._make = agent_for
+        self._runs_commands = runs_commands
+
+    @property
+    def runs_commands(self) -> bool:
+        """Whether the engine it makes can execute commands in the workspace (declared)."""
+        return self._runs_commands
 
     @property
     def name(self) -> str:

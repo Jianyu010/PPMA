@@ -766,7 +766,11 @@ async def test_code_capabilities_advertise_local_commits_but_no_push() -> None:
 async def test_code_capabilities_name_the_fallback_as_command_capable() -> None:
     harness = RosterHarness(
         FixedSource([]),
-        WorkspaceHarness(lambda workspace: RecordingAgent("x"), clock=lambda: datetime.now(UTC)),
+        WorkspaceHarness(
+            lambda workspace: RecordingAgent("x"),
+            clock=lambda: datetime.now(UTC),
+            runs_commands=True,
+        ),
         clock=lambda: datetime.now(UTC),
         claude=lambda workspace, model: RecordingAgent("claude-code"),
         cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
@@ -775,6 +779,21 @@ async def test_code_capabilities_name_the_fallback_as_command_capable() -> None:
     )
     hint = await harness.capabilities(frozenset({"general"}))
     assert "in an approved repository, run commands and commit locally" in hint
+
+
+@pytest.mark.anyio
+async def test_a_fallback_that_declares_no_commands_is_not_advertised_as_one() -> None:
+    """#1466 F3: the hint follows the harness's declared ability, not its class."""
+    harness = RosterHarness(
+        FixedSource([]),
+        WorkspaceHarness(lambda workspace: RecordingAgent("x"), clock=lambda: datetime.now(UTC)),
+        clock=lambda: datetime.now(UTC),
+        claude=lambda workspace, model: RecordingAgent("claude-code"),
+        cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
+    )
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "the fallback can read and edit workspace files (subject to its own clearance)" in hint
+    assert "run commands" not in hint
 
 
 @pytest.mark.anyio
@@ -854,7 +873,8 @@ async def test_decide_capabilities_describe_each_configured_fallback() -> None:
     workspace_hint = await with_fallback(workspace).capabilities(frozenset({"health"}))
     assert "fallback can read and edit workspace files" in workspace_hint
     assert "subject to its own clearance" in workspace_hint
-    assert "workspace files and run commands" in workspace_hint
+    # #1466 F3: this factory wraps an agent with no tools, so no command claim is made.
+    assert "run commands" not in workspace_hint
 
     url_only = AskHarness(RecordingAgent("url"), clock=now)
     url_hint = await with_fallback(url_only).capabilities(frozenset({"health"}))
