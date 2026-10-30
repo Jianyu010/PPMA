@@ -20,7 +20,7 @@ steps:
   - wait: settled
   - engine: {set: dead_url}
   - event: {app: notes, type: fake.note, payload: {text: "during the outage"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GA}
-  - wait: {until: {status: {path: state, value: working}}, seconds: 60}
+  - wait: {until: {status: {path: engine_faults.dead_calls, value: 5}}, seconds: 60}
   - engine: {set: restore}
   - wait: settled
 predicates:

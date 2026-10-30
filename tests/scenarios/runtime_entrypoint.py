@@ -53,7 +53,7 @@ import warnings
 from collections.abc import Awaitable, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -101,6 +101,10 @@ class Unsupported(ValueError):
 
 class _BuildFailed(RuntimeError):
     """The first server generation could not be built: the row is BLOCKED, like live_entrypoint."""
+
+
+class _EvidenceReadError(RuntimeError):
+    """A status or ledger route failed or returned a shape that is not evidence."""
 
 
 def _pinned_fields(value: dict[str, Any]) -> dict[str, Any]:
@@ -396,7 +400,7 @@ class _Attempt:
 
     def _merge_ledger(self, entries: list[dict[str, Any]]) -> None:
         """Add only rows beyond the last snapshot of this generation, preserving real duplicates."""
-        generation = id(self.generation)
+        generation = len(self.loops) - 1
         occurrences: dict[str, int] = {}
         for entry in entries:
             key = self._ledger_key(entry)
@@ -453,11 +457,23 @@ class _Attempt:
             self.saved_engine = dict(payload)
         return response.status == 200
 
+    @staticmethod
+    def _read_object(response: Any) -> dict[str, Any]:
+        if response.status != 200:
+            raise _EvidenceReadError(f"evidence route answered {response.status}")
+        try:
+            body = json.loads(response.body)
+        except (TypeError, ValueError) as exc:
+            raise _EvidenceReadError("evidence route returned malformed JSON") from exc
+        if not isinstance(body, dict):
+            raise _EvidenceReadError("evidence route returned a non-object")
+        return cast(dict[str, Any], body)
+
     async def _status(self) -> dict[str, Any]:
         response = await helpers.request(
             self._app(), "GET", f"/_local/status?space={SPACE}", headers=helpers.AUTH
         )
-        body: dict[str, Any] = json.loads(response.body)
+        body = self._read_object(response)
         body["engine_faults"] = {
             "scripted_calls": dict(self.box.scripted.calls),
             "dead_calls": self.box.dead.attempts,
@@ -472,9 +488,10 @@ class _Attempt:
             f"/_local/ledger?space={SPACE}&after=0&limit=10000",
             headers=helpers.AUTH,
         )
-        body = json.loads(response.body)
-        entries = body.get("entries")
-        return entries if isinstance(entries, list) else []
+        entries = self._read_object(response).get("entries")
+        if not isinstance(entries, list):
+            raise _EvidenceReadError("ledger evidence has no entries list")
+        return entries
 
     @staticmethod
     def _dotted(document: Any, dotted: str) -> Any:
@@ -502,18 +519,21 @@ class _Attempt:
         deadline = time.monotonic() + min(window, self._left())
         kind, spec = next(iter(until.items()))
         while time.monotonic() < deadline:
-            if kind == "status":
-                if _same(self._dotted(await self._status(), spec["path"]), spec["value"]):
+            try:
+                if kind == "status":
+                    if _same(self._dotted(await self._status(), spec["path"]), spec["value"]):
+                        return True
+                elif _counted(
+                    spec,
+                    sum(
+                        1
+                        for row in await self._ledger()
+                        if isinstance(row, dict) and ledger_matches(row, spec)
+                    ),
+                ):
                     return True
-            elif _counted(
-                spec,
-                sum(
-                    1
-                    for row in await self._ledger()
-                    if isinstance(row, dict) and ledger_matches(row, spec)
-                ),
-            ):
-                return True
+            except _EvidenceReadError:
+                pass  # A restarting route is not yet evidence; never count it as an empty ledger.
             await asyncio.sleep(POLL_SECONDS)
         return False
 

@@ -20,6 +20,7 @@ from typing import Any, cast
 
 import pytest
 
+from tests.api import helpers as api_helpers
 from tests.scenarios import runtime_entrypoint as runtime
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, Scenario, load_reservoir
@@ -392,8 +393,10 @@ def test_ledger_snapshots_preserve_genuine_duplicate_rows(tmp_path: Path) -> Non
     attempt._merge_ledger(rows)
     assert len(attempt.ledger_seen) == 2
     attempt.generation = cast(Any, SimpleNamespace())
+    attempt.loops.append(asyncio.new_event_loop())
     attempt._merge_ledger(rows[:1])
     assert len(attempt.ledger_seen) == 3
+    attempt.loops[-1].close()
 
 
 def test_graceful_restart_shutdown_is_bounded(
@@ -412,3 +415,21 @@ def test_graceful_restart_shutdown_is_bounded(
     with pytest.raises(TimeoutError):
         attempt._retire_generation(False)
     attempt.loops[0].close()
+
+
+def test_a_failed_ledger_read_is_not_empty_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    cast(Any, attempt.generation).app = object()
+
+    async def unavailable(*args: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(status=503, body=b"unavailable")
+
+    monkeypatch.setattr(api_helpers, "request", unavailable)
+    loop = attempt.loops[0]
+    with pytest.raises(runtime._EvidenceReadError, match="503"):
+        loop.run_until_complete(attempt._ledger())
+    predicate = {"ledger": {"kind": "event", "type": "fake.note", "count": "==0"}}
+    assert loop.run_until_complete(attempt._until(predicate, 0.01)) is False
+    loop.close()
