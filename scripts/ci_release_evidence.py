@@ -90,13 +90,17 @@ def documents(payload: bytes, *, yaml_suffix: bool) -> list[Any]:
 
 
 def _load(text: str, yaml_suffix: bool) -> Any:
-    if not yaml_suffix:
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError:
+    # Owner sign-offs are JSON documents with a .yaml filename. They must remain
+    # readable on the stdlib-only release runner, which need not have PyYAML.
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        if not yaml_suffix:
             return None
-    import yaml  # type: ignore[import-untyped]  # The dev toolchain provides PyYAML (§6).
-
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        return None
     try:
         return yaml.safe_load(text)
     except yaml.YAMLError:
