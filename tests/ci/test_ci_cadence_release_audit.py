@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import socket
 import urllib.error
+from email.message import Message
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -61,7 +62,7 @@ class FakeGitHub:
         if path == "/git/ref/tags/latest-weekly-pass":
             self.pointer_reads += 1
             if self.pointer is None:
-                raise urllib.error.HTTPError(path, 404, "Not Found", None, None)
+                raise urllib.error.HTTPError(path, 404, "Not Found", Message(), None)
             return {
                 "ref": "refs/tags/latest-weekly-pass",
                 "object": {"type": "commit", "sha": self.pointer},
