@@ -20,10 +20,6 @@
           "name": "DeepSeek-V4.1-Flash-1017",
           "limit": { "context": 1048568, "output": 131072 }
         },
-        "DeepSeek-V4.1-Flash": {
-          "name": "DeepSeek-V4.1-Flash",
-          "limit": { "context": 1048568, "output": 131072 }
-        },
         "GLM-5.3": { "name": "GLM-5.3" }
       }
     }
