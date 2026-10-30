@@ -59,9 +59,7 @@ def attempt(gh: FakeCAS, **overrides: Any) -> Decision:
 
 def test_exact_server_atomic_precondition_and_no_rest_patch() -> None:
     gh = FakeCAS()
-    with patch.object(
-        socket.socket, "connect", side_effect=AssertionError("network forbidden")
-    ):
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
         result = attempt(gh)
     assert result.state == "PASS"
     assert gh.pointer == B
@@ -140,9 +138,7 @@ def test_invalid_or_unproved_input_never_calls_graphql(
         (None, B, ""),
     ],
 )
-def test_malformed_cas_request_is_refused(
-    before: str | None, after: str, node: str
-) -> None:
+def test_malformed_cas_request_is_refused(before: str | None, after: str, node: str) -> None:
     with pytest.raises(ValueError, match=r"invalid|duplicate"):
         cas_request(repository_node_id=node, before_sha=before, after_sha=after)
 
