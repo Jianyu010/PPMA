@@ -588,9 +588,16 @@ class RosterHarness:
                 )
             levels.append(f"{difficulty}: {description}")
         checked_in = [item for item in candidates if item.checked_in and item.available]
-        # Code mode's paragraph promises commands and local commits: true only when some engine
-        # this roster can dispatch to has shell tools (#1466 F6).
-        commands = any(item.workspace and item.kind not in _URL_KINDS for item in checked_in) or (
+        # Code mode's paragraph says what an engine with the tools may do in the checkout: file
+        # access needs a workspace engine (a text-only fallback has none, #1466 F7), and commands
+        # needs one that runs commands (#1466 F6). Which engine a dispatch selects is the level
+        # hints' subject, so this paragraph promises an engine, not every dispatch.
+        workspace_engines = [
+            item for item in checked_in if item.workspace and item.kind not in _URL_KINDS
+        ]
+        fallback_workspace = isinstance(self._fallback, WorkspaceHarness)
+        reads = bool(workspace_engines) or fallback_workspace
+        commands = bool(workspace_engines) or (
             isinstance(self._fallback, WorkspaceHarness) and self._fallback.runs_commands
         )
         cost_note = (
@@ -601,17 +608,22 @@ class RosterHarness:
         )
         checkout = (
             " A mission whose work names an owner-approved repository starts with a shallow "
-            "clone at `repo/` that has its own `.git` and no remote; it may run commands there "
-            "and make local commits on a `mission/...` branch, and PPMA collects its commits "
-            "and diff as artifacts for review. It holds no credentials, so it cannot push or "
-            "open a pull request. Approved repositories: "
+            "clone at `repo/` that has its own `.git` and no remote; an engine with shell tools "
+            "may run commands there and make local commits on a `mission/...` branch, and PPMA "
+            "collects its commits and diff as artifacts for review. It holds no credentials, so "
+            "it cannot push or open a pull request. Approved repositories: "
             f"{', '.join(self._repos)}."
             if self._repos and self._code and commands
             else " A mission whose work names an owner-approved repository starts with a shallow "
-            "clone at `repo/` that has its own `.git` and no remote, which the selected engine "
-            "may read and edit; no engine this deployment can dispatch to runs commands, so it "
-            "cannot run tests or commit locally. It holds no credentials. Approved repositories: "
-            f"{', '.join(self._repos)}."
+            "clone at `repo/` that has its own `.git` and no remote, which an engine with "
+            "workspace tools may read and edit; no engine this deployment can dispatch to runs "
+            "commands, so it cannot run tests or commit locally. It holds no credentials. "
+            f"Approved repositories: {', '.join(self._repos)}."
+            if self._repos and self._code and reads
+            else " A mission whose work names an owner-approved repository starts with a shallow "
+            "clone at `repo/` that has its own `.git` and no remote, but no engine this "
+            "deployment can dispatch to can read or edit it. It holds no credentials. Approved "
+            f"repositories: {', '.join(self._repos)}."
             if self._repos and self._code
             else " A mission whose work names an owner-approved repository starts with that "
             "repository's tracked files staged at `repo/`, which it may read and edit; it holds "

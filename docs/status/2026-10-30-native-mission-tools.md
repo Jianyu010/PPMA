@@ -13,5 +13,5 @@
   a command-capable engine is told it may run commands in the whole workspace (an empty
   workspace or an archive export has no `.git` to authorize them by) and may initialize a local
   repository; a file-only engine is told to read and edit files only. Code-mode capability text
-  promises commands and local commits only when some engine the deployment can dispatch to runs
-  commands.
+  promises an engine with shell tools, and says so when none can run commands or when a text-only
+  fallback cannot read the clone at all (#1466 F7).

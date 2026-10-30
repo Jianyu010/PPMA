@@ -815,6 +815,26 @@ async def test_code_capabilities_do_not_promise_commands_without_a_command_engin
 
 
 @pytest.mark.anyio
+async def test_code_capabilities_do_not_promise_file_access_without_a_workspace_engine() -> None:
+    """#1466 F7: a text-only fallback cannot read the checkout the hint describes."""
+    from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+
+    harness = RosterHarness(
+        FixedSource([]),
+        AskHarness(RecordingAgent("text"), clock=lambda: datetime.now(UTC)),
+        clock=lambda: datetime.now(UTC),
+        claude=lambda workspace, model: RecordingAgent("claude-code"),
+        cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
+        repos=("owner/repo",),
+        code=True,
+    )
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "shallow clone" in hint
+    assert "no engine this deployment can dispatch to can read or edit it" in hint
+    assert "may read and edit" not in hint
+
+
+@pytest.mark.anyio
 async def test_decide_capabilities_report_the_chosen_engine_at_each_difficulty() -> None:
     # #1466: both native CLI engines can execute; only advertise their actual capabilities.
     source = FixedSource([_cli("claude-code"), _cli("codex")])
