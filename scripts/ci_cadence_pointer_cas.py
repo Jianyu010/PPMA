@@ -122,7 +122,9 @@ def attempt_cas(
         if final_observed != observed:
             return Decision("BLOCKED", "pointer changed during post-CAS confirmation", decision.sha)
         if final_refs != refs_after or final_complete != complete_after:
-            return Decision("BLOCKED", "checkpoint namespace changed during post-CAS confirmation", decision.sha)
+            return Decision(
+                "BLOCKED", "checkpoint namespace changed during post-CAS confirmation", decision.sha
+            )
         if observed != decision.sha:
             return Decision("BLOCKED", "pointer differs from planned SHA", decision.sha)
         verified = plan_latest_weekly_pass(
