@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -140,3 +141,58 @@ def test_an_unreadable_report_is_a_warning_not_a_crash(
     bad.write_text("{not json", encoding="utf-8")
     assert drift.main(["--report", str(bad), "--dry-run"]) == 0
     assert "could not read" in capsys.readouterr().out
+
+
+class _Response:
+    """The little of an HTTP response ``GitHub.call`` reads."""
+
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+
+    def read(self) -> bytes:
+        return self.payload
+
+    def __enter__(self) -> _Response:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+def _headers(request: Any) -> dict[str, str]:
+    return {name.lower(): value for name, value in request.header_items()}
+
+
+def test_the_issue_post_is_json_so_github_reads_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[Any] = []
+
+    def fake_urlopen(request: Any, timeout: float = 0) -> _Response:
+        seen.append(request)
+        return _Response(json.dumps({"number": 7}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    filed = drift.GitHub("o/r", "t").file({"title": "Model drift (x)", "body": "b"})
+    assert filed == {"number": 7}
+    request = seen[0]
+    assert request.method == "POST"
+    assert _headers(request)["content-type"] == "application/json"
+    assert json.loads(request.data) == {
+        "title": "Model drift (x)",
+        "body": "b",
+        "labels": ["source/nightly", "type/ci"],
+    }
+
+
+def test_a_read_carries_no_content_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Any] = []
+
+    def fake_urlopen(request: Any, timeout: float = 0) -> _Response:
+        seen.append(request)
+        return _Response(b"[]")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert drift.GitHub("o/r", "t").open_drift_issues() == []
+    assert seen[0].data is None
+    assert "content-type" not in _headers(seen[0])

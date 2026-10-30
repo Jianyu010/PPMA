@@ -138,6 +138,9 @@ class GitHub:
         request.add_header("Authorization", f"Bearer {self.token}")
         request.add_header("Accept", "application/vnd.github+json")
         request.add_header("X-GitHub-Api-Version", "2022-11-28")
+        if data is not None:
+            # Without this urllib labels the body form-encoded and GitHub reads no field.
+            request.add_header("Content-Type", "application/json")
         with urllib.request.urlopen(request, timeout=30) as response:
             raw = response.read()
         return json.loads(raw) if raw else None
