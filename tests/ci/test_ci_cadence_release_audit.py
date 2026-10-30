@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import urllib.error
@@ -453,6 +454,84 @@ def test_annotated_alias_is_outside_lightweight_cas_contract() -> None:
     assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
     assert report["stable_release"]["state"] == "BLOCKED"
     assert all(method == "GET" for method, _ in gh.calls)
+
+
+
+def test_truncated_alias_http_response_still_rescans_and_blocks_rollover() -> None:
+    """F6: HTTPException must not escape or leave an old checkpoint in the audit."""
+    gh = FakeGitHub()
+    gh.pointer = A
+
+    def truncated(method: str, path: str) -> Any:
+        if path == "/git/ref/tags/latest-weekly-pass":
+            gh.weekly.append(
+                {
+                    "ref": "refs/tags/weekly-2026-10-30",
+                    "object": {"type": "commit", "sha": B},
+                }
+            )
+            raise http.client.BadStatusLine("Authorization: Bearer private-token")
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = truncated  # type: ignore[method-assign]
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert "changed during inventory" in report["latest_weekly_pointer"]["reason"]
+    assert "sha" not in report["weekly_checkpoint"]
+    assert gh.weekly_reads == 2
+    assert "private-token" not in json.dumps(report)
+
+
+def test_initial_weekly_http_exception_is_redacted_and_not_called_rollover() -> None:
+    """F6/F7: an initial transport failure must remain an initial-read failure."""
+    gh = FakeGitHub()
+    gh.pointer = A
+
+    def truncated(method: str, path: str) -> Any:
+        if path == "/git/matching-refs/tags/weekly-" and gh.weekly_reads == 0:
+            gh.weekly_reads += 1
+            raise http.client.BadStatusLine("Authorization: Bearer private-token")
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = truncated  # type: ignore[method-assign]
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+    assert "initial Weekly checkpoint inventory" in report["weekly_checkpoint"]["reason"]
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert "initial Weekly checkpoint inventory" in report["latest_weekly_pointer"]["reason"]
+    assert "changed during inventory" not in report["latest_weekly_pointer"]["reason"]
+    assert "private-token" not in json.dumps(report)
+    assert gh.weekly_reads == 2
+
+
+def test_weekly_rollover_reports_pointer_block_reason_not_alias_failure() -> None:
+    """F7: when alias GET succeeds, the cause is the changed Weekly namespace."""
+    gh = FakeGitHub()
+    gh.pointer = A
+
+    def rollover(method: str, path: str) -> Any:
+        if path == "/git/matching-refs/tags/weekly-" and gh.weekly_reads == 1:
+            gh.weekly.append(
+                {
+                    "ref": "refs/tags/weekly-2026-10-30",
+                    "object": {"type": "commit", "sha": B},
+                }
+            )
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = rollover  # type: ignore[method-assign]
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert "changed during inventory" in report["latest_weekly_pointer"]["reason"]
+    assert "pointer inventory unavailable" not in report["latest_weekly_pointer"]["reason"]
+    assert gh.pointer_reads == 2
+    assert gh.weekly_reads == 2
+
 
 
 def test_workflow_runs_inventory_on_trusted_main_without_ref_write() -> None:
