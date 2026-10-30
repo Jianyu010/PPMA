@@ -26,6 +26,7 @@ from ppma.hyper_agent.ports.harness import (
     DispatchResult,
     Harness,
 )
+from ppma.hyper_agent.ports.money import MoneyPolicy
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -442,6 +443,7 @@ def _harness(
     fallback: StubHarness | None = None,
     repos: tuple[str, ...] = (),
     code: bool = False,
+    money: MoneyPolicy | None = None,
 ) -> tuple[RosterHarness, StubHarness]:
     stub = fallback if fallback is not None else StubHarness()
     calls = claude_calls if claude_calls is not None else []
@@ -459,6 +461,7 @@ def _harness(
         hidden=(),
         repos=repos,
         code=code,
+        money=money,
     )
     return harness, stub
 
@@ -977,3 +980,182 @@ async def test_a_mission_a2a_always_refuses_never_routes_to_a2a(
     assert own.ran == [], "a candidate that always refuses is not offered the dispatch"
     assert len(fallback.ran) == 1
     assert result.report == "fallback ran"
+
+
+# ------------------------------------------------- a hard cost ceiling (#2118)
+
+POLICY = MoneyPolicy(daily_ceiling_micro_usd=2_000_000, attempt_ceiling_micro_usd=20_000)
+"""The owner's admission policy: with it, an ``openai`` ask can reserve a bounded attempt."""
+
+
+def _harness_with_money(source: FixedSource) -> tuple[RosterHarness, StubHarness]:
+    """The roster with the owner's policy configured, as bootstrap hands it one (#157)."""
+    return _harness(source, money=POLICY)
+
+
+def _with_money(source: FixedSource) -> RosterHarness:
+    harness, _fallback = _harness_with_money(source)
+    return harness
+
+
+def _costed(difficulty: str = "medium", **changes: Any) -> DispatchEnvelope:
+    """A dispatch of the conservative form the Core uses for an unattended Worker."""
+    return replace(
+        _envelope(difficulty=difficulty, **changes),
+        space="space-1",
+        budget=Budget(max_wall_seconds=60, max_cost_usd=0.5),
+    )
+
+
+def test_only_an_openai_slot_bounds_what_one_attempt_is_billed() -> None:
+    assert _openai().bounds_one_attempt_cost
+    for kind in (*roster.CLI_KINDS, roster.JIUWENSWARM_KIND):
+        assert not Candidate(
+            id=kind, kind=kind, available=True, checked_in=True, workspace=True, trust=LOCAL
+        ).bounds_one_attempt_cost
+
+
+@pytest.mark.anyio
+async def test_a_capped_dispatch_goes_to_the_engine_that_can_bound_it() -> None:
+    """Acceptance (#2118): ``claude-code`` is not chosen while a money-termed slot is available."""
+    agent = RecordingAgent("slot-engine")
+    source = FixedSource([_cli("claude-code"), _openai(agent=agent)])
+    harness = _with_money(source)
+    result = await harness.run(_costed())
+
+    assert result.engine == "openai@main:slot-model"
+    assert result.report == "ran on slot-engine"
+    assert len(agent.requests) == 1
+    assert agent.requests[0].money is not None, "the ask carried the ledger's terms"
+
+
+@pytest.mark.anyio
+async def test_a_capped_dispatch_no_cli_can_bound_is_refused_without_a_send() -> None:
+    """Acceptance (#2118): with only CLIs checked in, nothing is asked and the outcome is budget."""
+    agent = RecordingAgent("never-asked")
+    source = FixedSource([_cli("claude-code"), _cli("codex"), _cli("opencode")])
+    harness, fallback = _harness_with_money(source)
+    result = await harness.run(_costed())
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert result.log == (
+        "a hard cost ceiling is set and no checked-in engine can bound one attempt; nothing was "
+        "sent"
+    )
+    assert result.usage == Usage(), "nothing was spent, so nothing is claimed as reported"
+    assert result.provenance.adapter == "roster"
+    assert agent.requests == []
+    assert fallback.ran == [], "the fallback is not sent either: the Core decides"
+    assert result.engine == "fallback", "the engine the Core should attribute the refusal to"
+
+
+@pytest.mark.anyio
+async def test_without_ledger_terms_a_capped_dispatch_is_refused_before_a_send() -> None:
+    """A deployment with no policy admits no capped mission, even on a slot that bounds one."""
+    agent = RecordingAgent("never-asked")
+    harness, fallback = _harness(FixedSource([_openai(agent=agent)]))
+    result = await harness.run(_costed())
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert "no ledger terms" in result.log
+    assert agent.requests == []
+    assert fallback.ran == []
+
+
+@pytest.mark.anyio
+async def test_without_a_ceiling_a_cli_is_chosen_exactly_as_before() -> None:
+    """Acceptance (#2118): no cap, no change — even with a policy configured."""
+    source = FixedSource([_cli("claude-code"), _openai()])
+    harness = _with_money(source)
+    result = await harness.run(_envelope(difficulty="medium"))
+    assert result.engine == "claude-code:sonnet"
+
+
+@pytest.mark.anyio
+async def test_an_empty_roster_still_falls_back_under_a_cost_ceiling() -> None:
+    """Nothing checked in is the fallback's case, as it always was (#2118 review)."""
+    harness, fallback = _harness_with_money(FixedSource([]))
+    result = await harness.run(_costed())
+    assert result.report == "fallback ran"
+    assert len(fallback.ran) == 1
+
+
+@pytest.mark.anyio
+async def test_an_unchecked_cli_does_not_make_a_capped_dispatch_a_refusal() -> None:
+    """A candidate nobody checked in is not an engine the roster would have sent to."""
+    harness, fallback = _harness_with_money(FixedSource([_cli("claude-code", checked_in=False)]))
+    result = await harness.run(_costed())
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert len(fallback.ran) == 1
+
+
+@pytest.mark.anyio
+async def test_a_slot_the_choice_would_discard_does_not_defeat_the_refusal() -> None:
+    """#2118 review F1: the refusal asks the same question the choice does.
+
+    An ``openai`` slot that nobody checked in can bound one attempt on paper, but ``choose``
+    never picks it. Counting it as servable made the capped dispatch fall through to the
+    fallback, which then refuses at its own edge and records a model failure against an engine
+    that was never asked.
+    """
+    agent = RecordingAgent("never-asked")
+    source = FixedSource([_cli("claude-code"), _openai(agent=agent, checked_in=False)])
+    harness, fallback = _harness_with_money(source)
+    result = await harness.run(_costed())
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert agent.requests == []
+    assert fallback.ran == [], "the capped envelope is not handed to the fallback"
+
+
+@pytest.mark.anyio
+async def test_a_slot_uncleared_for_the_sensitivity_does_not_defeat_the_refusal() -> None:
+    """#2118 review F1: an uncleared slot is one the choice discards, so it is not servable."""
+    source = FixedSource(
+        [
+            _cli("claude-code"),
+            _openai(checked_in=True, trust=EngineTrust.of(TrustLevel.CLOUD)),
+        ]
+    )
+    harness, fallback = _harness_with_money(source)
+    result = await harness.run(_costed(sensitivity=frozenset({"personal"})))
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert fallback.ran == []
+
+
+@pytest.mark.anyio
+async def test_a_cli_uncleared_for_the_sensitivity_is_not_a_cost_refusal() -> None:
+    """#2118 review F1: a trust mismatch is not a ceiling no engine can honour.
+
+    The only checked-in engine cannot see this dispatch's labels, so ``choose`` picks nothing and
+    the fallback answers — as it did before the ceiling existed. Reporting BUDGET_EXCEEDED here
+    blamed the cost ceiling for a trust decision.
+    """
+    cloud_cli = _cli("claude-code", trust=EngineTrust.of(TrustLevel.CLOUD))
+    harness, fallback = _harness_with_money(FixedSource([cloud_cli]))
+    result = await harness.run(_costed(sensitivity=frozenset({"personal"})))
+
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert len(fallback.ran) == 1
+
+
+@pytest.mark.anyio
+async def test_a_text_only_gateway_keeps_its_fallback_route_under_a_ceiling() -> None:
+    """#807's rule already excludes it and the fallback answers; #2118 does not change that."""
+    own = StubHarness()
+    harness, fallback = _harness_with_money(FixedSource([_a2a(harness=own)]))
+    result = await harness.run(_costed())
+    assert own.ran == []
+    assert len(fallback.ran) == 1
+    assert result.outcome is DispatchOutcome.COMPLETED
+
+
+@pytest.mark.anyio
+async def test_capabilities_name_the_ceiling_a_cli_roster_cannot_honour() -> None:
+    cli_only = _with_money(FixedSource([_cli("claude-code")]))
+    hint = await cli_only.capabilities(frozenset({"general"}))
+    assert "No checked-in engine bounds what one attempt is billed" in hint
+
+    mixed = _with_money(FixedSource([_cli("claude-code"), _openai()]))
+    assert "No checked-in engine bounds" not in await mixed.capabilities(frozenset({"general"}))
