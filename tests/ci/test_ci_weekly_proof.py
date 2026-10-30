@@ -763,7 +763,7 @@ class WeeklyReceiptTests(unittest.TestCase):
             patch("scripts.ci_weekly_proof.inspect", side_effect=RuntimeError("broken")),
             patch("scripts.ci_weekly_proof.write_proof_atomic") as writer,
         ):
-            with self.assertRaises(RuntimeError):
+            with pytest.raises(RuntimeError, match="broken"):
                 ci_weekly_proof.main()
             writer.assert_not_called()
 
