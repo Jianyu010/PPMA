@@ -152,7 +152,7 @@ def test_newer_checkpoint_arriving_during_cas_blocks_latest_claim() -> None:
     assert attempt(gh).state == "BLOCKED"
     assert gh.pointer == B
     assert len(gh.posts) == 1
-    assert gh.ref_reads == 2
+    assert gh.ref_reads == 3
 
 
 def test_runtime_transport_error_after_commit_is_rechecked() -> None:
