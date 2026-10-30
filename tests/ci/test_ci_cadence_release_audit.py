@@ -106,7 +106,7 @@ def test_actual_weekly_ref_is_recorded_but_never_claimed_as_full_pass() -> None:
     assert report["weekly_checkpoint"]["state"] == "RECORDED_UNVERIFIED"
     assert report["biweekly_candidate"]["state"] == "BLOCKED"
     assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
-    assert "alias absent" in report["latest_weekly_pointer"]["reason"]
+    assert "absence and CAS progress unverified" in report["latest_weekly_pointer"]["reason"]
     assert report["stable_release"]["state"] == "BLOCKED"
     assert "No stable tag is written or approved" in summary(report)
 
@@ -291,10 +291,54 @@ def test_weekly_rollover_during_alias_inventory_blocks_stale_snapshot() -> None:
     gh.call = racing  # type: ignore[method-assign]
     with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
         report = inspect(gh, source())
-    assert report["weekly_checkpoint"]["sha"] == A
+    assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+    assert "sha" not in report["weekly_checkpoint"]
+    assert "changed during inventory" in report["weekly_checkpoint"]["reason"]
     assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
     assert gh.weekly_reads == 2
     assert all(method == "GET" for method, _ in gh.calls)
+
+
+def test_checkpoint_appearing_during_alias_inventory_is_not_reported_missing() -> None:
+    gh = FakeGitHub()
+    gh.weekly = []
+
+    def racing(method: str, path: str) -> Any:
+        if path == "/git/matching-refs/tags/weekly-" and gh.weekly_reads == 1:
+            gh.weekly.append(
+                {
+                    "ref": "refs/tags/weekly-2026-10-30",
+                    "object": {"type": "commit", "sha": B},
+                }
+            )
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = racing  # type: ignore[method-assign]
+    report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+    assert "no recorded Weekly checkpoint" not in report["weekly_checkpoint"]["reason"]
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert gh.weekly_reads == 2
+
+
+def test_transient_pointer_404_never_claims_definite_absence() -> None:
+    gh = FakeGitHub()
+    gh.pointer = A
+
+    def transient_access_loss(method: str, path: str) -> Any:
+        if path == "/git/ref/tags/latest-weekly-pass":
+            gh.pointer_reads += 1
+            raise urllib.error.HTTPError(path, 404, "Not Found", Message(), None)
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = transient_access_loss  # type: ignore[method-assign]
+    report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["state"] == "RECORDED_UNVERIFIED"
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert "alias absent" not in report["latest_weekly_pointer"]["reason"]
+    assert "unverified" in report["latest_weekly_pointer"]["reason"]
+    assert gh.pointer_reads == 2
+    assert gh.weekly_reads == 2
 
 
 def test_alias_404_after_repo_access_loss_is_not_claimed_absent() -> None:
