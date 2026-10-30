@@ -216,6 +216,16 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """Rehearse one case on the fake profile and return the receipt the runner validates."""
     if context.get("backend") != "fake":
         raise ValueError("a rehearse-only entrypoint runs on the fake profile alone")
+    for step in case.get("steps") or []:
+        if not isinstance(step, dict) or len(step) != 1:
+            continue
+        kind, value = next(iter(step.items()))
+        if kind != "event" or not isinstance(value, dict):
+            continue
+        try:
+            pinned_fields(value)
+        except ValueError as exc:
+            return {"blocked": str(exc), "calls_used": 0}
     receipt = {
         "steps": [False] * len(case.get("steps") or []),
         "predicates": [False] * len(case.get("predicates") or []),

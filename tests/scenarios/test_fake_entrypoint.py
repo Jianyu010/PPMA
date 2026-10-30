@@ -116,6 +116,32 @@ def test_a_live_backend_is_refused_rather_than_pretending_to_run(tmp_path: Path)
         run_case(_draft(tmp_path), {"backend": "openai-compat"})
 
 
+@pytest.mark.parametrize(
+    "pin",
+    [
+        {"id": "not-a-ulid"},
+        {"id": 7},
+        {"occurred_at": "2026-10-20 09:00"},
+        {"occurred_at": "2026-10-20T09:00:00"},
+        {"occurred_at": 42},
+    ],
+)
+def test_malformed_pinned_event_fields_block_before_any_build(
+    monkeypatch: pytest.MonkeyPatch, pin: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(
+        fake_entrypoint, "build", lambda *a, **k: pytest.fail("built an unsupported case")
+    )
+    case = {
+        "steps": [{"event": {"type": "fake.probe", "payload": {}, **pin}}],
+        "predicates": [],
+    }
+    receipt = run_case(case, {"backend": "fake"})
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0
+    assert "event" in receipt["blocked"]
+
+
 def test_the_runner_observes_the_dry_run_as_a_local_pass(tmp_path: Path) -> None:
     """The acceptance path: `distill` -> the runner's own child harness -> OBSERVED_PASS."""
     case = Case.model_validate(_draft(tmp_path))
