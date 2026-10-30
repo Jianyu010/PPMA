@@ -362,8 +362,7 @@ def test_initial_weekly_inventory_failure_is_not_reported_as_rollover() -> None:
         report = inspect(gh, source())
     assert report["weekly_checkpoint"]["state"] == "BLOCKED"
     assert (
-        "initial Weekly checkpoint inventory unavailable"
-        in report["weekly_checkpoint"]["reason"]
+        "initial Weekly checkpoint inventory unavailable" in report["weekly_checkpoint"]["reason"]
     )
     assert "changed during inventory" not in report["weekly_checkpoint"]["reason"]
     assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
