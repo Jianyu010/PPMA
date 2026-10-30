@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import socket
+import urllib.error
+from email.message import Message
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -46,6 +48,8 @@ class FakeGitHub:
             }
         ]
         self.candidates: list[dict[str, Any]] = []
+        self.pointer: str | None = None
+        self.pointer_reads = 0
         self.tag: dict[str, Any] = {
             "tag": "biweekly-candidate-2026-11-03",
             "object": {"type": "commit", "sha": B},
@@ -55,6 +59,14 @@ class FakeGitHub:
     def call(self, method: str, path: str) -> Any:
         assert method == "GET", "an audit must not create, update or delete refs"
         self.calls.append((method, path))
+        if path == "/git/ref/tags/latest-weekly-pass":
+            self.pointer_reads += 1
+            if self.pointer is None:
+                raise urllib.error.HTTPError(path, 404, "Not Found", Message(), None)
+            return {
+                "ref": "refs/tags/latest-weekly-pass",
+                "object": {"type": "commit", "sha": self.pointer},
+            }
         if path == "/git/matching-refs/tags/weekly-":
             return self.weekly
         if path == "/git/matching-refs/tags/biweekly-candidate-":
@@ -91,6 +103,8 @@ def test_actual_weekly_ref_is_recorded_but_never_claimed_as_full_pass() -> None:
     assert report["weekly_checkpoint"]["sha"] == A
     assert report["weekly_checkpoint"]["state"] == "RECORDED_UNVERIFIED"
     assert report["biweekly_candidate"]["state"] == "BLOCKED"
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert "alias absent" in report["latest_weekly_pointer"]["reason"]
     assert report["stable_release"]["state"] == "BLOCKED"
     assert "No stable tag is written or approved" in summary(report)
 
@@ -185,6 +199,7 @@ def test_no_refs_and_no_nightly_are_not_green() -> None:
         for key in (
             "latest_proven_nightly",
             "weekly_checkpoint",
+            "latest_weekly_pointer",
             "biweekly_candidate",
             "stable_release",
         )
@@ -203,6 +218,58 @@ def test_api_outage_never_promotes_and_never_leaks_exception_text() -> None:
     assert report["biweekly_candidate"]["state"] == "BLOCKED"
     assert "private-token" not in summary(report)
     assert "private-token" not in json.dumps(report)
+
+
+def test_matching_alias_is_observation_only_not_a_cas_or_release_pass() -> None:
+    gh = FakeGitHub()
+    gh.pointer = A
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["latest_weekly_pointer"]["state"] == "RECORDED_UNVERIFIED"
+    assert report["latest_weekly_pointer"]["sha"] == A
+    assert gh.pointer_reads == 2
+    assert report["stable_release"]["state"] == "BLOCKED"
+    assert all(method == "GET" for method, _ in gh.calls)
+    assert "Mutable Weekly alias" in summary(report)
+
+
+def test_stale_alias_cannot_be_reported_as_latest_weekly() -> None:
+    gh = FakeGitHub()
+    gh.pointer = B
+    report = inspect(gh, source())
+    assert report["latest_weekly_pointer"]["state"] == "STALE"
+    assert report["latest_weekly_pointer"]["sha"] == B
+    assert report["weekly_checkpoint"]["sha"] == A
+    assert report["stable_release"]["state"] == "BLOCKED"
+
+
+def test_malformed_alias_ref_fails_closed_without_leaking_remote_text() -> None:
+    gh = FakeGitHub()
+
+    def malformed(method: str, path: str) -> Any:
+        if path == "/git/ref/tags/latest-weekly-pass":
+            return {"ref": "refs/tags/other", "object": {"type": "commit", "sha": A}}
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = malformed  # type: ignore[method-assign]
+    report = inspect(gh, source())
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert "other" not in json.dumps(report)
+
+
+def test_alias_changing_between_reads_blocks_observation() -> None:
+    gh = FakeGitHub()
+    gh.pointer = A
+
+    def racing(method: str, path: str) -> Any:
+        if path == "/git/ref/tags/latest-weekly-pass" and gh.pointer_reads == 1:
+            gh.pointer = B
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = racing  # type: ignore[method-assign]
+    report = inspect(gh, source())
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert gh.pointer_reads == 2
 
 
 def test_workflow_runs_inventory_on_trusted_main_without_ref_write() -> None:

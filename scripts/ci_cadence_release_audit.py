@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import urllib.error
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -60,6 +61,25 @@ def _latest_ref(
     return max(candidates, key=lambda entry: entry[0]) if candidates else None
 
 
+def _read_weekly_pointer(gh: Any) -> str | None:
+    """Read the exact lightweight alias, never infer it from a prefix match."""
+    try:
+        ref = gh.call("GET", "/git/ref/tags/latest-weekly-pass")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    if not isinstance(ref, Mapping) or ref.get("ref") != "refs/tags/latest-weekly-pass":
+        raise ValueError("invalid Weekly pointer ref identity")
+    obj = ref.get("object")
+    if not isinstance(obj, Mapping) or obj.get("type") != "commit":
+        raise ValueError("invalid Weekly pointer commit")
+    sha = obj.get("sha")
+    if not isinstance(sha, str) or SHA.fullmatch(sha) is None:
+        raise ValueError("invalid Weekly pointer SHA")
+    return sha
+
+
 def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
     """Observe refs only; never convert a tag's existence into a release PASS."""
     report: dict[str, Any] = {
@@ -67,6 +87,7 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         "mode": "read-only; recorded refs are not authenticated promotion evidence",
         "latest_proven_nightly": {"state": "BLOCKED", "reason": "no trusted Nightly report"},
         "weekly_checkpoint": {"state": "BLOCKED", "reason": "no checkpoint verified"},
+        "latest_weekly_pointer": {"state": "BLOCKED", "reason": "alias not authenticated"},
         "biweekly_candidate": {"state": "BLOCKED", "reason": "no frozen candidate verified"},
         "stable_release": {
             "state": "BLOCKED",
@@ -125,6 +146,44 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
             "reason": "Weekly ref inventory unavailable or malformed",
         }
 
+    # The mutable alias is informational only. Even a matching SHA cannot
+    # authenticate its CAS history or the Weekly run that produced the tag.
+    # Re-read around the comparison so a concurrent update cannot be called
+    # a stable observation; this is still not an atomic snapshot.
+    try:
+        before = _read_weekly_pointer(gh)
+        after = _read_weekly_pointer(gh)
+        checkpoint = report["weekly_checkpoint"]
+        if before != after:
+            raise ValueError("Weekly pointer changed during inventory")
+        if after is None:
+            report["latest_weekly_pointer"] = {
+                "state": "BLOCKED",
+                "reason": "alias absent; no production CAS advancement observed",
+            }
+        elif checkpoint.get("state") != "RECORDED_UNVERIFIED":
+            report["latest_weekly_pointer"] = {
+                "state": "BLOCKED",
+                "reason": "cannot compare alias with an authenticated checkpoint inventory",
+            }
+        elif after != checkpoint.get("sha"):
+            report["latest_weekly_pointer"] = {
+                "state": "STALE",
+                "sha": after,
+                "reason": "alias differs from newest recorded immutable checkpoint",
+            }
+        else:
+            report["latest_weekly_pointer"] = {
+                "state": "RECORDED_UNVERIFIED",
+                "sha": after,
+                "reason": "alias matches recorded checkpoint; CAS and run proof not authenticated",
+            }
+    except (OSError, ValueError, TypeError, KeyError):
+        report["latest_weekly_pointer"] = {
+            "state": "BLOCKED",
+            "reason": "Weekly pointer inventory unavailable or malformed",
+        }
+
     try:
         latest = _latest_ref(gh, "biweekly-candidate-", _CANDIDATE)
         if latest is not None:
@@ -158,6 +217,7 @@ def summary(report: Mapping[str, Any]) -> str:
     for key, label in (
         ("latest_proven_nightly", "Latest proven Nightly"),
         ("weekly_checkpoint", "Weekly rollback checkpoint"),
+        ("latest_weekly_pointer", "Mutable Weekly alias (observation only)"),
         ("biweekly_candidate", "Frozen Tuesday candidate"),
         ("stable_release", "Friday stable release"),
     ):
