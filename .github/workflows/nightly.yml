@@ -702,6 +702,27 @@ jobs:
           python3 scripts/ci_nightly_perf.py --report "$report" \
             --output "$RUNNER_TEMP/soak-perf.json"
 
+      # #2097: the night records which model answered behind the configured name; a gateway that
+      # swaps the weights under that name is filed once as `Model drift (<name>)`, never once per
+      # night. Report-only: a filing failure warns and never turns the night red.
+      - name: Model drift
+        id: model_drift
+        if: ${{ env.SOAK_ON == 'true' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+        run: |
+          set -euo pipefail
+          report=$(sed -n 's/^report: //p' "$RUNNER_TEMP/soak.log" | tail -n 1)
+          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
+          [[ "$(realpath -m "$report")" == "$(realpath -m "$out/$(basename "$report")")" ]] || {
+            echo "::warning::no soak report to read for a model fingerprint"; exit 0;
+          }
+          python3 scripts/ci_model_drift.py --report "$report"
+
       # Publish the night's report, log and (only if synthetic) cassette (#900, ADR-0035 Amendment
       # 1). `continue-on-error` on every step here: an upload or collection failure never turns a
       # green night red.

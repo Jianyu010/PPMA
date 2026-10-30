@@ -597,6 +597,23 @@ the tier and the date it ended). A missing manifest is a distinct `BLOCKED (miss
 verifier never writes and never fetches; until #1283's policy is approved it is report-only and the
 release path is unchanged.
 
+**The baseline key names the model, not the provider's label for it.** A configured model name
+(`SOAK_MODEL`, `PPMA_LLM_MODEL`) can answer with different weights after a gateway change with no
+commit in this repository, and a night compared with a baseline from those other weights reports a
+regression or an improvement that nothing in the tree caused. Every live night therefore records
+a `fingerprint` beside its metrics: the provider-reported `model` and any version field
+(`system_fingerprint` …), the gateway URL with credentials removed, which usage fields the
+provider reports, three fixed probes asked at temperature 0 stored as digests only, and one
+`model_fingerprint` hash over all of it. The previous night a run compares with must carry the same
+`model_fingerprint`; a night under another fingerprint starts a new baseline and its comparison is
+`NO_BASELINE` with the reason, never a breach. A provider that names no version field is
+`unverified` and is `NO_BASELINE` too: the weights cannot be told apart, so an honest comparison is
+impossible. A fingerprint that changes under an unchanged name is `DRIFT`: the night links both
+fingerprints, and one `source/nightly` issue `Model drift (<name>)` is filed per
+`(name, old → new)`, never one per night. Old reports are kept as history; no comparison ever
+crosses fingerprints. A night that cannot probe (no live call, a gateway error) records no
+fingerprint rather than a fabricated one.
+
 ## 9. Judging a case
 
 A case run is PASS when every hard invariant passes, every predicate passes and, if it has a

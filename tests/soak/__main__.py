@@ -18,19 +18,29 @@ of a whole night no longer matches, since the default path's ids and times are f
 import argparse
 import asyncio
 import logging
+import os
 import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ppma.bootstrap import build
+from ppma.bootstrap import DEFAULT_LLM_MODEL, build
 from ppma.bootstrap.wiring import AGENTS
+from ppma.hyper_agent.adapters.agents.llm_client import post_json_direct
 from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS
-from tests.soak import driver
+from tests.soak import driver, fingerprint
 from tests.soak.checks import run_checks
 from tests.soak.metrics import measure
-from tests.soak.report import PREFIX, build_report, git_head, previous_report, summary, write_report
+from tests.soak.report import (
+    PREFIX,
+    build_report,
+    git_head,
+    previous_report,
+    report_fingerprint,
+    summary,
+    write_report,
+)
 
 DEFAULT_OUT = Path(".ppma/soak")
 
@@ -108,13 +118,65 @@ def _drain_seconds(args: argparse.Namespace) -> float:
     return max(1800.0, DRAIN_ASKS * _ask_seconds(args))
 
 
+def _probe_transport(timeout: float) -> fingerprint.Transport:
+    """The probe's own POST: the same transport the client uses, direct so no proxy sees it."""
+
+    def send(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+        return post_json_direct(url, headers, body, timeout)
+
+    return send
+
+
+def model_fingerprint(
+    args: argparse.Namespace, *, transport: fingerprint.Transport | None = None
+) -> dict[str, Any] | None:
+    """Which model answers behind the configured name, or ``None`` when no live call may be made.
+
+    Only an openai night that reaches the gateway has one to ask: ``record`` calls the model too
+    (it just writes the answers to a cassette, which is what the nightly does), while ``replay``
+    makes no call at all, so its fingerprint is absent rather than invented (#2097). A gateway
+    error is recorded as ``NO_DATA`` by the probes and never costs the night its report.
+    """
+    base_url = os.environ.get("PPMA_LLM_BASE_URL", "").strip()
+    if args.inference == "replay" or args.agent != "openai" or not base_url:
+        return None
+    model = args.agent_model or DEFAULT_LLM_MODEL
+    send = transport or _probe_transport(min(_ask_seconds(args), 60.0))
+    observations = fingerprint.probe_gateway(
+        base_url=base_url,
+        model=model,
+        api_key=os.environ.get("PPMA_LLM_API_KEY") or None,
+        transport=send,
+    )
+    return fingerprint.document(
+        agent=args.agent, model=model, base_url=base_url, observations=observations
+    )
+
+
 async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any]:
     """Run one night as ``args`` say and write its report to ``report_path``."""
     cassette = args.cassette or report_path.with_name(report_path.stem + ".cassette.json")
     if args.inference == "replay" and args.cassette is None:
         raise SystemExit("--inference replay needs --cassette")
+    # Before the night, not after: the baseline is the newest report of this same fingerprint,
+    # so a changed model starts a new baseline instead of comparing with the old one (#2097).
+    recorded = model_fingerprint(args)
+    keyed = {"agent": args.agent, "agent_model": args.agent_model}
+    key = (
+        (recorded or {}).get("model_fingerprint")
+        if (recorded or {}).get("state") == "verified"
+        else None
+    )
     previous = args.previous or previous_report(
-        report_path.parent, before=report_path, agent=args.agent, agent_model=args.agent_model
+        report_path.parent, before=report_path, fingerprint=key, **keyed
+    )
+    # Only the last night whose probes actually named the model still remembers what this name
+    # used to answer with; the baseline above is filtered by fingerprint and would hide a drift,
+    # and a night that recorded nothing (NO_DATA, no version field) must not hide one either.
+    latest = (
+        previous
+        if args.previous is not None
+        else previous_report(report_path.parent, before=report_path, verified_only=True, **keyed)
     )
     started = datetime.now(UTC)
     stall_seconds = _stall_seconds(args)
@@ -157,7 +219,12 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         "phases": seen.phases,
     }
     report = build_report(
-        run=run, checks=run_checks(seen), metrics=measure(seen), previous=previous
+        run=run,
+        checks=run_checks(seen),
+        metrics=measure(seen),
+        previous=previous,
+        fingerprint=recorded,
+        drift_against=report_fingerprint(latest),
     )
     write_report(report_path, report)
     return report
