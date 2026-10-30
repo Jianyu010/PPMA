@@ -10,7 +10,13 @@ from unittest.mock import patch
 import pytest
 
 from scripts.ci_cadence import Decision
-from scripts.ci_cadence_pointer_cas import POINTER, ZERO, TransportError, attempt_cas, cas_request
+from scripts.ci_cadence_pointer_cas import (
+    POINTER,
+    ZERO,
+    TransportError,
+    attempt_cas,
+    cas_request,
+)
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 OLD, NEW = "weekly-2026-10-19", "weekly-2026-10-26"
