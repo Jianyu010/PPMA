@@ -146,7 +146,46 @@ def test_the_receipt_names_why_the_lane_did_not_pass() -> None:
     assert "hard_invariant_failed" in receipt["run"]
     assert "Why it did not pass" in receipt["run"]
     upload = weekly["steps"][-1]
-    assert "${{ runner.temp }}/weekly-soak/*.json" in upload["with"]["path"]
+    assert "${{ runner.temp }}/weekly-soak-redacted/*.json" in upload["with"]["path"]
+
+
+def test_the_upload_carries_a_bounded_copy_of_the_soak_report() -> None:
+    """#2029 F5: the step promised no raw transcripts while uploading the raw reports."""
+    weekly = _jobs()["weekly"]
+    upload = weekly["steps"][-1]
+    paths = upload["with"]["path"]
+    assert "${{ runner.temp }}/weekly-soak/*.json" not in paths
+    assert "${{ runner.temp }}/weekly-soak-redacted/*.json" in paths
+    assert "no raw model transcripts" in upload["name"]
+    # The copy is written by its own step, before the upload, and bounds every string.
+    redact = next(
+        step
+        for step in weekly["steps"]
+        if step.get("name") == "Bound the soak checks before publishing them"
+    )
+    assert weekly["steps"].index(redact) == weekly["steps"].index(upload) - 1
+    assert "weekly-soak-redacted" in redact["run"]
+    assert "always()" in redact["if"]
+    assert "def scrub(" in redact["run"]
+    assert "math.isfinite" in redact["run"]
+
+
+def test_the_install_fetches_probe_curl_before_asking_for_retry_all_errors() -> None:
+    """#2029 F4: `--retry-all-errors` is only curl >= 7.71, and older builds parse-fail."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    # Whatever the version, the flag reaches curl only through the probed variable.
+    assert "--retry-all-errors \\" not in text
+    assert "--retry-all-errors --version >/dev/null 2>&1" in text
+    assert "RETRY_ALL=--retry-all-errors" in text
+    fetch = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")
+    run = fetch["run"]
+    # Three fetches feed the install case: the tree, the checksums and the mirror zip.
+    assert run.count("$RETRY_ALL") == 3
+    assert run.count("curl --retry-all-errors --version") == 1
+    missions = _jobs()["missions-weekly"]
+    fetch = next(step for step in missions["steps"] if step.get("name", "").startswith("Fetch"))
+    assert "$RETRY_ALL" in fetch["run"]
+    assert "curl --retry-all-errors --version" in fetch["run"]
 
 
 def test_python_receipts_never_import_from_reused_workspace() -> None:
