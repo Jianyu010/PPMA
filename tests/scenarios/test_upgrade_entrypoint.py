@@ -227,6 +227,10 @@ def serve(data, backup, port):
             query = parse_qs(parsed.query)
             space = query.get("space", ["me"])[0]
             if parsed.path == "/_local/status":
+                # The real server takes its interval backup independently of mutations; a status
+                # poll is the stub's timer tick, including after a post-settle checkpoint cutoff.
+                sync_backup(backup, save_state(data, state))
+                apply_markers(backup)
                 try:
                     with open(os.path.join(backup, "state.json"), encoding="utf-8") as handle:
                         last = json.load(handle).get("last")
