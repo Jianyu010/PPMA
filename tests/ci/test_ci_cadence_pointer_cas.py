@@ -33,12 +33,14 @@ class FakeCAS:
         runtime_reply: bool = False,
         newer_after_post: bool = False,
         read_node: str = NODE,
+        race_on_confirm: bool = False,
     ) -> None:
         self.pointer = pointer
         self.lose_reply = lose_reply
         self.runtime_reply = runtime_reply
         self.newer_after_post = newer_after_post
         self.read_node = read_node
+        self.race_on_confirm = race_on_confirm
         self.refs = {OLD: A, NEW: B}
         self.posts: list[Mapping[str, Any]] = []
         self.rereads = 0
@@ -65,6 +67,9 @@ class FakeCAS:
 
     def read_refs(self) -> tuple[str, Mapping[str, str], bool]:
         self.ref_reads += 1
+        if self.race_on_confirm and self.ref_reads == 2:
+            # Another writer changes the pointer between the two reads.
+            self.pointer = C
         return self.read_node, dict(self.refs), True
 
 
@@ -91,7 +96,7 @@ def test_exact_server_atomic_precondition_and_no_rest_patch() -> None:
         result = attempt(gh)
     assert result.state == "PASS"
     assert gh.pointer == B
-    assert gh.rereads == 2
+    assert gh.rereads == 3
     assert gh.ref_reads == 2
     assert len(gh.posts) == 1
     payload = gh.posts[0]
@@ -114,7 +119,7 @@ def test_lost_reply_rereads_without_retrying() -> None:
     gh = FakeCAS(lose_reply=True)
     assert attempt(gh).state == "PASS"
     assert len(gh.posts) == 1
-    assert gh.rereads == 2
+    assert gh.rereads == 3
 
 
 def test_stale_writer_cannot_regress_pointer_and_does_not_retry() -> None:
@@ -131,7 +136,7 @@ def test_duplicate_event_never_writes() -> None:
     result = attempt(gh, current_pointer_sha=B)
     assert result.state == "PASS"
     assert gh.posts == []
-    assert gh.rereads == 1
+    assert gh.rereads == 2
     assert gh.ref_reads == 1
 
 
@@ -139,7 +144,7 @@ def test_no_write_snapshot_is_rechecked_before_pass() -> None:
     gh = FakeCAS(pointer=C)
     assert attempt(gh, current_pointer_sha=B).state == "BLOCKED"
     assert gh.posts == []
-    assert gh.rereads == 1
+    assert gh.rereads == 2
 
 
 def test_newer_checkpoint_arriving_during_cas_blocks_latest_claim() -> None:
@@ -154,7 +159,7 @@ def test_runtime_transport_error_after_commit_is_rechecked() -> None:
     gh = FakeCAS(runtime_reply=True)
     assert attempt(gh).state == "PASS"
     assert len(gh.posts) == 1
-    assert gh.rereads == 2
+    assert gh.rereads == 3
 
 
 @pytest.mark.parametrize(
@@ -267,4 +272,34 @@ def test_bad_checkpoint_callback_shape_is_not_hidden() -> None:
     gh = FakeCAS()
     with pytest.raises((TypeError, ValueError)):
         attempt(gh, read_checkpoints=lambda: (dict(gh.refs), True))
+    assert gh.posts == []
+
+
+def test_legacy_padded_repository_node_id_is_valid() -> None:
+    legacy = "MDEwOlJlcG9zaXRvcnkxMjk0MDc5OQ=="
+    gh = FakeCAS(read_node=legacy)
+    assert attempt(gh, repository_node_id=legacy).state == "PASS"
+    assert gh.posts[0]["variables"]["input"]["repositoryId"] == legacy
+
+
+def test_concurrent_pointer_change_between_confirmation_reads_blocks() -> None:
+    gh = FakeCAS(race_on_confirm=True)
+    result = attempt(gh)
+    assert result.state == "BLOCKED"
+    assert "pointer changed during post-CAS" in result.reason
+    assert gh.pointer == C
+    assert len(gh.posts) == 1
+    assert gh.rereads == 3
+
+
+def test_duplicate_confirmation_race_is_blocked_without_write() -> None:
+    gh = FakeCAS(pointer=B, race_on_confirm=True)
+    # No pre-CAS listing: the first listing occurs during confirmation.
+    # Inject a competing writer at that first listing instead.
+    def racing_refs() -> tuple[str, Mapping[str, str], bool]:
+        gh.pointer = C
+        return gh.read_node, dict(gh.refs), True
+
+    result = attempt(gh, current_pointer_sha=B, read_checkpoints=racing_refs)
+    assert result.state == "BLOCKED"
     assert gh.posts == []
