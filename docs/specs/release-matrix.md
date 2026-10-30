@@ -173,13 +173,32 @@ one is `BLOCKED`, never `NOT_RUN`.
   status among **required** rows (`PASS` > `NOT_RUN` > `STALE` > `BLOCKED` > `FAIL`), with the
   first blocking row named in the reason.
 
+## How the release gate reads this
+
+`scripts/ci_release_evidence.py` is the reader `scripts/ci_release.py::collected_evidence` calls.
+It lists the repository's Actions artifacts, keeps the two kinds a release needs — `#988`'s
+`e2e-evidence-*` receipts and the owner's `manual-signoff-<sha>-<platform>` documents — and
+authenticates each one by hashing the downloaded bytes against the `digest` the Actions API
+reported. Anything unauthenticated, unparseable, or bound to another SHA or manifest digest is
+dropped. What survives is judged by `evaluate` above, at the frozen SHA's own manifest, and the
+resulting rows are what `ci_cadence.release_evidence` accepts.
+
+The manual sign-off has one producer: `.github/workflows/manual-signoff.yml`, an owner-only
+dispatch that writes a redacted document and uploads it as an artifact. A committed YAML file is
+not a sign-off — a sign-off has to come back from the Actions API with a digest.
+
+A row's `artifact_sha256` is the digest of the authenticated evidence set that proved it, not one
+artifact: `evaluate` judges a row from every document that names it.
+
 ## Deliberately not done
 
 - No per-row acceptance fingerprint: a #988 receipt does not carry one, so two rows on the same
   route share a receipt. Splitting them needs a #988 field, not a matrix guess.
-- No GitHub read: an absent receipt is `NOT_RUN` even when the lane also never ran; the matrix
-  reports what it was handed.
-- No artifact download or re-hash; `artifact_digest` is checked for presence and shape only.
-- No wiring into `gate.yml`, `ci_release.py`, tags or PR permissions, and no write to a status:
-  `policy.status` stays `proposed` until the owner approves a matrix gate (#1283).
-- Therefore **Issue #1288 must remain open** after this prototype.
+- **The matrix module** makes no GitHub read: an absent receipt is `NOT_RUN` even when the lane
+  also never ran; it reports what it is handed. The reader above is the only caller that fetches.
+- **The matrix module** does not download artifacts; it checks `artifact_digest` for presence and
+  shape. The reader authenticates the archive the document arrived in.
+- No wiring into `gate.yml`, tags or PR permissions, and no write to a status: `policy.status`
+  stays `proposed` until the owner approves a matrix gate (#1283).
+- Therefore **Issue #1288 must remain open** until a real cycle produces the rows and the owner
+  approves the policy: the reader can only block a release, never authorize one by itself.

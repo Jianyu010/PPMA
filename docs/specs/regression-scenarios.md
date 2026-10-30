@@ -419,6 +419,10 @@ cases/<scenario>/<case>/<attempt>/ ledger.json  status.json  feed.json  apps.jso
 signoffs/<scenario>/<case>/<platform>-<backend>.yaml  biweekly only, copied from testers
 ```
 
+The biweekly sign-off is dispatched by `.github/workflows/manual-signoff.yml` and returned from
+the Actions API as an artifact, not copied in by hand: `scripts/ci_release_evidence.py` accepts
+only a document whose archive matches the digest the API reported (#1288).
+
 The four files every attempt writes — `ledger.json`, `feed.json`, `status.json`, `log.txt` — are
 required: an attempt directory without one is **blocked**, never scored as a pass, because an empty
 observation would let every hard invariant pass on nothing (#1508). `apps.json`, `cassette.json`,

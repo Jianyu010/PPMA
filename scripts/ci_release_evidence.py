@@ -1,0 +1,241 @@
+"""Authenticated release evidence for a frozen candidate (#1288, #1284).
+
+``collected_evidence`` in ``scripts/ci_release.py`` is the seam the release gate calls; this
+module is its reader. It fetches the two documents a release needs -- bounded E2E receipts
+(``#988``) and the owner's manual sign-off -- from GitHub Actions artifacts, authenticates each
+one against the API's own ``digest``, judges them with the checked-in matrix
+(``scripts/ci_release_matrix.evaluate``) and returns the rows ``ci_cadence.release_evidence``
+accepts.
+
+Sign-offs are produced only by ``.github/workflows/manual-signoff.yml``: one owner dispatch per
+case, uploaded as an artifact named ``manual-signoff-<sha>-<platform>``. A document is evidence
+only when GitHub reports a digest for the artifact it came in and the bytes we read hash to it,
+so a sign-off cannot be forged by committing a file or by re-uploading someone else's.
+
+Fail-closed: anything missing, unauthenticated, unparseable or bound to another SHA is dropped,
+and a candidate with no authenticated document at all reports no rows rather than a partial
+verdict. Nothing here writes, merges or tags.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import urllib.error
+import urllib.request
+import zipfile
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+from scripts import ci_release_matrix as matrix
+
+RECEIPT_PREFIX = "e2e-evidence-"
+SIGNOFF_PREFIX = "manual-signoff-"
+SIGNOFF_SCHEMA = "ppma-manual-signoff-v1"
+MAX_ARTIFACTS = 400
+MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
+
+Download = Callable[[str], bytes]
+"""Fetches an Actions artifact archive by its ``archive_download_url``."""
+
+
+def signoff_name(sha: str, platform: str) -> str:
+    """The artifact the owner's sign-off workflow uploads: the reader finds evidence by name."""
+    return f"{SIGNOFF_PREFIX}{sha}-{platform}"
+
+
+def _same_platform(signoff: Mapping[str, Any], platform: str) -> bool:
+    named = signoff.get("platform")
+    return isinstance(named, Mapping) and named.get("os") == platform
+
+
+def verify_digest(payload: bytes, claimed: Any) -> bool:
+    """Whether ``payload`` hashes to the ``sha256:`` digest the Actions API reported."""
+    if not isinstance(claimed, str) or not claimed.startswith("sha256:"):
+        return False
+    return hashlib.sha256(payload).hexdigest() == claimed.removeprefix("sha256:")
+
+
+def documents(payload: bytes, *, yaml_suffix: bool) -> list[Any]:
+    """Every JSON/YAML document in an artifact archive; a broken entry is skipped, never fatal."""
+    found: list[Any] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            for name in sorted(archive.namelist()):
+                wanted = name.endswith((".yaml", ".yml")) if yaml_suffix else name.endswith(".json")
+                if not wanted or archive.getinfo(name).file_size > MAX_DOWNLOAD_BYTES:
+                    continue
+                try:
+                    text = archive.read(name).decode("utf-8")
+                except (UnicodeError, KeyError):
+                    continue
+                try:
+                    value = _load(text, yaml_suffix)
+                except ValueError:
+                    continue
+                if isinstance(value, Mapping):
+                    found.append(dict(value))
+    except (zipfile.BadZipFile, OSError):
+        return []
+    return found
+
+
+def _load(text: str, yaml_suffix: bool) -> Any:
+    if not yaml_suffix:
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return None
+    import yaml
+
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+
+
+def bound(docs: Iterable[Mapping[str, Any]], *, sha: str, key: str) -> list[dict[str, Any]]:
+    """Only the documents that name this candidate; another SHA's evidence is not evidence."""
+    return [dict(doc) for doc in docs if doc.get(key) == sha]
+
+
+def _name_matches(name: str, sha: str) -> bool:
+    return name.startswith(SIGNOFF_PREFIX) and name.split("-")[2:3] == [sha]
+
+
+def collect(
+    *,
+    frozen_sha: str,
+    frozen_digest: str,
+    frozen_day: Any,
+    manifest: Any,
+    listed: Sequence[Mapping[str, Any]],
+    fetch: Download,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Judge a frozen candidate from authenticated artifacts and return the release rows."""
+    if (
+        not matrix.SHA.fullmatch(frozen_sha)
+        or not matrix.DIGEST.fullmatch(frozen_digest)
+        or not isinstance(manifest, Mapping)
+    ):
+        return [], None
+    receipts: list[dict[str, Any]] = []
+    signoffs: list[dict[str, Any]] = []
+    digests: list[str] = []
+    for artifact in list(listed)[:MAX_ARTIFACTS]:
+        name = artifact.get("name")
+        url = artifact.get("archive_download_url")
+        claimed = artifact.get("digest")
+        if not isinstance(name, str) or not isinstance(url, str) or artifact.get("expired") is True:
+            continue
+        is_receipt = name.startswith(RECEIPT_PREFIX)
+        if not is_receipt and not _name_matches(name, frozen_sha):
+            continue
+        try:
+            payload = fetch(url)
+        except (urllib.error.URLError, OSError, TimeoutError):
+            continue
+        if len(payload) > MAX_DOWNLOAD_BYTES or not verify_digest(payload, claimed):
+            continue
+        docs = documents(payload, yaml_suffix=not is_receipt)
+        if not docs:
+            continue
+        digests.append(str(claimed))
+        if is_receipt:
+            receipts.extend(bound(docs, sha=frozen_sha, key="tested_sha"))
+        else:
+            signoffs.extend(
+                doc
+                for doc in bound(docs, sha=frozen_sha, key="candidate_sha")
+                # The sign-off names the frozen candidate's own manifest digest: one copied from
+                # another cycle, or signed before the freeze, never binds to this release.
+                if doc.get("schema") == SIGNOFF_SCHEMA
+                and doc.get("manifest_sha256") == frozen_digest
+            )
+    if not receipts and not signoffs:
+        return [], None
+    frozen_at = _day_start(frozen_day)
+    report = matrix.evaluate(
+        manifest=manifest,
+        receipts=receipts,
+        signoffs=signoffs,
+        candidate_sha=frozen_sha,
+        frozen_at=frozen_at,
+    )
+    rows, _ = matrix.parse_manifest(manifest)
+    evidence_sha256 = hashlib.sha256(
+        "\n".join(sorted(digests)).encode() + b"\0" + frozen_sha.encode()
+    ).hexdigest()
+    by_id = {row.id: row for row in rows}
+    return (
+        [
+            {
+                "id": result.id,
+                "sha": frozen_sha,
+                "manifest_sha256": frozen_digest,
+                "verified": True,
+                "artifact_sha256": evidence_sha256,
+                "result": result.status,
+                "native_gui_required": bool(by_id[result.id].native_display),
+                "real_desktop": _real_desktop(by_id[result.id], receipts, signoffs),
+            }
+            for result in report.rows
+            if result.id in by_id
+        ],
+        _signoff_binding(signoffs, frozen_sha, frozen_digest),
+    )
+
+
+def _day_start(day: Any) -> datetime | None:
+    """The freeze day, at midnight UTC: a sign-off must not predate the candidate."""
+    try:
+        return datetime(day.year, day.month, day.day, tzinfo=UTC)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _real_desktop(
+    row: matrix.Row,
+    receipts: Sequence[Mapping[str, Any]],
+    signoffs: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Whether the document that proved this row showed a real desktop, never inferred.
+
+    A receipt passes only when the executor's own probe matched the row's session
+    (``matrix._receipt_status``), so its PASS carries the claim. A sign-off states its session
+    itself; one that stays silent, or names a headless session, cannot prove a desktop row.
+    """
+    if row.session != "interactive-desktop":
+        return False
+    if row.evidence_kind == "e2e-receipt":
+        return any(receipt.get("route") == row.route for receipt in receipts)
+    named = [
+        signoff
+        for signoff in signoffs
+        if signoff.get("case") == row.case and _same_platform(signoff, row.platform)
+    ]
+    return bool(named) and all(
+        isinstance(signoff.get("platform"), Mapping)
+        and signoff["platform"].get("session") == "interactive-desktop"
+        for signoff in named
+    )
+
+
+def _signoff_binding(
+    signoffs: Sequence[Mapping[str, Any]], frozen_sha: str, frozen_digest: str
+) -> dict[str, Any] | None:
+    """The one verdict the release gate wants: any FAIL wins, then any incomplete sign-off."""
+    if not signoffs:
+        return None
+    verdicts = {str(signoff.get("verdict")) for signoff in signoffs}
+    result = "FAIL" if "FAIL" in verdicts else "PASS" if verdicts == {"PASS"} else "BLOCKED"
+    return {
+        "verified": True,
+        "sha": frozen_sha,
+        "manifest_sha256": frozen_digest,
+        "result": result,
+    }
