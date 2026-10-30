@@ -59,7 +59,9 @@ def attempt(gh: FakeCAS, **overrides: Any) -> Decision:
 
 def test_exact_server_atomic_precondition_and_no_rest_patch() -> None:
     gh = FakeCAS()
-    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+    with patch.object(
+        socket.socket, "connect", side_effect=AssertionError("network forbidden")
+    ):
         result = attempt(gh)
     assert result.state == "PASS"
     assert gh.pointer == B
@@ -119,7 +121,9 @@ def test_duplicate_event_never_writes() -> None:
         {"proof": Decision("PASS", "unproved", B, NEW)},
     ],
 )
-def test_invalid_or_unproved_input_never_calls_graphql(overrides: dict[str, Any]) -> None:
+def test_invalid_or_unproved_input_never_calls_graphql(
+    overrides: dict[str, Any],
+) -> None:
     gh = FakeCAS()
     assert attempt(gh, **overrides).state == "BLOCKED"
     assert gh.posts == []
