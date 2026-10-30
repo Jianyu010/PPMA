@@ -321,6 +321,54 @@ def test_checkpoint_appearing_during_alias_inventory_is_not_reported_missing() -
     assert gh.weekly_reads == 2
 
 
+def test_older_weekly_tag_change_blocks_full_namespace_snapshot() -> None:
+    """F4: a non-newest tag change must invalidate the full inventory digest."""
+    gh = FakeGitHub()
+    gh.pointer = A
+    gh.weekly.insert(
+        0,
+        {"ref": "refs/tags/weekly-2026-10-28", "object": {"type": "commit", "sha": A}},
+    )
+
+    def racing(method: str, path: str) -> Any:
+        if path == "/git/matching-refs/tags/weekly-" and gh.weekly_reads == 1:
+            gh.weekly[0]["object"]["sha"] = B
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = racing  # type: ignore[method-assign]
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+    assert "sha" not in report["weekly_checkpoint"]
+    assert "changed during inventory" in report["weekly_checkpoint"]["reason"]
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert gh.weekly_reads == 2
+    assert all(method == "GET" for method, _ in gh.calls)
+
+
+def test_initial_weekly_inventory_failure_is_not_reported_as_rollover() -> None:
+    """F5: recovery after a first-read error is not proof of ref movement."""
+    gh = FakeGitHub()
+    gh.pointer = A
+
+    def transient_failure(method: str, path: str) -> Any:
+        if path == "/git/matching-refs/tags/weekly-" and gh.weekly_reads == 0:
+            gh.weekly_reads += 1
+            raise OSError("Authorization: Bearer private-token")
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = transient_failure  # type: ignore[method-assign]
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+    assert "initial Weekly checkpoint inventory unavailable" in report["weekly_checkpoint"]["reason"]
+    assert "changed during inventory" not in report["weekly_checkpoint"]["reason"]
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert gh.weekly_reads == 2
+    assert "private-token" not in json.dumps(report)
+    assert all(method == "GET" for method, _ in gh.calls)
+
+
 def test_rollover_with_alias_read_error_blocks_both_observations() -> None:
     """A failed alias GET must not skip the second Weekly inventory (F3)."""
     gh = FakeGitHub()
