@@ -413,6 +413,12 @@ def build(
         raise ValueError("invalid commit SHA")
     if not isinstance(receipt, Mapping):
         raise ValueError("receipt is not an object")
+    # A tag that already names another commit would make the digests describe a tree the tag does
+    # not name, so the published manifest could never verify (#2100 review F8). A tag the release
+    # path creates after the build is still absent here and is accepted.
+    pinned = tree.sha(tag)
+    if pinned is not None and pinned != sha:
+        raise ValueError("tag names another SHA")
     created = _moment(receipt.get("created_at"))
     if created is None:
         raise ValueError("receipt has no UTC creation time")
@@ -462,7 +468,9 @@ def read_manifest(path: Path) -> Any:
     """The parsed manifest at ``path``; a missing or unreadable file is ``None``."""
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        # A truncated or re-encoded manifest is unreadable, not a missing one: verify answers
+        # BLOCKED and the exit-code contract holds (#2100 review F9).
         return None
     try:
         return json.loads(raw)

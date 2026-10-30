@@ -333,3 +333,21 @@ def test_a_build_against_an_unreadable_tree_is_blocked(tmp_path: Path) -> None:
     )
     assert code == 3
     assert not out.exists()
+
+
+def test_a_build_for_a_tag_that_names_another_commit_publishes_nothing() -> None:
+    """The digests would describe a tree the tag does not name, so it could never verify."""
+    with pytest.raises(ValueError, match="tag names another SHA"):
+        build(WEEKLY, tree=FakeTree(commit=B), receipt=receipt(), sha=A)
+
+
+def test_a_build_before_the_tag_exists_is_still_allowed() -> None:
+    manifest = build(WEEKLY, tree=FakeTree(commit=None), receipt=receipt(), sha=A)
+    assert manifest["sha"] == A
+
+
+def test_a_manifest_that_is_not_utf8_is_blocked_not_a_crash(tmp_path: Path) -> None:
+    path = tmp_path / "manifest.json"
+    path.write_bytes(b'{"schema": "\xff\xfe"}')
+    code = main(["verify", WEEKLY, "--manifest", str(path), "--root", str(tmp_path)])
+    assert code == 3
