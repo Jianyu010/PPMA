@@ -1,3 +1,0 @@
-- 2026-10-30 — **Weekly alias audit refuses rollover snapshots (#1284)**: `promotion.json` now brackets its two read-only `latest-weekly-pass` samples with complete immutable Weekly ref inventories; a changed checkpoint, revoked repository access or annotated alias is `BLOCKED` instead of a misleading absent/stale claim. The GraphQL CAS writer remains disconnected, and no release decision or tag/ref is changed.
-
-- 2026-10-30 — **CAS confirmation namespace race guard (#1284)**: disconnected GraphQL CAS now brackets its final pointer sample with two complete, authenticated Weekly ref inventories and blocks a concurrent checkpoint addition, including duplicate no-write events. Strict zero-network negatives added; production CAS remains disabled and no release gate changes.
