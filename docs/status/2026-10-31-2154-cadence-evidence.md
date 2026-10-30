@@ -1,9 +1,1 @@
-- 2026-10-31 — **The live moved-reminder test measures "Friday" from the day the user speaks, so a
-  Friday Weekly run no longer fails it (#2154)**: `test_a_moved_reminder_follows_the_commitment`
-  computed the expected Friday anchored to *tomorrow* (the original reminder day), which coincides
-  with the coming Friday on six weekdays but demands *next* Friday when the lane runs on a Friday —
-  while the docstring's rule is "the coming Friday" and a live model asked on a Friday moves the
-  reminder to today. The 2026-10-30 Weekly run (41021263989) failed `make live` on exactly that
-  assertion. The anchor now sits on the day the request is made; on every other weekday the expected
-  date is unchanged, and the rule-16 checks (no step pending before Friday, none of the mother's
-  commitments ending before it) still hold.
+- 2026-10-31 — **The live moved-reminder Friday assertion is anchored before the second request and accepts both Friday readings (#2154)**: `test_a_moved_reminder_follows_the_commitment` formerly computed the expected date after inference and settle loops, which could cross local midnight. It now reads PPMA's timezone before the conversation, captures the speaking day immediately before the move request, and accepts today or next Friday only when that request is made on a Friday. The original Saturday reminder is not accepted as a move. The previous 2026-10-30 Weekly run (41021263989) failed on the old Friday assertion. This change has not yet been validated by a fresh physical `make live` run; remote PR CI and latest-HEAD OpenCode must re-evaluate it before normal Gate Queue merge.
