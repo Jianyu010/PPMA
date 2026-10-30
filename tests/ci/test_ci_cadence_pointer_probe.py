@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 from io import BytesIO
-from urllib.error import HTTPError
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import pytest
 
