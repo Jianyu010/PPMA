@@ -28,8 +28,8 @@ steps:
   - wait: settled
 predicates:
   - ledger: {kind: event, type: fake.fact, count: "==2"}
-  - ledger: {kind: event, type: fake.fact, where: {payload.text: "The stand-in moved to room A"}, count: "==1"}
-  - ledger: {kind: event, type: fake.fact, where: {payload.text: "The stand-in moved to room B"}, count: "==1"}
+  - ledger: {kind: event, type: fake.fact, where: {payload.text: "The stand-in moved to room A", occurred_at: "2026-10-20T10:00:00+00:00"}, count: "==1"}
+  - ledger: {kind: event, type: fake.fact, where: {payload.text: "The stand-in moved to room B", occurred_at: "2026-10-21T10:00:00+00:00"}, count: "==1"}
 source_tests:
   - tests/core/ingestor/test_overwrite_intent.py
   - tests/core/surface/test_challenges.py
