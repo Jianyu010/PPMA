@@ -435,7 +435,10 @@ def test_a_failed_ledger_read_is_not_empty_evidence(
     loop.close()
 
 
-@pytest.mark.parametrize(("status", "body"), [(503, b"unavailable"), (200, b'{"not":"a list"}')])
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(503, b"unavailable"), (200, b'{"not":"a list"}'), (200, b"not json")],
+)
 def test_a_failed_feed_read_is_not_empty_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, body: bytes
 ) -> None:
