@@ -272,6 +272,8 @@ def test_alias_changing_between_reads_blocks_observation() -> None:
     gh.call = racing  # type: ignore[method-assign]
     report = inspect(gh, source())
     assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert report["latest_weekly_pointer"]["reason"] == "Weekly pointer changed during inventory"
+    assert report["weekly_checkpoint"]["state"] == "RECORDED_UNVERIFIED"
     assert gh.pointer_reads == 2
 
 
