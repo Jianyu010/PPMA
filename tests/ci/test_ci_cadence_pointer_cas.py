@@ -294,6 +294,7 @@ def test_concurrent_pointer_change_between_confirmation_reads_blocks() -> None:
 
 def test_duplicate_confirmation_race_is_blocked_without_write() -> None:
     gh = FakeCAS(pointer=B, race_on_confirm=True)
+
     # No pre-CAS listing: the first listing occurs during confirmation.
     # Inject a competing writer at that first listing instead.
     def racing_refs() -> tuple[str, Mapping[str, str], bool]:
