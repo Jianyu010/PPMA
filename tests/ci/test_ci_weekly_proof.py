@@ -811,9 +811,7 @@ class WeeklyReceiptTests(unittest.TestCase):
             gh = MockGH()
             if failure == "zip":
                 gh.archives[2] = b"not a ZIP"
-                gh.artifacts[1]["digest"] = (
-                    "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
-                )
+                gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
                 report = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
             else:
                 original_pages = gh.pages
