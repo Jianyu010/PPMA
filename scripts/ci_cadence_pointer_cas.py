@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from typing import Any
 
 from scripts.ci_cadence import SHA, Decision
@@ -100,11 +101,9 @@ def attempt_cas(
         )
     except ValueError:
         return Decision("BLOCKED", "invalid atomic CAS request", decision.sha)
-    try:
-        # Caller supplies a trusted GraphQL transport; never retry a lost reply.
+    # Caller supplies a trusted GraphQL transport; never retry a lost reply.
+    with suppress(OSError, ValueError, TypeError):
         post_graphql(payload)
-    except (OSError, ValueError, TypeError):
-        pass
     try:
         observed = read_pointer()
     except (OSError, ValueError, TypeError):
