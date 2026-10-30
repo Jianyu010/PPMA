@@ -1,0 +1,40 @@
+# #1284: optional main-only, read-only GitHub GraphQL schema compatibility probe.
+# No ref writes, candidate selection, release gate, or permission claim.
+name: Weekly pointer CAS schema probe (read-only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  schema:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 5
+    steps:
+      - name: Checkout trusted dispatch SHA only
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Observe GraphQL schema without mutation
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -m scripts.ci_cadence_pointer_probe \
+            --repo "$GITHUB_REPOSITORY" \
+            --out "$RUNNER_TEMP/weekly-pointer-schema.json"
+
+      - name: Upload redacted probe receipt even on failure
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-pointer-schema-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-pointer-schema.json
+          retention-days: 30
+          if-no-files-found: warn
