@@ -415,6 +415,7 @@ SwitchReason = Literal[
     "too-slow",
     "no-media",
     "text-dropped",
+    "unverifiable",
     "not-qualified",
 ]
 """Why the reply did not use the engine that was tried first (#773 §16).
@@ -431,8 +432,12 @@ request carrying more inline text than one chat message may show, which the adap
 putting a note where the file was, so the engine would be asked about a file it is never given
 (§20 R13). The last is not a claim that the API reads the file — the API leg renders the same note
 when it shares the adapter — and the promise is the narrower, exact one: the local engine is never
-the one asked a question it cannot see. "Naming which one happened" is what makes a switch
-explainable; the labels, prompts and answers that caused it are never part of this.
+the one asked a question it cannot see. ``unverifiable`` is an ask whose answer shape asserts
+something this build's shape checker does not implement (``uniqueItems``, ``contains``, a
+``format`` outside the five it reads, ...), so a local answer that passed would look conforming
+while the model that owns the schema could still refuse it (#2117). "Naming which one happened" is
+what makes a switch explainable; the labels, prompts and answers that caused it are never part of
+this.
 """
 
 
@@ -465,9 +470,10 @@ class RoutingCounts(BaseModel):
     not_asked: int = 0
     """Asks where a step-2 filter kept the local model from being asked at all (§20 R13, B12).
 
-    One of ``too-large``, ``no-media``, ``text-dropped`` or ``too-slow`` removed the local leg
-    before anything was sent, so nothing was tried and nothing failed. Counted whatever answered
-    afterwards — the API, or nobody — because "the local model was never asked" is true either way.
+    One of ``too-large``, ``no-media``, ``text-dropped``, ``unverifiable`` or ``too-slow`` removed
+    the local leg before anything was sent, so nothing was tried and nothing failed. Counted
+    whatever answered afterwards — the API, or nobody — because "the local model was never asked"
+    is true either way.
     This needs a count of its own: when the API then fails, that failure is what ``reasons``
     records, and the filter that came first is no longer visible in that counter.
     """

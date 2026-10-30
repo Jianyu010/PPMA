@@ -6,19 +6,133 @@ conforms); each names the JSON path it is about (``$.records[0].category``). Cov
 ``prefixItems``, ``minItems``/``maxItems``, ``enum``, ``const``,
 ``anyOf``/``oneOf``/``allOf``/``not``,
 ``$ref`` into ``$defs`` (or ``definitions``), ``minimum``/``maximum`` and their exclusive forms,
-``minLength``/``maxLength``. A nullable field is the ``anyOf [..., {"type": "null"}]`` Pydantic
-emits. A ``$ref`` with siblings composes them as ``allOf`` (JSON Schema 2019-09+ scoping), so an
-assertional sibling such as ``additionalProperties`` does not see properties declared by the
-referenced schema; Pydantic emits only annotations (title, description, default) beside a ``$ref``.
-Unknown keywords (``format``, ``description``, ``title``, ...) are ignored, so a value that passes
-here may still be refined by the Pydantic model that owns the schema.
+``minLength``/``maxLength``, ``pattern``, and ``format`` for the five values in :data:`_FORMATS`.
+A nullable field is the ``anyOf [..., {"type": "null"}]`` Pydantic emits. A ``$ref`` with siblings
+composes them as ``allOf`` (JSON Schema 2019-09+ scoping), so an assertional sibling such as
+``additionalProperties`` does not see properties declared by the referenced schema; Pydantic emits
+only annotations (title, description, default) beside a ``$ref``.
+
+**What "no problems" is allowed to mean (#2117).** The entity that *owns* a schema — the Pydantic
+model the harness calls ``model_validate`` on — enforces some keywords this file cannot check, and
+``format``/``pattern`` are the two that matter: ``model_json_schema()`` writes ``format:
+"date-time"`` for every ``datetime`` field and ``pattern`` for every ``Field(pattern=...)``, and
+``model_validate`` rejects a value that fails either. A checker that ignored them answered "this
+conforms" for an answer the owner would refuse, so the one component that could have re-asked
+locally said the shape was fine and the failure surfaced later as the model failing the mission.
+The keywords that are annotations only (``title``, ``description``, ...) are still ignored, and
+that is sound: they have no effect on the owner's parse. :func:`verifiable` answers the other half
+of the question — "is there anything in this schema the owner enforces and this file cannot
+check?" — and the router uses it to keep such a schema off the local leg rather than accept an
+answer nobody verified. Two spec-level conditionals (``if``/``then``/``else``, ``dependentSchemas``)
+are also assertional in JSON Schema itself and are ignored here for the same reason Pydantic's own
+parser ignores them: ``model_json_schema()`` never emits them, so the owner does not enforce them
+either. A Core that hand-writes one would be outside what this file claims.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+import re
+import uuid
+from collections.abc import Callable, Iterator, Mapping
+from datetime import date, datetime, time
 from typing import Any
+
+ASSERTED_BY_OWNER: frozenset[str] = frozenset(
+    {
+        "format",
+        "pattern",
+        "uniqueItems",
+        "minProperties",
+        "maxProperties",
+        "propertyNames",
+        "dependentRequired",
+        "contains",
+        "multipleOf",
+    }
+)
+"""Keywords a schema's owner enforces on parse, whether or not this file checks them (#2117).
+
+Membership is about the *owner*, not about JSON Schema's own optionality: a validator is free to
+treat every one of these as an annotation, but Pydantic does not, and Pydantic's
+``model_json_schema()`` is where the schemas PPMA itself emits come from. ``pattern`` and the five
+formats below are implemented, so they leave :func:`verifiable` empty; the rest are reported.
+"""
+
+ANNOTATION_ONLY: frozenset[str] = frozenset(
+    {
+        "title",
+        "description",
+        "default",
+        "examples",
+        "$comment",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+    }
+)
+"""Keywords that cannot make a value invalid, so ignoring them is exact rather than a guess."""
+
+_EMAIL = re.compile(
+    r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"
+)
+"""Deliberately narrower than RFC 5322, and that direction is the safe one.
+
+A value this rejects but the owner would have accepted costs one cheap local re-ask; a value this
+accepts and the owner rejects fails the mission, which is the whole defect in #2117.
+"""
+
+
+def _is_date_time(text: str) -> bool:
+    """An ISO-8601 date or date-time, which is what the owner's ``datetime`` field parses."""
+    try:
+        datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_date(text: str) -> bool:
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_time(text: str) -> bool:
+    try:
+        time.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_uuid(text: str) -> bool:
+    try:
+        uuid.UUID(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_email(text: str) -> bool:
+    return _EMAIL.fullmatch(text) is not None and len(text) <= 320
+
+
+_FORMATS: dict[str, Callable[[str], bool]] = {
+    "date-time": _is_date_time,
+    "date": _is_date,
+    "time": _is_time,
+    "uuid": _is_uuid,
+    "email": _is_email,
+}
+"""The formats this file enforces. A ``format`` value outside this table is *not* verified, so
+:func:`verifiable` reports the keyword and the local leg is not asked (#2117)."""
+
+_MAX_WALK_DEPTH = 64
+"""A bound on :func:`verifiable`'s walk, so a pathological or cyclic Core schema still answers."""
 
 
 def validate(schema: Mapping[str, Any], value: Any) -> list[str]:
@@ -305,6 +419,24 @@ def _check_string(schema: Mapping[str, Any], value: str, path: str, out: list[st
     maximum = schema.get("maxLength")
     if isinstance(maximum, int) and len(value) > maximum:
         out.append(f"{path}: expected at most {maximum} characters")
+    pattern = schema.get("pattern")
+    if isinstance(pattern, str) and pattern:
+        try:
+            matches = re.compile(pattern).search(value) is not None
+        except re.error:
+            # A pattern that does not compile cannot be enforced and is not evidence against the
+            # value; ``verifiable`` reports it, so a schema carrying one never reaches the local
+            # leg and this leniency cannot accept an answer the owner would refuse (#2117).
+            matches = True
+        if not matches:
+            out.append(f"{path}: {_describe(value)} does not match {pattern!r}")
+    kind = schema.get("format")
+    if isinstance(kind, str):
+        check = _FORMATS.get(kind)
+        # A format this file does not implement is an annotation here; ``verifiable`` is what
+        # keeps that from being a claim about the owner (#2117).
+        if check is not None and not check(value):
+            out.append(f"{path}: {_describe(value)} is not a valid {kind}")
 
 
 def _check_number(schema: Mapping[str, Any], value: int | float, path: str, out: list[str]) -> None:
@@ -327,4 +459,108 @@ def _check_number(schema: Mapping[str, Any], value: int | float, path: str, out:
             out.append(f"{path}: {value!r} is {label} {bound!r}")
 
 
-__all__ = ["validate"]
+def verifiable(schema: Mapping[str, Any]) -> tuple[str, ...]:
+    """The keywords ``schema``'s owner enforces that :func:`validate` cannot check (#2117).
+
+    Empty means "a value that passes :func:`validate` is one the owner will accept", which is the
+    claim a caller may act on: the router keeps the local leg for such a schema because a local
+    re-ask can repair a wrong shape, and takes the leg away for any other, because a wrong shape
+    nobody checked would leave as a good answer and fail the mission later.
+
+    Names come back sorted, so the tuple is a stable label for a log line or a counter. The walk
+    covers the positions a subschema can appear in — ``properties``, ``items``, ``prefixItems``,
+    ``additionalProperties``, the combinators, ``not``, ``$defs``/``definitions`` and local
+    ``$ref`` targets — so a keyword nested two levels down is found where a top-level scan is not.
+    ``format`` and ``pattern`` are reported only when their *value* is outside what this file
+    checks: a format it does not implement is not evidence the owner ignores it, and a pattern
+    that does not compile cannot be enforced at all.
+    """
+    found: set[str] = set()
+    _walk_assertions(schema, schema, found, frozenset(), 0)
+    return tuple(sorted(found))
+
+
+def _walk_assertions(
+    node: Any,
+    root: Mapping[str, Any],
+    found: set[str],
+    visiting: frozenset[int],
+    depth: int,
+) -> None:
+    if depth > _MAX_WALK_DEPTH:
+        # A schema this deep (or a cycle that resolves through something other than a ``$ref``
+        # chain) is not walked further. Reporting what was found so far is the safe direction:
+        # every keyword already seen is still reported, and the bound is what keeps the walk
+        # finite rather than what makes it complete.
+        return
+    if isinstance(node, list | tuple):
+        for item in node:
+            _walk_assertions(item, root, found, visiting, depth + 1)
+        return
+    if not isinstance(node, Mapping):
+        return
+    ref = node.get("$ref")
+    if isinstance(ref, str):
+        target = _deref(ref, root)
+        if target is not None and id(target) not in visiting:
+            _walk_assertions(target, root, found, visiting | {id(target)}, depth + 1)
+    for name in ASSERTED_BY_OWNER:
+        if name not in node:
+            continue
+        if name == "format":
+            if not _format_is_checked(node["format"]):
+                found.add(name)
+        elif name == "pattern":
+            if not _pattern_is_checked(node["pattern"]):
+                found.add(name)
+        else:
+            found.add(name)
+    for child in _subschemas(node):
+        _walk_assertions(child, root, found, visiting, depth + 1)
+
+
+def _subschemas(node: Mapping[str, Any]) -> Iterator[Any]:
+    """The subschemas ``node`` holds, wherever a schema may nest one."""
+    for key in ("properties", "$defs", "definitions"):
+        held = node.get(key)
+        if isinstance(held, Mapping):
+            yield from held.values()
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        held = node.get(key)
+        if isinstance(held, list):
+            yield from held
+    for key in ("items", "additionalProperties", "not"):
+        held = node.get(key)
+        if isinstance(held, Mapping):
+            yield held
+
+
+def _deref(ref: str, root: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Follow one local ``$ref``; anything this cannot resolve is left to :func:`validate`."""
+    if not ref.startswith("#/"):
+        return None
+    target: Any = root
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, Mapping) and part in target:
+            target = target[part]
+        else:
+            return None
+    return target if isinstance(target, Mapping) else None
+
+
+def _format_is_checked(kind: Any) -> bool:
+    return isinstance(kind, str) and kind in _FORMATS
+
+
+def _pattern_is_checked(pattern: Any) -> bool:
+    if not isinstance(pattern, str) or not pattern:
+        return False
+    try:
+        re.compile(pattern)
+    except re.error:
+        return False
+    return True
+
+
+__all__ = ["ANNOTATION_ONLY", "ASSERTED_BY_OWNER", "validate", "verifiable"]

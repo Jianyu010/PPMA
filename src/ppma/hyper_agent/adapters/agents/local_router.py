@@ -28,6 +28,7 @@ from ppma.hyper_agent.adapters.agents._render import (
     is_text_attachment,
     with_unmeasured,
 )
+from ppma.hyper_agent.adapters.agents._schema import verifiable
 from ppma.hyper_agent.adapters.agents.call_policy import LOCAL_RETRY, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans, observing, p95, timed_send
 from ppma.hyper_agent.adapters.agents.local_policy import (
@@ -750,6 +751,21 @@ class LocalRouterAgent:
         shown = _within_text_budget(request).attachments
         return tuple(a.data for a in shown) != tuple(a.data for a in request.attachments)
 
+    def _unverifiable(self, request: AskRequest) -> tuple[str, ...]:
+        """The asked-for shape's keywords this build cannot check before accepting an answer.
+
+        ``JsonShape`` is the only shape with a schema, and ``verifiable`` names the asserted
+        keywords the shape checker does not implement (#2117). The policy chosen here is the
+        fail-closed one: a schema carrying one of those does not go to the local leg at all, and
+        the API answers. The alternative — accept the local answer and let the owning model
+        decide — is the defect this replaces: the local leg is the one component that can repair a
+        wrong shape cheaply, and asking it to produce an answer nobody can verify turns a
+        repairable shape error into a failed mission. A text or options shape has no schema and is
+        verified by construction, so it is never reported.
+        """
+        shape = request.shape
+        return verifiable(shape.schema) if isinstance(shape, JsonShape) else ()
+
     async def ask(self, request: AskRequest) -> AskAnswer:
         view = self._state()
         if not view.settings.enabled:
@@ -883,6 +899,22 @@ class LocalRouterAgent:
                 request.task,
             )
             dropped = "text-dropped"
+            order = tuple(entry for entry in order if entry[0] != "local")
+        unverifiable = self._unverifiable(request)
+        if api is not None and dropped is None and unverifiable:
+            # #2117: the answer's shape asserts something this build cannot check, so a local
+            # answer that passes would leave the router as a "conforming" reply the owning model
+            # then refuses — a mission failure where a local re-ask could have repaired it. The
+            # local leg can only be trusted with a schema whose every asserted keyword is checked
+            # here, so it is not handed this ask. With no API peer the local target stays, for the
+            # reason the other filters give: an answer nobody verified beats no answer at all.
+            logger.info(
+                "routing: %s's answer shape asserts %s, which this build cannot check; "
+                "the API answers",
+                request.task,
+                ", ".join(unverifiable),
+            )
+            dropped = "unverifiable"
             order = tuple(entry for entry in order if entry[0] != "local")
         started = self._clock()
         wait = local_wait(request, view.settings)

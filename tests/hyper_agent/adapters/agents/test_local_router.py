@@ -1354,6 +1354,52 @@ def test_an_ask_past_the_local_window_is_not_sent_to_the_local_engine() -> None:
     assert counts.last_reason == "too-large"
 
 
+def test_a_shape_the_local_check_cannot_verify_is_not_given_to_the_local_leg() -> None:
+    """#2117: a wrong shape nobody could check must not leave here looking conforming.
+
+    ``multipleOf`` is assertional in the schema's owner and unimplemented in the checker, so a
+    local answer that "conforms" could still be refused by ``model_validate`` — the mission
+    failure this replaces with an API answer. The local re-ask is only ever useful when the router
+    can tell a good answer from a bad one, so the leg is not offered this ask.
+    """
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    shape = JsonShape({"type": "object", "properties": {"n": {"type": "integer", "multipleOf": 2}}})
+    router = _router(api, local, _view(), stats=stats)
+    answer = _run(router, replace(_ask(), shape=shape))
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == [], "no local answer nobody can verify"
+    assert len(api.seen) == 1
+    counts = stats.snapshot()
+    assert (counts.first_local, counts.answered_api, counts.not_asked) == (1, 1, 1)
+    assert counts.reasons == {"unverifiable": 1}
+    assert counts.last_reason == "unverifiable"
+
+
+def test_a_shape_the_local_check_can_verify_still_goes_to_the_local_leg() -> None:
+    """The other half of #2117: the gate is the unchecked keyword, not the presence of a schema.
+
+    ``format: date-time`` is what Pydantic writes for a ``datetime`` field *and* what the checker
+    now reads, so a shape carrying one stays cheap and local. Taking every JSON shape to the API
+    would pay for the fix twice.
+    """
+    api, local = ApiLeg("api"), Leg("local")
+    shape = JsonShape(
+        {"type": "object", "properties": {"at": {"type": "string", "format": "date-time"}}}
+    )
+    answer = _run(_router(api, local, _view()), replace(_ask(), shape=shape))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert api.seen == []
+
+
+def test_without_an_api_peer_a_shape_nobody_can_check_is_still_answered_locally() -> None:
+    """With nowhere else to go, an unverified answer beats no answer — the filters' own rule."""
+    local = Leg("local")
+    shape = JsonShape({"type": "object", "properties": {"items": {"uniqueItems": True}}})
+    router = _router(ApiLeg("api"), local, _view(), peer=lambda: None)
+    answer = _run(router, replace(_ask(), shape=shape))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+
+
 def test_the_ask_that_does_not_fit_reaches_the_api_whole() -> None:
     """R13: no trimming and no relabelling — the middle tier gets the ask the caller made."""
     api, local = ApiLeg("api"), Leg("local")
