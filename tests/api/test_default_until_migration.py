@@ -60,6 +60,10 @@ async def test_open_situations_get_the_cores_default_once_and_nothing_else_chang
             situation = loaded[key]
             assert situation.until is not None
             assert situation.until_default, "the Core marks its own end (#1279 review F2)"
+            assert situation.times == seeded[key].times, (
+                "the backfill moves no last_changed: a plan must not read the Core's end as a "
+                "change to the entry and report a stale gap at upgrade (#1279 review F5)"
+            )
             ends.append(situation.until)
             timer = await state.get(v0.SPACE, until_timer_key(key))
             assert timer is not None

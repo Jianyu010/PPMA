@@ -6,7 +6,9 @@ ends before its plan does. So the Core marks its own default ``until_default``, 
 reads that mark (#1279 review F2). The pass that sets the default only covers what a model's answer
 created or changed after #1279 lands, so situations already open on the owner's install would stay
 off the exit check until the model next touched them. The owner's decision (#1279) is that they get
-the same default once, at start, through ``surface.primitives.set_until`` as the Core.
+the same default once, at start, through ``surface.primitives.set_until`` as the Core. It moves no
+``last_changed``: the end is the Core's attention, not a change to what the entry claims, so rule 16
+never reads the backfill as an edit made after the plan (#1279 review F5).
 
 Each entry is written with its ``until`` timer in one decision whose basis names the migration.
 Only situations no app owns qualify: rule 10 keeps an app's record for its app. The end is
@@ -67,7 +69,11 @@ async def backfill(state: StateReader, space: str, entries: Entries, now: dateti
         except SurfaceError:
             continue
         landed += 1
-        deltas.append(Delta(key=entry_key(changed.entry_id), value=changed.model_dump(mode="json")))
+        # The end is the Core's own attention, not a change to what the entry claims: keep the
+        # entry's own times, since the ``last_changed`` ``set_until`` stamps would read to rule 16
+        # as a change after the plan and report a stale gap at upgrade (#1279 review F5).
+        own = changed.model_copy(update={"times": entry.times})
+        deltas.append(Delta(key=entry_key(own.entry_id), value=own.model_dump(mode="json")))
         deltas.append(
             Delta(
                 key=until_timer_key(changed.entry_id),
