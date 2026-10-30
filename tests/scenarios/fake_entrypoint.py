@@ -20,10 +20,12 @@ import re
 import socket
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 from unittest.mock import patch
 
 from ppma.bootstrap import build
+from ppma_contracts.ids import ULID_PATTERN
 from ppma_contracts.ingest import MessageBatch
 from tests.api import helpers
 
@@ -100,6 +102,33 @@ async def _settled(app: Any) -> bool:
     return False
 
 
+def pinned_fields(value: dict[str, Any]) -> dict[str, Any]:
+    """The optional ``id``/``occurred_at`` an ``event`` step pins, validated.
+
+    A case pins them to prove idempotency and time integrity (#2047): the same id posted
+    twice is recorded once, and a late or out-of-order event keeps its own time instead of
+    the arrival time. Malformed pins are a case error, never silently dropped.
+    """
+    pinned: dict[str, Any] = {}
+    if "id" in value:
+        message_id = value["id"]
+        if not isinstance(message_id, str) or re.fullmatch(ULID_PATTERN, message_id) is None:
+            raise ValueError("event id must be a ULID")
+        pinned["id"] = message_id
+    if "occurred_at" in value:
+        raw = value["occurred_at"]
+        if not isinstance(raw, str):
+            raise ValueError("event occurred_at must be an ISO 8601 string")
+        try:
+            at = datetime.fromisoformat(raw)
+        except ValueError as exc:
+            raise ValueError("event occurred_at must be an ISO 8601 string") from exc
+        if at.tzinfo is None:
+            raise ValueError("event occurred_at must carry a timezone")
+        pinned["occurred_at"] = at
+    return pinned
+
+
 def _message(step: dict[str, Any]) -> Any | None:
     """The one message a replayable step posts; ``None`` for a step this profile cannot replay."""
     kind, value = next(iter(step.items()))
@@ -113,6 +142,7 @@ def _message(step: dict[str, Any]) -> Any | None:
             value["type"],
             app=source if isinstance(source, str) else "notes",
             payload=payload if isinstance(payload, dict) else {},
+            **pinned_fields(value),
         )
     return None
 

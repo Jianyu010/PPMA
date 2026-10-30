@@ -1,0 +1,29 @@
+id: duplicate-event-recorded-once
+title: The same event id posted twice is recorded once and the first fact stands
+# #2047 weekly edge: the envelope's id is an idempotency key (docs/contract.md §3). The replay
+# carries that id with a *different* payload, so a retried send must not overwrite the recorded
+# fact: identity wins and the first observation keeps its provenance. Fake row (D7): the
+# session seam runs for real and the canned agent decides for free, so the case runs offline
+# in make check and in the weekly fake lane at zero calls; it is rehearsal-grade evidence,
+# never a live-row observation.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - event: {app: notes, type: fake.duplicate, payload: {text: "first"}, id: "01J9Z7Y4W3V0A1B2C3D4E5F6G7"}
+  - wait: settled
+  - event: {app: notes, type: fake.duplicate, payload: {text: "second"}, id: "01J9Z7Y4W3V0A1B2C3D4E5F6G7"}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.duplicate, count: "==1"}
+  - ledger: {kind: event, type: fake.duplicate, where: {payload.text: "first"}, count: "==1"}
+  - ledger: {kind: event, type: fake.duplicate, where: {payload.text: "second"}, count: "==0"}
+source_tests:
+  - tests/runtime/ingress/test_doorbell.py
+  - tests/core/ingestor/test_overwrite_intent.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

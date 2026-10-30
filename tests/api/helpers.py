@@ -100,15 +100,21 @@ def event(
     app: str = "notes",
     payload: Mapping[str, Any] | None = None,
     causation_id: str | None = None,
+    id: str | None = None,
+    occurred_at: datetime | None = None,
 ) -> Message:
-    """An inbound app event (``kind="event"``)."""
+    """An inbound app event (``kind="event"``).
+
+    ``id`` and ``occurred_at`` default to a fresh ULID and now; a scenario step may pin
+    them to prove idempotency and time integrity (#2047).
+    """
     return Message(
-        id=new_ulid(),
+        id=id if id is not None else new_ulid(),
         kind=Kind.EVENT,
         type=type_,
         space=space,
         source=Source(app=app, app_version="0.1.0"),
-        occurred_at=datetime.now(UTC),
+        occurred_at=occurred_at if occurred_at is not None else datetime.now(UTC),
         causation_id=causation_id,
         payload=dict(payload or {}),
     )

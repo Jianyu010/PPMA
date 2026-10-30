@@ -7,6 +7,8 @@ plays the steps through the routes users run:
 
 - ``request: "<text>"`` -> ``POST /_local/requests``;
 - ``event: {app, type, payload}`` -> ``POST /v0/spaces/me/messages`` from a stand-in app;
+  an ``event`` may also pin ``id`` (a ULID) and ``occurred_at`` (a timezone-aware ISO 8601
+  string) to prove idempotency and time integrity (#2047);
 - ``import: [<fixture>, ...]`` -> ``POST /_local/imports``, each fixture checked in beside the case;
 - ``wait: settled`` -> the soak's settle barrier, with its stall watch.
 
@@ -47,7 +49,7 @@ from ppma.bootstrap import build
 from ppma.hyper_agent.ports import Agent
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl
 from tests.api import helpers
-from tests.scenarios.fake_entrypoint import COMPARE, COUNT, _message
+from tests.scenarios.fake_entrypoint import COMPARE, COUNT, _message, pinned_fields
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, _read_yaml, _within
 from tests.soak import driver, scenario
@@ -106,8 +108,13 @@ def _admit(case: Case, backend: str) -> None:
     for step in case.steps:
         kind, value = next(iter(step.items()))
         if kind == "event":
-            if not isinstance(value, dict) or set(value) - {"app", "type", "payload"}:
+            allowed = {"app", "type", "payload", "id", "occurred_at"}
+            if not isinstance(value, dict) or set(value) - allowed:
                 raise Unsupported("event keys")
+            try:
+                pinned_fields(value)  # a malformed pin blocks before any build, not mid-run
+            except ValueError as exc:
+                raise Unsupported(str(exc)) from exc
         elif kind == "wait":
             if value != "settled":
                 raise Unsupported("only wait: settled")
