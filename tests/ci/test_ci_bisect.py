@@ -8,6 +8,7 @@ import json
 import subprocess
 import urllib.error
 import zipfile
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -405,7 +406,7 @@ def test_a_failed_pull_lookup_still_comments_the_culprit(monkeypatch: pytest.Mon
 
     def call(method: str, path: str, body: Any = None) -> Any:
         if path.endswith("/pulls"):
-            raise urllib.error.HTTPError(path, 403, "Forbidden", {}, None)
+            raise urllib.error.HTTPError(path, 403, "Forbidden", Message(), None)
         return FakeGitHub.call(gh, method, path, body)
 
     monkeypatch.setattr(gh, "call", call)
