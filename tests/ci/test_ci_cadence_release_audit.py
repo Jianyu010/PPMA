@@ -160,9 +160,7 @@ def test_more_than_thirty_returned_weekly_refs_are_all_considered() -> None:
         }
         for day in range(1, 31)
     ]
-    gh.weekly.append(
-        {"ref": "refs/tags/weekly-2026-10-01", "object": {"type": "commit", "sha": B}}
-    )
+    gh.weekly.append({"ref": "refs/tags/weekly-2026-10-01", "object": {"type": "commit", "sha": B}})
     report = inspect(gh, source())
     assert report["weekly_checkpoint"]["tag"] == "weekly-2026-10-01"
     assert report["weekly_checkpoint"]["sha"] == B
