@@ -713,6 +713,21 @@ class WeeklyReceiptTests(unittest.TestCase):
                 }
                 assert self.fallback(json.dumps(report), outcome="failure") == report
 
+    def test_a_negative_verdict_keeps_the_observer_green(self) -> None:
+        """A validly observed FAIL/BLOCKED is evidence, not a workflow failure (#2155)."""
+        workflow = yaml.safe_load(
+            (
+                Path(__file__).resolve().parents[2] / ".github" / "workflows" / "weekly-proof.yml"
+            ).read_text(encoding="utf-8")
+        )
+        steps = workflow["jobs"]["inspect"]["steps"]
+        verify = next(step for step in steps if step.get("id") == "verify")
+        assert verify["continue-on-error"] is True
+        # outcome is read before continue-on-error applies, so the fail-closed
+        # fallback still sees "failure" for a nonzero verifier exit.
+        fallback = next(step for step in steps if step.get("id") == "fallback")
+        assert fallback["env"]["VERIFY_OUTCOME"] == "${{ steps.verify.outcome }}"
+
     def test_invalid_receipt_removed_if_fallback_publication_fails(self) -> None:
         """An ENOSPC/rename failure cannot upload an invalid old proof (F2)."""
         workflow = (
