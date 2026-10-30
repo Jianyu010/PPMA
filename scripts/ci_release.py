@@ -387,7 +387,7 @@ def _artifact_bytes(gh: GitHub, url: str) -> bytes:
     request.add_header("Authorization", f"Bearer {gh.token}")
     request.add_header("Accept", "application/vnd.github+json")
     with urllib.request.build_opener(_NoTokenBesides).open(request, timeout=60) as response:
-        return response.read()
+        return bytes(response.read())
 
 
 def collected_evidence(frozen: Frozen) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:

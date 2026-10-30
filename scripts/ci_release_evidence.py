@@ -90,7 +90,7 @@ def _load(text: str, yaml_suffix: bool) -> Any:
             return json.loads(text)
         except json.JSONDecodeError:
             return None
-    import yaml
+    import yaml  # type: ignore[import-untyped]  # The dev toolchain provides PyYAML (§6).
 
     try:
         return yaml.safe_load(text)
