@@ -96,6 +96,9 @@ def test_preflight_runs_the_deterministic_stages_first() -> None:
     assert upload["if"] == "${{ always() }}"
     assert "preflight-stage.json" in upload["with"]["path"]
     assert "summary.md" in upload["with"]["path"]
+    # The job gates soak, live and tag: an upload failure is not a stage failure (#2096 review F2).
+    assert upload["continue-on-error"] is True
+    assert upload["with"]["if-no-files-found"] == "warn"
 
 
 def test_the_live_stages_require_the_preflight() -> None:
@@ -105,6 +108,9 @@ def test_the_live_stages_require_the_preflight() -> None:
         assert "needs.preflight.result == 'success'" in jobs[job]["if"], job
     assert "night" in jobs["soak"]["needs"]
     assert "caps" in jobs["soak"]["needs"]
+    # A failed soak stops the chain: `!= 'skipped'` let live run after a `failure` (#2096 F1).
+    assert "needs.soak.result == 'success'" in jobs["live"]["if"]
+    assert "needs.soak.result != 'skipped'" not in jobs["live"]["if"]
 
 
 def test_the_report_and_the_tag_see_the_stage() -> None:

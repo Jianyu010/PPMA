@@ -810,7 +810,10 @@ These run in every PR's checks, with no model calls and no network:
     and its deterministic cases — before any job that spends a model call, and every live job
     requires their success. A failure there stops the cadence before a call is spent, and the
     stopped stage is recorded as a stage receipt (`stage`, `started_at`, `spent_calls`,
-    `skipped_reason`, `artifact_digest`) in the run summary and the run's artifacts. A stage that
+    `skipped_reason`, `artifact_digest`) in the run summary and the run's artifacts. The chain is
+    linear: each stage follows the success of the one before it, so a failed soak also stops the
+    live stage that follows rather than letting it spend its calls, and `success` — not
+    "anything but skipped" — is what a following stage requires. A stage that
     did not run is **not proven**: a skipped stage never counts as green, and it is labelled
     differently from a stage the owner turned off.
   - **Future M4 work.** Repeat-aware admission is part of the approved target, not current

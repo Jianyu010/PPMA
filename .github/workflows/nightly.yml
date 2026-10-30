@@ -259,7 +259,10 @@ jobs:
     needs: [night, check, missions-fake]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342): runners that never run PR code
-    timeout-minutes: 5
+    # F1/F2 of the review: the fetch and the record have their own two minutes each, and the
+    # receipt upload (never gating, `continue-on-error`) must not be what a 5-minute job timeout
+    # cuts off. A generous cap here is still far below the soak it gates.
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -298,15 +301,19 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           exit "$status"
 
+      # #2096 F2: the job's result is the stage verdict, nothing else. This job gates `soak`,
+      # `live` and `tag`, so an artifact-service hiccup must not block a night whose deterministic
+      # stages all passed — the same rule every other upload here follows (#900).
       - name: Publish the stage receipt
         if: ${{ always() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: preflight-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/preflight/preflight-stage.json
             ${{ runner.temp }}/preflight/summary.md
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
 
   #988 Stage B: only a real trusted Nightly may plan and call bounded E2E evidence.
@@ -781,10 +788,14 @@ jobs:
   live:
     name: Live model (synthetic inputs, real engine)
     needs: [soak, caps, preflight]
-    # `!cancelled()`, not `always()`: it still runs after a failed soak, but not in a run the
-    # `night` guard cancelled as a duplicate, whose soak is `cancelled`, not `skipped`
-    # (2026-10-25: the late schedule's duplicate ran every live test against the model, #1325).
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.soak.result != 'skipped'
+    # The chain is linear (#2096): a stage runs only when the stage before it passed, so a failed
+    # soak stops the night before the live tests spend their calls. `success`, not
+    # `!= 'skipped'`: a `failure` is not `skipped`, and the old test let every live test run
+    # after a failed soak. A run the `night` guard cancelled as a duplicate is `cancelled` here
+    # too, never run (2026-10-25: the late schedule's duplicate ran every live test against the
+    # model, #1325). An off soak still succeeds, so `SOAK_NIGHTLY=false` changes nothing: the
+    # live tests follow their own `LIVE_ON` gate.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.soak.result == 'success'
             && needs.preflight.result == 'success' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job runs every live test in order, so it must outlast the sum of their own outer waits:
