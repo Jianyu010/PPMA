@@ -67,7 +67,7 @@ def test_actual_weekly_ref_is_recorded_but_never_claimed_as_full_pass() -> None:
     assert report["weekly_checkpoint"]["state"] == "RECORDED_UNVERIFIED"
     assert report["biweekly_candidate"]["state"] == "BLOCKED"
     assert report["stable_release"]["state"] == "BLOCKED"
-    assert "stable tag is written" not in summary(report)
+    assert "No stable tag is written or approved" in summary(report)
 
 
 def test_canonical_frozen_candidate_is_still_not_release_authorization() -> None:
