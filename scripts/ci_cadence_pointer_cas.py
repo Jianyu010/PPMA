@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from http.client import HTTPException
 from typing import Any
 
 from scripts.ci_cadence import SHA, Decision
@@ -59,6 +60,7 @@ def attempt_cas(
     *,
     post_graphql: Callable[[Mapping[str, Any]], Any],
     read_pointer: Callable[[], str | None],
+    read_checkpoints: Callable[[], tuple[Mapping[str, str], bool]],
     repository_node_id: str,
     proof: Decision,
     checkpoint_refs: Mapping[str, str],
@@ -81,12 +83,41 @@ def attempt_cas(
         refs_complete=refs_complete,
         policy_approved=policy_approved,
     )
-    if decision.state == "PASS":
-        return decision  # Already points at the proved SHA: no network write.
-    if decision.reason != CAS_REQUIRED_REASON:
+    if decision.state != "PASS" and decision.reason != CAS_REQUIRED_REASON:
         return decision
     if not isinstance(decision.sha, str) or SHA.fullmatch(decision.sha) is None:
         return Decision("BLOCKED", "planner returned invalid CAS target")
+
+    def confirm() -> Decision:
+        # Both no-write retries and ambiguous writes need fresh observations.
+        try:
+            observed = read_pointer()
+            refs_after, complete_after = read_checkpoints()
+        except (OSError, ValueError, TypeError, RuntimeError, HTTPException):
+            return Decision("BLOCKED", "post-CAS evidence unavailable", decision.sha)
+        if observed != decision.sha:
+            return Decision("BLOCKED", "pointer differs from planned SHA", decision.sha)
+        verified = plan_latest_weekly_pass(
+            proof=proof,
+            checkpoint_refs=refs_after,
+            current_pointer_sha=observed,
+            current_is_ancestor=None,
+            refs_complete=complete_after,
+            policy_approved=policy_approved,
+        )
+        if verified.state != "PASS":
+            return Decision(
+                "BLOCKED", "newer checkpoint or incomplete post-CAS listing", decision.sha
+            )
+        return Decision(
+            "PASS",
+            "pointer and newest immutable checkpoint re-observed; no release authorization",
+            decision.sha,
+            decision.planned_ref,
+        )
+
+    if decision.state == "PASS":
+        return confirm()  # Idempotent event: no write, but still re-read.
     try:
         payload = cas_request(
             repository_node_id=repository_node_id,
@@ -95,23 +126,7 @@ def attempt_cas(
         )
     except ValueError:
         return Decision("BLOCKED", "invalid atomic CAS request", decision.sha)
-    # Caller supplies a trusted GraphQL transport; never retry a lost reply.
-    with suppress(OSError, ValueError, TypeError):
+    # Caller supplies a trusted transport; ambiguous replies are never retried.
+    with suppress(OSError, ValueError, TypeError, RuntimeError, HTTPException):
         post_graphql(payload)
-    try:
-        observed = read_pointer()
-    except (OSError, ValueError, TypeError):
-        observed = None
-    if observed == decision.sha:
-        return Decision(
-            "PASS",
-            "expected Weekly pointer observed after one atomic CAS; no release authorization",
-            decision.sha,
-            decision.planned_ref,
-        )
-    return Decision(
-        "BLOCKED",
-        "atomic CAS raced, failed or was unconfirmed; no retry or ref rollback",
-        decision.sha,
-        decision.planned_ref,
-    )
+    return confirm()
