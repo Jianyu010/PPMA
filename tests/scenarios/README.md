@@ -36,6 +36,19 @@ where `r` is 3 only for a validly bound performance pack and 1 otherwise); weekl
 are not summed, since their jobs have their own timeouts. A nightly or weekly floor is met only by
 a case that lists `linux` and either a live-row backend (`any`, `openai-compat`) or only `fake`.
 
+**Nightly impact selection (#2095).** `impact.yaml` maps repository path globs to scenario and
+case IDs; `check` rejects an unknown ID and a non-retired scenario no entry names. `run --impact`
+(nightly only) always keeps the protected core — every case with `anchor: true`, every case of a
+nightly-floor scenario and every deterministic `fake` case — adds whatever the changed paths name,
+and samples 25% of the rest from the candidate SHA. A 10% shadow sample of the live cases left out
+runs once, never counts toward the verdict, and a failure files or comments on one `source/nightly`
+`Selection missed (...)` issue. An unusable mapping, or a changed path no entry matches, selects
+every applicable case instead of a smaller set; weekly and biweekly run everything. Reproduce a
+night's plan offline with
+`python -m scripts.ci_scenario_select --candidate-sha <sha> --changed-paths-file changed.txt`.
+Add `anchor: true` only to a case the nightly must never drop: it is selection metadata and does
+not change `case_hash`.
+
 **Shaped steps and predicates** (`tests/scenarios/shapes.py`; the runner, #1284, executes them):
 
 | Kind | Shape | Meaning |

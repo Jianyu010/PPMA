@@ -2,6 +2,7 @@ id: synthetic-note
 title: Import synthetic note and continue work
 tier: nightly
 status: probation
+anchor: true  # #2095: the nightly's protected core never drops this case
 implementation: automated
 differs_by: state
 platforms: [linux, macos, windows]

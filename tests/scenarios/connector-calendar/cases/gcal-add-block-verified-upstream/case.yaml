@@ -2,6 +2,7 @@ id: gcal-add-block-verified-upstream
 title: An add_block executes upstream once and its echo is deduplicated
 tier: weekly
 status: probation
+anchor: true  # #2095: the nightly's protected core never drops this case
 # Executed by connector_entrypoint.py (#2050): a fresh PPMA on loopback (fake engine, zero
 # model calls) provisions the real gcal connector with its real manifest and a minted app
 # token; the case's request makes the fake engine issue one gcal.add_block, the connector

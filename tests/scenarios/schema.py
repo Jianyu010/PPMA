@@ -163,6 +163,9 @@ class Case(StrictModel):
     quarantine: Quarantine | None = None
     retired_reason: str | None = None
     fixtures: list[str] = Field(default_factory=list)
+    # #2095: the protected core the nightly impact selection always runs. Selection metadata,
+    # not case semantics, so it never changes ``case_hash`` below.
+    anchor: bool = False
 
     @field_validator("id")
     @classmethod
@@ -238,6 +241,42 @@ class Case(StrictModel):
         return self
 
 
+class ImpactEntry(StrictModel):
+    """One impact rule: repository path globs and the reservoir identities they select.
+
+    An entry with no ``scenarios`` or ``cases`` records a path that is known to need no
+    selection (documentation, for example), so a change there is not an unknown path.
+    """
+
+    paths: list[str] = Field(min_length=1)
+    scenarios: list[str] = Field(default_factory=list)
+    cases: list[str] = Field(default_factory=list)
+
+    @field_validator("paths")
+    @classmethod
+    def valid_paths(cls, value: list[str]) -> list[str]:
+        """Keep globs repository-relative and free of traversal or platform separators."""
+        if len(value) != len(set(value)):
+            raise ValueError("duplicate path globs")
+        for pattern in value:
+            if (
+                not pattern.strip()
+                or pattern.startswith("/")
+                or "\\" in pattern
+                or "\x00" in pattern
+                or any(part == ".." for part in pattern.split("/"))
+            ):
+                raise ValueError(f"invalid repository path glob: {pattern!r}")
+        return value
+
+
+class ImpactMap(StrictModel):
+    """The checked-in map from changed repository paths to scenario and case IDs (#2095)."""
+
+    version: Literal[1]
+    entries: list[ImpactEntry] = Field(min_length=1)
+
+
 class ValidationProblem(ValueError):
     """Malformed, missing or unsafe reservoir input."""
 
@@ -267,6 +306,52 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValidationProblem(f"{path}: expected YAML mapping")
     return cast(dict[str, Any], value)
+
+
+def load_impact(
+    root: Path, entries: list[tuple[Scenario, list[tuple[Case, str]]]]
+) -> tuple[ImpactMap, str]:
+    """Read and validate ``impact.yaml`` against the reservoir (#2095).
+
+    The mapping is validated offline like every other reservoir file: unknown IDs and a
+    scenario with no mapping are errors, so a rename or a new scenario cannot silently
+    fall out of the nightly's impact selection. The returned digest is over the exact
+    checked-in bytes, so a run can name the mapping it used.
+    """
+    path = root / "impact.yaml"
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ValidationProblem(f"{path}: {exc}") from exc
+    try:
+        mapping = ImpactMap.model_validate(_read_yaml(path))
+    except ValidationError as exc:
+        raise ValidationProblem(f"{path}: {exc}") from exc
+    known_scenarios = {scenario.id for scenario, _ in entries}
+    known_cases = {f"{scenario.id}/{case.id}" for scenario, cases in entries for case, _ in cases}
+    problems: list[str] = []
+    covered: set[str] = set()
+    for entry in mapping.entries:
+        for scenario_id in entry.scenarios:
+            if scenario_id not in known_scenarios:
+                problems.append(f"unknown scenario {scenario_id!r}")
+            else:
+                covered.add(scenario_id)
+        for identity in entry.cases:
+            if identity not in known_cases:
+                problems.append(f"unknown case {identity!r}")
+            else:
+                covered.add(identity.partition("/")[0])
+    missing = [
+        scenario.id
+        for scenario, _ in entries
+        if scenario.status != "retired" and scenario.id not in covered
+    ]
+    if missing:
+        problems.append("scenarios with no impact mapping: " + ", ".join(sorted(missing)))
+    if problems:
+        raise ValidationProblem(f"{path}: " + "; ".join(sorted(problems)))
+    return mapping, hashlib.sha256(raw).hexdigest()
 
 
 def _within(root: Path, source: Path, name: str) -> Path:
@@ -330,6 +415,8 @@ def _semantic_hash(
         "retired_reason",
         "implementation",
         "source_tests",
+        # #2095: an anchor only says the nightly always runs the case; it is not behaviour.
+        "anchor",
     }
     if without_identity:
         # A second case is not independent merely because its label, cadence,

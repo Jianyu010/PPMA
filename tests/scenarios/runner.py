@@ -23,10 +23,19 @@ from time import monotonic_ns
 from typing import Any
 from urllib.parse import quote, quote_plus, unquote, urlsplit
 
+from scripts.ci_scenario_select import applicable_rows, select
 from tests.scenarios import case_checks, invariants
 from tests.scenarios.child_usage import wait_with_child_usage
 from tests.scenarios.observed_usage import observed_inference_usage
-from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
+from tests.scenarios.schema import (
+    BACKENDS,
+    TIERS,
+    Case,
+    Scenario,
+    ValidationProblem,
+    load_impact,
+    load_reservoir,
+)
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 # Owner #1283 D8: every Weekly/Biweekly case has three independent attempts.
@@ -877,6 +886,9 @@ def run(
     gui: bool = False,
     verify_runner: bool = False,
     cancelled: Callable[[], bool] | None = None,
+    impact: bool = False,
+    changed_paths: Iterable[str] = (),
+    last_green_sha: str | None = None,
 ) -> int:
     """Emit a bounded redacted receipt even when no case can be executed."""
     stop = cancelled if cancelled is not None else (lambda: False)
@@ -912,6 +924,8 @@ def run(
         "stable_release": "NOT_AUTHORIZED",
         "d9_invariants": "NOT_VERIFIED",
         "case_invariants": "NOT_VERIFIED",
+        # A shadow failure names a selection miss; it never decides this run (#2095).
+        "shadow_findings": [],
     }
     try:
         _write_report(out, report)
@@ -952,29 +966,59 @@ def run(
             report["reason"] = "legacy scenario artifacts present; use a fresh out"
             return 2
         entries = load_reservoir(selected_root)
-        selected = [
-            (scenario, case, digest)
-            for scenario, cases in entries
-            if scenario.status == "active"
-            for case, digest in cases
-            if case.status not in ("retired", "quarantined")
-            and TIERS.index(case.tier) <= TIERS.index(tier)
-            and platform in case.platforms
-            and backend_applies(case.backends, backend)
-            # A `ui: web` case drives Chromium from the opt-in `gui` group (§5.2), which only
-            # the GUI lane installs: without `--gui` such a case is never selected, so a general
-            # fake job cannot report it BLOCKED for a browser it does not have (#1293 F7).
-            and (gui or case.setup.get("ui") != "web")
-        ]
+        # §8.2's platform/backend/tier filter, shared with the standalone selector so a
+        # nightly impact plan names exactly the rows the run can execute (#2095).
+        rows = applicable_rows(entries, tier=tier, platform=platform, backend=backend, gui=gui)
+        selected = rows
+        shadow_rows: list[tuple[Scenario, Case, str]] = []
+        if impact:
+            # Impact selection is a nightly capability. Weekly and biweekly must run every
+            # applicable case, so asking for a subset there would be a silent coverage cut.
+            if tier != "nightly":
+                report["reason"] = "impact selection is a nightly-only mode"
+                return 2
+            mapping = None
+            mapping_digest = None
+            problems: list[str] = []
+            try:
+                mapping, mapping_digest = load_impact(selected_root, entries)
+            except ValidationProblem as exc:
+                # Fail open: the map is a selection aid, not evidence, so an unusable one
+                # must widen the run to every applicable case instead of blocking a night.
+                problems.append(f"impact mapping unusable: {exc}")
+            selection = select(
+                rows,
+                tier=tier,
+                platform=platform,
+                backend=backend,
+                candidate_sha=sha,
+                last_green_sha=last_green_sha,
+                changed_paths=list(changed_paths),
+                mapping=mapping,
+                mapping_digest=mapping_digest,
+                max_calls=max_calls,
+                problems=problems,
+            )
+            report["selection"] = selection
+            if selection["state"] != "OK":
+                report["reason"] = f"impact selection blocked: {selection['reason']}"
+                return 2
+            chosen = set(selection["selected"])
+            shadow = set(selection["shadow"])
+            selected = [row for row in rows if f"{row[0].id}/{row[1].id}" in chosen]
+            shadow_rows = [row for row in rows if f"{row[0].id}/{row[1].id}" in shadow]
         repeats = report["repeats_per_case"]
         # Nightly reserves its one predicate retry per case (spec §7.2); the checked-in nightly
         # budget already counts twice each case. Reserving it here keeps the hard cap honest.
         retry_reserve = 1 if tier == "nightly" else 0
         # Reserve every repeat before starting any child or spending model calls.
+        # The shadow sample spends real calls, so it is reserved here too, before any child
+        # starts; it runs one attempt and is never retried.
         budget = (
             0
             if backend == "fake"
             else sum(case.budget.calls * (repeats + retry_reserve) for _, case, _ in selected)
+            + sum(case.budget.calls for _, case, _ in shadow_rows)
         )
         report["selected_cases"] = len(selected)
         report["planned_attempts"] = len(selected) * repeats
@@ -1108,11 +1152,43 @@ def run(
             report["case_verdicts"] = verdicts
             if verdicts[-1]["state"] != "PASS" and not rate_bar:
                 break
+        # The shadow sample: live cases the selection left out, run once without a retry.
+        # Their rows carry ``role: shadow`` and never enter ``verdicts``, so a shadow failure
+        # cannot redden the night; it only names a case the mapping should have selected.
+        for scenario, case, digest in shadow_rows:
+            if stop():
+                report["cancelled"] = True
+                break
+            observation = _record_attempt(
+                root=root,
+                out=out,
+                report=report,
+                evidence_root=evidence_root,
+                scenario=scenario,
+                case=case,
+                digest=digest,
+                agent=agent,
+                model=model,
+                backend=backend,
+                platform=platform,
+                repeat=1,
+                retry=0,
+            )
+            observation["role"] = "shadow"
+            if observation["state"] != "OBSERVED_PASS":
+                report["shadow_findings"].append(f"{scenario.id}/{case.id}")
+        if impact:
+            report["shadow_cases"] = [
+                f"{scenario.id}/{case.id}" for scenario, case, _ in shadow_rows
+            ]
         if stop():
             # A signal that arrived while the last attempt ran is still a stop request; the
             # run must not report a completed pass because its check happened one slot late.
             report["cancelled"] = True
         observations = report["cases"]
+        # A shadow attempt is a real observation but not a decision, so it never downgrades
+        # the run's D9/case-invariant verdict; it is reported under `shadow_findings` instead.
+        decided = [item for item in observations if item.get("role") != "shadow"]
         report["case_verdicts"] = verdicts
         counted = [item for item in verdicts if item["counts"]]
         report["counted_cases"] = len(counted)
@@ -1137,7 +1213,7 @@ def run(
             and all(
                 isinstance(item.get("d9_invariants"), dict)
                 and item["d9_invariants"].get("state") == "VERIFIED"
-                for item in observations
+                for item in decided
             )
             else "NOT_VERIFIED"
         )
@@ -1150,7 +1226,7 @@ def run(
             and all(
                 isinstance(item.get("case_invariants"), dict)
                 and item["case_invariants"].get("state") == "VERIFIED"
-                for item in observations
+                for item in decided
             )
             else "NOT_VERIFIED"
         )

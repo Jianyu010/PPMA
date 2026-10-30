@@ -14,7 +14,7 @@ from typing import Any
 from tests.scenarios.distill import distill, write_draft
 from tests.scenarios.manual import load_manual_cases
 from tests.scenarios.runner import run
-from tests.scenarios.schema import ValidationProblem, load_reservoir
+from tests.scenarios.schema import ValidationProblem, load_impact, load_reservoir
 
 
 def _install_cancel_handlers() -> Callable[[], bool]:
@@ -65,6 +65,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="refuse to run unless the session probe confirms --platform (#1286)",
     )
+    parser.add_argument(
+        "--impact",
+        action="store_true",
+        help="nightly only: run the impact-selected core plus a shadow sample (#2095)",
+    )
+    parser.add_argument(
+        "--changed-paths-file",
+        type=Path,
+        help="repository-relative paths changed since --last-green-sha, one per line",
+    )
+    parser.add_argument("--last-green-sha", help="the last fully green Nightly's SHA")
     parser.add_argument("--out", type=Path)
     parser.add_argument(
         "recording", type=Path, nargs="?", help="export zip of a recorded manual run (distill)"
@@ -111,6 +122,17 @@ def main(argv: list[str] | None = None) -> int:
                 "run requires --tier, --agent, --agent-model, --backend, "
                 "--platform, --max-calls and --out"
             )
+        changed: list[str] = []
+        if args.changed_paths_file is not None:
+            try:
+                changed = [
+                    line.strip()
+                    for line in args.changed_paths_file.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            except OSError as exc:
+                print(f"scenario run: changed paths unreadable: {exc}", file=sys.stderr)
+                return 2
         cancelled = _install_cancel_handlers()
         code = run(
             root=Path(__file__).resolve().parents[2],
@@ -126,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
             gui=args.gui,
             verify_runner=args.verify_runner,
             cancelled=cancelled,
+            impact=args.impact,
+            changed_paths=changed,
+            last_green_sha=args.last_green_sha,
         )
         # A signal that lands after the runner's last poll (during its final fsync, say) is
         # still a stop request: the caller must never read a cancelled run as a success.
@@ -137,10 +162,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"scenario reservoir: {exc}", file=sys.stderr)
         return 1
     if args.command == "check":
+        try:
+            impact, digest = load_impact(args.root.resolve(), entries)
+        except ValidationProblem as exc:
+            print(f"scenario impact: {exc}", file=sys.stderr)
+            return 1
         count = sum(len(cases) for _, cases in entries)
         print(
             f"scenario reservoir: {len(entries)} scenarios, {count} cases and "
             f"{len(manuals)} manual checklists valid"
+        )
+        print(
+            f"scenario impact: {len(impact.entries)} entries cover every scenario "
+            f"(sha256 {digest[:16]})"
         )
     else:
         print("# PPMA regression reservoir (generated from main's scenario tree)\n")
