@@ -38,8 +38,12 @@ SIGNOFF_PREFIX = "manual-signoff-"
 SIGNOFF_SCHEMA = "ppma-manual-signoff-v1"
 MAX_ARTIFACTS = 400
 MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
+TRUSTED_REPOSITORY = "Jianyu010/PPMA"
+TRUSTED_NIGHTLY = ".github/workflows/nightly.yml"
+TRUSTED_SIGNOFF = ".github/workflows/manual-signoff.yml"
 
 Download = Callable[[str], bytes]
+RunMetadata = Callable[[int], Mapping[str, Any]]
 """Fetches an Actions artifact archive by its ``archive_download_url``."""
 
 
@@ -107,6 +111,53 @@ def _name_matches(name: str, sha: str) -> bool:
     return name.startswith(SIGNOFF_PREFIX) and name.split("-")[2:3] == [sha]
 
 
+def _trusted_producer(
+    artifact: Mapping[str, Any], *, is_receipt: bool, run_metadata: RunMetadata | None
+) -> bool:
+    """An artifact digest is evidence only from an authenticated trusted-main workflow run."""
+    source = artifact.get("workflow_run")
+    if not isinstance(source, Mapping) or run_metadata is None:
+        return False
+    run_id = source.get("id")
+    if type(run_id) is not int:
+        return False
+    try:
+        run = run_metadata(run_id)
+    except (OSError, ValueError, urllib.error.URLError):
+        return False
+    if not isinstance(run, Mapping):
+        return False
+    repository = run.get("repository")
+    head_repository = run.get("head_repository")
+    if not isinstance(repository, Mapping) or not isinstance(head_repository, Mapping):
+        return False
+    if (
+        run.get("id") != run_id
+        or run.get("head_branch") != "main"
+        or source.get("head_branch") != "main"
+        or run.get("head_sha") != source.get("head_sha")
+        or run.get("status") != "completed"
+        or run.get("conclusion") != "success"
+        or repository.get("full_name") != TRUSTED_REPOSITORY
+        or head_repository.get("full_name") != TRUSTED_REPOSITORY
+        or repository.get("id") != source.get("repository_id")
+        or head_repository.get("id") != source.get("head_repository_id")
+    ):
+        return False
+    if is_receipt:
+        return run.get("path") == TRUSTED_NIGHTLY and run.get("event") in {
+            "schedule",
+            "workflow_dispatch",
+        }
+    actor = run.get("actor")
+    return (
+        run.get("path") == TRUSTED_SIGNOFF
+        and run.get("event") == "workflow_dispatch"
+        and isinstance(actor, Mapping)
+        and actor.get("login") == "Jianyu010"
+    )
+
+
 def collect(
     *,
     frozen_sha: str,
@@ -115,6 +166,7 @@ def collect(
     manifest: Any,
     listed: Sequence[Mapping[str, Any]],
     fetch: Download,
+    run_metadata: RunMetadata | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Judge a frozen candidate from authenticated artifacts and return the release rows."""
     if (
@@ -144,6 +196,8 @@ def collect(
         if not isinstance(url, str) or artifact.get("expired") is True:
             continue
         is_receipt = name.startswith(RECEIPT_PREFIX)
+        if not _trusted_producer(artifact, is_receipt=is_receipt, run_metadata=run_metadata):
+            continue
         try:
             payload = fetch(url)
         except (urllib.error.URLError, OSError, TimeoutError):
