@@ -536,7 +536,7 @@ def test_the_card_shows_what_routing_did_beside_the_switch() -> None:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to read the reason's words")
 def test_every_switch_reason_has_words_and_only_a_failure_is_called_one() -> None:
-    """#773 §16: all nine reasons are worded, in the two buckets the counters already keep."""
+    """#773 §16: every declared reason is worded in the bucket the counters already keep."""
     module = (ASSET / "preference.js").as_uri()
     script = f"""
       const rules = await import({json.dumps(module)});
@@ -548,9 +548,9 @@ def test_every_switch_reason_has_words_and_only_a_failure_is_called_one() -> Non
       }}));
     """
     answer = _run_node(script)
-    # The port is the list to keep up with: a tenth reason added there fails here, not in the card.
+    # The port is the list to keep up with: a new reason added there fails here, not in the card.
     assert set(answer["failures"]) | set(answer["filters"]) == set(get_args(SwitchReason))
-    # §16's own split — five transport causes, four step-2 filters — and no name in both buckets.
+    # §16's own split — five transport causes and pre-call filters, with no name in both buckets.
     assert answer["failures"] == ["error", "not-cleared", "out-of-time", "timeout", "unreachable"]
     assert answer["filters"] == [
         "no-media",
@@ -558,21 +558,21 @@ def test_every_switch_reason_has_words_and_only_a_failure_is_called_one() -> Non
         "text-dropped",
         "too-large",
         "too-slow",
+        "unverifiable",
     ]
     for name, sentence in answer["sentences"].items():
         assert sentence.endswith("."), name
         # A filter is a decision taken before anything is sent, so only a failure may say so.
         assert sentence.startswith("Last failure: ") == (name in answer["failures"]), name
-    # No machine spelling reaches the owner: the four filter names are hyphenated and never appear
-    # as themselves in any sentence, their own included ("was too long for the local model" was).
+    # No machine spelling reaches the owner: filter names never appear as themselves in a sentence.
     for sentence in answer["sentences"].values():
         assert not any(name in sentence for name in answer["filters"]), sentence
-    # Nine reasons, nine sentences: two that read alike would hide one of them behind the other.
-    assert len(set(answer["sentences"].values())) == 10
+    # Every reason has a distinct sentence: two that read alike would hide one behind the other.
+    assert len(set(answer["sentences"].values())) == len(answer["sentences"])
 
 
 def test_the_skipped_local_model_is_explained_in_chinese() -> None:
-    """#946: the four filter sentences are translated, and the failure wording of one is gone."""
+    """#946: local-skip sentences are translated, and the failure wording of one is gone."""
     zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
     pairs = [
         (
@@ -590,6 +590,10 @@ def test_the_skipped_local_model_is_explained_in_chinese() -> None:
         (
             "Last local skip: the text exceeded one message.",
             "上次跳过本地：文本过长。",  # noqa: RUF001
+        ),
+        (
+            "Last local skip: this answer shape could not be verified.",
+            "上次跳过本地：无法验证此回答结构。",  # noqa: RUF001
         ),
     ]
     for key, value in pairs:

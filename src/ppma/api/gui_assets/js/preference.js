@@ -34,7 +34,7 @@ export const FAILURE_WORDS = {
 /**
  * Why the local model was never asked, as whole sentences of their own (§20 R13, §10.3 step 2).
  *
- * These four are decided before anything is sent, so none is a failure and none is worded as one.
+ * These reasons are decided before anything is sent, so none is a failure and none is worded as one.
  * Each is recorded only when the API then answered — the local model was dropped from the order,
  * not tried and broken — so every sentence here is true as written.
  */
@@ -44,6 +44,7 @@ export const FILTER_WORDS = {
   "too-slow": "Last local skip: observed answers exceeded the attempt budget.",
   "text-dropped": "Last local skip: the text exceeded one message.",
   "not-qualified": "Last local skip: this task has not passed its quality checks.",
+  unverifiable: "Last local skip: this answer shape could not be verified.",
 };
 
 /**
