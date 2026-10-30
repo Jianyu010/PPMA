@@ -690,6 +690,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   `runtime/outbound_github.py`, applies the patch to its base, pushes `ppma/mission/<dispatch>`
   and opens a **draft** pull request with the owner's `PPMA_GITHUB_TOKEN`; the mission never holds
   that token, and PPMA never merges or force-pushes.
+  The legacy dispatch runner also retains completed result files through Core before review
+  and workspace cleanup (#2128). Their file references stay on the dispatch record, so the
+  same artifact reader and delivery service work after cleanup; a file-store failure becomes
+  a failed result rather than a completed mission with lost outputs.
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions, the Worker key the dispatch runs on. The Core decides it; the Runtime assembles it.
   Missions get context as data in the envelope and never read memory.
