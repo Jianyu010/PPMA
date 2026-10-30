@@ -1,0 +1,219 @@
+"""Strict zero-network refusals for the #1284 read-only release inventory."""
+
+from __future__ import annotations
+
+import json
+import socket
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from scripts.ci_cadence import candidate_manifest
+from scripts.ci_cadence_release_audit import inspect, summary
+
+A, B = "a" * 40, "b" * 40
+PINS = {
+    key: "c" * 64
+    for key in (
+        "fixtures",
+        "scenarios",
+        "dependencies",
+        "backend",
+        "model",
+        "judge",
+        "test_spec_revision",
+    )
+}
+CUTOFF = "2026-11-03T15:00:00+00:00"
+
+
+def _manifest() -> str:
+    value = candidate_manifest(sha=B, cutoff_at=CUTOFF, pins=PINS)
+    assert value is not None
+    return value
+
+
+MANIFEST = _manifest()
+
+
+class FakeGitHub:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.weekly: list[dict[str, Any]] = [
+            {
+                "ref": "refs/tags/weekly-2026-10-29",
+                "object": {"type": "commit", "sha": A},
+            }
+        ]
+        self.candidates: list[dict[str, Any]] = []
+        self.tag: dict[str, Any] = {
+            "tag": "biweekly-candidate-2026-11-03",
+            "object": {"type": "commit", "sha": B},
+            "message": MANIFEST + "\n",
+        }
+
+    def call(self, method: str, path: str) -> Any:
+        assert method == "GET", "an audit must not create, update or delete refs"
+        self.calls.append((method, path))
+        if path == "/git/matching-refs/tags/weekly-":
+            return self.weekly
+        if path == "/git/matching-refs/tags/biweekly-candidate-":
+            return self.candidates
+        if path == "/git/ref/tags/biweekly-candidate-2026-11-03":
+            return self.candidates[0]
+        if path == "/git/tags/" + ("d" * 40):
+            return self.tag
+        if path == "/git/tags/" + ("e" * 40):
+            return {
+                "tag": "weekly-2026-10-29",
+                "object": {"type": "commit", "sha": A},
+            }
+        raise AssertionError(f"unexpected API path: {path}")
+
+    def frozen(self) -> None:
+        self.candidates = [
+            {
+                "ref": "refs/tags/biweekly-candidate-2026-11-03",
+                "object": {"type": "tag", "sha": "d" * 40},
+            }
+        ]
+
+
+def source() -> dict[str, Any]:
+    return {"latest_proven_nightly": {"state": "PASS", "sha": A, "run_id": 17, "attempt": 2}}
+
+
+def test_actual_weekly_ref_is_recorded_but_never_claimed_as_full_pass() -> None:
+    gh = FakeGitHub()
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["tag"] == "weekly-2026-10-29"
+    assert report["weekly_checkpoint"]["sha"] == A
+    assert report["weekly_checkpoint"]["state"] == "RECORDED_UNVERIFIED"
+    assert report["biweekly_candidate"]["state"] == "BLOCKED"
+    assert report["stable_release"]["state"] == "BLOCKED"
+    assert "No stable tag is written or approved" in summary(report)
+
+
+def test_canonical_frozen_candidate_is_still_not_release_authorization() -> None:
+    gh = FakeGitHub()
+    gh.frozen()
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["biweekly_candidate"]["sha"] == B
+    assert len(report["biweekly_candidate"]["manifest_sha256"]) == 64
+    assert report["biweekly_candidate"]["state"] == "RECORDED_UNVERIFIED"
+    assert report["stable_release"]["state"] == "BLOCKED"
+    assert all(method == "GET" for method, _ in gh.calls)
+
+
+def test_invalid_newer_weekly_tag_cannot_fall_back_to_older_green() -> None:
+    gh = FakeGitHub()
+    gh.weekly.append(
+        {
+            "ref": "refs/tags/weekly-2026-13-01",
+            "object": {"type": "commit", "sha": B},
+        }
+    )
+    assert inspect(gh, source())["weekly_checkpoint"]["state"] == "BLOCKED"
+
+
+def test_invalid_newest_weekly_object_never_looks_like_proof() -> None:
+    gh = FakeGitHub()
+    gh.weekly.append(
+        {
+            "ref": "refs/tags/weekly-2026-10-30",
+            "object": {"type": "tree", "sha": B},
+        }
+    )
+    assert inspect(gh, source())["weekly_checkpoint"]["state"] == "BLOCKED"
+
+
+def test_annotated_weekly_ref_is_dereferenced_without_promotion() -> None:
+    gh = FakeGitHub()
+    gh.weekly[0]["object"] = {"type": "tag", "sha": "e" * 40}
+    report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["sha"] == A
+    assert report["weekly_checkpoint"]["state"] == "RECORDED_UNVERIFIED"
+    assert ("GET", "/git/tags/" + "e" * 40) in gh.calls
+
+
+def test_future_weekly_ref_cannot_hide_a_completed_checkpoint() -> None:
+    gh = FakeGitHub()
+    gh.weekly.append(
+        {
+            "ref": "refs/tags/weekly-2099-01-01",
+            "object": {"type": "commit", "sha": B},
+        }
+    )
+    assert inspect(gh, source())["weekly_checkpoint"]["state"] == "BLOCKED"
+
+
+def test_more_than_thirty_returned_weekly_refs_are_all_considered() -> None:
+    # The Git matching-refs API returns the matching array, not a paginated
+    # list; process every returned item rather than stopping after 30.
+    gh = FakeGitHub()
+    gh.weekly = [
+        {
+            "ref": f"refs/tags/weekly-2026-09-{day:02d}",
+            "object": {"type": "commit", "sha": A},
+        }
+        for day in range(1, 31)
+    ]
+    gh.weekly.append({"ref": "refs/tags/weekly-2026-10-01", "object": {"type": "commit", "sha": B}})
+    report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["tag"] == "weekly-2026-10-01"
+    assert report["weekly_checkpoint"]["sha"] == B
+
+
+def test_forged_candidate_manifest_and_wrong_sha_fail_closed() -> None:
+    gh = FakeGitHub()
+    gh.frozen()
+    gh.tag["message"] = json.dumps({"sha": A, "cutoff": CUTOFF, "pins": PINS})
+    assert inspect(gh, source())["biweekly_candidate"]["state"] == "BLOCKED"
+    gh.tag["message"] = MANIFEST + "\n"
+    gh.tag["object"]["sha"] = A
+    assert inspect(gh, source())["biweekly_candidate"]["state"] == "BLOCKED"
+
+
+def test_no_refs_and_no_nightly_are_not_green() -> None:
+    gh = FakeGitHub()
+    gh.weekly = []
+    report = inspect(gh, {"latest_proven_nightly": {"state": "PASS", "sha": "short"}})
+    assert all(
+        report[key]["state"] == "BLOCKED"
+        for key in (
+            "latest_proven_nightly",
+            "weekly_checkpoint",
+            "biweekly_candidate",
+            "stable_release",
+        )
+    )
+
+
+def test_api_outage_never_promotes_and_never_leaks_exception_text() -> None:
+    gh = FakeGitHub()
+
+    def broken(method: str, path: str) -> Any:
+        raise OSError("Authorization: Bearer private-token")
+
+    gh.call = broken  # type: ignore[method-assign]
+    report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+    assert report["biweekly_candidate"]["state"] == "BLOCKED"
+    assert "private-token" not in summary(report)
+    assert "private-token" not in json.dumps(report)
+
+
+def test_workflow_runs_inventory_on_trusted_main_without_ref_write() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
+    ).read_text()
+    assert "ci_cadence_release_audit.py" in workflow
+    assert "--nightly-report" in workflow
+    assert "promotion.json" in workflow
+    assert "contents: read" in workflow
+    inventory = workflow.split(
+        "name: Inventory recorded Weekly and frozen candidate refs (read-only)", 1
+    )[1].split("- name:", 1)[0]
+    assert "continue-on-error: true" in inventory

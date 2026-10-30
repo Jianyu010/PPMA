@@ -1,1 +1,0 @@
-- 2026-10-29 — **PR rerun and preview identity (#2003, #2006)**: Gate evidence distinguishes same-suite reruns from same-named jobs in other suites; missing identities remain conservative. Failed publication previews preserve the adopted receipt's target and ID while discovery retains valid inbox arguments.

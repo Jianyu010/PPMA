@@ -12,6 +12,10 @@ upstream and unchanged:
   publish.py             --repo defaults to Jianyu010/PPMA; board-config.json
                          is read as UTF-8; a --history store, one per repository,
                          is read and extended on every collection (#1468)
+  server.py              serves the site as upstream does, and answers /api/run:
+                         the overview page's two buttons dispatch a Nightly or a
+                         Weekly run with the token the unit reads from its
+                         EnvironmentFile, behind a header and same-origin guard (#2112)
   gsb/config.py          Config.repo defaults to Jianyu010/PPMA
   gsb/github.py          a response cut short while it is read is a retryable
                          network failure, not a crash of the whole collection
@@ -48,9 +52,11 @@ upstream and unchanged:
                          upstream-only empty sections
                          also shows separately attributed main/PR pytest case
                          counts on the overview, CI and Tests pages (#1837)
-  static/index.html      E2E tab JS/CSS cache version bump
+                         and the overview's one-click Nightly/Weekly buttons, which
+                         only appear where GET /api/run answers (#2112)
+  static/index.html      JS/CSS cache version bumps
   static/style.css       morning card styles, the stored days' proportional blocks and
-                         legend, and the lane cadence label
+                         legend, the lane cadence label, and the run panel's rows
 
   gsb/collection_health.py  new: evidence-only public snapshot of per-lane coverage,
                             incremental history, observed API quotas and section status (#1739)
@@ -65,6 +71,7 @@ tests/test_nightly_duplicate.py,
 gsb/ppma_e2e.py, tests/test_ppma_e2e.py,
 gsb/ci_pytest.py, tests/test_ci_pytest.py,
 tests/test_person_lifecycle.py,
+tests/test_server_run.py,
 UPSTREAM.md and this NOTICE are new files.
 
 UPSTREAM.md records the pin, the copied files and the patches for re-vendoring.

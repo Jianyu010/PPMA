@@ -45,7 +45,7 @@ CADENCE_STEPS = {
         "Execute every applicable Weekly scenario",
         "Full live-model soak (make soak)",
         "Full live system tests (make live)",
-        "Publish redacted Weekly receipt (no raw model transcripts)",
+        "Publish redacted Weekly receipt and bounded soak checks (no raw model transcripts)",
     ),
     "weekly_fake": (
         "Execute zero-model-call Weekly fake cases",

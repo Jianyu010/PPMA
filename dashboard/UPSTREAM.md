@@ -94,6 +94,17 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
     cannot produce a green case count. This is not the sum of all `make check` targets or
     an attestation of real external-App E2E.
 
+18. `server.py`, `static/app.js`, `static/style.css`, `static/index.html`: #2112 adds the overview's
+    two one-click buttons. `server.py` keeps serving the site and also answers `GET /api/run` (each
+    lane's latest run, and whether this copy may dispatch) and `POST /api/run` (dispatch one lane on
+    `--ref`), with the token read from the unit's `EnvironmentFile` — it travels in the Authorization
+    header only, never in a URL, a log line or a response. The POST needs `X-PPMA-Run: 1`, JSON, and a
+    same-origin `Origin`, which a form or a cross-site fetch cannot supply; a lane with a run already
+    in progress answers 409 instead of queueing a second one. The nightly lane is dispatched with
+    `inputs.night=true`, because `nightly.yml` gates every job on `schedule || inputs.night`. The page
+    builds the panel from `GET /api/run`, so a copy without that endpoint (the local static preview,
+    any published site) shows no button at all.
+
 ## Added, not patched
 
 - `board-config.ppma.json`: PPMA's workflows, branch line and self-deployment mapping. The
@@ -116,6 +127,8 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
   and strict offline negative tests (patch 15).
 - `gsb/ci_pytest.py`, `tests/test_ci_pytest.py`: verified, scoped CI pytest case-count
   projection and its negative tests (patch 17).
+- `tests/test_server_run.py`: the dispatch endpoint's guards, its two lane payloads, and the HTTP
+  wrapper (patch 18).
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
   this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 
