@@ -251,6 +251,43 @@ def test_budget_table_reserves_the_retry() -> None:
     assert record["budget"]["retry_reserve"] == 1
 
 
+def test_shadow_reserves_one_attempt_not_the_nightly_retry() -> None:
+    # The runner executes a shadow row once with retry=0 and reserves `calls * 1` for it
+    # (`reserved_call_ceiling`); the selector must agree or the two receipts contradict.
+    rows = _rows(
+        (_scenario("core"), _case("anchor", anchor=True, calls=100)),
+        *[(_scenario(f"s{index}"), _case("live", calls=10)) for index in range(5)],
+    )
+    record = _select(rows, sample_fraction=0.0, shadow_fraction=1.0, max_calls=250)
+    table = {
+        (item["case"], item["role"]): item["reserved_calls"]
+        for item in record["budget"]["per_case"]
+    }
+    assert table[("core/anchor", "selected")] == 200  # repeats 1 + the nightly retry
+    assert table[("s0/live", "shadow")] == 10
+    # 200 selected calls + 50 shadow calls fit the cap; a two-attempt shadow reserve would not.
+    assert record["budget"]["selected_calls"] == 200
+    assert record["budget"]["shadow_calls"] == 50
+    assert record["budget"]["reserved_calls"] == 250
+    assert record["state"] == "OK"
+
+
+def test_a_documented_or_entrypoint_less_case_is_never_sampled_or_shadowed() -> None:
+    # The runner refuses the entire selected set for such a case, so a sample that picked one
+    # could only abort the night; it must stay omitted while the executable cases run.
+    bare = _case("bare")
+    bare.entrypoint = None
+    rows = _rows(
+        (_scenario("a"), _case("live")),
+        (_scenario("b"), _case("docs", implementation="documented")),
+        (_scenario("c"), bare),
+    )
+    record = _select(rows, sample_fraction=1.0, shadow_fraction=1.0)
+    assert record["selected"] == ["a/live"]
+    assert record["shadow"] == []
+    assert [item["case"] for item in record["omitted"]] == ["b/docs", "c/bare"]
+
+
 def _write_impact(root: Path, text: str) -> Path:
     path = root / "impact.yaml"
     path.write_text(text, encoding="utf-8")

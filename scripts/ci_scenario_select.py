@@ -121,6 +121,15 @@ def _reserved(case: Case, repeats: int, retry: int) -> int:
     return 0 if fake_only(case) else case.budget.calls * (repeats + retry)
 
 
+def _executable(case: Case) -> bool:
+    """A case the runner can really execute.
+
+    The runner refuses the whole selected set for a documented or entrypoint-less case (#2095),
+    so selection never samples or shadows one: such a pick could only abort the night.
+    """
+    return case.implementation != "documented" and bool(case.entrypoint)
+
+
 def select(
     rows: Sequence[Row],
     *,
@@ -234,7 +243,9 @@ def select(
     sampled = [
         identity
         for identity in remaining
-        if _coin(candidate_sha, "sample", identity) < sample_fraction
+        # A documented case can only abort the whole selected set, so it is never sampled.
+        if _executable(by_identity[identity][1])
+        and _coin(candidate_sha, "sample", identity) < sample_fraction
     ]
     selected = sorted(protected | set(sampled))
     shadow_pool = [
@@ -243,8 +254,7 @@ def select(
         if identity not in sampled
         and not fake_only(by_identity[identity][1])
         # A shadow case is really executed, so a documented one would only report BLOCKED.
-        and by_identity[identity][1].implementation != "documented"
-        and by_identity[identity][1].entrypoint
+        and _executable(by_identity[identity][1])
     ]
     shadow = sorted(
         {
@@ -303,6 +313,9 @@ def _with_budget(
     omitted = [item["case"] for item in record["omitted"]]
     table: list[dict[str, Any]] = []
     for role, identities in (("selected", selected), ("shadow", shadow), ("omitted", omitted)):
+        # A shadow row runs once without the nightly retry, so it reserves only its own calls —
+        # the same total the runner puts in `reserved_call_ceiling` (#2095).
+        role_retry = retry if role == "selected" else 0
         for identity in identities:
             _, case, _ = by_identity[identity]
             table.append(
@@ -311,7 +324,7 @@ def _with_budget(
                     "role": role,
                     "budget_calls": case.budget.calls,
                     "budget_minutes": case.budget.minutes,
-                    "reserved_calls": _reserved(case, repeats, retry),
+                    "reserved_calls": _reserved(case, repeats, role_retry),
                 }
             )
     selected_calls = sum(item["reserved_calls"] for item in table if item["role"] == "selected")
