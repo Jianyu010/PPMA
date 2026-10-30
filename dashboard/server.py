@@ -13,6 +13,7 @@ the page still serves and the buttons render disabled, as on the published stati
 `/api/run` simply does not exist.
 """
 import argparse
+import http.client
 import json
 import os
 import time
@@ -47,7 +48,7 @@ def _bounded(text, limit=200):
 def _error_message(raw):
     try:
         doc = json.loads(raw)
-    except ValueError:
+    except (TypeError, ValueError):
         return _bounded(raw)
     if isinstance(doc, dict) and doc.get('message'):
         return _bounded(doc['message'])
@@ -95,6 +96,11 @@ class GitHubAPI:
             return err.code, {'message': _error_message(err.read(4096).decode('utf-8', 'replace'))}
         except (urllib.error.URLError, OSError) as err:
             return None, {'message': _error_message(getattr(err, 'reason', err))}
+        except http.client.HTTPException as err:
+            # A body cut short mid-read (`IncompleteRead`) or a garbled status line
+            # (`BadStatusLine`) is not an OSError, so without this it escaped the handler and
+            # an accepted dispatch — or a plain listing — surfaced as a 500.
+            return None, {'message': _error_message(err)}
 
 
 class Runner:
@@ -187,12 +193,18 @@ def api_response(method, path, headers, body, runner):
     """Every /api/run answer as plain data; the handler only serializes it."""
     if path.rstrip('/') != API_PATH.rstrip('/'):
         return 404, {'ok': False, 'error': 'not_found'}
+    if method not in ('GET', 'POST'):
+        return 405, {'ok': False, 'error': 'method_not_allowed'}
     if runner is None:
-        return 200, {'ok': True, 'can_dispatch': False, 'lanes': {}, 'error': 'no_token'}
+        # A token-less copy can still be read, so GET keeps its 200 and the buttons stay
+        # disabled; a POST is not a successful no-op, it is a request this copy cannot serve,
+        # and it is refused here exactly as `Runner.dispatch` refuses one.
+        if method == 'GET':
+            return 200, {'ok': True, 'can_dispatch': False, 'lanes': {}, 'error': 'no_token'}
+        return 503, {'ok': False, 'can_dispatch': False, 'error': 'no_token',
+                     'message': 'the dashboard has no GITHUB_TOKEN, so it cannot dispatch'}
     if method == 'GET':
         return 200, runner.status()
-    if method != 'POST':
-        return 405, {'ok': False, 'error': 'method_not_allowed'}
     # A form or an <img> cannot send this header, and a cross-origin fetch that could would
     # have to pass a CORS preflight: together they are the board's CSRF guard.
     if headers.get('X-PPMA-Run') != '1':

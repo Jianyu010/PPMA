@@ -4,6 +4,7 @@ import json
 import tempfile
 import threading
 import unittest
+import urllib.error
 from datetime import datetime, timezone
 from functools import partial
 from http.server import ThreadingHTTPServer
@@ -162,6 +163,26 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(calls[0].get_header('Authorization'), 'Bearer secret-token')
         self.assertNotIn('secret-token', calls[0].full_url)
 
+    def test_a_response_cut_short_is_a_transport_failure_not_a_crash(self):
+        def fake_urlopen(request, timeout=None):
+            raise http.client.IncompleteRead(b'{"id": ')
+
+        with patch('server.urllib.request.urlopen', fake_urlopen):
+            github = GitHubAPI('secret-token')
+            status, doc = github.request('POST', '/repos/x/dispatches', {'ref': 'main'})
+        self.assertIsNone(status)
+        self.assertTrue(doc['message'])
+
+    def test_a_transport_failure_whose_reason_is_not_text_is_still_reported(self):
+        def fake_urlopen(request, timeout=None):
+            raise urllib.error.URLError(TimeoutError('timed out'))
+
+        with patch('server.urllib.request.urlopen', fake_urlopen):
+            github = GitHubAPI('secret-token')
+            status, doc = github.request('GET', '/repos/x/runs')
+        self.assertIsNone(status)
+        self.assertEqual(doc['message'], 'timed out')
+
 
 class ApiRequestTests(unittest.TestCase):
     """The HTTP surface: the same answers, and the guards a browser page cannot skip."""
@@ -178,6 +199,15 @@ class ApiRequestTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(doc['can_dispatch'])
         self.assertEqual(doc['lanes'], {})
+
+    def test_a_post_without_a_token_is_refused_not_answered_ok(self):
+        status, doc = api_response('POST', '/api/run', {}, b'{"lane": "nightly"}', None)
+        self.assertEqual(status, 503)
+        self.assertFalse(doc['ok'])
+        self.assertEqual(doc['error'], 'no_token')
+
+    def test_a_method_the_page_never_sends_is_refused_even_without_a_token(self):
+        self.assertEqual(api_response('PUT', '/api/run', {}, b'', None)[0], 405)
 
     def test_the_static_copy_has_no_endpoint(self):
         self.assertEqual(api_response('GET', '/data/snapshot.json', {}, b'', None)[0], 404)
