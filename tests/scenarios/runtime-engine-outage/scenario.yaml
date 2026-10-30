@@ -1,0 +1,20 @@
+id: runtime-engine-outage
+title: An engine outage keeps accepted events pending and decides them on restore
+goal: >
+  The weekly checkpoint's outage edges hold on the assembled runtime seam (#2048): while the
+  main engine is an address nothing answers, accepted events stay pending — neither dropped
+  nor half-decided — the retries stay bounded, and restoring the saved engine decides them
+  without a restart or a duplicate effect. The cases run the real EngineManager switch
+  (PUT /_local/engines/main), the real lane park loop (#679) and the real Committer over
+  SQLite, with the engine itself scripted offline at the checked-in _build seam; they are
+  rehearsal-grade evidence on the fake row (D7), never a live-row observation.
+family: runtime
+feature_issue: 2048
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: >-
+  Delivery order 2 weekly rollback safety (#2048, owner plan 2026-10-29): outage recovery is
+  a weekly edge beneath the nightly anchors. The cases are deterministic (D7 fake row, zero
+  calls) and offline; the live-engine variant of the same edges stays with the live rows.
+hard_invariants: default

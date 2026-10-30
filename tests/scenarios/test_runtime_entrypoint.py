@@ -1,0 +1,456 @@
+"""#2048: the runtime recovery entrypoint, proved on the fake row (no model call, invariant 12).
+
+Each checked-in weekly recovery case runs end to end offline: a fresh PPMA on the configured
+engine seam over real SQLite, the EngineManager switch through the real
+``PUT /_local/engines/main`` route, graceful restarts and a SIGKILL mid-ingest — and the case's
+predicates evaluate against what actually happened: the 429 burst absorbed inside one bounded
+retry level with the engine still connected, the accepted event recorded and decided exactly
+once across a crash, and the outage event parked pending until the saved engine's restore
+decided it without a restart or a duplicate effect. Unsupported shapes are refused before any
+build, never half run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from tests.api import helpers as api_helpers
+from tests.scenarios import runtime_entrypoint as runtime
+from tests.scenarios.invariants import REQUIRED_FILES
+from tests.scenarios.schema import Case, Scenario, load_reservoir
+
+ROOT = Path(__file__).resolve().parents[2]
+ENTRYPOINT = "tests/scenarios/runtime_entrypoint.py::run_case"
+
+
+def _case(case_id: str) -> tuple[Scenario, Case]:
+    for scenario, cases in load_reservoir(ROOT / "tests" / "scenarios"):
+        for case, _ in cases:
+            if case.id == case_id:
+                return scenario, case
+    raise AssertionError(case_id)
+
+
+def _checked_in(case_id: str) -> Case:
+    return _case(case_id)[1]
+
+
+def _fake_context(tmp_path: Path) -> dict[str, Any]:
+    return {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+
+
+def test_the_crash_case_runs_on_the_fake_row(tmp_path: Path) -> None:
+    """SIGKILL mid-ingest loses nothing: the accepted event is recorded and decided once."""
+    case = _checked_in("crash-mid-ingest-loses-nothing")
+    receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * 5
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    assert set(REQUIRED_FILES) <= {p.name for p in tmp_path.iterdir()}
+    # The crashed generation accepted the event before it died: the merged ledger must
+    # still show it exactly once, not zero (lost) and not two (re-accepted on restart).
+    ledger = (tmp_path / "ledger.json").read_text(encoding="utf-8")
+    assert ledger.count('"type": "fake.note"') == 1
+
+
+def test_the_gateway_429_case_runs_on_the_fake_row(tmp_path: Path) -> None:
+    """The burst burns inside one bounded retry level; the engine ends connected."""
+    case = _checked_in("gateway-429-retries-connected")
+    receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * 4
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    status = (tmp_path / "status.json").read_text(encoding="utf-8")
+    assert '"permanent": 0' in status
+    assert '"not_cleared": 0' in status
+
+
+def test_the_outage_case_runs_on_the_fake_row(tmp_path: Path) -> None:
+    """A dead engine parks the event; the saved engine's restore decides it without a restart."""
+    case = _checked_in("outage-pending-then-restored")
+    receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * 8
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    assert set(REQUIRED_FILES) <= {p.name for p in tmp_path.iterdir()}
+
+
+def _mutated(case: Case, **fields: Any) -> dict[str, Any]:
+    body = case.model_dump(mode="json")
+    body.update(fields)
+    return body
+
+
+def test_a_live_backend_is_blocked_before_any_build(tmp_path: Path) -> None:
+    case = _checked_in("gateway-429-retries-connected").model_dump(mode="json")
+    receipt = runtime.run_case(
+        case,
+        {
+            "backend": "openai-compat",
+            "agent": "openai",
+            "max_calls": 1,
+            "artifact_dir": str(tmp_path),
+        },
+    )
+    assert receipt == {
+        "blocked": "the runtime entrypoint runs the fake row alone",
+        "calls_used": 0,
+    }
+
+
+def test_a_nonzero_call_ceiling_is_blocked_before_any_build(tmp_path: Path) -> None:
+    case = _checked_in("gateway-429-retries-connected").model_dump(mode="json")
+    receipt = runtime.run_case(
+        case,
+        {"backend": "fake", "agent": "fake", "max_calls": 1, "artifact_dir": str(tmp_path)},
+    )
+    assert receipt == {"blocked": "the offline row spends no calls", "calls_used": 0}
+
+
+def test_a_missing_artifact_directory_raises(tmp_path: Path) -> None:
+    case = _checked_in("gateway-429-retries-connected").model_dump(mode="json")
+    with pytest.raises(ValueError, match="artifact directory"):
+        runtime.run_case(case, {"backend": "fake", "agent": "fake", "max_calls": 0})
+
+
+@pytest.mark.parametrize(
+    ("case_id", "change", "reason"),
+    [
+        (
+            "crash-mid-ingest-loses-nothing",
+            {"setup": {"profile": "fresh", "import": "me.zip"}},
+            "setup keys",
+        ),
+        (
+            "crash-mid-ingest-loses-nothing",
+            {"setup": {"profile": "seeded"}},
+            "only a fresh profile",
+        ),
+        (
+            "crash-mid-ingest-loses-nothing",
+            {"setup": {"profile": "fresh", "engine": "openai"}},
+            "setup engine",
+        ),
+        (
+            "gateway-429-retries-connected",
+            {"setup": {"profile": "fresh", "engine_faults": {"boom": 1}}},
+            "engine_faults keys",
+        ),
+        (
+            "gateway-429-retries-connected",
+            {"setup": {"profile": "fresh", "engine_faults": {"transient": "two"}}},
+            "non-negative integer",
+        ),
+        (
+            "crash-mid-ingest-loses-nothing",
+            {"setup": {"profile": "fresh", "engine_faults": {"hang_on": 7}}},
+            "task name",
+        ),
+        (
+            "crash-mid-ingest-loses-nothing",
+            {
+                "steps": [
+                    {"engine": {"set": "fake"}},
+                    {
+                        "event": {
+                            "app": "notes",
+                            "type": "fake.note",
+                            "payload": {},
+                            "bogus": True,
+                        }
+                    },
+                ]
+            },
+            "event keys",
+        ),
+        (
+            "crash-mid-ingest-loses-nothing",
+            {"steps": [{"engine": {"set": "fake"}}, {"request": "  "}]},
+            "nonempty string",
+        ),
+        (
+            "gateway-429-retries-connected",
+            {"steps": [{"engine": {"set": "openai"}}]},
+            "not an offline-row move",
+        ),
+        (
+            "crash-mid-ingest-loses-nothing",
+            {"predicates": [{"surface": {"category": "fact"}}]},
+            "predicate surface",
+        ),
+    ],
+)
+def test_an_unsupported_case_is_blocked_before_any_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_id: str,
+    change: dict[str, Any],
+    reason: str,
+) -> None:
+    monkeypatch.setattr(runtime, "build", lambda *a, **k: pytest.fail("built a refused case"))
+    body = _mutated(_checked_in(case_id), **change)
+    receipt = runtime.run_case(body, _fake_context(tmp_path))
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0  # refused before any build: nothing could be spent
+    assert reason in receipt["blocked"]
+
+
+@pytest.mark.parametrize(
+    ("case_id", "change"),
+    [
+        ("crash-mid-ingest-loses-nothing", {"fixtures": [{"import": "me.zip"}]}),
+        ("crash-mid-ingest-loses-nothing", {"steps": []}),
+        ("gateway-429-retries-connected", {"steps": [{"restart": "now"}]}),
+        (
+            "outage-pending-then-restored",
+            {"steps": [{"engine": {"set": "fake"}}, {"wait": {"for": "ever"}}]},
+        ),
+        (
+            "crash-mid-ingest-loses-nothing",
+            {"predicates": [{"status": {"path": "state", "value": "idle", "extra": True}}]},
+        ),
+    ],
+)
+def test_a_malformed_case_fails_closed_at_schema_validation(
+    case_id: str, change: dict[str, Any]
+) -> None:
+    body = _mutated(_checked_in(case_id), **change)
+    with pytest.raises(ValueError, match="validation error for Case"):
+        Case.model_validate(body)
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        {"id": "not-a-ulid"},
+        {"id": 7},
+        {"occurred_at": "2026-10-20 09:00"},
+        {"occurred_at": "2026-10-20T09:00:00"},  # no timezone
+        {"occurred_at": 42},
+    ],
+)
+def test_a_malformed_pinned_event_field_blocks_before_any_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: dict[str, Any]
+) -> None:
+    """#2048 reuses the pinned-event shape: a malformed pin blocks before any build."""
+    monkeypatch.setattr(runtime, "build", lambda *a, **k: pytest.fail("built an invalid case"))
+    event = {"app": "notes", "type": "fake.probe", "payload": {"text": "x"}, **pin}
+    body = _mutated(
+        _checked_in("crash-mid-ingest-loses-nothing"),
+        steps=[{"engine": {"set": "fake"}}, {"event": event}],
+        predicates=[{"ledger": {"kind": "event", "type": "fake.probe", "count": "==1"}}],
+    )
+    receipt = runtime.run_case(body, _fake_context(tmp_path))
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0
+    assert "event" in receipt["blocked"]
+
+
+def test_every_runtime_case_is_automated_and_admitted() -> None:
+    automated = {
+        case.id
+        for _, cases in load_reservoir(ROOT / "tests" / "scenarios")
+        for case, _ in cases
+        if case.entrypoint == ENTRYPOINT
+    }
+    assert automated == {
+        "crash-mid-ingest-loses-nothing",
+        "gateway-429-retries-connected",
+        "outage-pending-then-restored",
+    }
+    for case_id in automated:
+        case = _checked_in(case_id)
+        assert case.implementation == "automated"
+        assert case.status == "probation"
+        assert case.tier == "weekly"
+        assert case.backends == ["fake"]
+        runtime._admit(case)
+
+
+def test_a_tampered_expectation_fails_instead_of_passing(tmp_path: Path) -> None:
+    """A counterexample: the crash must not read as losing the accepted event."""
+    case = _checked_in("crash-mid-ingest-loses-nothing")
+    body = case.model_dump(mode="json")
+    body["predicates"] = [{"ledger": {"kind": "memory", "count": "==0"}}]
+    receipt = runtime.run_case(body, _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * 5
+    assert receipt["predicates"] == [False], "a crash mid-ingest loses no accepted work"
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    [
+        "crash-mid-ingest-loses-nothing",
+        "gateway-429-retries-connected",
+        "outage-pending-then-restored",
+    ],
+)
+def test_every_event_has_an_exact_linked_decision_predicate(case_id: str) -> None:
+    case = _checked_in(case_id)
+    event_ids = {
+        step["event"]["id"]
+        for step in case.steps
+        if "event" in step and isinstance(step["event"], dict)
+    }
+    decisions = [
+        predicate["ledger"]
+        for predicate in case.predicates
+        if "ledger" in predicate and predicate["ledger"].get("kind") == "decision"
+    ]
+    assert len(decisions) == len(event_ids)
+    assert {item["where"]["trigger.ref"] for item in decisions} == event_ids
+    assert all(item["count"] == "==1" for item in decisions)
+
+
+def test_the_gateway_restart_drains_an_accepted_event() -> None:
+    steps = _checked_in("gateway-429-retries-connected").steps
+    assert "event" in steps[1]
+    assert steps[2] == {"restart": {"signal": "term"}}
+
+
+def test_error_records_reach_the_attempt_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_play = runtime._Attempt.play
+
+    def play_with_error(attempt: runtime._Attempt) -> None:
+        logging.getLogger("tests.runtime").error("synthetic recovery error")
+        original_play(attempt)
+
+    monkeypatch.setattr(runtime._Attempt, "play", play_with_error)
+    case = _checked_in("crash-mid-ingest-loses-nothing")
+    runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert "error: tests.runtime ERROR: synthetic recovery error" in (
+        tmp_path / "log.txt"
+    ).read_text(encoding="utf-8")
+
+
+def _finalization_attempt(tmp_path: Path) -> runtime._Attempt:
+    case = _checked_in("crash-mid-ingest-loses-nothing")
+    box = runtime._EngineBox(runtime._ScriptedEngine(0, None))
+    attempt = runtime._Attempt(case, tmp_path, tmp_path / "data", tmp_path / "cfg", box, 0.01)
+    generation = SimpleNamespace(
+        night=SimpleNamespace(seen=SimpleNamespace(problems=[], stalls=[], unsettled=0))
+    )
+
+    async def stopped() -> None:
+        return None
+
+    generation.graceful_stop = stopped
+    attempt.generation = cast(Any, generation)
+    attempt.loops = [asyncio.new_event_loop()]
+    return attempt
+
+
+def test_final_settle_is_bounded_and_returns_a_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+
+    async def hang(_: runtime._Attempt) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime._Attempt, "_implicit_settle", hang)
+    receipt = attempt.finish()
+    assert receipt == {"blocked": "final settle or evidence read timed out", "calls_used": 0}
+    assert attempt.loops[0].is_closed()
+    assert set(REQUIRED_FILES) <= {p.name for p in tmp_path.iterdir()}
+
+
+def test_a_final_evidence_error_returns_blocked_with_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+
+    async def fail(_: runtime._Attempt) -> None:
+        raise ValueError("damaged final server")
+
+    monkeypatch.setattr(runtime._Attempt, "_implicit_settle", fail)
+    receipt = attempt.finish()
+    assert receipt == {
+        "blocked": "final settle or evidence read failed: ValueError",
+        "calls_used": 0,
+    }
+    assert set(REQUIRED_FILES) <= {p.name for p in tmp_path.iterdir()}
+
+
+def test_ledger_snapshots_preserve_genuine_duplicate_rows(tmp_path: Path) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    rows = [
+        {"kind": "decision", "decision_id": "d1", "cursor": 1, "at": "one"},
+        {"kind": "decision", "decision_id": "d1", "cursor": 2, "at": "two"},
+    ]
+    attempt._merge_ledger(rows)
+    attempt._merge_ledger(rows)
+    assert len(attempt.ledger_seen) == 2
+    attempt.generation = cast(Any, SimpleNamespace())
+    attempt.loops.append(asyncio.new_event_loop())
+    attempt._merge_ledger(rows[:1])
+    assert len(attempt.ledger_seen) == 3
+    attempt.loops[-1].close()
+
+
+def test_graceful_restart_shutdown_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+
+    async def no_entries() -> list[dict[str, Any]]:
+        return []
+
+    async def hang() -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(attempt, "_ledger", no_entries)
+    cast(Any, attempt.generation).graceful_stop = hang
+    with pytest.raises(TimeoutError):
+        attempt._retire_generation(False)
+    attempt.loops[0].close()
+
+
+def test_a_failed_ledger_read_is_not_empty_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    cast(Any, attempt.generation).app = object()
+
+    async def unavailable(*args: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(status=503, body=b"unavailable")
+
+    monkeypatch.setattr(api_helpers, "request", unavailable)
+    loop = attempt.loops[0]
+    with pytest.raises(runtime._EvidenceReadError, match="503"):
+        loop.run_until_complete(attempt._ledger())
+    predicate = {"ledger": {"kind": "event", "type": "fake.note", "count": "==0"}}
+    assert loop.run_until_complete(attempt._until(predicate, 0.01)) is False
+    loop.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(503, b"unavailable"), (200, b'{"not":"a list"}'), (200, b"not json")],
+)
+def test_a_failed_feed_read_is_not_empty_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, body: bytes
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    cast(Any, attempt.generation).app = object()
+
+    async def route(app: Any, method: str, path: str, **kwargs: Any) -> Any:
+        if path.startswith("/_local/ledger"):
+            return SimpleNamespace(status=200, body=b'{"entries":[]}')
+        return SimpleNamespace(status=status, body=body)
+
+    monkeypatch.setattr(api_helpers, "request", route)
+    with pytest.raises(runtime._EvidenceReadError):
+        attempt.loops[0].run_until_complete(attempt._read_evidence())
+    attempt.loops[0].close()

@@ -123,6 +123,36 @@ cap does fail `within_cap` (the cap was not enforced). Offline tests:
 `test_live_entrypoint.py`; its one `@pytest.mark.live` smoke runs `core-confidence/clear-command`
 by hand.
 
+## The runtime recovery entrypoint (#2048)
+
+`runtime_entrypoint.py::run_case` runs a declarative outage, delivery or crash-recovery case on
+the offline runtime row: the default path built on a fresh data directory over real SQLite with
+the *configured* engine seam (`agent="configured"`, a settings file, an in-memory secret store,
+exactly as `tests/api/test_engine_outage_recovery.py` sets it up). Its steps are `event`
+(pinned `id`/`occurred_at` validated before any build, #2047), `request`
+(`POST /_local/requests`), `engine: {set: fake|dead_url|restore}` through the real
+`PUT /_local/engines/main` route and EngineManager (hot swap, no restart), `restart: true` /
+`{signal: term}` (graceful) / `{signal: kill}` (the loop is abandoned with the lifespan open, so
+no shutdown runs and in-flight asks die with it — each server generation runs on its own event
+loop, like a real process), and the shared `wait` forms. Faults inject at the checked-in offline
+engine seam only: the entrypoint patches `EngineManager._build` (restored afterwards) to map two
+loopback stub URLs to a scripted agent that answers what the runtime asks, refuses its first
+`setup.engine_faults.transient` asks with a transient 429-style failure (HyperAgent's one
+bounded retry level, ADR-0028 §6), or hangs the first `hang_on` ask until its loop dies. Above
+the seam — routing, the call policy, the breaker, the lanes, the park loop (#679), the ingestor
+and the Committer — is the product's own. The seam's physical call counts and `hang_started`
+signal appear under `engine_faults` in the attempt's status evidence, so cases can bound retries
+and wait for the exact crash window rather than a timing guess. Because the diagnostic tap is
+per-process memory, the attempt merges every generation's ledger using per-generation occurrence
+counts: repeated snapshots dedupe, while genuine duplicate decisions and effects remain visible.
+Only the `fake` row is admitted (`calls_used` is always 0); each attempt writes the four required
+files from the final generation plus `flow.json` when the flow route answered, with ERROR records
+as `error:` lines in `log.txt`. Restarts and finalization are bounded and return a receipt on
+failure. A case it cannot execute faithfully (an unsupported step, predicate, setup key or engine
+move, a malformed pin) is refused before anything is built. The weekly cases `runtime-engine-outage` and
+`runtime-delivery-recovery` (fake backends, zero calls) run in the cadence fake stage through the
+generic runner; offline tests: `test_runtime_entrypoint.py`.
+
 ## The connector entrypoint (#2050)
 
 `connector_entrypoint.py::run_case` runs a connector-calendar case through the real connector
