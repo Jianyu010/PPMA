@@ -262,6 +262,7 @@ def inspect(
 
         jobs = gh.pages(f"/actions/runs/{run_id}/attempts/{attempt}/jobs", key="jobs", limit=3)
         if not isinstance(jobs, list):
+            result["_observer_error"] = True
             return block("job listing unavailable")
         # Filled from the authenticated Weekly job/steps and its scenario receipts;
         # the checkpoint writer consumes these instead of inventing success.
@@ -305,6 +306,7 @@ def inspect(
 
         artifacts = gh.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=3)
         if not isinstance(artifacts, list):
+            result["_observer_error"] = True
             return block("artifact listing unavailable")
         for job_name, (prefix, filename) in ARTIFACTS.items():
             artifact_name = f"{prefix}-{run_id}-{attempt}"
@@ -492,6 +494,9 @@ def inspect(
         EOFError,
         OverflowError,
     ) as exc:
+        # A verifier/API/ZIP failure is an observer health failure, not a
+        # completed negative verdict from the source Weekly lane (F2).
+        result["_observer_error"] = True
         return block(f"authenticated evidence unavailable ({type(exc).__name__})")
 
 
@@ -544,6 +549,7 @@ def main() -> int:
         attempt=args.attempt,
         sha=args.sha,
     )
+    observer_error = result.pop("_observer_error", False) is True
     write_proof_atomic(args.out, result)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -553,9 +559,10 @@ def main() -> int:
             output.write(f"Proven Nightly SHA: {result['proven_nightly_sha'] or 'BLOCKED'}\n\n")
             output.write(f"Observed: {result['state']} — {result['reason']}\n\n")
             output.write("Rollback / candidate / stable release: NOT_AUTHORIZED\n")
-    # A completed observation is successful execution even when its verdict is
-    # FAIL/BLOCKED. Crashes remain nonzero and red; proof.json carries the verdict.
-    return 0
+    # Source FAIL/BLOCKED is a completed observation, but an API, parser or
+    # verifier failure must keep the observer red for Workflow Health (#2027).
+    # The private marker is stripped before publishing the stable receipt schema.
+    return 1 if observer_error else 0
 
 
 if __name__ == "__main__":
