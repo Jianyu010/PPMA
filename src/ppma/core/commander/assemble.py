@@ -666,8 +666,10 @@ class Settings:
     """An early wake (#405): only what its allowlist lets through is actually issued, so an
     effect the allowlist withholds does not hold back a notice about the same work (#1091)."""
     model_version: str | None = None
-    """The engine version that answered this wake's decide ask (#156, ADR-0006), stamped on every
-    draft so its self-rating is only used once that version has passed its recalibration check."""
+    """The engine version that answered this wake's decide ask (#156, ADR-0006), stamped on the
+    drafts that answer came back as, so its self-rating is only used once that version has passed
+    its recalibration check. A Core-composed command is not stamped: the Core set its confidence,
+    not the engine (#1802 review F1)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1358,7 +1360,11 @@ class _Assembly:
                 asks_in_row=asks_in_row,
                 answers_to=self._answered_asks(bound_about, answered.premises),
                 core_notice=core_notice,
-                model_version=self._settings.model_version,
+                # Only a draft the model decided carries the engine version its confidence came
+                # from. A Core-composed command (rule 2, 12 and 15 notices and asks) sets its own
+                # confidence, so attributing it to the decide engine would count those judgements
+                # toward that engine's raw self-rating (#1802 review F1).
+                model_version=None if fixed_text else self._settings.model_version,
             )
         )
         index = len(self.commands) - 1

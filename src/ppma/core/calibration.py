@@ -9,14 +9,17 @@ content was read. A calibrator may give each phase its own prior, because the tw
 same evidence — that is a property of the sample, not of the command, which is why it is a
 parameter of the call and never something a source may set for itself.
 
-Two steps (#821). ``calibrate`` gives a draft its configured *prior*: a fixed value per command
-type, or the phase's explicit prior. For a normal model-origin command, ``learn`` forms a
+Two steps (#821, #156). ``calibrate`` gives a draft its configured *prior*: a fixed value per
+command type, or the phase's explicit prior. For a normal model-origin command, ``learn`` forms a
 conservative effective prior by shrinking the model's raw 0-1 self-rating toward that configured
-prior: ``prior + raw_weight * (raw - prior)``, with ``raw_weight <= 0.5``. Below
-``min_labels`` that effective prior is emitted directly; as judged labels accumulate, the same
-value is only the centre of the existing beta-binomial update per (phase, origin, target app,
-command type), then within the model's raw-confidence band (centred on the tool's other bands, so
-each label counts once). Fast phase and plan-step priors never use the raw adjustment.
+prior: ``prior + raw_weight * (raw - prior)``, with ``raw_weight <= 0.5``. That self-rating is the
+centre of the existing beta-binomial update per (phase, origin, target app, command type), then
+within the model's raw-confidence band (centred on the tool's other bands, so each label counts
+once). The shrinkage is gated on the answering engine version (ADR-0006): it is applied only
+after that version has ``min_labels`` judged normal-phase labels of its own, so a swapped model
+starts from the configured prior instead of inheriting what another version's labels said. A
+draft that names no version fails closed. Fast phase and plan-step priors never use the raw
+adjustment.
 
 A label is *judged* when a person saw the command (``path: asked``) and answered it:
 ``executed`` is correct as issued; ``rejected``, ``modified``, ``dismissed`` and ``failed`` are
@@ -52,8 +55,10 @@ LABELS_PREFIX = "calibration/labels/"
 ISSUED_PREFIX = "calibration/issued/"
 TALLIES_PREFIX = "calibration/tallies/"
 TALLIES_READY = "calibration/tallies_ready"
-TALLIES_VERSION = 2
-"""Which kinds the backfill marker covers: 1 is tool and band, 2 adds the engine version (#156)."""
+TALLIES_VERSION = 3
+"""Which kinds the backfill marker covers: 1 is tool and band, 2 adds the engine version (#156),
+3 counts a version only from normal-phase judgements — the only phase whose raw rating the check
+gates — and re-backfills a space whose version-2 tallies mixed both phases (#1802 review F3)."""
 
 CORRECT = frozenset({"executed"})
 """Outcome statuses that mean the command was correct as issued."""
@@ -157,11 +162,11 @@ def shrink(prior: float, tally: Tally | None, learning: Learning) -> float:
 
 
 def raw_informed_prior(prior: float, raw: float, learning: Learning) -> float:
-    """A conservative cold-start seed from an LLM's uncalibrated self-rating.
+    """A conservative seed from an LLM's uncalibrated self-rating, once its version has earned it.
 
     The configured prior remains the anchor: ``raw_weight <= 0.5`` means the uncalibrated
     self-rating can never contribute more than the configured prior. Out-of-range raw values are
-    clipped before taking the convex combination.
+    clipped before taking the convex combination. Callers gate this on ``Fit.recalibrated``.
     """
     if not learning.enabled or learning.raw_weight == 0.0 or not math.isfinite(raw):
         return prior
@@ -183,11 +188,12 @@ class Fit:
         A version's raw self-rating moves an emitted confidence only once the version itself has
         ``min_labels`` judged labels: a model swap is a config change, and the new version starts
         from the configured prior instead of reusing what the old version's labels said about its
-        self-rating. A draft that names no version has no self-rating to qualify — a plan's step, a
-        policy draft, a source that reported no engine — so the check does not apply to it.
+        self-rating. A model-origin draft that names no version still carries a raw rating, so it
+        fails closed here: no version means no evidence that the rating is trustworthy, and the
+        configured prior is used instead (#1802 review F2).
         """
         if version is None:
-            return True
+            return False
         tally = self.versions.get(version)
         return tally is not None and tally.total >= learning.min_labels
 
@@ -231,7 +237,10 @@ def fit(pairs: Iterable[tuple[Mapping[str, Any], bool]]) -> Fit:
         if isinstance(fine, str):
             bands.setdefault(fine, Tally()).add(ok)
         name = record.get("model_version")
-        if isinstance(name, str):
+        # Only a normal-phase judgement says anything about a version's raw self-rating: the fast
+        # phase never applies that adjustment, so its labels must not qualify a version for it
+        # (#1802 review F3). A record written before the phase was stored is normal by default.
+        if isinstance(name, str) and record.get("phase", NORMAL) == NORMAL:
             versions.setdefault(name, Tally()).add(ok)
     return Fit(tools=tools, bands=bands, versions=versions)
 
@@ -265,6 +274,12 @@ async def tally_deltas(
     pairs once. Replacing a label subtracts its previous judgement first; replaying
     an identical label changes nothing. The caller must append these deltas to
     the very same version-checked state transaction as `changes`.
+
+    The backfill cannot invent an engine version for records written before #156
+    stored one, so those labels count only by tool and band: the model that is
+    running when the marker upgrades restarts its own version count once. That
+    one-time reset is accepted rather than attributed to the configured version,
+    which would credit an engine with evidence it never produced (#1802 F4).
     """
     labels = {item.key: item.value for item in changes if item.key.startswith(LABELS_PREFIX)}
     if not labels:
@@ -281,6 +296,15 @@ async def tally_deltas(
         versions = {
             key: Tally(value.correct, value.total) for key, value in historical.versions.items()
         }
+        # ``fit`` leaves out a version whose judged labels are all fast-phase, so a row the v2
+        # backfill wrote for one is absent from the recomputed mapping. Writing only the buckets
+        # that mapping names would leave that mixed count readable, and the next ``adjust`` would
+        # lazily load it onto a normal-phase label. Zero every persisted version row the new fit
+        # does not produce, so the materialized tallies equal ``fit`` again (#1802 review F3).
+        version_prefix = f"{TALLIES_PREFIX}version/"
+        for row in await state.list(space, prefix=version_prefix):
+            if row.value is not None:
+                versions.setdefault(unquote(row.key.removeprefix(version_prefix)), Tally())
     else:
         tools = {}
         bands = {}
@@ -306,6 +330,10 @@ async def tally_deltas(
             ("version", record.get("model_version"), versions),
         ):
             if not isinstance(bucket, str):
+                continue
+            # The version tally counts normal-phase judgements only, matching ``fit``: a
+            # fast-phase label says nothing about the raw rating the check gates (#1802 F3).
+            if kind == "version" and record.get("phase", NORMAL) != NORMAL:
                 continue
             if bucket not in tally_map:
                 old = await state.get(space, tally_key(kind, bucket)) if ready is not None else None
@@ -355,7 +383,11 @@ async def tallied_fit(state: StateReader, space: str) -> Fit:
             if row.value is None:
                 continue
             bucket = unquote(row.key.removeprefix(prefix))
-            data[bucket] = Tally(int(row.value["correct"]), int(row.value["total"]))
+            tally = Tally(int(row.value["correct"]), int(row.value["total"]))
+            # An emptied bucket is not evidence of anything: keep it out of the fit so the
+            # materialized mapping stays equal to the one ``fit`` derives from the pairs.
+            if tally.total > 0:
+                data[bucket] = tally
         mappings.append(data)
     return Fit(tools=mappings[0], bands=mappings[1], versions=mappings[2])
 
