@@ -899,14 +899,15 @@ all cases being in probation:
 | `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py` (`install-clean/linux-stable`: the stable tag the Weekly pre-fetches, through its own `install.sh`, #1785), plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
 | `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): the nightly request-box core and the weekly settings controls are probation/automated on Linux fake. `nightly.yml`'s `gui-fake` job calls `gui-report.yml` (`soft_fail: true`) and that workflow runs `tests.scenarios run --tier weekly --gui`, so both cases are selected (EN/ZH, zero calls, CN tier-1 pool); the lane is advisory and consumes per-attempt observations only (§15). The cadence fake jobs never pass `--gui`, so they never select a `ui: web` case and the nightly tier cannot red them (§7.1). Run 40377307929 executed both cases at 4604498b and predates the tier/goal change, which alters `case_hash`, so a run on the merged SHA is the current receipt. A live-model configure → Test → feed-answer main path is **not yet** established; Electron and native windows manual | weekly (the coverage floor; selection is `--tier weekly`; probation, promotion pending) |
 | `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
+| `runtime` | `runtime-engine-outage`, `runtime-delivery-recovery` | `tests/api/test_engine_outage_recovery.py`, `test_restart.py` | weekly (fake row, zero calls; probation, promotion pending #1283) |
 
 The soak's two phases move into `history-import-then-operate`; once that scenario has been green
 in the nightly for a week, `make soak` becomes `make scenarios TIER=nightly` and `tests/soak/`
 keeps only the shared driver, checks and metrics.
 
-`schema.FAMILIES` accepts five further families that have no seed scenario yet, because the
+`schema.FAMILIES` accepts four further families that have no seed scenario yet, because the
 catalogue (`docs/plans/2026-10-26-scenario-catalogue.md` §3) plans them: `desktop` (§3.2,
-manual on Windows first, D10), `contract` (§3.3), `runtime` (§3.5), `data` (§3.9) and `trace`
+manual on Windows first, D10), `contract` (§3.3), `data` (§3.9) and `trace`
 (§3.10). A family is valid before its first seed so a new scenario can be added without a
 schema change; seeding one is §11.1's coverage check, not this table (#1506 F6).
 

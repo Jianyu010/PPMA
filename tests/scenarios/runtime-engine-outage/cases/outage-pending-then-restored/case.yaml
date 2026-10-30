@@ -1,0 +1,37 @@
+id: outage-pending-then-restored
+title: A dead engine keeps a posted event pending and restore decides it without a restart
+# #2048 weekly rollback safety: with the main engine switched to an address nothing answers,
+# a posted event must not be dropped, decided anyway, or retried without bound — the lane
+# parks it (state working while the bounded retry sequence burns, then waiting for the model)
+# and the saved engine's restore decides it exactly once. Fake row (D7): the EngineManager
+# switch, the park loop and the Committer run for real over SQLite; only the engine is a
+# scripted offline stub, so the case runs offline at zero calls — rehearsal-grade evidence,
+# never a live-row observation.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - engine: {set: fake}
+  - event: {app: notes, type: fake.note, payload: {text: "before the outage"}}
+  - wait: settled
+  - engine: {set: dead_url}
+  - event: {app: notes, type: fake.note, payload: {text: "during the outage"}}
+  - wait: {until: {status: {path: state, value: working}}, seconds: 60}
+  - engine: {set: restore}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==2"}
+  - ledger: {kind: event, type: fake.note, where: {payload.text: "during the outage"}, count: "==1"}
+  - ledger: {kind: memory, count: "==2"}
+  - ledger: {kind: decision, count: ">=2"}
+  - status: {path: inference.failures.permanent, value: 0}
+  - status: {path: inference.failures.not_cleared, value: 0}
+source_tests:
+  - tests/api/test_engine_outage_recovery.py
+  - tests/api/test_restart.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

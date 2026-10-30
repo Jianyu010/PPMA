@@ -119,6 +119,33 @@ cap does fail `within_cap` (the cap was not enforced). Offline tests:
 `test_live_entrypoint.py`; its one `@pytest.mark.live` smoke runs `core-confidence/clear-command`
 by hand.
 
+## The runtime recovery entrypoint (#2048)
+
+`runtime_entrypoint.py::run_case` runs a declarative outage, delivery or crash-recovery case on
+the offline runtime row: the default path built on a fresh data directory over real SQLite with
+the *configured* engine seam (`agent="configured"`, a settings file, an in-memory secret store,
+exactly as `tests/api/test_engine_outage_recovery.py` sets it up). Its steps are `event`
+(pinned `id`/`occurred_at` validated before any build, #2047), `request`
+(`POST /_local/requests`), `engine: {set: fake|dead_url|restore}` through the real
+`PUT /_local/engines/main` route and EngineManager (hot swap, no restart), `restart: true` /
+`{signal: term}` (graceful) / `{signal: kill}` (the loop is abandoned with the lifespan open, so
+no shutdown runs and in-flight asks die with it — each server generation runs on its own event
+loop, like a real process), and the shared `wait` forms. Faults inject at the checked-in offline
+engine seam only: the entrypoint patches `EngineManager._build` (restored afterwards) to map two
+loopback stub URLs to a scripted agent that answers what the runtime asks, refuses its first
+`setup.engine_faults.transient` asks with a transient 429-style failure (HyperAgent's one
+bounded retry level, ADR-0028 §6), or hangs the first `hang_on` ask until its loop dies. Above
+the seam — routing, the call policy, the breaker, the lanes, the park loop (#679), the ingestor
+and the Committer — is the product's own. Because the diagnostic tap is per-process memory, the
+attempt merges every generation's ledger (keyed without the cursor/timestamp) before the
+evidence read, so a crashed generation's accepted work is neither lost nor double-counted by the
+restart. Only the `fake` row is admitted (`calls_used` is always 0); each attempt writes the
+four required files from the final generation plus `flow.json` when the flow route answered.
+A case it cannot execute faithfully (an unsupported step, predicate, setup key or engine move, a
+malformed pin) is refused before anything is built. The weekly cases `runtime-engine-outage` and
+`runtime-delivery-recovery` (fake backends, zero calls) run in the cadence fake stage through the
+generic runner; offline tests: `test_runtime_entrypoint.py`.
+
 ## Weekly execution adapter (#1284; report-only)
 
 The `run` CLI now accepts the pinned Nightly SHA in `CANDIDATE_SHA` and the
