@@ -845,6 +845,8 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         files: dict[str, Any] = {}
         steps: list[bool] = []
         receipt: dict[str, Any] | None = None
+        candidate_evidence_ok = False
+        rollback_evidence_ok = False
         stable = _Phase()
         candidate_phase = _Phase()
         rollback = _Phase()
@@ -972,6 +974,9 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 read = _evidence(cserver, until)
                 if isinstance(read["status.json"], dict) and read["status.json"]:
                     files = _with_flow(cserver, read, until)
+                    candidate_evidence_ok = True
+                else:
+                    problems.append("candidate required status evidence missing")
             except (UpgradeError, OSError, ValueError) as exc:
                 problems.append(f"the candidate ppma failed: {exc}")
             finally:
@@ -1067,6 +1072,9 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                                 read = _evidence(rserver, until)
                                 if isinstance(read["status.json"], dict) and read["status.json"]:
                                     files = _with_flow(rserver, read, until)
+                                    rollback_evidence_ok = True
+                                else:
+                                    problems.append("rollback required status evidence missing")
                             except (UpgradeError, OSError, ValueError) as exc:
                                 problems.append(f"the rollback ppma failed: {exc}")
                             finally:
@@ -1080,6 +1088,8 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 populated
                 and candidate_phase.preserved
                 and candidate_phase.work_recorded
+                and candidate_evidence_ok
+                and rollback_evidence_ok
                 and restore_ok
                 and rollback.preserved
                 and rollback.started
@@ -1129,7 +1139,14 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
             _write(output, files, log)
         except OSError:
             return declined
-        hard = not stalls and _settled_count(list(phases)) == 0
+        # Required §7.3 reads must complete on the installed candidate and, for a rollback,
+        # on the restored binary. Successful work alone cannot make absent evidence PASS.
+        hard = (
+            not stalls
+            and _settled_count(list(phases)) == 0
+            and candidate_evidence_ok
+            and (contract != "rollback" or rollback_evidence_ok)
+        )
         if contract == "upgrade":
             predicates = [
                 stable.started,
