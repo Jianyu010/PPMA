@@ -104,7 +104,9 @@ PASS or stable release.
 `live_entrypoint.py::run_case` runs a declarative case on a live row (`openai-compat`; the fake
 row runs the fake agent). It builds the default path on a fresh data directory with the row's
 agent and the case's `budget.calls` as the engine's call cap, plays `request`
-(`POST /_local/requests`), `event` (from a `setup.apps` stand-in), `import` (the case's checked-in
+(`POST /_local/requests`), `event` (from a `setup.apps` stand-in; an event may pin its envelope
+`id` and `occurred_at` to prove idempotency and time integrity, #2047 — a malformed pin is
+refused before any build), `import` (the case's checked-in
 fixtures, `POST /_local/imports`) and `wait: settled`, and evaluates `ledger` and `feed`
 predicates (spec §8.2). Stand-ins, the inbox user (`first_option`, `dismiss`, `silent`) and the
 settle barrier with its stall watch are the soak's (`tests/soak/apps.py`, `driver.Night`), shared,
