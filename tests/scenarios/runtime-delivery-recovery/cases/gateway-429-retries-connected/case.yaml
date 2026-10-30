@@ -1,12 +1,12 @@
 id: gateway-429-retries-connected
 title: A 429-bursting gateway is retried inside one bounded level and stays connected
-# #2048 weekly rollback safety: the gateway refuses its first asks with 429-style transient
-# failures, mid-run and across a graceful restart. HyperAgent's one retry level (ADR-0028 §6)
-# absorbs the burst — one logical ask, three physical calls on the gate — and the engine ends
-# connected: no permanent failure, no not-cleared refusal, the event recorded and decided.
-# The engine view's "works" is the assembled-seam equivalent of the GUI connection light's
-# engines area staying live. Fake row (D7): the call policy, lanes and Committer run for real;
-# only the engine is a scripted offline stub — rehearsal-grade evidence, never a live row.
+# #2048 weekly rollback safety: an event is accepted before a graceful restart, and the gateway
+# refuses its first asks with 429-style transient failures while the old generation drains.
+# HyperAgent's one retry level (ADR-0028 §6) absorbs the burst — one logical ask, three physical
+# calls on the gate — and the engine ends connected: no permanent failure, no not-cleared refusal,
+# the event recorded and decided exactly once. The engine view's "works" is the assembled-seam
+# equivalent of the GUI connection light's engines area staying live. Fake row (D7): the call
+# policy, graceful drain and Committer run for real; only the engine is a scripted offline stub.
 tier: weekly
 status: probation
 implementation: automated
@@ -19,14 +19,14 @@ setup:
   engine_faults: {transient: 2}
 steps:
   - engine: {set: fake}
-  - restart: true
-  - event: {app: notes, type: fake.note, payload: {text: "through the 429 burst"}}
+  - event: {app: notes, type: fake.note, payload: {text: "through the 429 burst"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6G8}
+  - restart: {signal: term}
   - wait: settled
 predicates:
   - ledger: {kind: event, type: fake.note, count: "==1"}
   - ledger: {kind: memory, count: "==1"}
-  - ledger: {kind: decision, count: ">=1"}
-  - status: {path: inference.tasks.ingest.gate.calls, value: 3}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6G8}, count: "==1"}
+  - status: {path: engine_faults.scripted_calls.ingest.gate, value: 3}
   - status: {path: inference.failures.permanent, value: 0}
   - status: {path: inference.failures.not_cleared, value: 0}
 source_tests:

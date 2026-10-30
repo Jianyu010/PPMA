@@ -50,7 +50,7 @@ import re
 import tempfile
 import time
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -136,12 +136,15 @@ class _ScriptedEngine:
         self._hang_on = hang_on
         self._hung = False
         self._worker = fake_agent()
+        self.calls: dict[str, int] = {}
+        self.hang_started: str | None = None
 
     @property
     def name(self) -> str:
         return "runtime-stub"
 
     async def ask(self, request: AskRequest) -> AskAnswer:
+        self.calls[request.task] = self.calls.get(request.task, 0) + 1
         if self._transient_left > 0:
             # A 429-style refusal: transient, counted, bounded by the call policy above.
             self._transient_left -= 1
@@ -151,6 +154,7 @@ class _ScriptedEngine:
         if self._hang_on is not None and not self._hung and request.task == self._hang_on:
             # The crash window: this ask never returns until its event loop dies.
             self._hung = True
+            self.hang_started = request.task
             await asyncio.Event().wait()
         return await self._worker.ask(request)
 
@@ -158,11 +162,15 @@ class _ScriptedEngine:
 class _DeadEngine:
     """An address nothing answers: every ask fails transiently, like a dropped connection."""
 
+    def __init__(self) -> None:
+        self.attempts = 0
+
     @property
     def name(self) -> str:
         return "runtime-dead"
 
     async def ask(self, request: AskRequest) -> AskAnswer:
+        self.attempts += 1
         await asyncio.sleep(0)
         error = TransientInferenceError("dead engine: nothing answers at this address")
         error.calls = 1
@@ -209,10 +217,15 @@ def _admit(case: Case) -> tuple[int, str | None]:
     """
     if case.fixtures:
         raise Unsupported("fixtures/imports are not part of the runtime row")
+    if not case.steps:
+        raise Unsupported("at least one step")
     if set(case.setup) - SETUP_KEYS:
         raise Unsupported(f"setup keys {sorted(set(case.setup) - SETUP_KEYS)}")
     if case.setup.get("profile", "fresh") != "fresh":
         raise Unsupported("only a fresh profile")
+    engine = case.setup.get("engine")
+    if engine is not None and (not isinstance(engine, str) or engine not in SETUP_ENGINES):
+        raise Unsupported(f"setup engine {engine!r} is not the offline fake engine")
     transient = 0
     hang_on: str | None = None
     faults = case.setup.get("engine_faults")
@@ -351,6 +364,7 @@ class _Attempt:
         self.deadline = time.monotonic() + seconds
         self.steps = [False] * len(case.steps)
         self.log: list[str] = []
+        self.error_lines: list[str] = []
         self.problems: list[str] = []
         self.stalls: list[dict[str, Any]] = []
         self.unsettled = 0
@@ -360,6 +374,8 @@ class _Attempt:
         """Every ledger entry any generation committed, merged in the order first seen: the
         diagnostic tap is per-process memory, so a restarted server alone would hide what the
         crashed generation accepted and committed before it died."""
+        self._snapshot_counts: dict[tuple[int, str], int] = {}
+        """Per-generation occurrence counts: repeated snapshots dedupe, duplicate commits do not."""
         self.saved_engine: dict[str, Any] | None = None
         """The working main slot saved by ``{set: fake}``, for ``{set: restore}``."""
 
@@ -374,18 +390,23 @@ class _Attempt:
 
     @staticmethod
     def _ledger_key(entry: Mapping[str, Any]) -> str:
-        """Everything but the per-process cursor and timestamp, so one fact committed in two
-        server generations dedupes while a genuinely repeated effect does not."""
+        """The stable content used to compare snapshots, excluding per-process cursor/time."""
         body = {key: value for key, value in entry.items() if key not in ("cursor", "at")}
         return json.dumps(body, sort_keys=True, default=str)
 
     def _merge_ledger(self, entries: list[dict[str, Any]]) -> None:
-        known = {self._ledger_key(entry) for entry in self.ledger_seen}
+        """Add only rows beyond the last snapshot of this generation, preserving real duplicates."""
+        generation = id(self.generation)
+        occurrences: dict[str, int] = {}
         for entry in entries:
             key = self._ledger_key(entry)
-            if key not in known:
-                known.add(key)
+            occurrences[key] = occurrences.get(key, 0) + 1
+            snapshot = (generation, key)
+            if occurrences[key] > self._snapshot_counts.get(snapshot, 0):
                 self.ledger_seen.append(entry)
+        for key, count in occurrences.items():
+            snapshot = (generation, key)
+            self._snapshot_counts[snapshot] = max(count, self._snapshot_counts.get(snapshot, 0))
 
     def _app(self) -> Any:
         if self.generation is None:
@@ -437,6 +458,11 @@ class _Attempt:
             self._app(), "GET", f"/_local/status?space={SPACE}", headers=helpers.AUTH
         )
         body: dict[str, Any] = json.loads(response.body)
+        body["engine_faults"] = {
+            "scripted_calls": dict(self.box.scripted.calls),
+            "dead_calls": self.box.dead.attempts,
+            "hang_started": self.box.scripted.hang_started,
+        }
         return body
 
     async def _ledger(self) -> list[dict[str, Any]]:
@@ -531,12 +557,16 @@ class _Attempt:
 
     # -- restarts: each generation runs on its own event loop, like a real process
 
+    def _bounded[T](self, awaitable: Awaitable[T]) -> T:
+        """Run one restart/finalization awaitable inside the attempt's remaining wall budget."""
+        return self.loops[-1].run_until_complete(asyncio.wait_for(awaitable, timeout=self._left()))
+
     def _start_generation(self) -> None:
         loop = asyncio.new_event_loop()
         self.loops.append(loop)
         asyncio.set_event_loop(loop)
         generation = _Generation(self.data_dir, self.settings, self._left())
-        loop.run_until_complete(generation.__aenter__())
+        self._bounded(generation.__aenter__())
         self.generation = generation
 
     def _retire_generation(self, kill: bool) -> None:
@@ -547,7 +577,7 @@ class _Attempt:
         loop = self.loops[-1]
         # The tap dies with the process: keep what this generation committed before it goes.
         try:
-            self._merge_ledger(loop.run_until_complete(self._ledger()))
+            self._merge_ledger(self._bounded(self._ledger()))
         except Exception as exc:
             self.problems.append(
                 f"could not snapshot the generation's ledger: {type(exc).__name__}"
@@ -558,7 +588,14 @@ class _Attempt:
                 warnings.simplefilter("ignore")
                 loop.close()
         else:
-            loop.run_until_complete(generation.graceful_stop())
+            self._bounded(generation.graceful_stop())
+            # Shutdown may drain and commit accepted work: merge what the old tap saw after it too.
+            try:
+                self._merge_ledger(self._bounded(self._ledger()))
+            except Exception as exc:
+                self.problems.append(
+                    f"could not snapshot the drained generation's ledger: {type(exc).__name__}"
+                )
             loop.close()
         self._collect(generation)
         self.generation = None
@@ -574,7 +611,7 @@ class _Attempt:
     def _restart(self, index: int, kill: bool) -> None:
         self._retire_generation(kill)
         self._start_generation()
-        self.steps[index] = self.loops[-1].run_until_complete(self._server_answers())
+        self.steps[index] = self._bounded(self._server_answers())
 
     async def _server_answers(self) -> bool:
         try:
@@ -610,9 +647,10 @@ class _Attempt:
                 self.log.append(f"step {index + 1} failed; later steps not run")
                 return
         if self.case.steps[-1] != {"wait": "settled"}:  # spec §5.3: an implicit final settle
-            self.loops[-1].run_until_complete(
-                asyncio.wait_for(self._implicit_settle(), timeout=self._left())
-            )
+            try:
+                self._bounded(self._implicit_settle())
+            except Exception as exc:
+                self.problems.append(f"final settle failed: {type(exc).__name__}")
 
     def finish(self) -> dict[str, Any]:
         """Read the evidence off the final generation and stop it gracefully."""
@@ -620,18 +658,30 @@ class _Attempt:
         if generation is None:
             return {"blocked": "no server generation survived the case"}
         loop = self.loops[-1]
+        failure: dict[str, Any] | None = None
         try:
-            loop.run_until_complete(self._implicit_settle())
-            evidence = loop.run_until_complete(self._read_evidence())
+            self._bounded(self._implicit_settle())
+            evidence = self._bounded(self._read_evidence())
             self._merge_ledger(evidence.get("ledger", []))
             evidence["ledger"] = list(self.ledger_seen)
+        except TimeoutError:
+            evidence = {"ledger": list(self.ledger_seen), "feed": [], "status": {}, "flow": None}
+            failure = {"blocked": "final settle or evidence read timed out", "calls_used": 0}
+        except Exception as exc:
+            evidence = {"ledger": list(self.ledger_seen), "feed": [], "status": {}, "flow": None}
+            failure = {
+                "blocked": f"final settle or evidence read failed: {type(exc).__name__}",
+                "calls_used": 0,
+            }
         finally:
             with contextlib.suppress(Exception):
-                loop.run_until_complete(generation.graceful_stop())
+                self._bounded(generation.graceful_stop())
             loop.close()
             self._collect(generation)
             self.generation = None
         self._write_evidence(evidence)
+        if failure is not None:
+            return failure
         missing = [name for name in REQUIRED_FILES if not (self.directory / name).is_file()]
         if missing:
             return {"blocked": f"evidence missing: {', '.join(missing)}"}
@@ -668,6 +718,7 @@ class _Attempt:
             (self.directory / name).write_text(json.dumps(value, indent=1), encoding="utf-8")
         lines = [
             *self.log,
+            *(f"error: {line}" for line in self.error_lines),
             *(f"problem: {line}" for line in self.problems),
             *(f"stall: {json.dumps(stall, sort_keys=True)}" for stall in self.stalls),
             f"unsettled: {self.unsettled}",
@@ -721,10 +772,12 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         tempfile.TemporaryDirectory(prefix="ppma-runtime-case-") as data,
         tempfile.TemporaryDirectory(prefix="ppma-runtime-cfg-") as cfg,
         _patched_build(box),
+        driver.capture_errors() as errors,
     ):
         attempt = _Attempt(
             checked, Path(artifact_dir), Path(data), Path(cfg) / "engines.json", box, seconds
         )
+        attempt.error_lines = errors.lines
         try:
             attempt.play()
         except _BuildFailed as exc:

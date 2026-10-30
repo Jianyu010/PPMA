@@ -12,8 +12,11 @@ build, never half run.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -132,6 +135,11 @@ def test_a_missing_artifact_directory_raises(tmp_path: Path) -> None:
             "only a fresh profile",
         ),
         (
+            "crash-mid-ingest-loses-nothing",
+            {"setup": {"profile": "fresh", "engine": "openai"}},
+            "setup engine",
+        ),
+        (
             "gateway-429-retries-connected",
             {"setup": {"profile": "fresh", "engine_faults": {"boom": 1}}},
             "engine_faults keys",
@@ -199,6 +207,7 @@ def test_an_unsupported_case_is_blocked_before_any_build(
     ("case_id", "change"),
     [
         ("crash-mid-ingest-loses-nothing", {"fixtures": [{"import": "me.zip"}]}),
+        ("crash-mid-ingest-loses-nothing", {"steps": []}),
         ("gateway-429-retries-connected", {"steps": [{"restart": "now"}]}),
         (
             "outage-pending-then-restored",
@@ -274,3 +283,132 @@ def test_a_tampered_expectation_fails_instead_of_passing(tmp_path: Path) -> None
     receipt = runtime.run_case(body, _fake_context(tmp_path))
     assert receipt["steps"] == [True] * 5
     assert receipt["predicates"] == [False], "a crash mid-ingest loses no accepted work"
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    [
+        "crash-mid-ingest-loses-nothing",
+        "gateway-429-retries-connected",
+        "outage-pending-then-restored",
+    ],
+)
+def test_every_event_has_an_exact_linked_decision_predicate(case_id: str) -> None:
+    case = _checked_in(case_id)
+    event_ids = {
+        step["event"]["id"]
+        for step in case.steps
+        if "event" in step and isinstance(step["event"], dict)
+    }
+    decisions = [
+        predicate["ledger"]
+        for predicate in case.predicates
+        if "ledger" in predicate and predicate["ledger"].get("kind") == "decision"
+    ]
+    assert len(decisions) == len(event_ids)
+    assert {item["where"]["trigger.ref"] for item in decisions} == event_ids
+    assert all(item["count"] == "==1" for item in decisions)
+
+
+def test_the_gateway_restart_drains_an_accepted_event() -> None:
+    steps = _checked_in("gateway-429-retries-connected").steps
+    assert "event" in steps[1]
+    assert steps[2] == {"restart": {"signal": "term"}}
+
+
+def test_error_records_reach_the_attempt_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_play = runtime._Attempt.play
+
+    def play_with_error(attempt: runtime._Attempt) -> None:
+        logging.getLogger("tests.runtime").error("synthetic recovery error")
+        original_play(attempt)
+
+    monkeypatch.setattr(runtime._Attempt, "play", play_with_error)
+    case = _checked_in("crash-mid-ingest-loses-nothing")
+    runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert "error: tests.runtime ERROR: synthetic recovery error" in (
+        tmp_path / "log.txt"
+    ).read_text(encoding="utf-8")
+
+
+def _finalization_attempt(tmp_path: Path) -> runtime._Attempt:
+    case = _checked_in("crash-mid-ingest-loses-nothing")
+    box = runtime._EngineBox(runtime._ScriptedEngine(0, None))
+    attempt = runtime._Attempt(case, tmp_path, tmp_path / "data", tmp_path / "cfg", box, 0.01)
+    generation = SimpleNamespace(
+        night=SimpleNamespace(seen=SimpleNamespace(problems=[], stalls=[], unsettled=0))
+    )
+
+    async def stopped() -> None:
+        return None
+
+    generation.graceful_stop = stopped
+    attempt.generation = cast(Any, generation)
+    attempt.loops = [asyncio.new_event_loop()]
+    return attempt
+
+
+def test_final_settle_is_bounded_and_returns_a_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+
+    async def hang(_: runtime._Attempt) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime._Attempt, "_implicit_settle", hang)
+    receipt = attempt.finish()
+    assert receipt == {"blocked": "final settle or evidence read timed out", "calls_used": 0}
+    assert attempt.loops[0].is_closed()
+    assert set(REQUIRED_FILES) <= {p.name for p in tmp_path.iterdir()}
+
+
+def test_a_final_evidence_error_returns_blocked_with_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+
+    async def fail(_: runtime._Attempt) -> None:
+        raise ValueError("damaged final server")
+
+    monkeypatch.setattr(runtime._Attempt, "_implicit_settle", fail)
+    receipt = attempt.finish()
+    assert receipt == {
+        "blocked": "final settle or evidence read failed: ValueError",
+        "calls_used": 0,
+    }
+    assert set(REQUIRED_FILES) <= {p.name for p in tmp_path.iterdir()}
+
+
+def test_ledger_snapshots_preserve_genuine_duplicate_rows(tmp_path: Path) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    rows = [
+        {"kind": "decision", "decision_id": "d1", "cursor": 1, "at": "one"},
+        {"kind": "decision", "decision_id": "d1", "cursor": 2, "at": "two"},
+    ]
+    attempt._merge_ledger(rows)
+    attempt._merge_ledger(rows)
+    assert len(attempt.ledger_seen) == 2
+    attempt.generation = cast(Any, SimpleNamespace())
+    attempt._merge_ledger(rows[:1])
+    assert len(attempt.ledger_seen) == 3
+
+
+def test_graceful_restart_shutdown_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+
+    async def no_entries() -> list[dict[str, Any]]:
+        return []
+
+    async def hang() -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(attempt, "_ledger", no_entries)
+    cast(Any, attempt.generation).graceful_stop = hang
+    with pytest.raises(TimeoutError):
+        attempt._retire_generation(False)
+    attempt.loops[0].close()
