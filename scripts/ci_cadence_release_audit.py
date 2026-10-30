@@ -10,6 +10,7 @@ No release or pointer is ever written here.
 from __future__ import annotations
 
 import argparse
+import http.client
 import hashlib
 import json
 import os
@@ -171,7 +172,7 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
     initial_inventory_ok = True
     try:
         report["weekly_checkpoint"] = _read_weekly_checkpoint(gh)
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
         initial_inventory_ok = False
         report["weekly_checkpoint"] = {
             "state": "BLOCKED",
@@ -191,7 +192,7 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         try:
             before = _read_weekly_pointer(gh)
             after = _read_weekly_pointer(gh)
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
             pointer_error = True
             before = after = None
         # Bracket the alias reads with a second full Weekly inventory.
@@ -200,7 +201,7 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         # No two separate GitHub reads form an atomic snapshot.
         try:
             refreshed = _read_weekly_checkpoint(gh)
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
             report["weekly_checkpoint"] = {
                 "state": "BLOCKED",
                 "reason": "Weekly checkpoint rescan unavailable or malformed",
@@ -244,11 +245,20 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
                 "sha": after,
                 "reason": "alias matches recorded checkpoint; CAS and run proof not authenticated",
             }
-    except (OSError, ValueError, TypeError, KeyError):
-        report["latest_weekly_pointer"] = {
-            "state": "BLOCKED",
-            "reason": "Weekly pointer inventory unavailable or malformed",
-        }
+    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+        # Preserve the cause when a failed/changed Weekly namespace, rather
+        # than an alias GET, invalidated both observations. Never expose the
+        # transport exception (which can contain credentials) in the receipt.
+        checkpoint_reason = report["weekly_checkpoint"].get("reason")
+        if checkpoint_reason in (
+            "Weekly checkpoint rescan unavailable or malformed",
+            "initial Weekly checkpoint inventory unavailable or malformed",
+            "Weekly checkpoint changed during inventory",
+        ):
+            reason = checkpoint_reason
+        else:
+            reason = "Weekly pointer inventory unavailable or malformed"
+        report["latest_weekly_pointer"] = {"state": "BLOCKED", "reason": reason}
 
     try:
         latest = _latest_ref(gh, "biweekly-candidate-", _CANDIDATE)
@@ -265,7 +275,7 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
                 "manifest_sha256": digest,
                 "reason": "canonical frozen inputs; physical matrix and sign-off not verified",
             }
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
         report["biweekly_candidate"] = {
             "state": "BLOCKED",
             "reason": "candidate ref missing or invalid",
