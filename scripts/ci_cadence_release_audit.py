@@ -26,7 +26,9 @@ _WEEKLY = re.compile(r"weekly-(\d{4}-\d{2}-\d{2})\Z")
 _CANDIDATE = re.compile(r"biweekly-candidate-(\d{4}-\d{2}-\d{2})\Z")
 
 
-def _latest_ref(gh: Any, prefix: str, pattern: re.Pattern[str]) -> tuple[str, Mapping[str, Any]] | None:
+def _latest_ref(
+    gh: Any, prefix: str, pattern: re.Pattern[str]
+) -> tuple[str, Mapping[str, Any]] | None:
     refs = gh.call("GET", f"/git/matching-refs/tags/{prefix}")
     if not isinstance(refs, list):
         raise ValueError("invalid ref listing")
@@ -129,7 +131,11 @@ def summary(report: Mapping[str, Any]) -> str:
         for field in ("tag", "sha", "manifest_sha256", "run_id", "attempt"):
             value = stage.get(field)
             if isinstance(value, (str, int)) and (field not in ("sha", "manifest_sha256")
-                    or re.fullmatch(r"[0-9a-f]{40}" if field == "sha" else r"[0-9a-f]{64}", str(value))):
+                    or re.fullmatch(
+                        r"[0-9a-f]{40}" if field == "sha" else r"[0-9a-f]{64}",
+                        str(value),
+                    )
+                ):
                 line += f" | {field}={value}"
         line += f" — {stage.get('reason', 'source audited separately')}"
         lines.append(line)
