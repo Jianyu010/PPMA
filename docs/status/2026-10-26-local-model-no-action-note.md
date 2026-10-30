@@ -1,1 +1,0 @@
-- 2026-10-26 — **Local model settings omit the ownership block when no delete action is available (#773)**: a model PPMA cannot prove it may remove no longer shows both “PPMA installed” and “PPMA did not download” descriptions. Current-model selection and status remain visible; owned-model deletion still uses the existing confirmation and ownership checks.

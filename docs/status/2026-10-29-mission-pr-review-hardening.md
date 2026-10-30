@@ -1,1 +1,0 @@
-- 2026-10-29 — **Mission PR review hardening (#2003, #2006)**: Unqualified inbox targets inherit unique base-qualified publication receipts, discovery reuses one history snapshot, PR checks are fetched once between head snapshots, and repair checkouts require a successful same-space delivery matching repository, PR URL, branch and SHA.
