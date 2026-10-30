@@ -292,7 +292,8 @@ def test_optional_macos_failure_cannot_block_required_signoff() -> None:
         archive(f"manual-signoff-{SHA}-macos", optional),
         rows=declared,
     )
-    assert signed is not None and signed["result"] == "PASS"
+    assert signed is not None
+    assert signed["result"] == "PASS"
     assert {row["id"] for row in rows} == {
         "linux-offline-check",
         "windows-semester-trace",
