@@ -105,11 +105,10 @@ def assess(response: object, *, repo: str) -> dict[str, object]:
 
 def _query(token: str, repo: str) -> object:
     owner, name = repo.split("/", 1)
+    payload = {"query": QUERY, "variables": {"owner": owner, "name": name}}
     request = urllib.request.Request(
         "https://api.github.com/graphql",
-        data=json.dumps(
-            {"query": QUERY, "variables": {"owner": owner, "name": name}}
-        ).encode("utf-8"),
+        data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
