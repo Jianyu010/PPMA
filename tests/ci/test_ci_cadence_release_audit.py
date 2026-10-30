@@ -123,7 +123,7 @@ def test_invalid_newest_weekly_object_never_looks_like_proof() -> None:
     gh.weekly.append(
         {
             "ref": "refs/tags/weekly-2026-10-30",
-            "object": {"type": "tag", "sha": B},
+            "object": {"type": "tree", "sha": B},
         }
     )
     assert inspect(gh, source())["weekly_checkpoint"]["state"] == "BLOCKED"
