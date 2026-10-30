@@ -771,6 +771,65 @@ class WeeklyReceiptTests(unittest.TestCase):
                 ci_weekly_proof.main()
             writer.assert_not_called()
 
+    def test_caught_api_failure_stays_red_with_a_sanitized_blocked_receipt(self) -> None:
+        """F2: inspect() catches API errors, but Workflow Health must see red."""
+        gh = MockGH()
+        argv = [
+            "ci_weekly_proof",
+            "--run-id",
+            str(RUN_ID),
+            "--attempt",
+            str(ATTEMPT),
+            "--sha",
+            A,
+            "--out",
+            "unused-proof.json",
+        ]
+        env = {
+            "GITHUB_TOKEN": "synthetic-test-token",
+            "GITHUB_REPOSITORY": REPO,
+            "GITHUB_STEP_SUMMARY": "",
+        }
+        with (
+            patch.dict(os.environ, env),
+            patch.object(sys, "argv", argv),
+            patch("scripts.ci_weekly_proof.GitHub", return_value=gh),
+            patch.object(gh, "call", side_effect=OSError("private API detail")),
+            patch("scripts.ci_weekly_proof.write_proof_atomic") as writer,
+        ):
+            assert ci_weekly_proof.main() == 1
+            writer.assert_called_once()
+            proof = writer.call_args.args[1]
+            assert proof["state"] == "BLOCKED"
+            assert proof["reason"] == "authenticated evidence unavailable (OSError)"
+            assert "_observer_error" not in proof
+            assert "private API detail" not in json.dumps(proof)
+
+    def test_unavailable_lists_and_invalid_zip_are_observer_failures(self) -> None:
+        """Missing source evidence is BLOCKED; broken API/ZIP parsing is red."""
+        for failure in ("jobs", "artifacts", "zip"):
+            gh = MockGH()
+            if failure == "zip":
+                gh.archives[2] = b"not a ZIP"
+                gh.artifacts[1]["digest"] = (
+                    "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+                )
+                report = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
+            else:
+                original_pages = gh.pages
+
+                def unavailable(path: str, *, key: str, limit: int) -> Any:
+                    return None if key == failure else original_pages(path, key=key, limit=limit)
+
+                with patch.object(gh, "pages", side_effect=unavailable):
+                    report = inspect(
+                        gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A
+                    )
+            with self.subTest(failure=failure):
+                assert report["state"] == "BLOCKED"
+                assert report["_observer_error"] is True
+                assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+
     def test_invalid_receipt_removed_if_fallback_publication_fails(self) -> None:
         """An ENOSPC/rename failure cannot upload an invalid old proof (F2)."""
         workflow = (
