@@ -109,8 +109,12 @@ the mutable alias observation: neither can retain an old
 likewise blocks the affected observation. A pointer 404 is ambiguous between
 absence and access loss, even if access recovers before the next read, so
 the audit reports "not observed; unverified", never definite absence.
-Only two stable matching inventories permit `RECORDED_UNVERIFIED`; neither
-proves CAS provenance or release eligibility.
+The audit now hashes the sorted, validated **entire** Weekly ref namespace
+(name, object type, object SHA), including non-newest tags. A change to an
+older checkpoint therefore blocks both observations as well. If the first
+inventory fails but the second succeeds, the report records an initial-read
+failure, not a fabricated rollover. Only two stable matching inventories
+permit `RECORDED_UNVERIFIED`; neither proves CAS provenance or release eligibility.
 
 The prospective GraphQL `updateRefs` writer targets a **lightweight**
 `refs/tags/latest-weekly-pass` pointing directly to a commit. Annotated
