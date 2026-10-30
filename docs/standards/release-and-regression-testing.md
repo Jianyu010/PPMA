@@ -567,8 +567,52 @@ entry for each individually omitted case instead. Such cases are absent from the
 counted or marked BLOCKED. Counted manual cases use sign-off-derived PASS/FAIL/BLOCKED in
 `scenarios[].cases`, not fabricated runner attempts or `NOT_RUN (manual)` votes.
 
-Results are published as run artifacts (kept at least 30 days) and fed to the baseline store. Only
-synthetic recordings are published.
+Results are published as run artifacts and fed to the baseline store. Only synthetic recordings are
+published.
+
+**Retention tiers.** An artifact is not the record: it expires. The record is the *checkpoint
+manifest*, one small JSON document per Weekly checkpoint and biweekly candidate, published with the
+tag and verifiable forever without the artifacts:
+
+| Tier | Artifact retention | Evidence must outlive |
+|---|---|---|
+| nightly | 30 days | the night; its proof is the `ppma-vX.Y.Z` tag |
+| weekly (`weekly-YYYY-MM-DD`) | 365 days | one year, at least |
+| biweekly (`biweekly-candidate-YYYY-MM-DD`) | 365 days | two stable releases after the candidate, and never less than one year |
+
+A manifest records the commit, the version, the digests of the case tree (`tests/scenarios`), the
+dependency lock (`uv.lock`) and the fixtures, the backend/model/judge pins, the runner-environment
+digest, the artifact digests and the aggregate verdict, plus the provenance identity (run ID and
+attempt) the Actions API authenticated. Its own digest is `sha256` over the canonical JSON of every
+field except `manifest_sha256`, and a tag annotation records it as `manifest-sha256: <digest>`, so
+anyone holding only the tag can check the document it names. It lives under
+`docs/status/checkpoints/<tag>.json` in the tag's own tree, or as a release asset of the same tag;
+it never carries secrets, raw transcripts or personal data.
+
+`python -m scripts.ci_checkpoint verify <tag>` recomputes every digest from the tag's tree and
+answers `VERIFIED`, `STALE` (the tag names another commit, or the manifest, case tree, lock or
+fixtures changed under it) or `BLOCKED` (missing tag or manifest, malformed manifest, an artifact
+whose provenance was never authenticated, a non-PASS checkpoint, or an expired window, which names
+the tier and the date it ended). A missing manifest is a distinct `BLOCKED (missing manifest)`. The
+verifier never writes and never fetches; until #1283's policy is approved it is report-only and the
+release path is unchanged.
+
+**The baseline key names the model, not the provider's label for it.** A configured model name
+(`SOAK_MODEL`, `PPMA_LLM_MODEL`) can answer with different weights after a gateway change with no
+commit in this repository, and a night compared with a baseline from those other weights reports a
+regression or an improvement that nothing in the tree caused. Every live night therefore records
+a `fingerprint` beside its metrics: the provider-reported `model` and any version field
+(`system_fingerprint` …), the gateway URL with credentials removed, which usage fields the
+provider reports, three fixed probes asked at temperature 0 stored as digests only, and one
+`model_fingerprint` hash over all of it. The previous night a run compares with must carry the same
+`model_fingerprint`; a night under another fingerprint starts a new baseline and its comparison is
+`NO_BASELINE` with the reason, never a breach. A provider that names no version field is
+`unverified` and is `NO_BASELINE` too: the weights cannot be told apart, so an honest comparison is
+impossible. A fingerprint that changes under an unchanged name is `DRIFT`: the night links both
+fingerprints, and one `source/nightly` issue `Model drift (<name>)` is filed per
+`(name, old → new)`, never one per night. Old reports are kept as history; no comparison ever
+crosses fingerprints. A night that cannot probe (no live call, a gateway error) records no
+fingerprint rather than a fabricated one.
 
 ## 9. Judging a case
 
@@ -806,6 +850,16 @@ These run in every PR's checks, with no model calls and no network:
     own jobs are bounded by their timeouts, and a large weekly grid would otherwise reject a valid
     tree. The live jobs never select them, and a backend wildcard never matches the no-model
     backend. Each such job's verdict is part of its cadence's verdict.
+  - **Stages run cheapest first.** A cadence runs its model-free jobs — the repository's checks
+    and its deterministic cases — before any job that spends a model call, and every live job
+    requires their success. A failure there stops the cadence before a call is spent, and the
+    stopped stage is recorded as a stage receipt (`stage`, `started_at`, `spent_calls`,
+    `skipped_reason`, `artifact_digest`) in the run summary and the run's artifacts. The chain is
+    linear: each stage follows the success of the one before it, so a failed soak also stops the
+    live stage that follows rather than letting it spend its calls, and `success` — not
+    "anything but skipped" — is what a following stage requires. A stage that
+    did not run is **not proven**: a skipped stage never counts as green, and it is labelled
+    differently from a stage the owner turned off.
   - **Future M4 work.** Repeat-aware admission is part of the approved target, not current
     behaviour: the existing validator still assumes the ordinary one-attempt/one-retry shape.
     #2039/#2054 must implement the effective-repeat and per-case-retry formula before any pack is
@@ -953,7 +1007,7 @@ the scenarios replacing them have proved themselves.
 | nightly time | 02:00 local | |
 | weekly | Saturday, on the latest green nightly | may be moved, e.g. to the cutoff day (3.1) |
 | biweekly | candidate on the second Tuesday; stamp Thursday; release Friday | skip the release if not re-proved by Friday |
-| artifact retention | 30 days | |
+| artifact retention | nightly 30 days; weekly and biweekly 365 days | the checkpoint manifest outlives the artifacts (§8.4) |
 | PR gate mode | report-only until adopted | one switch for all rows except the reservoir-close rule, which always fails |
 
 > **Origin.** Consolidated on 2026-10-23 from the team's release-cadence proposal, the owner's

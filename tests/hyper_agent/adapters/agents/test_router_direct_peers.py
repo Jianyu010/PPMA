@@ -281,7 +281,9 @@ def test_routing_on_asks_the_api_peer_directly_when_the_local_leg_fails() -> Non
     answer = asyncio.run(router.ask(_options()))
     assert answer.provenance.adapter == "main"
     assert not s1.seen, "no hidden third hop while the feature is on"
-    assert len(local.seen) == 1, "local was the first target and was asked once"
+    assert len(local.seen) == 2, (
+        "local was the first target: its own retry (#2125), then the switch"
+    )
 
 
 def test_routing_on_still_switches_to_local_when_the_api_peer_fails() -> None:

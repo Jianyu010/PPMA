@@ -17,6 +17,12 @@ survives (ADR-0041 point 7).
 
 The engine that ran is recorded on the result (``engine``, ``model`` and ``trust_generation``),
 and the provenance names the agent that answered.
+
+A dispatch that carries a hard cost ceiling (#2118) is only offered to an engine that bounds what
+one attempt is billed: the others would refuse it at their own edge before sending anything
+(``UnverifiableBudgetError``, ``calls == 0``), so dropping them here turns a knowable budget
+refusal into the outcome it is instead of a mission failure, and a dispatch no checked-in engine
+can serve is reported as ``BUDGET_EXCEEDED`` without being sent at all.
 """
 
 from collections.abc import Callable, Sequence
@@ -31,6 +37,11 @@ from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent, CliKind
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
+from ppma.hyper_agent.ports import (
+    DispatchOutcome,
+    ModelProvenance,
+    Usage,
+)
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, Effort
 from ppma.hyper_agent.ports.harness import (
     DispatchEnvelope,
@@ -54,6 +65,16 @@ gateway's bounded transport and the slot's current trust; the roster never build
 
 _URL_KINDS = ("openai", JIUWENSWARM_KIND)
 """The URL-addressed kinds the roster may run after every workspace CLI; text-only in effect."""
+
+_BOUNDED_ATTEMPT_KINDS = frozenset({"openai"})
+"""Kinds whose one dispatch is one provider request that reports what it cost (#2118).
+
+The same claim the adapter makes at its own edge (``bounded_attempt`` in
+``agents/_hard_money.refuse_unverified_hard_cost``): ``openai_compat`` passes ``True``; Claude
+Code, the codex and opencode CLIs and the JiuwenSwarm gateway pass ``False``, because one dispatch
+of theirs is an unbounded sequence of paid turns or reports no cost at all. It lives by the
+candidate rather than inside the adapters because the roster has to know it *before* choosing.
+"""
 
 
 def _a2a_can_serve(envelope: DispatchEnvelope) -> bool:
@@ -115,6 +136,17 @@ class Candidate:
     agent: Agent | None = None
     harness: Harness | None = None
 
+    @property
+    def bounds_one_attempt_cost(self) -> bool:
+        """Whether one dispatch on this engine is one billed request that reports its cost.
+
+        A fact about the kind, not about a check-in, so it is derived here rather than stored on
+        every candidate a source reports. An engine that does not bound one attempt cannot honour
+        a hard cost ceiling: its adapter refuses the dispatch before sending rather than run up a
+        bill nobody reserved for, which is why the roster reads this before choosing (#2118).
+        """
+        return self.kind in _BOUNDED_ATTEMPT_KINDS
+
 
 @dataclass(frozen=True, slots=True)
 class Choice:
@@ -156,10 +188,49 @@ class FallbackEngine:
         return f"{self.kind}{slot}{model}"
 
 
+def _can_serve(envelope: DispatchEnvelope, candidate: Candidate, *, cost_admitted: bool) -> bool:
+    """Whether this candidate may be offered this dispatch at all (#807, #2118).
+
+    ``_a2a_can_serve``'s rule for the gateway, plus the money rule every kind shares: with a hard
+    cost ceiling on the dispatch, an engine that cannot bound one attempt refuses it at its own
+    edge before sending (``UnverifiableBudgetError`` with ``calls == 0``). That refusal is
+    knowable here, before the engine is chosen, so the candidate is dropped rather than walked
+    into. ``cost_admitted`` is whether the deployment can state the ledger's terms for this
+    dispatch at all — the same question ``MissionHarness._terms`` answers when it builds the ask;
+    without terms even an engine that bounds one attempt must refuse.
+    """
+    if candidate.kind == JIUWENSWARM_KIND and not _a2a_can_serve(envelope):
+        return False
+    if envelope.budget.max_cost_usd is None:
+        return True
+    return cost_admitted and candidate.bounds_one_attempt_cost
+
+
 class RosterSource(Protocol):
     """What the roster harness reads per dispatch: the current candidates, checked in or not."""
 
     async def dispatch_candidates(self) -> Sequence[Candidate]: ...
+
+
+def usable_candidates(
+    candidates: Sequence[Candidate], sensitivity: frozenset[str] | None
+) -> list[Candidate]:
+    """The candidates ``choose`` may pick from: checked in, available, cleared, known kind (#2118).
+
+    Named and shared rather than inlined, so the refusal in ``run`` asks the same question the
+    choice does (review F1): a candidate this drops is never chosen, so it must not be able to
+    keep a capped dispatch from being refused either — that mismatch sent the capped envelope to
+    the fallback, and a trust mismatch was reported as a cost refusal.
+    """
+    labels = SENSITIVE if sensitivity is None else frozenset(sensitivity)
+    return [
+        candidate
+        for candidate in candidates
+        if candidate.checked_in
+        and candidate.available
+        and not candidate.trust.missing(labels)
+        and (candidate.kind in CLI_KINDS or candidate.kind in _URL_KINDS)
+    ]
 
 
 def choose(
@@ -187,15 +258,7 @@ def choose(
     follows the new dispatch.
     """
     level = difficulty if difficulty in _EFFORT else "medium"
-    labels = SENSITIVE if sensitivity is None else frozenset(sensitivity)
-    usable = [
-        candidate
-        for candidate in candidates
-        if candidate.checked_in
-        and candidate.available
-        and not candidate.trust.missing(labels)
-        and (candidate.kind in CLI_KINDS or candidate.kind in _URL_KINDS)
-    ]
+    usable = usable_candidates(candidates, sensitivity)
     preferred = _preferred(usable, level, preferred_engine, preferred_trust_generation)
     if preferred is not None:
         return preferred
@@ -394,7 +457,7 @@ class RosterHarness:
         ``owner/name`` repositories the owner approved for checkout (#862): a mission whose work
         names one gets its tracked revision staged at ``repo/`` in its workspace. ``code`` (owner
         opt-in, ``PPMA_MISSION_CODE=on``) stages that checkout as a shallow clone with its own
-        ``.git`` and grants Bash, so the mission can run commands and commit locally; it still
+        ``.git`` so the mission can commit locally; native tools do not require a checkout. It still
         holds no credentials and cannot push. ``money`` is the owner's admission policy, handed
         to the harness this one makes for a dispatch so its ask carries the ledger's terms
         (#157). ``live`` declares the deployment's live input (#279): a dispatch on a streaming
@@ -470,12 +533,18 @@ class RosterHarness:
                     if isinstance(self._fallback, WorkspaceHarness):
                         ability = (
                             "no checked-in engine qualifies; the fallback can read and edit "
-                            "workspace files (subject to its own clearance)"
+                            "workspace files"
                         )
+                        if self._fallback.runs_commands:
+                            ability += (
+                                " and run commands; native web tools are withheld when the "
+                                "dispatch carries health, financial or personal labels"
+                            )
+                        ability += " (subject to its own clearance)"
                         ability += (
                             " and, in an approved repository, run commands and commit locally"
-                            if self._code and self._repos
-                            else ", but not run commands"
+                            if self._code and self._repos and self._fallback.runs_commands
+                            else ""
                         )
                     elif isinstance(self._fallback, AskHarness):
                         ability = (
@@ -502,10 +571,9 @@ class RosterHarness:
                     ability = "can research and draft only; no file editing or commands"
                 elif picked.kind == "claude-code":
                     ability = (
-                        "can read and edit files and, in an owner-approved repository, run "
-                        "commands and make local commits; cannot push or open a pull request"
-                        if self._code and self._repos
-                        else "can read and edit files; no command execution"
+                        "can read and edit files and run commands; native web tools are available "
+                        "where the selected engine supports them and the dispatch carries no "
+                        "health, financial or personal label"
                     )
                 else:
                     ability = "can read and edit files and run commands"
@@ -519,17 +587,48 @@ class RosterHarness:
                     + "); the selected tool capability is not guaranteed until dispatch"
                 )
             levels.append(f"{difficulty}: {description}")
+        checked_in = [item for item in candidates if item.checked_in and item.available]
+        # Code mode's paragraph says what an engine with the tools may do in the checkout: file
+        # access needs a workspace engine (a text-only fallback has none, #1466 F7), and commands
+        # needs one that runs commands (#1466 F6). Which engine a dispatch selects is the level
+        # hints' subject, so this paragraph promises an engine, not every dispatch.
+        workspace_engines = [
+            item for item in checked_in if item.workspace and item.kind not in _URL_KINDS
+        ]
+        fallback_workspace = isinstance(self._fallback, WorkspaceHarness)
+        reads = bool(workspace_engines) or fallback_workspace
+        commands = bool(workspace_engines) or (
+            isinstance(self._fallback, WorkspaceHarness) and self._fallback.runs_commands
+        )
+        cost_note = (
+            " No checked-in engine bounds what one attempt is billed, so a mission that carries a "
+            "hard cost ceiling is refused before anything is sent; an API slot can serve one."
+            if checked_in and not any(item.bounds_one_attempt_cost for item in checked_in)
+            else ""
+        )
         checkout = (
             " A mission whose work names an owner-approved repository starts with a shallow "
-            "clone at `repo/` that has its own `.git` and no remote; it may run commands there "
-            "and make local commits on a `mission/...` branch, and PPMA collects its commits "
-            "and diff as artifacts for review. It holds no credentials, so it cannot push or "
-            "open a pull request. Approved repositories: "
+            "clone at `repo/` that has its own `.git` and no remote; an engine with shell tools "
+            "may run commands there and make local commits on a `mission/...` branch, and PPMA "
+            "collects its commits and diff as artifacts for review. It holds no credentials, so "
+            "it cannot push or open a pull request. Approved repositories: "
             f"{', '.join(self._repos)}."
+            if self._repos and self._code and commands
+            else " A mission whose work names an owner-approved repository starts with a shallow "
+            "clone at `repo/` that has its own `.git` and no remote, which an engine with "
+            "workspace tools may read and edit; no engine this deployment can dispatch to runs "
+            "commands, so it cannot run tests or commit locally. It holds no credentials. "
+            f"Approved repositories: {', '.join(self._repos)}."
+            if self._repos and self._code and reads
+            else " A mission whose work names an owner-approved repository starts with a shallow "
+            "clone at `repo/` that has its own `.git` and no remote, but no engine this "
+            "deployment can dispatch to can read or edit it. It holds no credentials. Approved "
+            f"repositories: {', '.join(self._repos)}."
             if self._repos and self._code
             else " A mission whose work names an owner-approved repository starts with that "
             "repository's tracked files staged at `repo/`, which it may read and edit; it holds "
-            "no credentials, so it cannot commit, push or open a pull request. Approved "
+            "no Git history or credentials; existing history and automatic patch collection "
+            "require code checkout mode. Publication requires separate owner approval. Approved "
             f"repositories: {', '.join(self._repos)}."
             if self._repos
             else " Mission workspaces start empty: no repository checkout, GitHub credentials "
@@ -546,24 +645,97 @@ class RosterHarness:
             "Saving a task artifact does not require a repository checkout, a file-writing "
             "app connector, or access to the owner's folders. Saving to an arbitrary owner "
             "folder is a separate capability and is not implied."
-            f"{checkout} "
+            f"{checkout}{cost_note} "
             "A mission's result is a proposal for Core review."
+        )
+
+    def _admits_cost(self, envelope: DispatchEnvelope) -> bool:
+        """Whether this deployment can state the ledger's terms for this dispatch (#2118).
+
+        The same question ``MissionHarness._terms`` answers when it builds the ask, asked one
+        step earlier so the roster can tell whether a capped dispatch has an engine that can
+        honour it. No policy, an envelope that names no Space, or a ceiling the ledger cannot
+        read all leave ``request.money`` ``None``, and a live adapter then refuses the capped
+        attempt before it sends. Predicted, never enforced here: the engine edge's own refusal
+        is unchanged.
+        """
+        if self._money is None:
+            return False
+        terms = self._money.terms(
+            space=envelope.space,
+            dispatch_id=envelope.dispatch_id,
+            dispatch_ceiling_usd=envelope.budget.max_cost_usd,
+        )
+        return terms is not None
+
+    def _refused_for_cost(
+        self, envelope: DispatchEnvelope, *, cost_admitted: bool
+    ) -> DispatchResult:
+        """A dispatch no checked-in engine can serve, reported as the budget refusal it is (#2118).
+
+        Nothing is sent: the Core's rule-based fallback (ADR-0028 §7) sees a budget-class outcome
+        and decides what a ceiling means — drop it, ask the owner — where ``FAILED`` would have
+        recorded a model failure against an engine that was never asked. The engine named is the
+        fallback's, the same one ``_fallback_run`` records, so a Worker attributes the refusal to
+        the engine the owner would otherwise have had.
+        """
+        why = (
+            "no checked-in engine can bound one attempt"
+            if cost_admitted
+            else "this deployment states no ledger terms for this Space and Dispatch"
+        )
+        named = self._fallback_engine()
+        return DispatchResult(
+            dispatch_id=envelope.dispatch_id,
+            outcome=DispatchOutcome.BUDGET_EXCEEDED,
+            report="",
+            evidence=(),
+            artifacts=(),
+            log=f"a hard cost ceiling is set and {why}; nothing was sent",
+            proposed_delta=None,
+            usage=Usage(),
+            provenance=ModelProvenance(adapter=self.name, model=None, at=self._clock()),
+            engine=named.engine,
+            model=named.model,
+            trust_generation=named.trust_generation,
         )
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         """Run the dispatch on the chosen engine, or the fallback when nothing is checked in.
 
         The roster is read per dispatch, so a check-in applies to the next one without a
-        restart; the chosen engine and effort are recorded on the result.
+        restart; the chosen engine and effort are recorded on the result. A dispatch with a hard
+        cost ceiling is only offered to engines that can honour it (#2118), and one no checked-in
+        engine can serve is a budget refusal, not a failed mission.
         """
         candidates = await self._source.dispatch_candidates()
-        if not _a2a_can_serve(envelope):
-            # A text-only A2A engine cannot be granted a tool scope, obey a stop condition or
-            # enforce a hard token/cost budget: each is a refusal at send time, so it is not a
-            # candidate for this dispatch in the first place (#807, #807 review F3).
-            candidates = [item for item in candidates if item.kind != JIUWENSWARM_KIND]
+        cost_admitted = self._admits_cost(envelope)
+        # The same set the choice is made from, so "nothing can serve this" means exactly that and
+        # not "an engine the choice would have discarded exists" (review F1). A candidate that is
+        # unchecked, unavailable or uncleared for this sensitivity is not one the roster would have
+        # sent this dispatch to, so it neither keeps the refusal from firing nor causes one.
+        usable = usable_candidates(candidates, envelope.sensitivity)
+        # A text-only A2A engine cannot be granted a tool scope, obey a stop condition or enforce
+        # a hard token budget (#807 review F3), and no engine without a bounded attempt can honour
+        # a hard cost ceiling (#2118): both are refusals at send time, so neither is a candidate
+        # for this dispatch in the first place.
+        servable = [
+            item for item in usable if _can_serve(envelope, item, cost_admitted=cost_admitted)
+        ]
+        if (
+            envelope.budget.max_cost_usd is not None
+            and not servable
+            and any(item.kind != JIUWENSWARM_KIND for item in usable)
+        ):
+            # An engine the roster would otherwise have chosen and sent to refuses this dispatch
+            # at its own edge before sending, so there is nothing to send. Reported as the budget
+            # outcome it is, for the Core's rule-based fallback (ADR-0028 §7) to decide instead
+            # of recording a model failure (#2118). A text-only gateway is not in this count:
+            # #807's rule already excludes it and routes the fallback, and a dispatch with a
+            # ceiling has always reached a text-only deployment that way.
+            return self._refused_for_cost(envelope, cost_admitted=cost_admitted)
         choice = choose(
-            candidates,
+            servable,
             envelope.difficulty,
             envelope.sensitivity,
             envelope.preferred_engine,
@@ -571,7 +743,7 @@ class RosterHarness:
         )
         if choice is None:
             return await self._fallback_run(envelope)
-        candidate = next((item for item in candidates if item.id == choice.id), None)
+        candidate = next((item for item in servable if item.id == choice.id), None)
         if candidate is None:
             return await self._fallback_run(envelope)
         result = await self._ran(self._harness_for(choice, candidate, envelope), envelope)
@@ -628,6 +800,9 @@ class RosterHarness:
             clock=self._clock,
             money=self._money,
             live=self._live and candidate.kind in ("claude-code", "codex"),
+            # Every CLI candidate runs in the workspace with its own tools (shell included);
+            # an openai slot never reaches this branch.
+            runs_commands=True,
         )
 
     def _agent_for(self, choice: Choice, candidate: Candidate, envelope: DispatchEnvelope) -> Agent:

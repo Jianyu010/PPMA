@@ -17,6 +17,7 @@ from ppma.hyper_agent.ports.harness import (
     DispatchOutcome,
     DispatchResult,
 )
+from ppma.hyper_agent.ports.tasks import Task
 from ppma.hyper_agent.ports.trust import SENSITIVE, EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions.worker import run_dispatch
@@ -103,6 +104,25 @@ def test_harness_denies_uncleared_data_without_egress(
     assert raised.value.missing == expected_missing
     assert "SENSITIVE_GOAL_MUST_NEVER_LEAK" not in str(raised.value)
     assert "SECRET" not in str(raised.value)
+
+
+def test_a_harness_refusal_names_the_task_like_the_agent_boundary(tmp_path: Path) -> None:
+    """#2123: both trust boundaries report the same refused task.
+
+    ``ClearedAgent`` refuses with ``task=request.task``; a harness has no request, so the constant
+    of its own boundary is ``mission.run``. A consumer that groups refusals by task (#530) lost
+    the harness ones while this boundary said ``None``, even though a dispatch is always a
+    mission run.
+    """
+    probe = CountingHarness()
+    guarded = ClearedHarness(probe, EngineTrust.of(TrustLevel.CLOUD))
+    with pytest.raises(NotClearedError) as raised:
+        asyncio.run(guarded.run(_envelope(tmp_path, sensitivity=None)))
+    assert raised.value.task == Task.MISSION_RUN
+    assert str(raised.value).startswith("task=mission.run: ")
+    assert raised.value.missing == SENSITIVE
+    assert raised.value.calls == 0
+    assert probe.calls == 0
 
 
 def test_owner_pinned_clearance_allows_only_its_labels(tmp_path: Path) -> None:

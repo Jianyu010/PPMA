@@ -28,7 +28,7 @@ from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.ingress.router import Router
 from ppma.runtime.service import Runtime
-from ppma.runtime.timers.activation import ParkingSleep, default_sleep
+from ppma.runtime.timers.activation import ParkingSleep
 from ppma.storage.adapters.memory import (
     InMemoryEventLedger,
     InMemoryStateStore,
@@ -117,7 +117,6 @@ def build_runtime(
     fast_events: bool = False,
     workers: bool = False,
     worker_settings: WorkerSettings | None = None,
-    parking: bool = False,
     missions_inbox: MissionInbox | None = None,
     profiling: ProfilingWiring = NO_PROFILING,
 ) -> Built:
@@ -126,9 +125,11 @@ def build_runtime(
     ``agent`` is the (scripted) ``FakeAgent`` behind every model question; ``expiry`` overrides
     the Core's command-deadline policy (its ``grace`` delays the committed expiry timer, ADR-0011);
     ``fast_events`` is the bootstrap's ``PPMA_FAST_EVENTS`` switch (#405, off); ``workers`` its
-    ``PPMA_WORKERS`` switch (ADR-0041, off); ``worker_settings`` its Workers tunables;
-    ``parking`` sleeps timers on a ``ParkingSleep`` as the bootstrap does, so ``settle`` treats a
-    command's pending expiry as idle. ``missions_inbox`` is the Missions peer the outbox sends
+    ``PPMA_WORKERS`` switch (ADR-0041, off); ``worker_settings`` its Workers tunables. Timers sleep
+    on a ``ParkingSleep`` as the bootstrap does, so ``settle`` treats a timer waiting for its
+    deadline as idle: a situation the Core gives its default ``until`` (#1279) arms one like any
+    other situation, and a ``parked`` sleeper is what tells that wait from work in progress.
+    ``missions_inbox`` is the Missions peer the outbox sends
     through; without one the Runtime composes no outbox sender, exactly as the bootstrap does
     when no peer is wired (§15), so ``runtime.mission_delivery`` is ``None``. ``profiling`` is the
     diagnostics wiring the Runtime hands to every component; off by default.
@@ -154,8 +155,7 @@ def build_runtime(
         expiry=expiry,
         fast_events=fast_events,
     )
-    sleeper = ParkingSleep() if parking else None
-    parked = sleeper.parked if sleeper is not None else (lambda task: False)
+    sleeper = ParkingSleep()
     runtime = Runtime(
         wired.core,
         wired.router,
@@ -164,8 +164,8 @@ def build_runtime(
         Sandbox(root),
         clock=clock,
         state=state,
-        sleep=sleeper if sleeper is not None else default_sleep,
-        parked=parked,
+        sleep=sleeper,
+        parked=sleeper.parked,
         mission_committer=committer,
         mission_inbox=missions_inbox,
         profiling=profiling,

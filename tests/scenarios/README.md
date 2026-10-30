@@ -42,9 +42,11 @@ a case that lists `linux` and either a live-row backend (`any`, `openai-compat`)
 |---|---|---|
 | step `restart` | `true` or `{signal: term\|kill}` | stop and start the server on the same data directory; `kill` is a crash |
 | step `engine` | `{set: <kind>\|dead_url\|restore}` | switch the main engine (`openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm`, `fake`), break it, or put the saved one back |
+| step `sync` | `true` | run one connector sync against the case's stub upstream — the webhook notification's offline equivalent (#2050) |
 | step `wait` | `settled`, `{seconds: n}` or `{until: <predicate>, seconds?: n}` | settle barrier, wall wait, or poll one predicate until it holds |
 | predicate `status` | `{path: a.b.c, value: <scalar\|null\|~regex>}` | a dotted path into `/_local/status` |
 | predicate `artifact` | `{pattern: <regex>, files?: <glob>, count?: n}` | grep of the run's artifacts; `count: 0` is a `no_secrets`-style check |
+| predicate `upstream` | `{calls: {method?, path?}, count?}` or `{events: {where?}, count?}` | the stub upstream a connector case ran against: counted provider calls, or stored records matched by field values (#2050) |
 
 Nested `absent` and `order` predicates get the same shape checks.
 
@@ -102,7 +104,9 @@ PASS or stable release.
 `live_entrypoint.py::run_case` runs a declarative case on a live row (`openai-compat`; the fake
 row runs the fake agent). It builds the default path on a fresh data directory with the row's
 agent and the case's `budget.calls` as the engine's call cap, plays `request`
-(`POST /_local/requests`), `event` (from a `setup.apps` stand-in), `import` (the case's checked-in
+(`POST /_local/requests`), `event` (from a `setup.apps` stand-in; an event may pin its envelope
+`id` and `occurred_at` to prove idempotency and time integrity, #2047 — a malformed pin is
+refused before any build), `import` (the case's checked-in
 fixtures, `POST /_local/imports`) and `wait: settled`, and evaluates `ledger` and `feed`
 predicates (spec §8.2). Stand-ins, the inbox user (`first_option`, `dismiss`, `silent`) and the
 settle barrier with its stall watch are the soak's (`tests/soak/apps.py`, `driver.Night`), shared,
@@ -145,6 +149,26 @@ A case it cannot execute faithfully (an unsupported step, predicate, setup key o
 malformed pin) is refused before anything is built. The weekly cases `runtime-engine-outage` and
 `runtime-delivery-recovery` (fake backends, zero calls) run in the cadence fake stage through the
 generic runner; offline tests: `test_runtime_entrypoint.py`.
+
+## The connector entrypoint (#2050)
+
+`connector_entrypoint.py::run_case` runs a connector-calendar case through the real connector
+code with zero model calls (#2050, the first M6 connector slice). One attempt serves a fresh
+strict-auth PPMA on loopback (the fake engine), provisions the real `ppma_gcal` connector the
+way calendar conformance provisions its driver app (real manifest, minted app token, the
+`user.request` flow label set to `general`), and runs the connector's own SDK runtime
+in-process against the `FakeCalendar` stub upstream — transport-injected, no provider
+credential or network. The case's one `request` step makes the scripted fake engine issue
+exactly one `gcal.add_block`; a `sync` step is the upstream webhook's offline equivalent.
+Admission is narrow and refuses everything else before any build: `setup.connector` is `gcal`
+with an optional `grant` (`valid`, or `revoked` — a provider that answers `401`, asked twice
+by GoogleHTTP's one refresh), steps are `request`/`wait: settled`/`sync: true`, predicates are
+`ledger`/`feed`/`upstream`/`artifact`. `upstream` predicates count the stub upstream's provider
+calls or match its stored records, so a case proves an effect landed — or that a refused write
+left none — and `artifact` greps the attempt directory for leaks such as the fake upstream's
+token. The four §7.3 files plus `manifests.json`, `flow.json` and the `upstream.json` snapshot
+are written before predicates are evaluated; unreadable or unwritable evidence returns the
+declined form (BLOCKED). Offline tests: `test_connector_entrypoint.py`.
 
 ## Weekly execution adapter (#1284; report-only)
 
@@ -271,6 +295,43 @@ is the case's own `budget.minutes` less what the start and the evidence need, ne
 constant: a cold `uv tool install` of PPMA's dependency tree is minutes of download, and the old
 240 s window expired under it on the gate box — three repeats at 240.29 s with 1.35 s of CPU,
 which read as a failed installer (#1284).
+
+### Weekly candidate upgrade and rollback drill (#2049)
+
+`install-clean/linux-upgrade` and `install-clean/linux-rollback` run
+`install_entrypoint.py::run_upgrade_case`: the same pre-fetched previous stable is installed into
+a fresh `HOME`, populated through the installed server's HTTP API and its own storage adapter
+(events in two spaces, a synthetic app credential, an unfinished import as pending work,
+unknown/pending/settled/unsent monetary obligations, an import, and a settings marker in
+`desktop.json`), and given an automatic checkpoint backup. The checkpoint is copied to a private
+path before the candidate starts, so later backup rotation cannot change the rollback input. Only
+non-secret export counts and synthetic balances are compared; tokens never enter evidence. Then the
+candidate — the entrypoint's own tree, pinned by the lane to `CANDIDATE_SHA`, handed over as
+`channel: nightly` with the commit in `PPMA_SCENARIO_CANDIDATE_SHA` — is installed over the same
+home by the candidate's own `scripts/install.sh`. The trusted lane resolves that SHA's exact build
+version with its GitHub credential and forwards only `PPMA_SCENARIO_CANDIDATE_VERSION`; the child
+needs no token when the tarball installer can record only a `+unknown` floor. The upgrade case
+stops there: the migrated
+candidate must hold every seeded space and record new work, and its version must strictly
+supersede the stable (an old stable re-installing cannot substitute). The rollback case then
+stops the candidate, reinstalls the previous stable into an isolated rollback home, and refuses
+the restore before it starts on a checkpoint that is corrupt, names a newer backup format or
+storage schema than the rollback binary reads, or was made by a different PPMA version. A passing
+rollback writes `rollback.json` beside the §7.3 files: the checkpoint, version/backup/schema
+digests, the recovery point, the exact row the rollback is supported on and the recovery
+instructions, with post-backup changes and untested platforms outside the promise. Missing or
+failed §7.3 evidence reads fail the case rather than becoming NOT_VERIFIED beside an OBSERVED_PASS;
+a rollback attempt never inherits the candidate's evidence files. Each case has a 20-minute
+attempt budget, so the runner's three repeats of both cases take at most 120 of the Weekly job's
+360 minutes, leaving 240 for other scenarios and soak/live. Within an attempt, each remaining
+install gets a fair share of the deadline and all three homes share one uv cache, so the rollback
+install is not a second cold download. Restore, schema, evidence, and money probes use the same
+remaining deadline. The physical
+Linux drill runs on the trusted-main Weekly lane only; until its receipt exists both cases stay
+probation and the lane stays report-only. Offline rehearsals and every refusal path run on a
+stateful loopback stub in `test_upgrade_entrypoint.py`, and the release-time `scripts/ci_upgrade.py`
+test gained the same rollback phase (with the same pure refusals, unit-tested in
+`tests/ci/test_ci_upgrade.py`).
 
 ### Missions cadence bridge (#1477, #1492 J/L)
 

@@ -126,6 +126,8 @@ def render_entry(
         rendered["tier_reason"] = entry.tier_reason
     if entry.until is not None:
         rendered["until"] = entry.until.isoformat()
+        if entry.until_default:
+            rendered["until_is_default"] = True
     rendered["links"] = [{"kind": link.kind.value, "to": link.to} for link in entry.links]
     if challenge is not None:
         rendered["challenged"] = challenge.rendered(entry)

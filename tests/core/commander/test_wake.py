@@ -19,7 +19,7 @@ from ppma.core.records import INBOX_APP, OWNER_SPACE
 from ppma.core.skeleton.nodes import NodeKind
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import AppManifest, ToolDecl, ToolEffect
@@ -53,6 +53,7 @@ async def _wake(
     kinds: tuple[str, ...] = ("surface_change",),
     refs: tuple[str, ...] = ("s1",),
     clear_shell: bool = False,
+    agent_version: str | None = None,
 ) -> tuple[CommandProposal, FakeAgent]:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health app."})
@@ -60,7 +61,8 @@ async def _wake(
     entries = [entry_delta(entry("s1")), entry_delta(entry("s2", "Sleeps badly"))]
     await seed(state, SPACE, [*entries, *clearances])
     agent = FakeAgent({"command.decide": answer}, clock=clock)
-    proposal = await commander(state, agent).wake(SPACE, woke(kinds, refs))
+    reporting: Agent = agent if agent_version is None else _Versioned(agent, agent_version)
+    proposal = await commander(state, reporting).wake(SPACE, woke(kinds, refs))
     return proposal, agent
 
 
@@ -226,6 +228,25 @@ def test_the_decide_answers_engine_version_is_stamped_on_the_drafts() -> None:
 
     assert asyncio.run(run("claude-sonnet-5-5-20261001")) == ["claude-sonnet-5-5-20261001"]
     assert asyncio.run(run(None)) == [None], "a source that names no engine stamps nothing"
+
+
+def test_a_core_composed_notice_is_not_stamped_with_the_decide_engines_version() -> None:
+    """#1802 review F1: the Core sets a notice's confidence itself, so the version that answered
+    the wake is not the source of that number and must not be credited with its outcome."""
+
+    refs = ("s1", f"{APP_REF_PREFIX}{SHELL}")
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(review="Noted.", silence="nothing to do"),
+            kinds=("user_request",),
+            refs=refs,
+            clear_shell=True,
+            agent_version="claude-sonnet-5-5-20261001",
+        )
+    )
+    (draft,) = proposal.commands
+    assert draft.args["title"] == RULE_2_TITLE
+    assert draft.model_version is None
 
 
 def test_about_binding_gives_memory_refs_and_drops_unknown_ids() -> None:

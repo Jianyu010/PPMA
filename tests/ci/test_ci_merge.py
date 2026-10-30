@@ -14,8 +14,14 @@ from typing import Any
 import pytest
 
 from scripts import ci_merge
-from scripts.ci_gate import HOLD, REVIEW_CLEAN, GitHub
-from scripts.ci_merge import QUEUE, Pull, Step, apply, facts, plan
+from scripts.ci_gate import (
+    HOLD,
+    OVERRIDE,
+    REVIEW_CLEAN,
+    THROTTLED_LABELS,
+    GitHub,
+)
+from scripts.ci_merge import QUEUE, Pull, Step, Throttle, apply, facts, plan, throttle
 
 REQUIRED = ["check", "hygiene"]
 
@@ -85,11 +91,15 @@ class FakeGitHub(GitHub):
         pulls: list[dict[str, Any]],
         *,
         refuse_merge: bytes = b"",
+        state: dict[str, Any] | None = None,
+        events: dict[int, list[dict[str, Any]]] | None = None,
     ) -> None:
         super().__init__("o/r", "t")
         self.pulls = {int(p["number"]): p for p in pulls}
         self.refuse_merge = refuse_merge  # the 405's body for every merge, when set
         self.refuse_status = False  # a 403 from every status write, when set
+        self.state = state  # the open `nightly/red` issue (#2067), when one is seeded
+        self.events = events or {}
         self.comments: dict[int, list[str]] = {}
         self.writes: list[tuple[str, str, Any]] = []
 
@@ -105,6 +115,12 @@ class FakeGitHub(GitHub):
                 number = int(path.split("/")[2])
                 self.comments.setdefault(number, []).append(body["body"])
             return None
+        if path.startswith("/issues?state=open"):
+            # #2067: the merger reads the one open `nightly/red` state issue, if any.
+            return [self.state] if self.state and "page=1" in path else []
+        if path.startswith("/issues/") and "/events" in path:
+            number = int(path.split("/")[2])
+            return self.events.get(number, []) if "page=1" in path else []
         if path.startswith("/pulls?state=open"):
             return list(self.pulls.values()) if "page=1" in path else []
         if path.startswith("/pulls?state=closed"):
@@ -657,3 +673,140 @@ def test_the_hold_label_check_reads_the_label_the_merger_stops_on() -> None:
 def test_the_labeling_manifest_lists_the_hold_label() -> None:
     manifest = Path(__file__).resolve().parents[2].joinpath("LABELING.md").read_text()
     assert f"| {HOLD} |" in manifest
+
+
+# #2067: the nightly red-streak throttle. The state is one open `nightly/red` issue whose title
+# and marker carry the streak; the throttle holds feature work and lets fixes through.
+def _state(streak: int, hard: bool = False, *, body: str | None = None) -> dict[str, Any]:
+    marker = f"<!-- ppma-nightly-state: run=7 streak={streak} hard={1 if hard else 0} -->"
+    return {
+        "number": 99,
+        "title": f"Nightly red streak ({streak})",
+        "body": marker if body is None else body,
+    }
+
+
+def test_one_red_night_does_not_stop_features() -> None:
+    gh = FakeGitHub([_api_pull(5, labels=["type/feature"])], state=_state(1))
+    assert _actions(plan(facts(gh, REQUIRED))) == [("merge", 5)]
+
+
+def test_two_red_nights_hold_features_but_let_a_fix_through() -> None:
+    gh = FakeGitHub(
+        [
+            _api_pull(5, labels=["type/feature"]),
+            _api_pull(6, labels=["type/bug"]),
+        ],
+        state=_state(2),
+    )
+    steps = plan(facts(gh, REQUIRED))
+    assert _actions(steps) == [("throttled", 5), ("merge", 6)]
+    assert "streak 2" in steps[0].reason
+
+
+def test_a_hard_red_night_throttles_at_once() -> None:
+    gh = FakeGitHub([_api_pull(5, labels=["new feature"])], state=_state(1, hard=True))
+    steps = plan(facts(gh, REQUIRED))
+    assert _actions(steps) == [("throttled", 5)]
+    assert "soak/live" in steps[0].reason
+
+
+@pytest.mark.parametrize("label", sorted(THROTTLED_LABELS))
+def test_every_throttled_label_is_held(label: str) -> None:
+    gh = FakeGitHub([_api_pull(5, labels=[label])], state=_state(2))
+    assert _actions(plan(facts(gh, REQUIRED))) == [("throttled", 5)]
+
+
+@pytest.mark.parametrize(
+    "label", ["type/bug", "type/docs", "type/test", "type/ci", "priority/critical"]
+)
+def test_fixes_still_merge_through_a_red_streak(label: str) -> None:
+    gh = FakeGitHub([_api_pull(5, labels=[label])], state=_state(2))
+    assert _actions(plan(facts(gh, REQUIRED))) == [("merge", 5)]
+
+
+def test_a_malformed_state_fails_closed_only_for_the_throttle() -> None:
+    gh = FakeGitHub(
+        [
+            _api_pull(5, labels=["type/feature"]),
+            _api_pull(6, labels=["type/bug"]),
+        ],
+        state={"number": 99, "title": "Nightly red streak (?)", "body": "edited by hand"},
+    )
+    assert _actions(plan(facts(gh, REQUIRED))) == [("throttled", 5), ("merge", 6)]
+
+
+def test_a_state_read_error_merges_and_warns(capsys: pytest.CaptureFixture[str]) -> None:
+    class Broken(FakeGitHub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            if path.startswith("/issues?state=open"):
+                raise urllib.error.HTTPError(path, 502, "bad gateway", Message(), io.BytesIO(b""))
+            return super().call(method, path, body)
+
+    gh = Broken([_api_pull(5, labels=["type/feature"])])
+    assert _actions(plan(facts(gh, REQUIRED))) == [("merge", 5)]
+    assert "::warning::" in capsys.readouterr().out
+
+
+def _owner_event() -> dict[str, Any]:
+    return {"event": "labeled", "label": {"name": OVERRIDE}, "actor": {"login": "o"}}
+
+
+def test_the_owner_override_releases_one_feature_merge() -> None:
+    gh = FakeGitHub(
+        [_api_pull(5, labels=["type/feature", OVERRIDE])],
+        state=_state(2),
+        events={5: [_owner_event()]},
+    )
+    steps = plan(facts(gh, REQUIRED))
+    assert [(s.action, s.override) for s in steps] == [("merge", "o")]
+    apply(gh, steps, "run")
+    assert ("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": _sha(5)}) in gh.writes
+    assert any(OVERRIDE in comment for comment in gh.comments[5])
+    # The label is gone with the merge, so it cannot release a second one.
+    assert (
+        "DELETE",
+        "/issues/5/labels/pr%2Fhold-override",
+        None,
+    ) in gh.writes
+
+
+def test_an_override_from_another_login_does_not_merge() -> None:
+    gh = FakeGitHub(
+        [_api_pull(5, labels=["type/feature", OVERRIDE])],
+        state=_state(2),
+        events={5: [{**_owner_event(), "actor": {"login": "someone"}}]},
+    )
+    steps = plan(facts(gh, REQUIRED))
+    assert _actions(steps) == [("throttled", 5)]
+    assert "owner account" in steps[0].reason
+
+
+def test_the_state_is_re_read_before_a_throttled_merge() -> None:
+    """A red night seeded while the run merged other PRs still stops this feature PR (#2067)."""
+    gh = FakeGitHub([_api_pull(5, labels=["type/feature"])])
+    steps = plan(facts(gh, REQUIRED))
+    assert _actions(steps) == [("merge", 5)]
+    gh.state = _state(2)
+    apply(gh, steps, "run", throttle_read=lambda: throttle(gh))
+    assert not any(path.endswith("/merge") for _, path, _ in gh.writes)
+
+
+def test_a_throttled_step_writes_nothing() -> None:
+    gh = FakeGitHub([_api_pull(5, labels=["type/feature"])], state=_state(2))
+    apply(gh, plan(facts(gh, REQUIRED)), "run")
+    assert gh.writes == []
+
+
+def test_the_throttle_reads_the_title_when_the_marker_was_lost() -> None:
+    gh = FakeGitHub(
+        [], state={"number": 99, "title": "Nightly red streak (4)", "body": "no marker"}
+    )
+    assert throttle(gh) == Throttle(4)
+    assert throttle(gh).active
+
+
+def test_no_state_issue_names_no_throttle() -> None:
+    gh = FakeGitHub([])
+    assert ci_merge.throttle(gh) == Throttle()
+    assert not Throttle().active

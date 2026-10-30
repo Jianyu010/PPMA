@@ -12,6 +12,10 @@ from datetime import date
 
 from scripts.ci_cadence import SHA, Decision
 
+CAS_REQUIRED_REASON = (
+    "monotonic candidate found, but GitHub REST has no atomic pointer CAS; no write"
+)
+
 
 def _weekly_date(name: str) -> date | None:
     if not isinstance(name, str) or not name.startswith("weekly-"):
@@ -94,7 +98,7 @@ def plan_latest_weekly_pass(
         return Decision("BLOCKED", "unexpected ancestry for absent pointer", sha)
     return Decision(
         "BLOCKED",
-        "monotonic candidate found, but GitHub REST has no atomic pointer CAS; no write",
+        CAS_REQUIRED_REASON,
         sha,
         name,
     )

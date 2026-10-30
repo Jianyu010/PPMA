@@ -910,6 +910,43 @@ def test_a_mission_agent_gets_its_tools_pre_approved_in_its_workspace(tmp_path: 
     assert runner.invocations[0].cwd == tmp_path
 
 
+def test_native_mission_tools_can_execute_without_a_repository(tmp_path: Path) -> None:
+    """#1466: native tools are available and executable in an empty mission workspace."""
+    from ppma.hyper_agent.adapters.agents.claude_code import _NATIVE_DEFAULT_TOOLS
+
+    runner = StubRunner([_ok(_result(text="fine"))])
+    agent = _agent(runner, cwd=tmp_path, tools=("default",))
+    asyncio.run(agent.ask(_request(TextShape(), sensitivity=frozenset({"general"}))))
+    argv = list(runner.invocations[0].argv)
+    assert argv[argv.index("--tools") + 1] == "default"
+    approvals = set(argv[argv.index("--allowedTools") + 1].split(","))
+    # #1466 F2: the approvals must cover the whole default preset, not a small subset.
+    assert approvals == set(_NATIVE_DEFAULT_TOOLS)
+    assert {"Bash", "PowerShell", "Read", "Edit", "Write", "WebFetch", "WebSearch"} <= approvals
+    assert "default" not in approvals  # A tool preset is not a permission rule.
+    assert "*" not in approvals  # CLI allow rules do not support an unanchored wildcard.
+    assert "--strict-mcp-config" in argv
+    assert "--dangerously-skip-permissions" not in argv
+    assert runner.invocations[0].cwd == tmp_path
+
+
+def test_web_tools_are_withheld_from_a_sensitive_dispatch(tmp_path: Path) -> None:
+    """#1466 F1: web egress is approved only for a dispatch with no sensitive label.
+
+    An unstamped request counts as sensitive, as it does for engine clearance.
+    """
+    for labels in (frozenset({"health"}), frozenset({"general", "personal"}), None):
+        runner = StubRunner([_ok(_result(text="fine"))])
+        agent = _agent(runner, cwd=tmp_path, tools=("default",))
+        asyncio.run(agent.ask(_request(TextShape(), sensitivity=labels)))
+        argv = list(runner.invocations[0].argv)
+        approvals = set(argv[argv.index("--allowedTools") + 1].split(","))
+        assert "WebFetch" not in approvals
+        assert "WebSearch" not in approvals
+        # A sensitive task still runs its own workspace code.
+        assert {"Bash", "Read", "Write", "NotebookEdit"} <= approvals
+
+
 def test_a_host_sessions_variables_never_reach_an_agent_process() -> None:
     # #586: a sidecar started from a Claude Code session inherits its variables, among them a
     # messaging token for the host and a flag saying a host refreshes auth.

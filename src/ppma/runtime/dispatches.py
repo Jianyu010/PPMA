@@ -23,8 +23,10 @@ import contextlib
 import logging
 import re
 from collections.abc import Callable, Collection, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -37,7 +39,12 @@ from ppma.core.triggers import DispatchResultTrigger
 from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
 from ppma.hyper_agent.ports.ask import HistoryMessage
-from ppma.hyper_agent.ports.harness import DispatchEnvelope, Harness
+from ppma.hyper_agent.ports.harness import (
+    DispatchEnvelope,
+    DispatchOutcome,
+    DispatchResult,
+    Harness,
+)
 from ppma.missions.checkout import CheckoutHarness, CheckoutPreparer
 from ppma.missions.sandbox import Sandbox
 from ppma.missions.worker import run_dispatch
@@ -162,7 +169,28 @@ class DispatchRunner:
             sleep=self._sleep,
             profiling=self._profiling,
         )
-        await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
+        if result.outcome is DispatchOutcome.COMPLETED and result.artifacts:
+            try:
+                artifacts = await self._store_artifacts(space, workspace, result)
+            except Exception as exc:
+                # A successful agent report is not a successful handoff if its files cannot
+                # be retained. Never turn cancellation into a failed result.
+                logger.exception("could not persist artifacts for dispatch %s", dispatch_id)
+                result = replace(
+                    result,
+                    outcome=DispatchOutcome.FAILED,
+                    report=f"Mission artifact persistence failed ({type(exc).__name__}).",
+                    evidence=(*result.evidence, "PPMA could not retain the mission artifacts"),
+                    artifacts=(),
+                    proposed_delta=None,
+                    report_for_worker=None,
+                )
+                artifacts = []
+            await self._core.dispatch_status(
+                space, dispatch_id, DispatchStatus.REVIEWING, artifacts=artifacts
+            )
+        else:
+            await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
         # The suppression sits outside the span: a review that failed was logged and recorded by
         # the lane, but the span must still close as an error rather than as an ok stage whose
         # only trace of the failure is a log line (F25).
@@ -185,6 +213,34 @@ class DispatchRunner:
             await review
         if await self._final(space, dispatch_id):
             await asyncio.to_thread(self._sandbox.remove, dispatch_id)
+
+    async def _store_artifacts(
+        self, space: str, workspace: Path, result: DispatchResult
+    ) -> list[dict[str, Any]]:
+        """Retain proposal files through Core before review can reclaim their workspace."""
+        artifacts = []
+        root = workspace.resolve()
+        for artifact in result.artifacts:
+            path = (workspace / artifact.path).resolve(strict=True)
+            if not path.is_relative_to(root) or path.stat().st_size > 16 * 1024 * 1024:
+                raise ValueError("artifact escapes its workspace or exceeds storage bound")
+            data = await asyncio.to_thread(path.read_bytes)
+            if len(data) > 16 * 1024 * 1024:
+                raise ValueError("artifact exceeds storage bound")
+            stored = await self._core.store_file(
+                space,
+                data,
+                mime_type=artifact.mime_type or "application/octet-stream",
+                origin_uri=artifact.path.as_posix(),
+            )
+            artifacts.append(
+                {
+                    "name": artifact.path.as_posix(),
+                    "file_id": stored.file_id,
+                    "description": artifact.description,
+                }
+            )
+        return artifacts
 
     async def _transcript(
         self, space: str, dispatch: DispatchRequest, dispatch_id: str

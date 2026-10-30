@@ -79,7 +79,9 @@ claim           text (one line, readable) + data (structured, per the category)
 origin          user | app | extracted | inferred
 confidence      0..1, set by the model; 1 for what the user or an app actually stated
 tier            profile | situation (category default; the model may override with a reason)
-until           situation only: when it is expected to leave the surfaces (set by the model)
+until           situation only: when it is expected to leave the surfaces (the model's, else the
+                Core's default of a week, §9; a Core default is marked `until_default` and rule 16
+                never reads it as a deadline someone stated)
 links[]         typed: evidence_for, derived_from, about, contradicts, part_of
 open_work       commands and plans that hang on this entry (situations only)
 lifecycle       active | retired (with the replacing entry, if any)
@@ -639,6 +641,14 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 ## 9. `until` and the exit check
 
 - Jurisdiction sets a situation's `until` when it creates or changes it. New evidence may move it.
+  A situation a pass leaves without one gets the Core's default end, a week on
+  (`DEFAULT_SITUATION_TTL`, #1279): only `until` lets a situation go, so one with none would never
+  leave, and held work (rule 9) and an app's own record (rule 10) keep their own end. The Core
+  marks its default `until_default`, and rule 16 never reads a marked end as a deadline someone
+  stated: a commitment the user made without a date still gets a horizon from the Core, and the
+  check reports it uncovered, or a plan about it stale, only on an `until` the model or the user
+  gave. Situations already open when #1279 reached the install get the same marked default once at
+  start (`core/facade/default_until.py`).
 - When `until` passes, the Commander gets a short **exit check** with the entry and the
   neighbourhood of the surface closest to it (§5, `EXIT_SLICE_TOKENS`, #1169):
   keep (a new `until`), act (a normal Commander pass), or let go (the entry leaves the surfaces).
@@ -747,7 +757,7 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
 | Category | name, description for the model, extraction hints, data fields, identity hint, default tier, surface threshold |
 | Verb | name, description, preconditions, effect as primitives |
 | Suite guide | playbook text, in every Commander prompt |
-| Calibration priors | per command type (suite TOML at startup; not a state record); normal model commands form an effective prior by shrinking raw 0–1 self-rating toward it with `raw_weight ≤ 0.5`; judged outcomes then move that prior using `calibration/labels/` joined with `calibration/issued/` (#821, #865); the raw shrinking needs `min_labels` judged labels **of the answering engine version**, so a new S1 model version starts from the configured prior and passes its own recalibration check before its self-rating counts (#156, ADR-0006) |
+| Calibration priors | per command type (suite TOML at startup; not a state record); normal model commands form an effective prior by shrinking raw 0–1 self-rating toward it with `raw_weight ≤ 0.5`; judged outcomes then move that prior using `calibration/labels/` joined with `calibration/issued/` (#821, #865); the raw shrinking needs `min_labels` judged normal-phase labels **of the answering engine version**, so a new S1 model version starts from the configured prior and passes its own recalibration check before its self-rating counts, a draft that names no version never uses it, and only a draft the model decided is stamped with the version (Core-composed notices set their own confidence) (#156, ADR-0006) |
 
 - **Plug-ins are state records**, like manifests: stored through `core.commit` with provenance,
   and read from state on every call. A new or changed plug-in takes effect on the next call that

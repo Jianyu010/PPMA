@@ -506,8 +506,11 @@ modules and their record shapes; its §12 lists where the code deviates from the
   transitions in `core/surface/holding.py`; only the Core or the entry's own app sets it). The
   Commander withholds an effect bound to work the user or someone else holds, asks once about a
   soft hold of the user's, and claims open or handed-over work first through the app's
-  `holding: claim` tool (`core/commander/holding.py`); the claim's outcome wakes it. PPMA's own
-  checks and lookups bind no held work and are not checked. The owner pins `take_open` per app on
+  `holding: claim` tool (`core/commander/holding.py`); the claim's outcome wakes it. Explicit
+  claim proposals cannot replace a pending claim or re-claim work PPMA already holds;
+  this includes duplicate proposals within one decision (#2109).
+  PPMA's own checks and lookups bind no held work and are not checked. The owner pins `take_open`
+  per app on
   `/v0/spaces/{space}/holding` (`core/facade/holding_policy.py`).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
@@ -638,8 +641,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   is final (completed, failed, cancelled) the Runtime removes it; a run left in flight keeps it
   for its next attempt, and a start clears leftovers of final or unknown dispatches (#455).
 - **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
-  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash
-  unless the workspace holds an approved code checkout, see below; no web) in its workspace, under
+  own process, Claude Code with its default native tools, including command execution and
+  supported web tools, even without a repository checkout (#1466). Web fetch and search are
+  approved only for a dispatch whose sensitivity labels are all general; one carrying a health,
+  financial or personal label is denied them (ADR-0047 Amendment 1). It runs in its workspace under
   `_sandbox.confined`: it cannot read PPMA's config or data dir and
   writes only to the workspace and the engine's own state. The worker's deadline kills the
   process group, so nothing the agent started outlives the mission. A roster-checked-in codex or
@@ -651,7 +656,8 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   (`{"owner/repo": "/absolute/worktree"}`), the Runtime stages its tracked `HEAD` at `repo/` in
   the workspace before the harness runs (`missions/checkout.py`). The agent reads and edits it in
   place and names changed files as artifacts; the checkout carries no `.git` directory and no
-  credentials, so it cannot commit or push, and the result is still a proposal. The export runs
+  credentials. It can run scripts or initialize local Git history, but publication still requires
+  separate approval; the result remains a proposal. The export runs
   inside the dispatch under its own wall clock (300 s at most, 512 MiB at most) and is moved into
   place only when complete, so a resumed attempt keeps the checkout it was working on and never
   adopts a torn tree. A staging failure becomes a failed result for Core review on both the
@@ -662,8 +668,8 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   saved approvals do not disable isolation, enable managed Missions or authorize publishing.
 - **Code execution in an approved checkout (#1466, `PPMA_MISSION_CODE=on`):** with the owner's
   opt-in, an approved checkout is instead a shallow clone with its own `.git` and a `mission/...`
-  branch, and the harness's tool scope gains `Bash` (only when the workspace really holds a
-  `.git`, `bootstrap/wiring.py`). The clone carries its own Git identity and no remote, so the
+  branch. This controls Git staging and automatic patch collection, not native tool availability
+  (ADR-0047 Amendment 1). The clone carries its own Git identity and no remote, so the
   agent can run tests and linters and commit locally, but still holds no credentials and cannot
   push. Its work reaches the Core as PPMA-collected artifacts — `mission.patch` (the whole work
   tree against the clone's base), `mission-base.txt` (that base commit) and
@@ -687,6 +693,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   `runtime/outbound_github.py`, applies the patch to its base, pushes `ppma/mission/<dispatch>`
   and opens a **draft** pull request with the owner's `PPMA_GITHUB_TOKEN`; the mission never holds
   that token, and PPMA never merges or force-pushes.
+  The legacy dispatch runner also retains completed result files through Core before review
+  and workspace cleanup (#2128). Their file references stay on the dispatch record, so the
+  same artifact reader and delivery service work after cleanup; a file-store failure becomes
+  a failed result rather than a completed mission with lost outputs.
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions, the Worker key the dispatch runs on. The Core decides it; the Runtime assembles it.
   Missions get context as data in the envelope and never read memory.

@@ -1128,12 +1128,15 @@ class Committer:
         progress: float | None = None,
         summary: str | None = None,
         attempt: int | None = None,
+        artifacts: Sequence[Mapping[str, Any]] | None = None,
     ) -> Applied:
         """Rewrite a dispatch record in place and emit ``ppma.dispatch_updated``.
 
+        ``artifacts`` attaches Core-stored file references before result review; later status
+        changes retain those references when the argument is omitted.
         Reads the current record (a missing dispatch raises ``KeyError``) and preserves the fields
-        it was created with, changing only ``status``, ``progress``, ``summary`` and, when given,
-        the run ``attempt`` (a resume after a restart, #171).
+        it was created with, changing ``status``, ``progress``, ``summary`` and, when given,
+        the run ``attempt`` (a resume after a restart, #171) and stored artifact references.
         """
         record = await self._state.get(space, records.dispatch_key(dispatch_id))
         if record is None:
@@ -1152,6 +1155,11 @@ class Committer:
                 "summary": summary,
                 "created_at": value.get("created_at"),
                 **({"attempt": attempt} if attempt is not None else {}),
+                **(
+                    {"artifacts": [dict(item) for item in artifacts]}
+                    if artifacts is not None
+                    else {}
+                ),
             },
         )
         at = self._clock()

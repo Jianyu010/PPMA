@@ -363,6 +363,19 @@ def test_rule5_until_only_on_situations() -> None:
     assert set_until(entries, core_actor(), "s", None).until is None
 
 
+def test_rule5_a_reapplied_situation_keeps_the_cores_default_mark() -> None:
+    entries: Entries = {}
+    add(entries, core_actor(), entry_id="s", until=at(24))
+    set_until(entries, core_actor(), "s", at(24), default=True)
+    kept = set_tier(entries, core_actor(), "s", Tier.SITUATION, None)
+    assert (kept.until, kept.until_default) == (at(24), True), (
+        "a situation moved to situation keeps its end and the mark that the Core, not the user, "
+        "set it (#1279 review F6)"
+    )
+    moved = set_tier(entries, core_actor(), "s", Tier.PROFILE, "lasting")
+    assert (moved.until, moved.until_default) == (None, False)
+
+
 def test_rule5_moving_to_profile_drops_until() -> None:
     entries: Entries = {}
     add(entries, core_actor(), entry_id="s", until=at(24))

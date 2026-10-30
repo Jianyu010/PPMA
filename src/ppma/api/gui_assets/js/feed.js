@@ -726,7 +726,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       if (submitting.get(item.id) !== pending) return;
       clearSubmitting(item.id);
       rememberDetached(item.id);
-      errors.set(item.id, t("Not sent: {error}", { error: error?.message ?? error }));
+      errors.set(item.id, t("Confirmation result unavailable: {error}", { error: error?.message ?? error }));
     }
     render();
     await refresh();

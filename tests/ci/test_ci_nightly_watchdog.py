@@ -490,13 +490,15 @@ def test_the_schedule_stays_as_a_guarded_fallback() -> None:
         assert re.search(r"needs: \[night[^\]]*\]", job), name
         assert go in job, name
     # `live` follows `soak` and never runs after the cancel: in a cancelled duplicate `soak` is
-    # `cancelled`, not `skipped`, so `always()` ran every live test against the model (#1325).
-    # It still runs after a failed soak. `report` follows `check`, which a cancelled duplicate
-    # skips, so a duplicate files no failure issue.
+    # `cancelled`, not `success`, so `always()` ran every live test against the model (#1325).
+    # A failed soak stops the chain there, before the live tests spend their calls (#2096).
+    # `report` follows `check`, which a cancelled duplicate skips, so a duplicate files no
+    # failure issue.
     live = _job(source, "live")
     assert "if: ${{ !cancelled() && github.ref == 'refs/heads/main'" in live
     assert "always() &&" not in live.split("    runs-on:", 1)[0]
-    assert "needs.soak.result != 'skipped'" in live
+    assert "needs.soak.result == 'success'" in live
+    assert "needs.soak.result != 'skipped'" not in live
     assert "needs.check.result != 'skipped'" in _job(source, "report")
 
 

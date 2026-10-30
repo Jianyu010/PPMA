@@ -218,6 +218,7 @@ Steps run in order. Each is one key:
 | `restart: true` or `restart: {signal: term \| kill}` | stops the server and starts it again on the same data directory; `term` (the default, and `true`) is a graceful stop, `kill` a crash (`SIGKILL`) | the runner's own process control, never an HTTP route |
 | `engine: {set: <kind> \| dead_url \| restore}` | switches the main engine to `openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm` or `fake`; `dead_url` points it at an address nothing answers (an outage); `restore` puts back the engine saved before the case's first `engine` step | `PUT /_local/engines/main` |
 | `wait: {until: <predicate>, seconds?: n}` | polls one predicate (§8.2) until it holds; fails `FAIL` with reason `wait_timeout` after `seconds` (default: the case's remaining `budget.minutes`) | the predicate's own read |
+| `sync: true` | runs one connector sync against the case's stub upstream — the webhook notification's offline equivalent (#2050); a connector-case step only | the connector entrypoint's own run |
 | `gui: {action, role, name, value?}` | one control in `/app/`, by ARIA role and **exact** accessible name; `action` is `click`, `fill` (a `textbox` plus `value`), `select` (a `combobox` plus the option's visible label), `check` (a `checkbox` or `radio`) or `expect` (waits for it to be visible). `role` is one of `button`, `menuitem`, `textbox`, `heading`, `dialog`, `checkbox`, `radio`, `combobox`, `slider`, `spinbutton`, `link`, `status`; `name` and a `select`'s `value` are one string or `{en, zh}` | the case's browser run (`tests/scenarios/gui_browser.py`), never an HTTP route |
 
 A case ends with an implicit `wait: settled`. A step the server rejects (non-2xx) makes the case
@@ -418,6 +419,10 @@ cases/<scenario>/<case>/<attempt>/ ledger.json  status.json  feed.json  apps.jso
 signoffs/<scenario>/<case>/<platform>-<backend>.yaml  biweekly only, copied from testers
 ```
 
+The biweekly sign-off is dispatched by `.github/workflows/manual-signoff.yml` and returned from
+the Actions API as an artifact, not copied in by hand: `scripts/ci_release_evidence.py` accepts
+only a document whose archive matches the digest the API reported (#1288).
+
 The four files every attempt writes — `ledger.json`, `feed.json`, `status.json`, `log.txt` — are
 required: an attempt directory without one is **blocked**, never scored as a pass, because an empty
 observation would let every hard invariant pass on nothing (#1508). `apps.json`, `cassette.json`,
@@ -573,6 +578,7 @@ Predicates read state, never prose. Each is one key and a matcher:
 | `order` | ledger order | `before: <predicate>`, `after: <predicate>` |
 | `status` | `/_local/status` | `path` (dotted path, e.g. `backup.last.state`), `value` (scalar, `null` or `~regex`); both required |
 | `artifact` | the run's artifact directory (ledger export, logs, report), as a regex grep | `pattern` (regex, required), `files` (glob inside the artifact directory; default every file), `count`. `artifact: {pattern: …, count: 0}` is the shape of `no_secrets`-style checks |
+| `upstream` | the stub upstream a connector case ran against (#2050): counted provider calls, or its stored records | exactly one of `calls` (`method`, `path` as /literal or `~regex`) or `events` (`where`: dotted field → scalar or `~regex`), plus `count` |
 | `absent` | any of the above | wraps one predicate; passes when it matches nothing |
 
 `count` is an integer or a comparison string (`">=1"`, `"0"`, `"<=2"`); default `">=1"`.
@@ -891,12 +897,12 @@ all cases being in probation:
 
 | Family | Seed scenario | Seeded from | Floor |
 |---|---|---|---|
-| `core` | `core-confidence`; `core-request-answered` is planned, not yet seeded (cases proposed in `docs/plans/2026-10-26-scenario-catalogue.md` §3.4) | `tests/live/test_live.py` flows | nightly |
+| `core` | `core-confidence`; `core-event-integrity` (#2047: duplicate id recorded once, out-of-order events keep their `occurred_at`, contradictory app facts both preserved — weekly fake-row rehearsals); `core-request-answered` is planned, not yet seeded (cases proposed in `docs/plans/2026-10-26-scenario-catalogue.md` §3.4) | `tests/live/test_live.py` flows | nightly (`core-event-integrity`: weekly, #2047 weekly edge coverage) |
 | `apps` | `apps-sender-receiver-roundtrip` (sender-only, receiver-only, both) | soak stand-in apps | nightly |
 | `history` | `history-import-then-operate` | the soak's import + three parallel operations | nightly |
 | `backends` | `backends-same-answer` on openai-compat and jiuwenswarm | the soak's agent options | nightly on one pinned backend; all at biweekly |
 | `missions` | `missions-dispatch-kinds` (investigation, execution, cron, custom trigger; stop; postpone) | `tests/live` dispatch tests | weekly |
-| `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py` (`install-clean/linux-stable`: the stable tag the Weekly pre-fetches, through its own `install.sh`, #1785), plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
+| `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py` (`install-clean/linux-stable`: the stable tag the Weekly pre-fetches, through its own `install.sh`, #1785; `linux-upgrade`/`linux-rollback`: the populated candidate upgrade and checkpoint rollback drill, #2049), plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
 | `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): the nightly request-box core and the weekly settings controls are probation/automated on Linux fake. `nightly.yml`'s `gui-fake` job calls `gui-report.yml` (`soft_fail: true`) and that workflow runs `tests.scenarios run --tier weekly --gui`, so both cases are selected (EN/ZH, zero calls, CN tier-1 pool); the lane is advisory and consumes per-attempt observations only (§15). The cadence fake jobs never pass `--gui`, so they never select a `ui: web` case and the nightly tier cannot red them (§7.1). Run 40377307929 executed both cases at 4604498b and predates the tier/goal change, which alters `case_hash`, so a run on the merged SHA is the current receipt. A live-model configure → Test → feed-answer main path is **not yet** established; Electron and native windows manual | weekly (the coverage floor; selection is `--tier weekly`; probation, promotion pending) |
 | `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
 | `runtime` | `runtime-engine-outage`, `runtime-delivery-recovery` | `tests/api/test_engine_outage_recovery.py`, `test_restart.py` | weekly (fake row, zero calls; probation, promotion pending #1283) |
@@ -1021,6 +1027,17 @@ described here cannot establish full cadence assurance. No workflow is changed b
   a checkpoint. The accepted §17 required bar supersedes that aggregate. The
   Nightly is re-authenticated by run **and** attempt, and both are bound into the proof-manifest
   digest. It freezes no candidate, publishes no release and writes no gate status.
+- **The release-week candidate is frozen by a second post-run observer**
+  (`.github/workflows/biweekly-candidate.yml`, #1284): on a completed `cadence-evidence.yml` run it
+  reads only that run and attempt's `candidate-inputs-*` receipt, requires all seven pinned inputs
+  (fixtures, scenarios, dependencies, backend, model, judge and the test-specification revision),
+  re-authenticates the Nightly through the API (exact SHA, `main` ancestry, `check`/soak/live), and
+  only then creates the annotated `biweekly-candidate-YYYY-MM-DD` once
+  (`scripts/ci_cadence_candidate_freeze.py`, `scripts/ci_cadence_refs.py`). The tag message *is*
+  the canonical manifest, so the candidate SHA, cutoff and pins are readable from the ref alone and
+  a later `main` merge cannot alter them. A Weekly Tuesday, a manual dispatch, a receipt of another
+  attempt, a conflicting existing tag and a non-green Nightly all write nothing; a Weekly Tuesday
+  reports `SKIPPED` and stays green. It publishes no release and writes no gate status.
 - `biweekly.yml` (new, #1284, #1288): on the cutoff Tuesday night, on that day's green nightly SHA
   (the frozen candidate), `TIER=biweekly` on each automated platform/backend row. It replaces that
   week's weekly and, when green, also tags the rollback point; because it stands in for the

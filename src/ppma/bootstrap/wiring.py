@@ -97,22 +97,11 @@ AGENT_HIDDEN_PATHS = (OWNER_TOKEN_PATH.expanduser().parent,)
 """What an agent's child process may not read: PPMA's config dir (the owner token, ADR-0030).
 Bootstrap adds the data dir (the database and imported files) when there is one (#164)."""
 
-MISSION_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
-"""The Claude Code tools a mission gets: files in its workspace only. No Bash and no web tools;
-the network stays open only because the engine needs its API."""
-MISSION_CODE_TOOLS = ("Bash",)
-"""The extra tool a mission gets when its workspace holds a code checkout with its own ``.git``.
-
-The tool is granted only for an owner-approved repository staged as a shallow clone
-(``PPMA_MISSION_CODE=on``), never for an arbitrary workspace: the clone has no remote and no
-credentials, so commands and local commits are possible while a push is not."""
-
-
-def mission_tools(workspace: Path) -> tuple[str, ...]:
-    """The file tools, plus Bash when ``workspace`` holds a real Git checkout at ``repo/``."""
-    if (workspace / "repo" / ".git").is_dir():
-        return (*MISSION_TOOLS, *MISSION_CODE_TOOLS)
-    return MISSION_TOOLS
+MISSION_TOOLS = ("default",)
+"""Use the CLI's native tool set for every mission, including an empty workspace (#1466).
+The HyperAgent adapter handles headless approvals and withholds web tools from a dispatch that
+carries a sensitive label (#1466 F1); the process sandbox enforces isolation.
+Repository checkout mode controls staging and patch collection, not tool availability."""
 
 
 def _claude_engine_state(platform: str) -> tuple[Path, ...]:
@@ -496,7 +485,7 @@ def mission_agent_for(
             hidden=hidden,
             files=files,
             cwd=workspace,
-            tools=mission_tools(workspace),
+            tools=MISSION_TOOLS,
             sandbox=mission_sandbox(
                 workspace, reads, engine_home=engine_home, config_dir_env=CLAUDE_CONFIG_DIR_ENV
             ),
@@ -518,7 +507,7 @@ def mission_harness(
     money: MoneyPolicy | None = None,
 ) -> WorkspaceHarness:
     """The live ``--agent claude-code`` mission harness: per dispatch, Claude Code with
-    ``MISSION_TOOLS`` (plus ``Bash`` when the workspace holds a code checkout) in the workspace,
+    its native tools (``MISSION_TOOLS``) in the workspace, independent of a code checkout,
     in a sandbox that hides ``hidden`` and lets it write only to the workspace and the engine's
     own state, behind the call policy (ADR-0028 §6). The
     sandbox is tried once now (``workspace_root`` holds the workspaces), so a host where it does
@@ -544,7 +533,7 @@ def mission_harness(
         # every retry the policy makes (#1793 F1).
         return wrap(CallPolicyAgent(admit(cleared), clock=clock))
 
-    return WorkspaceHarness(agent_for, clock=clock, money=money, live=True)
+    return WorkspaceHarness(agent_for, clock=clock, money=money, live=True, runs_commands=True)
 
 
 class CheckedInClaude:

@@ -83,6 +83,22 @@ def test_memory_is_zero_rather_than_a_guess_when_the_platform_will_not_say(
     assert hardware.probe().memory_bytes == 0
 
 
+def test_windows_asks_the_kernel_for_physical_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#2113: ``os.sysconf`` does not exist on Windows, so the count used to read as unknown.
+
+    That was not incidental: the per-request window fell back to the smallest answer for a machine
+    that may have 32 GB, and every Windows install ran its local model at 4K and refused background
+    work the box could have done. The count is now read from the kernel, and a Windows that will
+    not answer says "not known" rather than "no memory".
+    """
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(hardware, "_windows_memory", lambda: 32 * GIB)
+    assert hardware.total_memory() == 32 * GIB
+
+    monkeypatch.setattr(hardware, "_windows_memory", lambda: None)
+    assert hardware.total_memory() is None
+
+
 def test_free_disk_is_zero_rather_than_an_exception_when_the_volume_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

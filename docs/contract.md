@@ -750,9 +750,11 @@ the legacy runner. Explicit injected peers opt in unless the owner explicitly se
 `PPMA_MISSION_REPOS` (`{"owner/repo": "/absolute/worktree"}`, default none) approves local Git
 work trees a mission workspace may check out (#862). A dispatch whose work is
 `code://github/<owner>/<repo>/issues|pulls/<n>`, for an approved repository, starts with that
-repository's tracked revision staged at `repo/`. The checkout holds no `.git` directory and no
-credentials, so the mission reads and edits it but cannot commit, push or open a pull request,
-and its result remains a proposal. The export runs inside the dispatch, stops at its remaining
+repository's tracked revision staged at `repo/`. The export starts with no Git history and no
+credentials: the mission reads and edits it, and a shell tool lets it initialize its own local
+Git history and commit inside the workspace; pushing or opening a pull request still requires
+separate owner approval, and its result remains a proposal. The export runs inside the dispatch,
+stops at its remaining
 wall clock (300 s at most) and is refused past 512 MiB; it is moved into `repo/` only when
 complete, so a resumed attempt keeps the checkout it was working on and never adopts a torn tree.
 A staging failure — no such work tree, an unsafe entry, the bounds — is reviewed as a failed run
@@ -764,10 +766,24 @@ to the existing bootstrap settings when it starts a sidecar; explicit environmen
 These fields do not disable isolation, enable managed Missions or authorize publishing.
 The backend still validates the Git worktrees; restart it after editing desktop settings.
 
-`PPMA_MISSION_CODE` (`on|off`, default `off`) lets a mission execute in an approved checkout
-(#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git
-identity and a `mission/<dispatch>` branch, and the harness tool scope gains `Bash` for a
-workspace that holds a `.git`. The clone has no remote and no credentials: the mission may run
+Claude Code missions use the CLI default native tools, including shell execution and supported
+web tools, in every workspace (#1466, ADR-0047 Amendment 1). No Git checkout or per-task switch
+is required: the mission's own framing authorizes commands in the workspace as a whole, and only
+an engine without shell tools is told to stay file-only. Web fetch and search are approved only
+for a dispatch whose sensitivity labels are
+all general: a dispatch carrying a health, financial or personal label is denied them, and
+unstamped content counts as sensitive (fail closed, ADR-0033). Shell commands still run with the
+engine's network as the outer sandbox leaves it, so they can reach hosts the web tools cannot;
+that residual is the owner-directed policy recorded in ADR-0047 Amendment 1, because none of the
+supported sandbox backends can filter egress by host.
+Dependencies must be installed inside the workspace (for example a local virtual
+environment); host runtimes, network access and provider web support are not guaranteed.
+Core inference stays tool-free except attachment reading. Host MCP servers, hooks and settings
+are not inherited; the existing outer sandbox, clearance, deadlines and Core review still apply.
+
+`PPMA_MISSION_CODE` (`on|off`, default `off`) controls Git staging and patch collection in an
+approved checkout (#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git
+identity and a `mission/<dispatch>` branch. Native tools are independent of this setting. The clone has no remote and no credentials: the mission may run
 commands and commit locally, but cannot push or open a pull request. After the run PPMA collects
 `mission.patch` (the work tree against the clone's base, untracked files included),
 `mission-base.txt` (the base commit) and `mission-commits.txt` as artifacts, so the result stays a
@@ -873,6 +889,16 @@ Independent confirmation cards and Feed reads do not wait on another card's GitH
 confirmation returns the settled result; after restart, recorded successes are discovered
 without another external write. A missing token remains an actionable delivery error; these
 tools never provision credentials or merge PRs.
+
+Completed legacy dispatches retain their result artifacts in the space-scoped file store
+before review and workspace cleanup (#2128). Patch and base references remain discoverable
+through the same artifact and delivery interfaces as managed Missions. If file persistence
+fails, the result is reported as failed; a completed agent report alone cannot establish a
+successful artifact handoff. Artifact-free results remain valid, including no-change work.
+
+For linked-app confirmations, a transport or upstream response failure is an unknown result,
+not proof that the operation was never sent. The Feed reports that the action may already have
+run and refreshes its state; the owner should check the command outcome before retrying (#2109).
 
 Blocked Mission route observations are retained as reference/reason only, without unauthorized
 content. They do not consume the 1,000 pending-input capacity or eligible delivery batch (#1477).

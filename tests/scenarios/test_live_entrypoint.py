@@ -264,6 +264,92 @@ def test_run_case_plays_a_checked_in_case_on_the_fake_row(tmp_path: Path) -> Non
     assert any(entry.get("type") == "import.finished" for entry in imported)
 
 
+# #2047: the weekly memory-edge cases run offline on the fake row, and their counterexample
+# predicates (the ``==0`` and ``where`` ones) fail the moment identity, time or provenance slip.
+@pytest.mark.parametrize(
+    ("case_id", "steps"),
+    [
+        ("duplicate-event-recorded-once", 4),
+        ("out-of-order-events-keep-their-times", 4),
+        ("contradictory-app-facts-both-preserved", 4),
+        ("duplicate-import-session-continues", 6),
+    ],
+)
+def test_weekly_memory_edge_cases_rehearse_on_the_fake_row(
+    tmp_path: Path, case_id: str, steps: int
+) -> None:
+    _, case = _checked_in(case_id)
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case.model_dump(mode="json"), context)
+    assert receipt["steps"] == [True] * steps
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        {"id": "not-a-ulid"},
+        {"id": 7},
+        {"occurred_at": "2026-10-20 09:00"},
+        {"occurred_at": "2026-10-20T09:00:00"},  # no timezone
+        {"occurred_at": 42},
+    ],
+)
+def test_a_malformed_pinned_event_field_blocks_before_any_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: dict[str, Any]
+) -> None:
+    """#2047: a case pinning a malformed id/occurred_at is refused before any build."""
+    monkeypatch.setattr(live, "build", lambda *a, **k: pytest.fail("built an unsupported case"))
+    event = {"app": "notes", "type": "fake.probe", "payload": {"text": "x"}, **pin}
+    case = _case(
+        fixtures=[],
+        steps=[{"event": event}],
+        predicates=[{"ledger": {"kind": "event", "type": "fake.probe", "count": "==1"}}],
+    ).model_dump(mode="json")
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case, context)
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0
+    assert "event" in receipt["blocked"]
+
+
+def test_a_pinned_event_id_reaches_the_ledger_verbatim(tmp_path: Path) -> None:
+    """The pin is not dropped on the way in: the ledger records the case's id and time."""
+    message_id = "01J9Z7Y4W3V0A1B2C3D4E5F6G7"
+    case = _case(
+        fixtures=[],
+        steps=[
+            {
+                "event": {
+                    "app": "notes",
+                    "type": "fake.pinned",
+                    "payload": {"text": "pinned"},
+                    "id": message_id,
+                    "occurred_at": "2026-10-01T09:00:00+00:00",
+                }
+            }
+        ],
+        predicates=[
+            {
+                "ledger": {
+                    "kind": "event",
+                    "type": "fake.pinned",
+                    "where": {"message_id": message_id, "occurred_at": "2026-10-01T09:00:00+00:00"},
+                    "count": "==1",
+                }
+            }
+        ],
+    )
+    receipt = live.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["predicates"] == [True]
+
+
+def _fake_context(tmp_path: Path) -> dict[str, Any]:
+    return {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+
+
 @pytest.mark.parametrize(
     ("agent", "patch", "state", "reason"),
     [
@@ -352,6 +438,10 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "synthetic-note",
         "synthetic-note-wording",
         "two-synthetic-notes",
+        "duplicate-event-recorded-once",
+        "out-of-order-events-keep-their-times",
+        "contradictory-app-facts-both-preserved",
+        "duplicate-import-session-continues",
     }
     for case_id in automated:
         _, case = _checked_in(case_id)

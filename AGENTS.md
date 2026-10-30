@@ -30,6 +30,17 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-30 — **Since the last nightly** (139 changes, in `docs/status-log.md`): Optional local
+  models (#773) now have an install/attach/delete/restart flow behind POST
+  /_local/routing/local/install, POST /_local/routing/local/install/{job_id}/attach, PUT
+  /_local/routing/local, GET /_local/routing/local/candidates, DELETE /_local/routing/local/model
+  and POST /_local/routing/local/start; routing is one enabled switch, off delegates to the legacy
+  chain, and GET /_local/routing/diagnostics reports it. The old dial and shadow comparison are
+  deleted; saved shadow.enabled is forced off. The local-model ADR is
+  docs/adr/0052-optional-local-model-task-routing.md. #1767’s Stage A audit now gives all 55 rows
+  verdicts, with menu-v2 app arrays and ID12 expansion fixed. #1279 keeps one entry per mail
+  assignment; #2027 adds workflow-health.yml; #1287’s stable prefetch names failing stages.
+
 - 2026-10-29 — **Since the last nightly** (98 changes, in `docs/status-log.md`): Nightly E2E now
   uses PPMA's real evidence (#1468); Weekly runs decide by D4's two-of-three rate, treat
   model_call_refused as a lost sample not a hard veto, and screen endpoint credentials
@@ -160,19 +171,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   app can reset sensing state when linked to another PPMA (#554); Plain shown notices no longer
   trigger an empty decision (#721); The nightly status fold keeps §2's text (#731); Surface
   overwrites retain intent (#697).
-
-- 2026-10-19 — **Since the last nightly** (11 changes, in `docs/status-log.md`): ADR-0039
-  (#718/#733/#735) lands: manifests carry `acts_as` and `ui_commands`; apps report `app.holder`;
-  tools tag `holding: claim|release`. Rule 15 in `core/ingestor/holding.py` and
-  `core/commander/holding.py` blocks work others hold. Owner-only `GET /v0/spaces/{space}/holding`
-  and `PUT …/holding/{app}` pin `take_open`; the GUI’s *Work in this app* reads `GET
-  /v0/spaces/me/holding`. `connectors/code` reports holders and adds
-  `code.claim_issue`/`code.release_claim`; `--set-acting-token` sets `acts_as: own_account` (#734).
-  Gmail’s first import now adds `newer_than:30d` (`window_days` 1–3650) (#749). Feed #738 syncs
-  question windows with `/_local/feed/{id}/answer` and `Asker.notify(ref=)`, lists every
-  `ui.notify`/`ui.deliver_brief` (`FeedItem.app`), routes space `me` `ui.ask` to `inbox`. Google 403
-  `SERVICE_DISABLED` raises `ServiceDisabledError`; rate limits raise `ProviderError(429)`
-  (#741/#747). Request box #662 answers from memory.
 
 ## 3. Read before working
 
@@ -447,8 +445,12 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
    `.github/workflows/weekly-checkpoint.yml` (#1284): a `workflow_run` observer that re-authenticates
    a finished `cadence-evidence.yml` run and its three ZIPs, then creates `weekly-YYYY-MM-DD` once.
    It holds `contents: write`, never checks out candidate or PR code, and cannot freeze a candidate,
-   publish a release or write a gate status; no biweekly freeze or release binding exists
-   yet, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
+   publish a release or write a gate status. A second `workflow_run` observer,
+   `.github/workflows/biweekly-candidate.yml`, freezes the release-week candidate: it reads only
+   that run and attempt's `candidate-inputs-*` receipt, requires all seven pinned inputs, and
+   re-authenticates the Nightly before creating `biweekly-candidate-YYYY-MM-DD` once. A Weekly
+   Tuesday, a dispatch and a non-green Nightly write nothing. The release binding is still
+   `#1288`'s, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
    The two cadences share that one Tuesday lane instead of two: `scripts/ci_cadence_week.py`
    reads the run's own `created_at` (so a delayed start still runs the tier it was scheduled for)
    and selects `weekly`, or `biweekly` for the Tuesday before a release Friday

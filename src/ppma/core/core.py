@@ -230,6 +230,7 @@ class Core(Protocol):
         progress: float | None = None,
         summary: str | None = None,
         attempt: int | None = None,
+        artifacts: Sequence[Mapping[str, Any]] | None = None,
     ) -> Applied: ...
 
     async def get_mission_snapshot(

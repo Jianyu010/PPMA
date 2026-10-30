@@ -45,7 +45,7 @@ CADENCE_STEPS = {
         "Execute every applicable Weekly scenario",
         "Full live-model soak (make soak)",
         "Full live system tests (make live)",
-        "Publish redacted Weekly receipt (no raw model transcripts)",
+        "Publish redacted Weekly receipt and bounded soak checks (no raw model transcripts)",
     ),
     "weekly_fake": (
         "Execute zero-model-call Weekly fake cases",
@@ -227,6 +227,10 @@ class FakeGH:
             name = ref.removeprefix("refs/tags/")
             if name in self.tags:
                 raise urllib.error.HTTPError(path, 422, "Reference already exists", Message(), None)
+            if self.post_fault == "raced-duplicate":
+                # Another observer creates the same tag between our GET and POST.
+                self.tags[name] = sha
+                raise urllib.error.HTTPError(path, 422, "Reference already exists", Message(), None)
             self.tags[name] = sha
             if self.post_fault == "lost-response":
                 raise urllib.error.HTTPError(path, 502, "Bad Gateway", Message(), None)
@@ -328,9 +332,19 @@ class WeeklyCheckpointTests(unittest.TestCase):
         self.gh.post_fault = "lost-response"
         result = self.assess()
         assert result["checkpoint"]["state"] == "PASS", result
-        assert result["created"] is True
+        # The ref exists, but the lost HTTP response cannot prove who created it.
+        assert result["created"] is False
         assert len(self.gh.posts) == 1
         assert self.gh.tags == {NAME: B}
+
+    def test_competing_observer_creates_same_ref_after_get(self) -> None:
+        self.gh.post_fault = "raced-duplicate"
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "PASS", result
+        assert result["created"] is False
+        assert len(self.gh.posts) == 1
+        assert self.gh.tags == {NAME: B}
+        assert "Tag created by this run: no" in summary(result)
 
     def test_unconfirmed_create_is_blocked_and_never_retried(self) -> None:
         self.gh.post_fault = "no-effect"

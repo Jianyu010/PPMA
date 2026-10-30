@@ -82,6 +82,14 @@ LABEL = "ready"
 HOLD = "pr/hold"
 # The pre-#598 name still holds for a transition, so a PR held before the rename stays held.
 HOLD_NAMES = frozenset({HOLD, "hold"})
+# #2067: a soft tree closure while the nightly has a red streak. The state is one open issue
+# titled ``Nightly red streak (<n>)`` with ``THROTTLE_LABEL``, maintained by ci_nightly.py and read
+# by the merger; ``OVERRIDE`` lets the owner release one feature PR at a time.
+THROTTLE_LABEL = "nightly/red"
+THROTTLE_TITLE = "Nightly red streak ("
+THROTTLE_AFTER = 2  # consecutive red *scheduled* nights
+THROTTLED_LABELS = frozenset({"type/feature", "type/enhancement", "new feature", "type/perf"})
+OVERRIDE = "pr/hold-override"
 CONTEXT = "merge-gate"
 # The merger's own pending note on a green head (#1670); not a gate verdict, so the gate never
 # reads it as one — see ``gate_description``.

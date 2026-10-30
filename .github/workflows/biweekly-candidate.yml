@@ -1,0 +1,238 @@
+# #1284: the one place a biweekly candidate is frozen. It observes a *completed* Cadence
+# evidence run (that lane stays read-only) and writes only refs/tags/biweekly-candidate-YYYY-MM-DD.
+# Not a release gate: no stable tag, gate status, release PR or model key.
+name: Biweekly candidate freeze (create-only)
+
+on:
+  workflow_run:
+    workflows: ["Cadence evidence (report-only)"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: biweekly-candidate-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  freeze:
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # The Cadence evidence lane runs the candidate tree, so this job never checks anything
+      # out: it fetches the trusted scripts from the default branch tip (github.sha), never
+      # from the candidate tree and never through a checkout.
+      - name: Fetch only trusted main freeze code (not candidate or PR code)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/candidate-freeze/scripts"
+          chmod 700 "$RUNNER_TEMP/candidate-freeze"
+          for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py \
+                      ci_cadence_week.py ci_cadence_refs.py ci_weekly_proof.py \
+                      ci_cadence_candidate_freeze.py; do
+            # The bearer token must never appear in curl's argv or logs.
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+                -H "Accept: application/vnd.github.raw" \
+                -o "$RUNNER_TEMP/candidate-freeze/scripts/$name" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$REF"
+          done
+          touch "$RUNNER_TEMP/candidate-freeze/scripts/__init__.py"
+
+      # --policy-approved is the literal #1283 D11 approval of biweekly-candidate-YYYY-MM-DD.
+      # Without it the module performs no read and writes no ref; with it, only a receipt whose
+      # seven pinned inputs are complete and a Nightly the Actions API re-authenticates can
+      # create the one immutable tag.
+      - name: Freeze the candidate only on a complete receipt and an authenticated Nightly
+        id: freeze
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/candidate-freeze"
+          PYTHONPATH="$RUNNER_TEMP/candidate-freeze" PYTHONSAFEPATH=1 python3 \
+            -m scripts.ci_cadence_candidate_freeze \
+            --run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_ATTEMPT" --source-sha "$SOURCE_SHA" \
+            --policy-approved \
+            --out "$RUNNER_TEMP/biweekly-candidate-result/candidate.json"
+
+      - name: Write fail-closed receipt even when the fetch or script fails
+        id: fallback
+        if: ${{ always() }}
+        shell: bash
+        env:
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          VERIFY_OUTCOME: ${{ steps.freeze.outcome }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 -I - <<'PY'
+          import datetime
+          import json
+          import os
+          import re
+          import tempfile
+          from pathlib import Path
+
+          target = Path(os.environ["RUNNER_TEMP"], "biweekly-candidate-result", "candidate.json")
+          run_id = int(os.environ["SOURCE_RUN_ID"])
+          attempt = int(os.environ["SOURCE_ATTEMPT"])
+          sha = os.environ["SOURCE_SHA"]
+          fields = {
+              "schema_version", "mode", "source_run_id", "source_attempt", "source_sha",
+              "candidate_sha", "release_friday", "candidate", "manifest_sha256", "created",
+              "stable_release",
+          }
+
+          def valid_ref(value):
+              # A candidate ref is only acceptable if the date it names is a real calendar day.
+              match = (
+                  re.fullmatch(r"biweekly-candidate-(\d{4})-(\d{2})-(\d{2})", value)
+                  if isinstance(value, str)
+                  else None
+              )
+              if match is None:
+                  return False
+              try:
+                  datetime.date(*(int(part) for part in match.groups()))
+              except ValueError:
+                  return False
+              return True
+
+          def digest(value):
+              return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+          def trustworthy_shape(report):
+              if not isinstance(report, dict) or set(report) != fields:
+                  return False
+              candidate = report["candidate"]
+              if (
+                  type(report["schema_version"]) is not int
+                  or report["schema_version"] != 1
+                  or type(report["source_run_id"]) is not int
+                  or report["source_run_id"] != run_id
+                  or type(report["source_attempt"]) is not int
+                  or report["source_attempt"] != attempt
+                  or report["source_sha"] != sha
+                  or type(report["created"]) is not bool
+                  or report["stable_release"] != "NOT_AUTHORIZED"
+                  or not isinstance(candidate, dict)
+                  or set(candidate) != {"state", "reason", "ref"}
+                  or candidate["state"] not in ("PASS", "SKIPPED", "BLOCKED", "FAIL")
+                  or not isinstance(candidate["reason"], str)
+                  or not 0 < len(candidate["reason"]) <= 256
+                  or not candidate["reason"].isascii()
+                  or not candidate["reason"].isprintable()
+                  or (candidate["ref"] is not None and not valid_ref(candidate["ref"]))
+              ):
+                  return False
+              if report["candidate_sha"] is not None and (
+                  not isinstance(report["candidate_sha"], str)
+                  or re.fullmatch(r"[0-9a-f]{40}", report["candidate_sha"]) is None
+              ):
+                  return False
+              if report["release_friday"] is not None and not (
+                  isinstance(report["release_friday"], str)
+                  and re.fullmatch(r"\d{4}-\d{2}-\d{2}", report["release_friday"])
+              ):
+                  return False
+              if report["manifest_sha256"] is not None and not digest(report["manifest_sha256"]):
+                  return False
+              if report["created"] and (
+                  candidate["state"] != "PASS" or candidate["ref"] is None
+              ):
+                  return False
+              # A PASS always names the ref, the SHA and the frozen manifest it recorded.
+              if candidate["state"] == "PASS" and (
+                  candidate["ref"] is None
+                  or report["candidate_sha"] is None
+                  or report["manifest_sha256"] is None
+              ):
+                  return False
+              # A Weekly Tuesday freezes nothing: no SHA, no ref, no manifest, no write.
+              if candidate["state"] == "SKIPPED" and (
+                  report["created"]
+                  or candidate["ref"] is not None
+                  or report["candidate_sha"] is not None
+                  or report["manifest_sha256"] is not None
+              ):
+                  return False
+              return True
+
+          valid = False
+          try:
+              report = json.loads(target.read_text(encoding="utf-8"))
+              if trustworthy_shape(report):
+                  # A truncated PASS the module did not finish writing is not a PASS.
+                  valid = report["candidate"]["state"] != "PASS" or (
+                      os.environ.get("VERIFY_OUTCOME") == "success" and report["created"] in (
+                          True, False)
+                  )
+          except (OSError, ValueError, TypeError, KeyError):
+              pass
+          if not valid:
+              blocked = {
+                  "schema_version": 1,
+                  "mode": "create-only biweekly candidate freeze; no release authorization",
+                  "source_run_id": run_id,
+                  "source_attempt": attempt,
+                  "source_sha": sha,
+                  "candidate_sha": None,
+                  "release_friday": None,
+                  "candidate": {
+                      "state": "BLOCKED",
+                      "reason": "freeze script or fetch failed; no trusted evidence",
+                      "ref": None,
+                  },
+                  "manifest_sha256": None,
+                  "created": False,
+                  "stable_release": "NOT_AUTHORIZED",
+              }
+              target.parent.mkdir(parents=True, exist_ok=True)
+              # If replacement fails, never upload the invalid original.
+              target.unlink(missing_ok=True)
+              temporary = None
+              try:
+                  with tempfile.NamedTemporaryFile(
+                      mode="w", encoding="utf-8", dir=target.parent,
+                      prefix=".candidate.json.", delete=False,
+                  ) as handle:
+                      temporary = Path(handle.name)
+                      json.dump(blocked, handle, sort_keys=True, indent=2)
+                      handle.write("\n")
+                      handle.flush()
+                      os.fsync(handle.fileno())
+                  os.replace(temporary, target)
+              finally:
+                  if temporary is not None:
+                      temporary.unlink(missing_ok=True)
+          PY
+
+      - name: Upload the redacted freeze decision
+        if: ${{ always() && steps.fallback.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: biweekly-candidate-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/biweekly-candidate-result/candidate.json
+          # #2100: a frozen candidate outlives two stable releases, never under a year.
+          retention-days: 365
+          if-no-files-found: warn

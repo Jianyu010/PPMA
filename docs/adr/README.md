@@ -51,7 +51,7 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0044](0044-missions-scoped-routes-and-confirmed-lifecycle.md) | Missions scoped routes, state ownership and confirmed lifecycle | Accepted |
 | [0045](0045-execution-policy-defaults.md) | Execution-policy defaults, how thresholds move, and the interruption budget | Accepted |
 | [0046](0046-one-item-several-apps-entry-keeps-each-apps-handle.md) | One item, several apps: an entry keeps each app's handle | Accepted |
-| [0047](0047-missions-may-run-commands-in-an-approved-checkout.md) | A mission may run commands in an approved checkout, and PPMA collects what it changed | Proposed |
+| [0047](0047-missions-may-run-commands-in-an-approved-checkout.md) | A mission may run commands in an approved checkout, and PPMA collects what it changed | Proposed; Amendment 1 owner-directed (native mission tools, #1466) |
 | [0048](0048-internal-profiling-is-a-bounded-local-side-channel.md) | Internal profiling is a bounded local side channel, off by default | Proposed |
 | [0049](0049-delivery-is-an-owner-confirmed-target-port.md) | Delivery is an owner-confirmed, recorded step behind a target port | Proposed |
 | [0050](0050-menu-surfaces-and-entry-id-retrieval.md) | Menu surfaces, fact/act work and verified act outcomes | Proposed |

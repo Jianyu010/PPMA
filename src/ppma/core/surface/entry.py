@@ -249,6 +249,10 @@ class Entry(_Frozen):
     tier: Tier
     tier_reason: str | None = None
     until: AwareUtc | None = None
+    until_default: bool = False
+    """The ``until`` is the Core's own attention default, not an end anyone stated (rule 4): rule
+    16 never reads it as a deadline, so a Core-set week never makes a commitment look like it ends
+    before the plan does. Set only by the Core, never a verb; ``set_until`` clears it."""
     links: tuple[Link, ...] = ()
     lifecycle: Lifecycle = Lifecycle()
     times: Times
@@ -266,13 +270,15 @@ class Entry(_Frozen):
 
     @model_serializer(mode="wrap")
     def serialize_entry(self, handler: SerializerFunctionWrapHandler) -> dict[str, JsonValue]:
-        """No ``hold`` or ``handles`` key on an entry that carries none: records keep their old
-        shape."""
+        """No ``hold``, ``handles`` or ``until_default`` key on an entry that carries none: records
+        keep their old shape."""
         value: dict[str, JsonValue] = handler(self)
         if self.hold is None:
             value.pop("hold", None)
         if not self.handles:
             value.pop("handles", None)
+        if not self.until_default:
+            value.pop("until_default", None)
         return value
 
     @model_validator(mode="after")

@@ -44,20 +44,24 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import os
 import re
 import sys
 import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
-from scripts import ci_cadence, ci_upgrade
+from scripts import ci_cadence, ci_release_evidence, ci_upgrade
 from scripts.ci_cadence_refs import read_candidate
 from scripts.ci_gate import API, LABEL, GitHub
 
 BASE = "main"
+MATRIX_PATH = "docs/specs/release-matrix-v1.json"
 TAG_PREFIX = "ppma-v"
 CANDIDATE_PREFIX = "biweekly-candidate-"
 CANDIDATE_REF = "biweekly/candidate"
@@ -361,15 +365,57 @@ Evidence = Callable[[Frozen], tuple[list[dict[str, Any]], dict[str, Any] | None]
 """The candidate's matrix rows and manual sign-off: ``ci_cadence.release_evidence``'s input."""
 
 
-def collected_evidence(_frozen: Frozen) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """The authenticated evidence that releases ``_frozen``, which nothing reads yet (#1288).
+def _artifact_bytes(gh: GitHub, url: str) -> bytes:
+    """An artifact archive; the token is dropped when GitHub redirects to its download host."""
+
+    class _NoTokenBesides(urllib.request.HTTPRedirectHandler):
+        def redirect_request(
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
+        ) -> urllib.request.Request | None:
+            moved = super().redirect_request(req, fp, code, msg, headers, newurl)
+            if moved is not None and urllib.parse.urlsplit(newurl).hostname != "api.github.com":
+                moved.remove_header("Authorization")
+            return moved
+
+    request = urllib.request.Request(url)
+    request.add_header("Authorization", f"Bearer {gh.token}")
+    request.add_header("Accept", "application/vnd.github+json")
+    with urllib.request.build_opener(_NoTokenBesides).open(request, timeout=60) as response:
+        return bytes(response.read())
+
+
+def collected_evidence(frozen: Frozen) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """The authenticated evidence that releases ``frozen`` (#1288, #1284).
 
     ``ci_cadence.release_evidence`` accepts only rows authenticated from the Actions API for this
-    candidate's SHA and manifest digest, plus an authenticated manual sign-off. #1288 builds that
-    reader. Until it lands this returns nothing and every release reports BLOCKED instead of
-    opening a PR -- fail-closed, never a release on partial evidence.
+    candidate's SHA and manifest digest, plus an authenticated manual sign-off.
+    ``scripts/ci_release_evidence`` reads both from artifacts whose bytes match the digest the API
+    reported and judges them with the checked-in matrix; the manifest is read at the frozen SHA,
+    never at this run's head. Anything missing, stale or unauthenticated reports no evidence, so
+    the release stays BLOCKED -- fail-closed, never a release on partial evidence.
     """
-    return [], None
+    try:
+        gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+        document = Release(gh).file(MATRIX_PATH, frozen.sha)
+        if document is None:
+            return [], None
+        return ci_release_evidence.collect(
+            frozen_sha=frozen.sha,
+            frozen_digest=frozen.digest,
+            frozen_day=frozen.day,
+            manifest=json.loads(document),
+            listed=gh.pages("/actions/artifacts?per_page=100", key="artifacts"),
+            fetch=lambda url: _artifact_bytes(gh, url),
+            run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
+        )
+    except (KeyError, OSError, ValueError, urllib.error.URLError):
+        return [], None
 
 
 def evidence_decision(frozen: Frozen, evidence: Evidence) -> ci_cadence.Decision:

@@ -241,5 +241,6 @@ jobs:
         with:
           name: weekly-checkpoint-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
           path: ${{ runner.temp }}/weekly-checkpoint-result/checkpoint.json
-          retention-days: 30
+          # #2100: a Weekly receipt is checkpoint evidence; the standard keeps it a year.
+          retention-days: 365
           if-no-files-found: warn

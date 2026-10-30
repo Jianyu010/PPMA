@@ -229,12 +229,41 @@ records and PR checks; they are just not drawn on the lane calendar.
 `deployments` names this repository as its own source, which is what
 `collection_context.py` expects. The board is not published anywhere.
 
+## One-click runs from the overview
+
+The hosted copy on `ppma-ci-cn` can start a Nightly or a Weekly run from the overview page
+(#2112). `server.py` answers two endpoints, and only the page on a copy that answers them shows
+the buttons — a local static preview and any published site keep the plain read-only board:
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/run` | each lane's latest run and whether this copy may dispatch |
+| `POST /api/run` `{"lane": "nightly"\|"weekly"}` | dispatch that lane's workflow on `main` |
+
+- **Nightly** dispatches `nightly.yml` with `inputs.night=true` and no `soak`: every job of that
+  workflow is gated on `schedule || inputs.night`, so a bare dispatch would start nothing, and the
+  soak/live steps still follow the repository's `SOAK_NIGHTLY` variable.
+- **Weekly** dispatches `cadence-evidence.yml`, the report-only lane that runs the weekly tier and
+  consumes the latest authenticated Nightly. It cannot promote anything.
+- A lane with a run already queued or running answers `409`: the button never queues a duplicate
+  and never cancels someone else's run.
+- The token is the one in the unit's `EnvironmentFile`; it travels in the Authorization header
+  only, never in a URL, a log line or a response. A copy without a token still serves and shows
+  the lanes' latest runs, with the buttons disabled.
+- The POST needs `X-PPMA-Run: 1`, `Content-Type: application/json` and a same-origin `Origin`, so
+  a form or a cross-site fetch cannot dispatch.
+
+Both buttons spend CI (and, for the Weekly lane, model) quota: the first click asks for a second
+confirmation in the card.
+
 ## What is not collected
 
-- No source file is read, no test is executed, and no workflow is dispatched.
+- No source file is read and no test is executed by the collector; the only dispatch is the
+  button above, which a person presses on the hosted copy.
 - No token, environment file, local path or artifact body is written to the snapshot; the
   upstream collector also refuses to export a credential it finds in its output.
-- No write API is called against the source repository.
+- Collection itself calls no write API against the source repository; `POST /api/run` is the one
+  write, and it only starts a `workflow_dispatch`.
 
 ## Tests
 

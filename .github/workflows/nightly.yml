@@ -239,6 +239,9 @@ jobs:
             --tier "$TIER" --backend "$BACKEND" --output .ppma/missions-cadence
       - name: Publish diagnostics (not release attestation)
         if: always()
+        # preflight reads this job's result as the deterministic verdict, so an artifact-service
+        # hiccup here must not be the reason soak and live never run (#2096 review F5).
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: missions-${{ github.run_id }}-${{ github.run_attempt }}-fake
@@ -247,7 +250,76 @@ jobs:
             .ppma/missions-cadence/*/missions.json
             .ppma/missions-cadence/*/junit.xml
             .ppma/missions-cadence/*/pytest.log
-          if-no-files-found: error
+          if-no-files-found: warn
+          retention-days: 30
+
+  # #2096: cheap-first stage chain. `check` and the fake-backend missions make no model call, so
+  # they run first; this stage records what they proved, and `soak` and `live` require it. A
+  # broken deterministic case then stops the night before the soak can spend 300 calls, instead of
+  # being discovered after them. `!cancelled()` (not plain success) so a failed upstream still
+  # produces the receipt and the reason.
+  preflight:
+    needs: [night, check, missions-fake]
+    # main's code only (#342, #2096 review F4): the job fetches and runs `github.sha`'s script, so
+    # a dispatch from a branch or tag must not reach the trusted runner. Its siblings gate the same
+    # way, so no night is lost.
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    # F1/F2 of the review: the fetch and the record have their own two minutes each, and the
+    # receipt upload (never gating, `continue-on-error`) must not be what a 5-minute job timeout
+    # cuts off. A generous cap here is still far below the soak it gates.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      summary: ${{ steps.stage.outputs.summary }}
+    steps:
+      - name: Fetch main's stage script (contents API, not git)
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/preflight"
+          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            -o "$RUNNER_TEMP/preflight/ci_nightly_stage.py" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_nightly_stage.py?ref=$REF"
+
+      - name: Record the stage chain
+        id: stage
+        timeout-minutes: 2
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          summary="$RUNNER_TEMP/preflight/summary.md"
+          set +e
+          python3 "$RUNNER_TEMP/preflight/ci_nightly_stage.py" \
+            --needs "$NEEDS" --out "$RUNNER_TEMP/preflight/preflight-stage.json" \
+            > "$summary" 2>&1
+          status=$?
+          set -e
+          cat "$summary"
+          {
+            echo "summary<<PPMA_STAGE_EOF"
+            cat "$summary"
+            echo "PPMA_STAGE_EOF"
+          } >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      # #2096 F2: the job's result is the stage verdict, nothing else. This job gates `soak`,
+      # `live` and `tag`, so an artifact-service hiccup must not block a night whose deterministic
+      # stages all passed — the same rule every other upload here follows (#900).
+      - name: Publish the stage receipt
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/preflight/preflight-stage.json
+            ${{ runner.temp }}/preflight/summary.md
+          if-no-files-found: warn
           retention-days: 30
 
   #988 Stage B: only a real trusted Nightly may plan and call bounded E2E evidence.
@@ -459,8 +531,11 @@ jobs:
           retention-days: 30
 
   soak:
-    needs: [night, caps]
-    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
+    # #2096: the deterministic stages must have passed first — a broken `make check` or a broken
+    # fake-backend case stops the night here, before up to 300 model calls are spent.
+    needs: [night, caps, preflight]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main'
+            && needs.preflight.result == 'success' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job must outlast both of the night's phases (history and operations), each with its own
     # phase and drain guard, or the driver's own guard can never fire before GitHub cancels it: 60
@@ -627,6 +702,27 @@ jobs:
           python3 scripts/ci_nightly_perf.py --report "$report" \
             --output "$RUNNER_TEMP/soak-perf.json"
 
+      # #2097: the night records which model answered behind the configured name; a gateway that
+      # swaps the weights under that name is filed once as `Model drift (<name>)`, never once per
+      # night. Report-only: a filing failure warns and never turns the night red.
+      - name: Model drift
+        id: model_drift
+        if: ${{ env.SOAK_ON == 'true' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+        run: |
+          set -euo pipefail
+          report=$(sed -n 's/^report: //p' "$RUNNER_TEMP/soak.log" | tail -n 1)
+          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
+          [[ "$(realpath -m "$report")" == "$(realpath -m "$out/$(basename "$report")")" ]] || {
+            echo "::warning::no soak report to read for a model fingerprint"; exit 0;
+          }
+          python3 scripts/ci_model_drift.py --report "$report"
+
       # Publish the night's report, log and (only if synthetic) cassette (#900, ADR-0035 Amendment
       # 1). `continue-on-error` on every step here: an upload or collection failure never turns a
       # green night red.
@@ -718,11 +814,16 @@ jobs:
 
   live:
     name: Live model (synthetic inputs, real engine)
-    needs: [soak, caps]
-    # `!cancelled()`, not `always()`: it still runs after a failed soak, but not in a run the
-    # `night` guard cancelled as a duplicate, whose soak is `cancelled`, not `skipped`
-    # (2026-10-25: the late schedule's duplicate ran every live test against the model, #1325).
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.soak.result != 'skipped' }}
+    needs: [soak, caps, preflight]
+    # The chain is linear (#2096): a stage runs only when the stage before it passed, so a failed
+    # soak stops the night before the live tests spend their calls. `success`, not
+    # `!= 'skipped'`: a `failure` is not `skipped`, and the old test let every live test run
+    # after a failed soak. A run the `night` guard cancelled as a duplicate is `cancelled` here
+    # too, never run (2026-10-25: the late schedule's duplicate ran every live test against the
+    # model, #1325). An off soak still succeeds, so `SOAK_NIGHTLY=false` changes nothing: the
+    # live tests follow their own `LIVE_ON` gate.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.soak.result == 'success'
+            && needs.preflight.result == 'success' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job runs every live test in order, so it must outlast the sum of their own outer waits:
     # meal 3 x WAIT, request WAIT, language 3 x WAIT + SETTLE, moved reminder 6 x SETTLE, health
@@ -888,7 +989,7 @@ jobs:
           python3 -m scripts.ci_status_summary pr
 
   report:
-    needs: [check, soak, live, missions-fake]
+    needs: [check, soak, live, missions-fake, preflight]
     if: ${{ always() && github.ref == 'refs/heads/main' && needs.check.result != 'skipped' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 21
@@ -896,6 +997,8 @@ jobs:
       actions: read
       contents: read
       issues: write
+      # #2063: the culprit comment names the pull requests a commit reached main through.
+      pull-requests: read
     steps:
       - name: Fetch main's nightly script (contents API, not git)
         # As the gate fetches ci_gate.py (#510): a checkout hung for 2x 136 s and the job timed out
@@ -944,11 +1047,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
+          # #2067: a night dispatched by hp-laptop's timer carries `night=true`; the streak
+          # counts only scheduled nights, never `Nightly (by hand)`.
+          NIGHT: ${{ inputs.night }}
+          PREFLIGHT_SUMMARY: ${{ needs.preflight.outputs.summary }}
           SOAK_SUMMARY: ${{ needs.soak.outputs.summary }}
           LIVE_SUMMARY: ${{ needs.live.outputs.summary }}
         run: |
           summaries="$RUNNER_TEMP/summaries"
-          rm -rf "$summaries" && mkdir -p "$summaries/soak" "$summaries/live"
+          rm -rf "$summaries" && mkdir -p "$summaries/preflight" "$summaries/soak" \
+            "$summaries/live"
+          if [ -n "$PREFLIGHT_SUMMARY" ]; then
+            printf '%s\n' "$PREFLIGHT_SUMMARY" > "$summaries/preflight/summary.md"
+          fi
           if [ -n "$SOAK_SUMMARY" ]; then
             printf '%s\n' "$SOAK_SUMMARY" > "$summaries/soak/summary.md"
           fi
@@ -993,6 +1104,43 @@ jobs:
           python3 "$RUNNER_TEMP"/nightly/scripts/ci_nightly_findings.py \
             --artifacts "$RUNNER_TEMP/findings"
 
+      - name: Fetch the bisect script (never gates)
+        # #2063: bounded like the findings fetch, with the same `rm` guard, so a half-fetched
+        # script can never run and this step's own timeout keeps the last step's time.
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          script="$RUNNER_TEMP/nightly/scripts/ci_bisect.py"
+          rm -f "$script"
+          if curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            -o "$script" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_bisect.py?ref=$REF"; then
+            exit 0
+          fi
+          rm -f "$script"
+          echo "::warning::could not fetch scripts/ci_bisect.py; the culprit bisect will skip"
+
+      - name: Name the culprit merge (never gates)
+        # #2063: replay-first and bounded. It bisects only the commits since the last green
+        # nightly, at most eight probes with their own wall timeouts, and stops at its own budget
+        # (budget_exhausted). It comments once per (run, attempt, red SHA), moves no tag and makes
+        # no live model call; a failure here is a warning, never the night's verdict.
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          if [ ! -s "$RUNNER_TEMP/nightly/scripts/ci_bisect.py" ]; then
+            echo "::warning::the bisect script was not fetched; skipping the culprit bisect"
+            exit 0
+          fi
+          python3 "$RUNNER_TEMP"/nightly/scripts/ci_bisect.py --needs "$NEEDS"
+
       - name: The report did not finish
         # The report could not run or finish (the fetch or the API failed, or the job was
         # cancelled): the night's results may reach no issue, so the run says so itself, red and
@@ -1025,7 +1173,7 @@ jobs:
   # `continue-on-error`: a failed tag or release call must not turn the night red, or the release
   # job (which needs a successful run) would lose a proved candidate; the job's error still shows.
   tag:
-    needs: [check, soak, live, missions-fake]
+    needs: [check, soak, live, missions-fake, preflight]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
     timeout-minutes: 10 # six-minute fetch, two-minute tagging, plus runner setup

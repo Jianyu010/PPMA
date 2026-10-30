@@ -1,0 +1,28 @@
+id: linux-rollback
+title: Restore the checkpoint into an isolated rollback install and work again
+tier: weekly
+status: probation
+implementation: automated
+entrypoint: tests/scenarios/install_entrypoint.py::run_upgrade_case
+# The rollback half of the drill: stop the candidate, reinstall the previous stable
+# into a clean environment, restore its checkpoint backup there and complete new work.
+# A corrupt, incompatible or foreign checkpoint refuses the rollback before any restore;
+# post-backup data and untested platforms are outside the recovery promise (#2049).
+differs_by: route
+platforms: [linux]
+backends: [any]
+budget: {calls: 1, minutes: 20}
+setup: {profile: rollback-drill, channel: stable, candidate: nightly}
+steps:
+  - install: {platform: linux, action: install, channel: stable}
+  - install: {platform: linux, action: populate, checkpoint: backup}
+  - install: {platform: linux, action: upgrade, channel: nightly}
+  - install: {platform: linux, action: rollback, into: clean-stable}
+  - install: {platform: linux, action: work, after: rollback}
+predicates:
+  - install: {channel: stable, startup: succeeds}
+  - install: {action: upgrade, prior_state: preserved}
+  - install: {action: rollback, checkpoint: restored}
+  - install: {channel: stable, rollback: starts}
+  - install: {action: work, effect: recorded}
+source_tests: [tests/api/test_install_channels.py, tests/scenarios/test_upgrade_entrypoint.py, tests/ci/test_ci_upgrade.py]

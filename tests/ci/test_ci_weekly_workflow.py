@@ -146,7 +146,46 @@ def test_the_receipt_names_why_the_lane_did_not_pass() -> None:
     assert "hard_invariant_failed" in receipt["run"]
     assert "Why it did not pass" in receipt["run"]
     upload = weekly["steps"][-1]
-    assert "${{ runner.temp }}/weekly-soak/*.json" in upload["with"]["path"]
+    assert "${{ runner.temp }}/weekly-soak-redacted/*.json" in upload["with"]["path"]
+
+
+def test_the_upload_carries_a_bounded_copy_of_the_soak_report() -> None:
+    """#2029 F5: the step promised no raw transcripts while uploading the raw reports."""
+    weekly = _jobs()["weekly"]
+    upload = weekly["steps"][-1]
+    paths = upload["with"]["path"]
+    assert "${{ runner.temp }}/weekly-soak/*.json" not in paths
+    assert "${{ runner.temp }}/weekly-soak-redacted/*.json" in paths
+    assert "no raw model transcripts" in upload["name"]
+    # The copy is written by its own step, before the upload, and bounds every string.
+    redact = next(
+        step
+        for step in weekly["steps"]
+        if step.get("name") == "Bound the soak checks before publishing them"
+    )
+    assert weekly["steps"].index(redact) == weekly["steps"].index(upload) - 1
+    assert "weekly-soak-redacted" in redact["run"]
+    assert "always()" in redact["if"]
+    assert "def scrub(" in redact["run"]
+    assert "math.isfinite" in redact["run"]
+
+
+def test_the_install_fetches_probe_curl_before_asking_for_retry_all_errors() -> None:
+    """#2029 F4: `--retry-all-errors` is only curl >= 7.71, and older builds parse-fail."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    # Whatever the version, the flag reaches curl only through the probed variable.
+    assert "--retry-all-errors \\" not in text
+    assert "--retry-all-errors --version >/dev/null 2>&1" in text
+    assert "RETRY_ALL=--retry-all-errors" in text
+    fetch = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")
+    run = fetch["run"]
+    # Three fetches feed the install case: the tree, the checksums and the mirror zip.
+    assert run.count("$RETRY_ALL") == 3
+    assert run.count("curl --retry-all-errors --version") == 1
+    missions = _jobs()["missions-weekly"]
+    fetch = next(step for step in missions["steps"] if step.get("name", "").startswith("Fetch"))
+    assert "$RETRY_ALL" in fetch["run"]
+    assert "curl --retry-all-errors --version" in fetch["run"]
 
 
 def test_python_receipts_never_import_from_reused_workspace() -> None:
@@ -514,17 +553,207 @@ def test_stable_release_is_prefetched_for_the_install_case_without_a_token_in_th
     assert "GITHUB_TOKEN" not in scenarios.get("env", {})
 
 
+def test_stable_prefetch_names_the_hop_that_failed(tmp_path: Path) -> None:
+    """#1287: a failing pre-fetch names its stage and target class, never a URL or token."""
+    if shutil.which("bash") is None:
+        pytest.skip("Production Weekly runner uses bash on Linux")
+    script = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")["run"]
+    markers = [line.strip() for line in script.splitlines() if line.strip().startswith("at ")]
+    assert markers == [
+        "at resolve-ref github-api-tags",
+        "at parse-ref local-validation",
+        "at resolve-sha github-api-commits",
+        "at validate-sha local-validation",
+        "at tree-tarball github-api-tarball",
+        "at unpack-tree local-archive",
+        "at validate-version local-validation",
+        "at electron-checksums github-electron-releases",
+        "at verify-checksums local-checksum",
+        "at electron-zip electron-mirror",
+        "at verify-electron local-checksum",
+        "at cache-electron local-assembly",
+        "at local-assembly none",
+    ]
+    # A marker is a literal class name: interpolating a URL or token would leak it into the log.
+    assert all("$" not in marker and "://" not in marker for marker in markers)
+    assert "trap on_exit EXIT" in script
+    sha = "a" * 40
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  auth) exit 0 ;;\n"
+        "  api)\n"
+        '    case "$2" in\n'
+        f"      */commits/*) printf '%s\\n' {sha} ;;\n"
+        "      *) printf 'refs/tags/ppma-v0.1.0\\nrefs/tags/ppma-v0.1.13\\n' ;;\n"
+        "    esac ;;\n"
+        "  *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_curl = tmp_path / "curl"
+    fake_curl.write_text("#!/bin/sh\nexit 28\n", encoding="utf-8")
+    for fake in (fake_gh, fake_curl):
+        fake.chmod(0o755)
+    env = os.environ.copy()
+    env.update(
+        PATH=f"{tmp_path}{os.pathsep}{env.get('PATH', '')}",
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_REPOSITORY="Jianyu010/PPMA",
+        GITHUB_API_URL="https://api.invalid",
+        GH_TOKEN="token-that-must-not-be-logged",
+        ELECTRON_MIRROR="https://mirror.invalid/electron/",
+    )
+    for name in (
+        "PPMA_REF",
+        "PPMA_SOURCE",
+        "PPMA_HANDED_OVER",
+        "PPMA_HANDOVER_SRC",
+        "PPMA_HANDOVER_CHANNEL",
+        "PPMA_HANDOVER_REF",
+    ):
+        env.pop(name, None)
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=WORKFLOW.parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    log = result.stdout + result.stderr
+    # The tarball hop is the one that dies first; a 28 names it instead of the whole step.
+    assert result.returncode == 28, log
+    assert "stable-prefetch stage=tree-tarball target=github-api-tarball" in log
+    assert (
+        "::error::stable-prefetch failed at stage=tree-tarball target=github-api-tarball exit=28"
+        in log
+    )
+    assert "stage=electron-checksums" not in log
+    assert "token-that-must-not-be-logged" not in log
+    assert "api.invalid" not in log
+    assert "mirror.invalid" not in log
+
+
+def test_stable_prefetch_keeps_installer_exit_code(tmp_path: Path) -> None:
+    """#2087 F2: a failed tag resolver must not be masked by read's exit status."""
+    if shutil.which("bash") is None:
+        pytest.skip("Production Weekly runner uses bash on Linux")
+    script = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")["run"]
+    fake_sh = tmp_path / "sh"
+    fake_sh.write_text("#!/bin/sh\nexit 28\n", encoding="utf-8")
+    fake_sh.chmod(0o755)
+    env = os.environ.copy()
+    env.update(
+        PATH=f"{tmp_path}{os.pathsep}{env.get('PATH', '')}",
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_REPOSITORY="Jianyu010/PPMA",
+        GH_TOKEN="token-that-must-not-be-logged",
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=WORKFLOW.parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    log = result.stdout + result.stderr
+    assert result.returncode == 28, log
+    assert (
+        "::error::stable-prefetch failed at stage=resolve-ref target=github-api-tags exit=28" in log
+    )
+    assert "stage=parse-ref" not in log
+    assert "token-that-must-not-be-logged" not in log
+    assert not (tmp_path / "stable-release" / "release.json").exists()
+
+
+def test_stable_prefetch_attributes_corrupt_archive_to_local_unpack(tmp_path: Path) -> None:
+    """#2087 F1: successful curl followed by bad tar bytes is a local failure."""
+    if shutil.which("bash") is None:
+        pytest.skip("Production Weekly runner uses bash on Linux")
+    script = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")["run"]
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  auth) exit 0 ;;\n"
+        "  api)\n"
+        '    case "$2" in\n'
+        "      */commits/*) printf '%s\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;\n"
+        "      *) printf 'refs/tags/ppma-v0.1.0\\nrefs/tags/ppma-v0.1.13\\n' ;;\n"
+        "    esac ;;\n"
+        "  *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_curl = tmp_path / "curl"
+    fake_curl.write_text(
+        "#!/bin/sh\n"
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = "-o" ]; then shift; printf "bad tar" > "$1"; exit 0; fi\n'
+        "  shift\n"
+        "done\n"
+        "exit 9\n",
+        encoding="utf-8",
+    )
+    for fake in (fake_gh, fake_curl):
+        fake.chmod(0o755)
+    env = os.environ.copy()
+    env.update(
+        PATH=f"{tmp_path}{os.pathsep}{env.get('PATH', '')}",
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_REPOSITORY="Jianyu010/PPMA",
+        GITHUB_API_URL="https://api.invalid",
+        GH_TOKEN="token-that-must-not-be-logged",
+    )
+    for name in (
+        "PPMA_REF",
+        "PPMA_SOURCE",
+        "PPMA_HANDED_OVER",
+        "PPMA_HANDOVER_SRC",
+        "PPMA_HANDOVER_CHANNEL",
+        "PPMA_HANDOVER_REF",
+    ):
+        env.pop(name, None)
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=WORKFLOW.parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    log = result.stdout + result.stderr
+    assert result.returncode != 0, log
+    assert "stable-prefetch stage=tree-tarball target=github-api-tarball" in log
+    assert "stable-prefetch stage=unpack-tree target=local-archive" in log
+    assert (
+        "::error::stable-prefetch failed at stage=unpack-tree target=local-archive "
+        f"exit={result.returncode}"
+    ) in log
+    assert "token-that-must-not-be-logged" not in log
+    assert "api.invalid" not in log
+    assert not (tmp_path / "stable-release" / "release.json").exists()
+
+
 def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path) -> None:
     """Run the workflow selector offline with a newer nightly than stable tag."""
     if shutil.which("bash") is None:
         pytest.skip("Production Weekly runner uses bash on Linux")
     stable = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")
-    line = next(
+    selector = [
         line.strip()
         for line in stable["run"].splitlines()
         if "scripts/install.sh --print-ref" in line
-    )
-    assert "PPMA_CHANNEL=stable" in line
+        or 'read -r channel ref < "$RUNNER_TEMP/stable-ref"' in line
+    ]
+    assert len(selector) == 2
+    assert "PPMA_CHANNEL=stable" in selector[0]
     fake_gh = tmp_path / "gh"
     fake_gh.write_text(
         "#!/bin/sh\n"
@@ -541,6 +770,7 @@ def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path
         PATH=f"{tmp_path}:{env.get('PATH', '')}",
         PPMA_CHANNEL="nightly",
         GITHUB_REPOSITORY="Jianyu010/PPMA",
+        RUNNER_TEMP=str(tmp_path),
     )
     for name in (
         "PPMA_REF",
@@ -551,7 +781,7 @@ def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path
         "PPMA_HANDOVER_REF",
     ):
         env.pop(name, None)
-    command = line + '\nprintf "%s %s\\n" "$channel" "$ref"\n'
+    command = "\n".join(selector) + '\nprintf "%s %s\\n" "$channel" "$ref"\n'
     result = subprocess.run(
         ["bash", "-e", "-u", "-o", "pipefail", "-c", command],
         cwd=WORKFLOW.parents[2],

@@ -57,6 +57,7 @@ STEP_KINDS = frozenset(
         "install",
         "restart",
         "engine",
+        "sync",
     }
 )
 NIGHTLY_CALL_BUDGET = 300

@@ -4,10 +4,12 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
 
+from ppma.hyper_agent.adapters.agents.latency import LocalSpans, observing
 from ppma.hyper_agent.adapters.agents.llm_client import LLMError, LLMTransientError
 from ppma.hyper_agent.adapters.agents.local_policy import LocalRoutingDisabled
 from ppma.hyper_agent.adapters.agents.ollama_client import OllamaClient, local_context_window
@@ -76,7 +78,7 @@ async def test_an_explicit_thinking_switch_wins_over_the_low_effort_heuristic() 
     The heuristic only ever turns thinking off for a low-effort ``qwen3:`` ask. An explicit
     choice must reach the body for any model, and must not be overridden by that heuristic.
     """
-    bodies: list[dict[str, object]] = []
+    bodies: list[dict[str, Any]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         bodies.append(json.loads(request.content))
@@ -226,7 +228,90 @@ def test_bad_timing_and_old_model_callbacks_cannot_invent_a_speed(duration: obje
 def test_context_requests_respect_reviewed_model_and_memory_headroom() -> None:
     assert local_context_window("qwen3:8b", 16 * 1024**3) == 40960
     assert local_context_window("qwen3:8b", 4 * 1024**3) == 4096
-    assert local_context_window("unknown", 128 * 1024**3) == 4096
+    # A model the catalog does not size is not a 4K model (#2113): the old 4096 said "small" where
+    # the truth was "nobody knows", and it was sent to the engine as ``num_ctx``.
+    assert local_context_window("unknown", 128 * 1024**3) is None
+    # Memory this platform would not report is the same answer, on every platform.
+    assert local_context_window("qwen3:8b", 0) is None
+
+
+@pytest.mark.anyio
+async def test_an_unknown_window_is_asked_of_the_runtime_once_and_then_sent() -> None:
+    """#2113: the engine's own ``context_length`` answers what the catalog cannot.
+
+    A model the shipped catalog does not list has no reviewed geometry, so ``num_ctx`` used to be
+    sent as a 4096 guess and the engine really ran at 4K. The daemon knows the model it loaded, so
+    ``/api/show`` is asked once and the answer is sent instead.
+    """
+    bodies: list[dict[str, Any]] = []
+    shows: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/show":
+            shows.append(request)
+            return httpx.Response(200, json={"model_info": {"qwen3.context_length": 32768}})
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=_finished())
+
+    client = OllamaClient(
+        base_url="http://127.0.0.1:11434",
+        model="owner-pull:latest",
+        context_tokens=None,
+        transport=httpx.MockTransport(respond),
+    )
+    await client.complete("converse.reply", [], json_mode=False)
+    await client.complete("converse.reply", [], json_mode=False)
+    assert [body["options"]["num_ctx"] for body in bodies] == [32768, 32768]
+    assert len(shows) == 1, "the runtime is asked once per binding, not once per send"
+
+
+@pytest.mark.anyio
+async def test_a_runtime_that_cannot_size_the_model_omits_num_ctx() -> None:
+    """#2113: unknown is not 4096. Nothing is sent, so the daemon keeps its configured window."""
+    bodies: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/show":
+            return httpx.Response(404)
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=_finished())
+
+    client = OllamaClient(
+        base_url="http://127.0.0.1:11434",
+        model="owner-pull:latest",
+        context_tokens=None,
+        transport=httpx.MockTransport(respond),
+    )
+    await client.complete("converse.reply", [], json_mode=False)
+    assert "num_ctx" not in bodies[0]["options"]
+    assert bodies[0]["options"]["temperature"] == 0.0, "the rest of the body is unchanged"
+
+
+@pytest.mark.anyio
+async def test_the_reported_span_is_the_inference_and_not_the_wait_for_the_slot() -> None:
+    """#2116: a send queued behind another is not evidence about the engine.
+
+    ``LocalInferenceSlot`` lets one local send at a time, so a 3 s inference behind 30 s of queueing
+    must reach the router's latency forecast as 3 s. The client measures from the slot and reports
+    it inside the scope the router opened.
+    """
+    slot = asyncio.Semaphore(0)
+    spans = LocalSpans()
+    client = OllamaClient(
+        base_url="http://127.0.0.1",
+        model="m",
+        context_tokens=4096,
+        slot=slot,
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=_finished())),
+    )
+    with observing(spans) as scope:
+        pending = asyncio.create_task(client.complete("converse.reply", [], json_mode=False))
+        await asyncio.sleep(0.2)
+        slot.release()
+        await pending
+    assert scope.recorded is True
+    (span,) = spans.values()
+    assert span < 0.1, "the time spent waiting for the slot is not the engine's"
 
 
 def test_latest_generation_speed_expires_without_another_inference() -> None:

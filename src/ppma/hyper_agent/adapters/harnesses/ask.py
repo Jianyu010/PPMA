@@ -161,6 +161,7 @@ class MissionHarness:
                 envelope,
                 DispatchOutcome.BUDGET_EXCEEDED,
                 f"{type(exc).__name__}: {exc}",
+                error=exc,
                 sent_input=_if_sent(sent, exc),
             )
         except InferenceError as exc:
@@ -168,6 +169,7 @@ class MissionHarness:
                 envelope,
                 DispatchOutcome.FAILED,
                 f"{type(exc).__name__}: {exc}",
+                error=exc,
                 sent_input=_if_sent(sent, exc),
             )
         try:
@@ -300,6 +302,14 @@ class MissionHarness:
         )
 
     def _provenance(self, answer: AskAnswer | None) -> ModelProvenance:
+        """Which agent answered; a failed dispatch names the harness and no model.
+
+        A failure carries partial *usage* but no engine identity — ``InferenceError`` has no
+        adapter or model field — so there is nothing here to name beyond this harness, and the
+        result says ``model=None`` rather than implying an engine that answered nothing (#2115).
+        The engine a dispatch actually chose is the roster's to record on the result
+        (``DispatchResult.engine``/``.model``), which it does after this call returns.
+        """
         if answer is None:
             return ModelProvenance(adapter=self.name, model=None, at=self._clock())
         return ModelProvenance(
@@ -316,16 +326,28 @@ class MissionHarness:
         log: str,
         answer: AskAnswer | None = None,
         sent_input: str | None = None,
+        *,
+        error: InferenceError | None = None,
     ) -> DispatchResult:
+        """A failed proposal, carrying what the engine reported before it failed (#2115).
+
+        ``error`` is the typed failure the ask raised. Its usage is kept because the engine that
+        was asked really did spend those tokens: dropping it (the behaviour this replaces) made a
+        dispatch that burned five attempts inside its wall budget read as free to any per-dispatch
+        accounting, while the money ledger, which settles at the engine edge, disagreed. ``None``
+        on the error stays unknown — ``Usage()`` is the port's "nobody said", never a measured
+        zero — and the log says which of the two the result is.
+        """
+        usage = _reported_usage(error, answer)
         return DispatchResult(
             dispatch_id=envelope.dispatch_id,
             outcome=outcome,
             report="",
             evidence=(),
             artifacts=(),
-            log=log,
+            log=f"{log}{_usage_note(error)}",
             proposed_delta=None,
-            usage=answer.usage if answer is not None else Usage(),
+            usage=usage,
             provenance=self._provenance(answer),
             sent_input=sent_input,
         )
@@ -366,6 +388,41 @@ def _if_sent(sent: str | None, error: InferenceError) -> str | None:
     anything was sent (a trust refusal, a budget preflight: ``calls == 0``), since a body the
     engine never saw has no request to extend (#1009, #1020 F1)."""
     return sent if error.calls > 0 else None
+
+
+def _reported_usage(error: InferenceError | None, answer: AskAnswer | None) -> Usage:
+    """What the engine reported before the ask failed, or the unknown ``Usage`` documents (#2115).
+
+    The error's own figure wins because it is the one that covers the whole retried sequence: an
+    adapter preserves what every attempt before the last one spent (``CallPolicyAgent`` folds it
+    in, #2021), while ``answer`` is only ever the one reply that arrived. ``answer.usage`` is
+    still the fallback for a failure raised *after* a good answer — the shape check that rejected
+    it — where the reply really is what was spent.
+    """
+    if error is not None and error.usage is not None:
+        return error.usage
+    return answer.usage if answer is not None else Usage()
+
+
+def _usage_note(error: InferenceError | None) -> str:
+    """The log's own statement about the usage above, so "unknown" is never read as "free".
+
+    A failure that never reached an engine (``error`` is ``None``: a spent wall budget, an
+    envelope with no instructions; or one with ``calls == 0``: a trust refusal, an unverifiable
+    cap, a preflight budget) reports nothing here, because nothing was asked and no figure is
+    missing. One that did names either the tokens it reported or that it reported none.
+    ``Usage()`` is the port's "nobody said", never a measured zero, so it takes the second
+    sentence rather than reporting 0 input and 0 output tokens.
+    """
+    if error is None or error.calls == 0:
+        return ""
+    usage = error.usage
+    if usage is None or usage == Usage():
+        return "; the engine reported no usage for this failure"
+    return (
+        f"; the engine reported {usage.input_tokens} input and {usage.output_tokens} output "
+        "tokens before the failure"
+    )
 
 
 class AskHarness(MissionHarness):

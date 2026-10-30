@@ -163,6 +163,8 @@ class Rule15:
     used: set[str] = field(default_factory=set)
     """Held commitments this wake's answer binds a command (not a claim or release), dispatch
     or plan to, whether issued or withheld."""
+    claiming: set[str] = field(default_factory=set)
+    """Claims already issued in this proposal, before their command ids exist."""
 
     def held(self) -> dict[str, Entry]:
         return {
@@ -233,7 +235,7 @@ class Rule15:
             return self._hold(entry_id, "looks like the user is on it; waiting for their answer")
         if not handed and not self.take_open.get(app, TAKE_OPEN_DEFAULT):
             return self._hold(entry_id, "is not handed to PPMA (take_open is off for this app)")
-        if hold.claim_state == "pending":
+        if entry_id in self.claiming or hold.claim_state == "pending":
             return self._hold(entry_id, f"waits for the outcome of PPMA's claim {hold.claim}")
         if hold.claim_state == "lost":
             return self._hold(
@@ -395,6 +397,19 @@ class Rule15:
             for entry_id in bound
             if (entry := self.entries[entry_id]).hold is not None and entry.source_app == target
         ]
+
+    def repeat_claim(self, target: str, type_: str, bound: Iterable[str]) -> str | None:
+        """Do not replace a pending or successful claim with another model proposal."""
+        for entry_id in self.claimed_by(target, type_, bound):
+            hold = self.entries[entry_id].hold
+            assert hold is not None
+            if hold.effective(self.now) == "ppma":
+                return (
+                    f"already held by PPMA: {hold.work}; continue the work without claiming again"
+                )
+            if entry_id in self.claiming or hold.claim_state == "pending":
+                return f"claim already pending for {hold.work}; wait for its outcome"
+        return None
 
 
 def fire_hold(

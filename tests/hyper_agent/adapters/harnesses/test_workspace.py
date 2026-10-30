@@ -21,7 +21,11 @@ from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRA
 from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, confined
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.adapters.harnesses.workspace import WORKSPACE_RULE, WorkspaceHarness
+from ppma.hyper_agent.adapters.harnesses.workspace import (
+    WORKSPACE_COMMAND_RULE,
+    WORKSPACE_RULE,
+    WorkspaceHarness,
+)
 from ppma.hyper_agent.ports import Budget, DispatchEnvelope, DispatchOutcome
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import BudgetExhaustedError
@@ -84,6 +88,29 @@ def test_the_answer_s_files_become_artifacts_of_an_agent_made_for_the_workspace(
     assert request.instructions.startswith(MISSION_FRAMING)
     assert request.instructions.endswith(WORKSPACE_RULE)
     assert "artifacts" in request.shape.schema["properties"]  # type: ignore[union-attr]
+
+
+def test_a_command_capable_engine_is_told_commands_need_no_git_checkout(tmp_path: Path) -> None:
+    """#1466 F5: an empty workspace or an export has no `.git`, and generators run there."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    harness = WorkspaceHarness(lambda _: agent, clock=_clock, runs_commands=True)
+    asyncio.run(run_dispatch(harness, _envelope(tmp_path), clock=_clock))
+
+    instructions = agent.requests[-1].instructions
+    assert instructions.endswith(WORKSPACE_COMMAND_RULE)
+    assert "run shell commands there" in instructions
+    assert "initialize a local Git repository" in instructions
+
+
+def test_a_file_only_engine_is_not_told_it_may_run_commands(tmp_path: Path) -> None:
+    """#1466 F5/F3: the framing follows the engine's declared ability, like the hints."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    harness = WorkspaceHarness(lambda _: agent, clock=_clock)
+    asyncio.run(run_dispatch(harness, _envelope(tmp_path), clock=_clock))
+
+    instructions = agent.requests[-1].instructions
+    assert instructions.endswith(WORKSPACE_RULE)
+    assert "run shell commands" not in instructions
 
 
 def test_the_workspace_schema_extends_the_cores_answer_shape(tmp_path: Path) -> None:

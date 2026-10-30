@@ -83,7 +83,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/cadence/scripts"
           chmod 700 "$RUNNER_TEMP/cadence"
-          for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py; do
+          for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py ci_cadence_refs.py ci_cadence_release_audit.py; do
             # The bearer token must never appear in curl's argv or logs.
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
               curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
@@ -103,6 +103,21 @@ jobs:
           cd "$RUNNER_TEMP/cadence"
           PYTHONSAFEPATH=1 python3 -m scripts.ci_cadence_audit \
             --output "$RUNNER_TEMP/cadence-audit/audit.json"
+
+
+      - name: Inventory recorded Weekly and frozen candidate refs (read-only)
+        # Observational inventory cannot suppress real Weekly/biweekly execution.
+        # The authenticated Nightly select step remains the actual prerequisite.
+        continue-on-error: true
+        shell: bash
+        env:
+          PYTHONPATH: ${{ runner.temp }}/cadence
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/cadence"
+          PYTHONSAFEPATH=1 python3 -m scripts.ci_cadence_release_audit \
+            --nightly-report "$RUNNER_TEMP/cadence-audit/audit.json" \
+            --output "$RUNNER_TEMP/cadence-audit/promotion.json"
 
 
       - name: Pin a fully authenticated Nightly SHA
@@ -141,7 +156,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cadence-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cadence-audit/audit.json
+          path: |
+            ${{ runner.temp }}/cadence-audit/audit.json
+            ${{ runner.temp }}/cadence-audit/promotion.json
           retention-days: 30
           if-no-files-found: warn
 
@@ -218,6 +235,21 @@ jobs:
         id: check
         run: make check BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"
 
+      - name: Resolve the exact candidate build version
+        id: candidate-version
+        continue-on-error: true # only the drill declines; unrelated Weekly scenarios still run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The scenario child gets no token; the trusted lane resolves the tarball's SHA here.
+          version=$(uv run --no-project --quiet --python 3.12 python -I \
+            src/ppma/common/version.py --source "$GITHUB_WORKSPACE" --repo "$GITHUB_REPOSITORY" \
+            --commit "$CANDIDATE_SHA" --ref "$CANDIDATE_SHA")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+)?$ ]] || {
+            echo "::error::candidate version is not an exact resolved build: $version"; exit 2; }
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
       # install-clean/linux-stable (#1785) installs the current stable release, but a case child
       # gets no GitHub token (runner.py) and the repo is private. So the job token resolves the
       # tag here with the installer's own rule (gh api, no git) and fetches its API tarball; the
@@ -238,18 +270,56 @@ jobs:
           dir="$RUNNER_TEMP/stable-release"
           rm -rf "$dir"
           mkdir -p "$dir/src" "$dir/electron"
-          read -r channel ref < <(PPMA_CHANNEL=stable PPMA_REPO="$GITHUB_REPOSITORY" sh scripts/install.sh --print-ref)
+          # #2029: `--retry` retries a timeout but not a dropped TLS stream (#1922), and
+          # `--retry-all-errors` is the flag that covers it — yet only curl >= 7.71 parses it, and
+          # an older binary refuses the option *while parsing*, before any transfer, so all three
+          # fetches below would fail instantly and the install case would be BLOCKED every week.
+          # `--version` parses the options and exits without a transfer: the same capability probe
+          # `scripts/install.sh` already uses (its #1922 fix). Unquoted on purpose, so an empty
+          # value expands to no argument rather than an empty (URL-shaped) one.
+          RETRY_ALL=''
+          if curl --retry-all-errors --version >/dev/null 2>&1; then
+            RETRY_ALL=--retry-all-errors
+          fi
+          echo "stable-prefetch curl retry-all-errors=${RETRY_ALL:-unavailable}"
+          # This pre-fetch fails intermittently on a runner network, and the four retries of one
+          # curl read alike in the log: a connect timeout (28) says nothing about which hop died
+          # — the tag lookup, the API tarball, Electron's checksums or the mirror. Every network
+          # call therefore names a stage and a target *class* (never a URL, query or token), and
+          # the EXIT trap reports the last stage set with the status it failed with.
+          STAGE=start TARGET=none
+          at() {
+            STAGE=$1 TARGET=$2
+            echo "stable-prefetch stage=$1 target=$2"
+          }
+          on_exit() {
+            rc=$?
+            [ "$rc" -eq 0 ] ||
+              echo "::error::stable-prefetch failed at stage=$STAGE target=$TARGET exit=$rc"
+          }
+          trap on_exit EXIT
+          at resolve-ref github-api-tags
+          PPMA_CHANNEL=stable PPMA_REPO="$GITHUB_REPOSITORY" sh scripts/install.sh --print-ref > "$RUNNER_TEMP/stable-ref"
+          at parse-ref local-validation
+          read -r channel ref < "$RUNNER_TEMP/stable-ref"
           [[ "$channel" == stable && "$ref" =~ ^ppma-v[0-9]+\.[0-9]+\.0$ ]] || {
             echo "::error::no stable ppma-vX.Y.0 release resolved ($channel $ref)"; exit 2; }
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
+          # Through a file, not a command substitution: capturing stdout would swallow the marker.
+          at resolve-sha github-api-commits
+          gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha > "$RUNNER_TEMP/stable-sha"
+          sha=$(cat "$RUNNER_TEMP/stable-sha")
+          at validate-sha local-validation
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          at tree-tarball github-api-tarball
           printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
-            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 $RETRY_ALL \
               -H "Accept: application/vnd.github+json" \
               -o "$RUNNER_TEMP/stable-tree.tar.gz" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$sha"
+          at unpack-tree local-archive
           tar -xzf "$RUNNER_TEMP/stable-tree.tar.gz" -C "$dir/src" --strip-components=1 --no-same-owner
           rm -f "$RUNNER_TEMP/stable-tree.tar.gz"
+          at validate-version local-validation
           version=$(sed -n 's/^ELECTRON_VERSION="\([0-9.]*\)"$/\1/p' "$dir/src/scripts/install.sh")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
           case "$(uname -m)" in aarch64 | arm64) arch=arm64 ;; *) arch=x64 ;; esac
@@ -257,20 +327,27 @@ jobs:
           # #1922: plain --retry does not retry a dropped TLS stream. On 2026-10-29 this fetch
           # died with "OpenSSL SSL_read: unexpected eof" after all three attempts, which left
           # the install case with no release.json and the receipt unable to say why.
-          curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
+          at electron-checksums github-electron-releases
+          curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 $RETRY_ALL \
             -o "$RUNNER_TEMP/SHASUMS256.txt" \
             "https://github.com/electron/electron/releases/download/v$version/SHASUMS256.txt"
+          at verify-checksums local-checksum
           want=$(grep " \*\{0,1\}$zip\$" "$RUNNER_TEMP/SHASUMS256.txt" | cut -d' ' -f1)
           [[ "$want" =~ ^[0-9a-f]{64}$ ]] || exit 2
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma"
           mkdir -p "$cache"
           if [ ! -f "$cache/$zip" ] || [ "$(sha256sum "$cache/$zip" | cut -d' ' -f1)" != "$want" ]; then
-            curl -fsSL --connect-timeout 10 --max-time 600 --retry 2 --retry-all-errors \
+            at electron-zip electron-mirror
+            curl -fsSL --connect-timeout 10 --max-time 600 --retry 2 $RETRY_ALL \
               -o "$RUNNER_TEMP/$zip" "${ELECTRON_MIRROR%/}/v$version/$zip"
+            at verify-electron local-checksum
             [ "$(sha256sum "$RUNNER_TEMP/$zip" | cut -d' ' -f1)" = "$want" ] || {
               echo "::error::$zip does not match Electron's SHASUMS256.txt"; exit 2; }
+            at cache-electron local-assembly
             mv "$RUNNER_TEMP/$zip" "$cache/$zip"
           fi
+          # Past this point nothing touches the network: a failure is local assembly, not a hop.
+          at local-assembly none
           cp "$cache/$zip" "$dir/electron/$zip"
           printf '{"channel": "stable", "ref": "%s", "sha": "%s"}\n' "$ref" "$sha" > "$dir/release.json"
           echo "Pre-fetched $ref ($sha) and $zip"
@@ -283,6 +360,9 @@ jobs:
           PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
           # Only the directory; the install case is BLOCKED when it holds no release.json.
           PPMA_SCENARIO_STABLE_RELEASE: ${{ runner.temp }}/stable-release
+          # The exact candidate the upgrade/rollback drill installs over the stable one (#2049).
+          PPMA_SCENARIO_CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+          PPMA_SCENARIO_CANDIDATE_VERSION: ${{ steps.candidate-version.outputs.version }}
         run: |
           set -euo pipefail
           if [ -z "$SOAK_MODEL" ]; then
@@ -487,7 +567,68 @@ jobs:
                   output.write("\nWeekly checkpoint / candidate / release: NOT AUTHORIZED.\n")
           PY
 
-      - name: Publish redacted Weekly receipt (no raw model transcripts)
+      - name: Bound the soak checks before publishing them
+        if: ${{ always() }}
+        shell: bash
+        # #2029: the upload below used to carry `weekly-soak/*.json` untouched, so the step's
+        # "no raw model transcripts" promise did not hold — a failing check's `details` can quote
+        # the seeded request or the model's answer, and those files are unbounded. This writes a
+        # copy that keeps every number and verdict but bounds every string, the same flattening
+        # the receipt applies, and the upload carries only that copy.
+        run: |
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH python3 -I - <<'PY'
+          import json
+          import math
+          import os
+          import shutil
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          source = root / "weekly-soak"
+          target = root / "weekly-soak-redacted"
+          if target.exists():
+              shutil.rmtree(target)
+          target.mkdir(parents=True, exist_ok=True)
+
+          def bounded(value, limit=300):
+              return " ".join(str(value).split())[:limit]
+
+          def scrub(value, depth=0):
+              # Structure and numbers survive; every string is flattened and capped, every
+              # container is capped too, so no unbounded report body reaches the artifact.
+              if depth > 8:
+                  return None
+              if isinstance(value, str):
+                  return bounded(value)
+              if value is None or isinstance(value, bool):
+                  return value
+              if isinstance(value, int):
+                  return value
+              if isinstance(value, float):
+                  return value if math.isfinite(value) else None
+              if isinstance(value, dict):
+                  return {bounded(key, 64): scrub(item, depth + 1)
+                          for key, item in list(value.items())[:64]}
+              if isinstance(value, (list, tuple)):
+                  return [scrub(item, depth + 1) for item in list(value)[:32]]
+              return bounded(value)
+
+          written = 0
+          for path in sorted(source.glob("*.json")) if source.is_dir() else []:
+              try:
+                  document = json.loads(path.read_text(encoding="utf-8"))
+              except (OSError, ValueError):
+                  continue
+              if not isinstance(document, dict):
+                  continue
+              (target / path.name).write_text(
+                  json.dumps(scrub(document), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+              written += 1
+          print(f"redacted soak reports: {written}")
+          PY
+
+      - name: Publish redacted Weekly receipt and bounded soak checks (no raw model transcripts)
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
@@ -495,8 +636,9 @@ jobs:
           path: |
             ${{ runner.temp }}/weekly-execution.json
             ${{ runner.temp }}/weekly-scenarios/scenario-execution.json
-            ${{ runner.temp }}/weekly-soak/*.json
-          retention-days: 30
+            ${{ runner.temp }}/weekly-soak-redacted/*.json
+          # #2100: a Weekly receipt is checkpoint evidence; the standard keeps it a year.
+          retention-days: 365
           if-no-files-found: error
 
   # Owner D7: deterministic fake cases run independently of paid live cases.
@@ -658,8 +800,14 @@ jobs:
         run: |
           set -euo pipefail
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          # Same capability probe as the install pre-fetch above (#2029): an older curl refuses
+          # `--retry-all-errors` while parsing, before it transfers anything.
+          RETRY_ALL=''
+          if curl --retry-all-errors --version >/dev/null 2>&1; then
+            RETRY_ALL=--retry-all-errors
+          fi
           printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
-            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 $RETRY_ALL \
             -o "$RUNNER_TEMP/missions-tree.tar.gz" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$CANDIDATE_SHA"
           tar -xzf "$RUNNER_TEMP/missions-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
@@ -871,7 +1019,8 @@ jobs:
         with:
           name: candidate-inputs-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate-pins-receipt.json
-          retention-days: 30
+          # #2100: a frozen candidate outlives two stable releases, never under a year.
+          retention-days: 365
           if-no-files-found: error
       - name: Surface missing or invalid candidate evidence
         if: ${{ always() }}

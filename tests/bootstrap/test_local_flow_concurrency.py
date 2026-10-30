@@ -98,7 +98,9 @@ def test_a_reply_is_answered_while_a_download_is_running() -> None:
             ("call-1", InstallPhase.DOWNLOADING),
             ("call-2", InstallPhase.DOWNLOADING),
         ], "the question arrived while the download ran, and so did the second"
-        assert len(local.seen) == 2, "one local attempt per reply, and nothing beside either"
+        # Two local attempts per reply: the transient refusal is retried once inside the slice
+        # (#2125), and nothing outside the reply's own local leg reaches the engine.
+        assert len(local.seen) == 4, "one local attempt per reply, retried once, and nothing beside"
         # The runner is the bound: a second install is refused rather than queued beside the
         # one that is downloading.
         with pytest.raises(ValueError, match="already running"):

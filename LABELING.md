@@ -158,6 +158,7 @@ labels describe state.
 | `gate/<gate-name>-failed` | Automation | That gate is failing; removed when it passes again. One label per gate failure pattern |
 | `pr/needs-human` | Automation / auto-fix | Auto-fix gave up (N attempts or unresolvable conflict); the agent loop stops |
 | `pr/hold` | Humans only | Auto-merge must not merge, even if green |
+| `pr/hold-override` | Owner only | Releases one feature merge while the nightly red-streak throttle holds (#2067); the merger removes it once merged |
 | `pr/still-relevant` | Maintainers only | Optional override: re-attests this PR against current main and linked Issue changes; expires after twenty more merges or another linked Issue update. Never required: the OpenCode relevance re-check attests automatically (#1027) |
 | `pr/no-issue` | Automation | No linked issue; blocks merge |
 | `type/*` (mirrored) | Automation | All `type/*` labels copied from the linked issue(s), for changelogs |
@@ -248,6 +249,7 @@ table (`gh label create --force`).
 | source/ci | 5319E7 | CI failure on the default branch |
 | source/user | 5319E7 | Reported by a human |
 | source/nightly | 5319E7 | Found by the nightly run |
+| nightly/red | B60205 | The open nightly red-streak state issue the merger throttles on (#2067) |
 | source/weekly | 5319E7 | Found by the weekly run |
 | source/biweekly | 5319E7 | Found by the bi-weekly run |
 | source/routine | 5319E7 | Found by other scheduled audits |
@@ -269,6 +271,7 @@ table (`gh label create --force`).
 | pr/ready | 0E8A16 | Checks green, mergeable, issue linked |
 | pr/needs-human | D93F0B | Auto-fix gave up |
 | pr/hold | B60205 | Do not merge |
+| pr/hold-override | D93F0B | Owner releases one feature merge while the nightly red-streak throttle holds (#2067) |
 | pr/still-relevant | 5319E7 | Maintainer reviewed stale PR applicability; expires on new merges or linked Issue changes |
 | pr/no-issue | FBCA04 | No linked issue |
 | area/api | C5DEF5 | API binding and served GUI |

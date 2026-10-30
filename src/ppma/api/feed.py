@@ -266,7 +266,11 @@ def feed_router(
                 raise HTTPException(
                     status_code=404, detail="Nothing waits for that answer any more."
                 ) from exc
-            raise HTTPException(status_code=502, detail="The app could not be reached.") from exc
+            raise HTTPException(
+                status_code=502,
+                detail="Confirmation result unavailable. The action may already have run; "
+                "check its outcome before trying again.",
+            ) from exc
         snapshot.invalidate()
         return item | {"status": done.status or "answered"}
 

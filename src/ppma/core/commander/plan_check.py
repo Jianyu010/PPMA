@@ -71,7 +71,10 @@ def find_gaps(
     at or after ``now`` and one of its ``about`` entries in scope that is missing, retired,
     newer than the plan's last change, or ending (``until``) before the plan's next step. An
     uncovered gap needs an active user-stated commitment in scope whose ``until`` lies ahead,
-    with no active plan about it and no open non-``ui.*`` command about it.
+    with no active plan about it and no open non-``ui.*`` command about it. An ``until`` the Core
+    set as its default is attention, not a date someone stated (``until_default``): rule 16
+    leaves it out of both kinds, so the Core's own week never reads as the user's deadline
+    (#1279 review F2).
     """
     scoped = frozenset(scope)
     found: list[Gap] = []
@@ -96,6 +99,7 @@ def find_gaps(
             and entry.category == "commitment"
             and entry.origin is Origin.USER
             and entry.until is not None
+            and not entry.until_default
             and entry.until > now
             and not _kept(entry_id, plans, work)
         ):
@@ -166,12 +170,14 @@ def is_overrun(
 ) -> bool:
     """Whether ``gap`` is the stale kind whose plan's next step falls after its entry's ``until``
     (case (c), #909): the one a decision can create by amending a plan away from the entry it is
-    about."""
+    about. A Core default is not such an end (#1279 review F2)."""
     if gap.kind != "stale" or gap.plan_id is None:
         return False
     plan = plans.get(gap.plan_id)
     entry = entries.get(gap.entry_id)
     if plan is None or entry is None or not entry.active or entry.until is None:
+        return False
+    if entry.until_default:
         return False
     at = next_step(plan, now=now)
     return at is not None and at > entry.until
@@ -192,16 +198,15 @@ def _stale_gap(plan: Plan, entry_id: str, entry: Entry | None, next_at: datetime
                 reason = f"{reason} and replaced by {entry.lifecycle.replaced_by}"
         elif entry.times.last_changed > plan.updated_at:
             reason = "changed after the plan was set"
-        elif entry.until is not None and next_at > entry.until:
+        elif entry.until is not None and not entry.until_default and next_at > entry.until:
             reason = f"ends ({entry.until.isoformat()}) before the plan's next step"
     if reason is None:
         return None
     about = f'{entry_id} "{entry.claim.text}"' if entry is not None else entry_id
-    until = (
-        f" (until {entry.until.isoformat()})"
-        if entry is not None and entry.until is not None
-        else ""
-    )
+    until = ""
+    if entry is not None and entry.until is not None:
+        end = "PPMA's default end" if entry.until_default else "until"
+        until = f" ({end} {entry.until.isoformat()})"
     return Gap(
         kind="stale",
         entry_id=entry_id,

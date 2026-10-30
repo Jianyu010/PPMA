@@ -5,7 +5,7 @@ transport. Keep the two ports independent; the caller must wrap each externally
 connected Harness at bootstrap before any ``DispatchEnvelope`` is disclosed.
 """
 
-from ppma.hyper_agent.ports.errors import NotClearedError
+from ppma.hyper_agent.ports import NotClearedError, Task
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult, Harness
 from ppma.hyper_agent.ports.trust import SENSITIVE, EngineTrust
 
@@ -47,13 +47,19 @@ class ClearedHarness:
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         """Call the harness only when every label is cleared; never log context."""
+        task = Task.MISSION_RUN.value
         missing = self._trust.missing(envelope_labels(envelope))
         if missing:
+            # ``task`` is a constant of this boundary, not a guess: a dispatch is always
+            # ``mission.run`` (#2123). The agent boundary's ``ClearedAgent`` refuses with the same
+            # field, and a consumer that groups refusals by task (#530) silently lost the ones
+            # that arrived from a harness while this one said ``None``.
             raise NotClearedError(
-                f"{self.name} ({self._trust.level.value}) "
+                f"task={task}: {self.name} ({self._trust.level.value}) "
                 "is not cleared for this dispatch; nothing was sent",
                 engine=self.name,
                 level=self._trust.level.value,
                 missing=missing,
+                task=task,
             )
         return await self._inner.run(envelope)

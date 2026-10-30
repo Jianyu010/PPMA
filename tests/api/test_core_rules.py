@@ -10,6 +10,7 @@ also empties the one intake ask.
 
 import json
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from ppma.core.commander.plan_timers import PLAN_STEP
 from ppma.core.surface.size import TRIM_RETRY, retry_at, trigger_of
 from ppma.core.triggers import BACKGROUND, COMMAND_EXPIRY, SurfaceChangedTrigger, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
-from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
     PermanentInferenceError,
@@ -673,16 +674,73 @@ async def test_rule_7_every_decision_has_a_basis_and_every_command_a_decision_an
 # ---------------------------------------------------------------- rule 8
 
 
+class _EngineVersioned:
+    """A fake agent whose answers carry the engine version a real adapter reports (#156)."""
+
+    def __init__(self, inner: FakeAgent, version: str) -> None:
+        self._inner = inner
+        self._version = version
+
+    @property
+    def name(self) -> str:
+        return self._inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        answer = await self._inner.ask(request)
+        return replace(answer, provenance=replace(answer.provenance, model_version=self._version))
+
+
+async def _earn_its_rating(app: Any, version: str, count: int = 10) -> None:
+    """Give ``version`` the judged labels its raw self-rating needs before it may count (#156).
+
+    The seeded records sit in a tool bucket of their own, so they qualify the version without
+    moving the confidence the test measures.
+    """
+    state = app.state.views._state
+    changes: list[StateChange] = []
+    for index in range(count):
+        changes.append(
+            StateChange(
+                f"calibration/issued/seed{index:02d}",
+                {
+                    "tool": "normal|model|seed|seed.seed",
+                    "band": None,
+                    "phase": "normal",
+                    "origin": "model",
+                    "model_version": version,
+                    "raw": 0.99,
+                    "prior": 0.5,
+                    "effective_prior": None,
+                    "confidence": 0.5,
+                },
+            )
+        )
+        changes.append(
+            StateChange(
+                f"calibration/labels/seed{index:02d}",
+                {"status": "executed", "path": "asked", "outcome_id": f"o{index}"},
+            )
+        )
+    provenance = CommitProvenance(
+        actor="test", trigger="test", decision_id=None, basis=(), at=datetime.now(UTC)
+    )
+    await state.commit(SPACE, changes, provenance)
+
+
 @pytest.mark.anyio
 async def test_rule_8_a_raw_model_confidence_is_never_emitted(tmp_path: Path) -> None:
     def overconfident(request: AskRequest) -> dict[str, Any]:
         return v0.decide([v0.notify_in_view(request, confidence=0.99)])
 
-    agent = FakeAgent(
-        {"ingest.extract": v0.extract_title, "command.decide": overconfident}, clock=v0.utcnow
+    versioned = _EngineVersioned(
+        FakeAgent(
+            {"ingest.extract": v0.extract_title, "command.decide": overconfident}, clock=v0.utcnow
+        ),
+        "fake-engine-1",
     )
-    async with v0.v0_backend(tmp_path, agent) as app:
+    async with v0.v0_backend(tmp_path, versioned) as app:
         await v0.register(app, v0.manifest())
+        await _earn_its_rating(app, "fake-engine-1")
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
         command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
         assert command.confidence == pytest.approx(0.745)  # raw 0.99 is shrunk toward prior 0.5
@@ -709,11 +767,15 @@ async def test_rule_8_emitted_confidence_is_learned_from_judged_outcomes(tmp_pat
     def overconfident(request: AskRequest) -> dict[str, Any]:
         return v0.decide([v0.notify_in_view(request, confidence=0.99)])
 
-    agent = FakeAgent(
-        {"ingest.extract": v0.extract_title, "command.decide": overconfident}, clock=v0.utcnow
+    agent = _EngineVersioned(
+        FakeAgent(
+            {"ingest.extract": v0.extract_title, "command.decide": overconfident}, clock=v0.utcnow
+        ),
+        "fake-engine-1",
     )
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, v0.manifest())
+        await _earn_its_rating(app, "fake-engine-1")
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
         first = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
         assert first.confidence == pytest.approx(0.745)  # raw 0.99, halfway from prior 0.5

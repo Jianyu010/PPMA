@@ -326,15 +326,34 @@ def set_confidence(entries: Entries, actor: Actor, entry_id: str, value: float) 
 def set_tier(
     entries: Entries, actor: Actor, entry_id: str, tier: Tier, reason: str | None
 ) -> Entry:
-    """Move the entry between profile and situation; moving to profile drops its ``until``."""
+    """Move the entry between profile and situation; moving to profile drops its ``until``.
+
+    A move to a situation keeps both the end and its mark: the entry is still open, so an end
+    the Core defaulted still is the Core's own horizon, not one the user stated (#1279 review F6).
+    """
     entry = _changeable(entries, entry_id)
     _not_held(entry, actor)
-    until = entry.until if tier is Tier.SITUATION else None
-    return _changed(entries, entry, actor, tier=tier, tier_reason=reason, until=until)
+    stays = tier is Tier.SITUATION
+    until = entry.until if stays else None
+    return _changed(
+        entries,
+        entry,
+        actor,
+        tier=tier,
+        tier_reason=reason,
+        until=until,
+        until_default=entry.until_default if stays else False,
+    )
 
 
-def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | None) -> Entry:
-    """Set when a situation is expected to stop mattering (rule 5: situations only)."""
+def set_until(
+    entries: Entries, actor: Actor, entry_id: str, until: datetime | None, *, default: bool = False
+) -> Entry:
+    """Set when a situation is expected to stop mattering (rule 5: situations only).
+
+    ``default`` marks the Core's own attention default rather than an end someone stated, which
+    rule 16 never reads as a deadline. A set without it clears the mark.
+    """
     entry = _changeable(entries, entry_id)
     _authorized(entry, actor, attention=True)
     _not_held(entry, actor)
@@ -351,7 +370,7 @@ def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | N
             f"entry {entry.entry_id!r} is {entry.source_app!r}'s own record: only "
             f"{entry.source_app!r} may give it an until or bring its until forward"
         )
-    return _changed(entries, entry, actor, until=until)
+    return _changed(entries, entry, actor, until=until, until_default=default)
 
 
 BACKFILL_ACTOR = "migration:migrations/episode-until-v1"
