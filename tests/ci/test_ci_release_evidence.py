@@ -124,9 +124,35 @@ def archive(
             "expired": False,
             "digest": f"sha256:{claimed}",
             "archive_download_url": f"https://api.github.com/artifacts/{name}",
+            "workflow_run": {
+                "id": 43 if name.startswith("manual-signoff-") else 42,
+                "head_branch": "main",
+                "head_sha": SHA,
+                "repository_id": 1,
+                "head_repository_id": 1,
+            },
         },
         payload,
     )
+
+
+def trusted_run(run_id: int, *, signoff_run: bool) -> dict[str, Any]:
+    return {
+        "id": run_id,
+        "head_branch": "main",
+        "head_sha": SHA,
+        "status": "completed",
+        "conclusion": "success",
+        "repository": {"id": 1, "full_name": "Jianyu010/PPMA"},
+        "head_repository": {"id": 1, "full_name": "Jianyu010/PPMA"},
+        "path": (
+            ".github/workflows/manual-signoff.yml"
+            if signoff_run
+            else ".github/workflows/nightly.yml"
+        ),
+        "event": "workflow_dispatch",
+        "actor": {"login": "Jianyu010" if signoff_run else "github-actions[bot]"},
+    }
 
 
 def collect(
@@ -134,9 +160,14 @@ def collect(
     rows: dict[str, Any] | None = None,
     sha: str = SHA,
     digest: str = DIGEST,
+    runs: dict[int, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     listed = [entry for entry, _ in archives]
     payloads = {entry["archive_download_url"]: body for entry, body in archives}
+    known_runs = runs if runs is not None else {
+        42: trusted_run(42, signoff_run=False),
+        43: trusted_run(43, signoff_run=True),
+    }
     return ci_release_evidence.collect(
         frozen_sha=sha,
         frozen_digest=digest,
@@ -144,6 +175,7 @@ def collect(
         manifest=rows or manifest(),
         listed=listed,
         fetch=lambda url: payloads[url],
+        run_metadata=lambda run_id: known_runs.get(run_id, {}),
     )
 
 
@@ -178,6 +210,32 @@ def test_authored_artifacts_release_the_candidate() -> None:
         policy_approved=True,
     )
     assert decision.state == "PASS", decision.reason
+
+
+def test_a_matching_digest_from_a_pr_workflow_is_not_release_evidence() -> None:
+    entry, payload = archive(f"manual-signoff-{SHA}-windows", signoff())
+    forged = trusted_run(43, signoff_run=True)
+    forged["path"] = ".github/workflows/untrusted-pr.yml"
+    forged["event"] = "pull_request"
+    assert collect((entry, payload), runs={43: forged}) == ([], None)
+
+
+def test_a_signoff_uploaded_by_a_non_owner_is_not_release_evidence() -> None:
+    entry, payload = archive(f"manual-signoff-{SHA}-windows", signoff())
+    forged = trusted_run(43, signoff_run=True)
+    forged["actor"] = {"login": "not-owner"}
+    assert collect((entry, payload), runs={43: forged}) == ([], None)
+
+
+def test_artifact_run_identity_mismatch_is_not_release_evidence() -> None:
+    entry, payload = archive("e2e-evidence-1288-offline-check-1-1", receipt())
+    entry["workflow_run"]["head_sha"] = OTHER_SHA
+    assert collect((entry, payload)) == ([], None)
+    entry["workflow_run"]["head_sha"] = SHA
+    entry["workflow_run"]["repository_id"] = 999
+    assert collect((entry, payload)) == ([], None)
+    del entry["workflow_run"]
+    assert collect((entry, payload)) == ([], None)
 
 
 def test_a_tampered_artifact_is_not_evidence() -> None:
