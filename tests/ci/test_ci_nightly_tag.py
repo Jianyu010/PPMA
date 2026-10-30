@@ -349,13 +349,18 @@ def _imports(name: str, seen: set[str]) -> set[str]:
                 and isinstance(test.value, ast.Name)
                 and test.value.id == "typing"
             )
-            if is_type_checking or isinstance(test, ast.Constant) and not test.value:
+            is_constant = isinstance(test, ast.Constant)
+            is_false = is_constant and not test.value
+            is_true = is_constant and bool(test.value)
+            is_not_type_checking = (
+                isinstance(test, ast.UnaryOp)
+                and isinstance(test.op, ast.Not)
+                and isinstance(test.operand, ast.Name)
+                and test.operand.id == "TYPE_CHECKING"
+            )
+            if is_type_checking or is_false:
                 suites = [node.orelse]
-            elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and (
-                isinstance(test.operand, ast.Name) and test.operand.id == "TYPE_CHECKING"
-            ):
-                suites = [node.body]
-            elif isinstance(test, ast.Constant) and bool(test.value):
+            elif is_not_type_checking or is_true:
                 suites = [node.body]
             else:
                 suites = [node.body, node.orelse]
