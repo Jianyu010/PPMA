@@ -87,15 +87,24 @@ def _manifest(
 
 
 class _PostCounter:
-    """Count the ref-creating POSTs the writer makes; every other call is passed through."""
+    """Distinguish an attempted ref POST from an acknowledged creation.
+
+    A 422 duplicate or lost response may leave the desired ref present after a
+    fresh GET, but that does not prove this observer created it. Never report
+    such a race/ambiguous response as a newly created checkpoint.
+    """
 
     def __init__(self, gh: Any) -> None:
         self._gh = gh
         self.posts = 0
+        self.acknowledged_posts = 0
 
     def call(self, method: str, path: str, *args: Any) -> Any:
         if method == "POST":
             self.posts += 1
+            response = self._gh.call(method, path, *args)
+            self.acknowledged_posts += 1
+            return response
         return self._gh.call(method, path, *args)
 
 
@@ -258,7 +267,9 @@ def advance(
     result["proven_nightly_sha"] = candidate
     result["proven_nightly_attempt"] = nightly_attempt
     result["proof_manifest_sha256"] = manifest
-    result["created"] = writes.posts == 1 and checkpoint.state == "PASS"
+    # A matching ref after a 422/timeout is idempotent PASS, not proof that
+    # this observer created it. Only an acknowledged POST can set created.
+    result["created"] = writes.acknowledged_posts == 1 and checkpoint.state == "PASS"
     result["checkpoint"] = {
         "state": checkpoint.state,
         "reason": _flat(checkpoint.reason),
