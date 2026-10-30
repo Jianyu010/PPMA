@@ -37,6 +37,7 @@ from ppma.core.facade.bursts import TAKEN, Bursts, Member
 from ppma.core.facade.commits import Commit, decision, decision_kind, label_delta
 from ppma.core.facade.converse_context import SLICE_FRAMING
 from ppma.core.facade.converse_context import build as reply_context
+from ppma.core.facade.deadline import DeadlinePlans
 from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.policy_learning import enrich as learn_policy
@@ -55,6 +56,7 @@ from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import load_open_work, wake_key
 from ppma.core.liveness import StreamStatus, stream_status
+from ppma.core.planner import deadline as planner
 from ppma.core.records import (
     COULD_NOT_ANSWER,
     INBOX_APP,
@@ -353,6 +355,7 @@ class Events:
         bursts: Bursts,
         lock: Callable[[str], UrgentFirstLock],
         reads: IntakeReads | None = None,
+        plans: DeadlinePlans | None = None,
         files: FileReader | None = None,
         missions_enabled: bool = False,
         fast: bool = False,
@@ -371,6 +374,12 @@ class Events:
         self._artifacts = MissionArtifacts(commit.state, files)
         self._missions_enabled = missions_enabled
         self._reads = reads if reads is not None else IntakeReads(commit, ingestor)
+        self._plans = (
+            plans
+            if plans is not None
+            else DeadlinePlans(commit, ingestor, answered=self._answered_deltas)
+        )
+        """The deadline planner of #1946: a settled deadline becomes one confirmed proposal."""
         self._asks = Asks(agent, clock=commit.clock, profiling=profiling)
         self._ids = ids
         self._trim_threshold = trim_threshold
@@ -427,6 +436,11 @@ class Events:
                 summary=f"First command stream observed for {status.app}.",
             )
         else:
+            # #1946: a deadline notice is planned before any model reads it; its own plan says
+            # whether PPMA is waiting on a date, on availability, or has a proposal out.
+            planned = await self._plans.start(space, message, decision_id=self._ids())
+            if planned is not None:
+                return planned
             # ADR-0036: a picture of the event's own app is read first; intake resumes later.
             held = await self._reads.start(space, message, decision_id=self._ids())
             if held is not None:
@@ -463,6 +477,7 @@ class Events:
             and message.type != APP_HOLDER
             and not policy_signal(message)
             and message.type != COMMAND_OUTCOME
+            and message.type != planner.NOTICE
             and message.type not in (IMPORT_STARTED, IMPORT_FINISHED)
             and not message.type.startswith(USER_NAMESPACE)
         )
@@ -945,12 +960,15 @@ class Events:
         read = await self._reads.answer(space, message, decision_id=self._ids())
         if read is not None:
             return read
+        planned = await self._plans.answer(space, message, decision_id=self._ids())
+        if planned is not None:
+            return planned
         command_id = message.causation_id or ""
         payload = CommandOutcomePayload.model_validate(message.payload)
         decision_id = self._ids()
         work = (await self._commit.work(space)).get(command_id)
         command = await self._command(space, work)
-        await note_outcome(self._join_outcome, work, command_id, payload)
+        extra: list[Delta] = await self._answered_deltas(space, message, command_id)
         manifests = await load_manifests(self._commit.state)
         shown = shown_only(payload, work)
         reason = stays_on_work(payload, work, manifests)
@@ -975,7 +993,37 @@ class Events:
                 wake_kinds=("answer",),
                 command=command,
             )
-        extra: list[Delta] = [
+        timer = await self._commit.state.get(space, f"{EXPIRY_PREFIX}{command_id}")
+        if timer is not None and timer.value.get("status") == "pending":
+            extra.append(
+                Delta(
+                    key=timer.key,
+                    value=self._commit.timer_done(
+                        dict(timer.value), status="discarded", at=self._commit.clock()
+                    ),
+                )
+            )
+        handled = await self._commit_proposal(
+            space,
+            message,
+            proposal,
+            decision_id=decision_id,
+            answering=Answering(command_id, None if shown else "answer", tuple(extra), message),
+        )
+        return await self.after_entries(space, handled, trigger=message.id)
+
+    async def _answered_deltas(self, space: str, message: Message, command_id: str) -> list[Delta]:
+        """What answering a command records besides the event it answers (#297, #774, #1809).
+
+        Its label, its work record closed and the item id this report names for the effect —
+        the same bookkeeping whichever path answered: the generic outcome path, or the planner
+        that answers its own availability read and proposal before the generic path runs
+        (#1946 F2). The command's expiry timer is the caller's own, since both discard it.
+        """
+        payload = CommandOutcomePayload.model_validate(message.payload)
+        work = (await self._commit.work(space)).get(command_id)
+        await note_outcome(self._join_outcome, work, command_id, payload)
+        deltas = [
             label_delta(
                 command_id,
                 status=payload.status.value,
@@ -992,32 +1040,13 @@ class Events:
                     "shown": shown_only(payload, work),
                 }
             )
-            extra.append(self._commit.work_delta(answered))
-        timer = await self._commit.state.get(space, f"{EXPIRY_PREFIX}{command_id}")
-        if timer is not None and timer.value.get("status") == "pending":
-            extra.append(
-                Delta(
-                    key=timer.key,
-                    value=self._commit.timer_done(
-                        dict(timer.value), status="discarded", at=self._commit.clock()
-                    ),
-                )
-            )
-        # The item a create made is named only in this receipt: the effect waits for the app's
-        # event to name the same id (#774, #1809).
+            deltas.append(self._commit.work_delta(answered))
         answered_effect = await self._effect_answered(
             space, command_id, payload.result, payload.modified_args
         )
         if answered_effect is not None:
-            extra.append(answered_effect)
-        handled = await self._commit_proposal(
-            space,
-            message,
-            proposal,
-            decision_id=decision_id,
-            answering=Answering(command_id, None if shown else "answer", tuple(extra), message),
-        )
-        return await self.after_entries(space, handled, trigger=message.id)
+            deltas.append(answered_effect)
+        return deltas
 
     async def _command(self, space: str, work: WorkRecord | None) -> dict[str, JsonValue] | None:
         """The command an outcome answers, as ``COMMAND`` shows it; ``None`` for no record."""
