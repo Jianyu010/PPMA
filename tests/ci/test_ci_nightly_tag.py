@@ -413,7 +413,7 @@ def test_release_job_fetches_its_transitive_imports() -> None:
 def test_import_closure_visits_load_time_suites_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("tests.ci.test_ci_nightly_tag.SCRIPTS", tmp_path)
+    monkeypatch.setitem(_imports.__globals__, "SCRIPTS", tmp_path)
     (tmp_path / "root.py").write_text(
         "from typing import TYPE_CHECKING\n"
         "with open('unused', 'w'):\n    from scripts import with_dep\n"
