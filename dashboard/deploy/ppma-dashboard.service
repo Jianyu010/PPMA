@@ -7,6 +7,9 @@ Type=simple
 User=ppma-dash
 Group=ppma-dash
 WorkingDirectory=/opt/ppma-dashboard
+# The overview page's two buttons dispatch a Nightly or a Weekly run with this token. Without the
+# file (or a token in it) the board still serves and the buttons render disabled.
+EnvironmentFile=-/etc/ppma-dashboard.env
 ExecStart=/usr/bin/python3 /opt/ppma-dashboard/dashboard/server.py --port 8790 --directory /var/lib/ppma-dashboard/dist
 Restart=on-failure
 RestartSec=5

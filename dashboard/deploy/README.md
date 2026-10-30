@@ -20,6 +20,10 @@ The three units live in this directory: `ppma-dashboard.service` serves `127.0.0
 every 30 minutes (`OnCalendar=*:0/30`, plus once three minutes after boot). nginx listens on 8088
 and proxies to loopback; port 80 on this host belongs to an unrelated container.
 
+`ppma-dashboard.service` also reads `/etc/ppma-dashboard.env` (`EnvironmentFile=-…`, optional): its
+`GITHUB_TOKEN` is what the overview page's two buttons dispatch a Nightly or a Weekly run with
+(#2112). Remove the file or blank the token and the board still serves, with the buttons disabled.
+
 ## First install
 
 ```bash
@@ -70,5 +74,9 @@ curl -u ppma:… http://127.0.0.1:8088/data/snapshot.json | python3 -c 'import j
 
 - Basic auth over plain HTTP protects the page but not the credentials in transit. Put a TLS
   terminator (a domain with a certificate, or a tunnel) in front before sharing the URL widely.
-- One token does both collection and nothing else; the dashboard never writes to GitHub.
+- One token does collection and the two dispatch buttons; the only write either makes is a
+  `workflow_dispatch` on `Jianyu010/PPMA` (never a file, ref, issue or PR). It needs `repo` scope,
+  which is what the collector already uses.
+- Pressing a button spends CI and, for the Weekly lane, model quota on the host's runners; the
+  card asks for a second confirmation before it dispatches.
 - The host's security group has to allow the port (8088) for readers outside the VPC.
