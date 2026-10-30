@@ -522,10 +522,17 @@ def test_stable_prefetch_names_the_hop_that_failed(tmp_path: Path) -> None:
     markers = [line.strip() for line in script.splitlines() if line.strip().startswith("at ")]
     assert markers == [
         "at resolve-ref github-api-tags",
+        "at parse-ref local-validation",
         "at resolve-sha github-api-commits",
+        "at validate-sha local-validation",
         "at tree-tarball github-api-tarball",
+        "at unpack-tree local-archive",
+        "at validate-version local-validation",
         "at electron-checksums github-electron-releases",
+        "at verify-checksums local-checksum",
         "at electron-zip electron-mirror",
+        "at verify-electron local-checksum",
+        "at cache-electron local-assembly",
         "at local-assembly none",
     ]
     # A marker is a literal class name: interpolating a URL or token would leak it into the log.
@@ -591,17 +598,123 @@ def test_stable_prefetch_names_the_hop_that_failed(tmp_path: Path) -> None:
     assert "mirror.invalid" not in log
 
 
+def test_stable_prefetch_keeps_installer_exit_code(tmp_path: Path) -> None:
+    """#2087 F2: a failed tag resolver must not be masked by read's exit status."""
+    if shutil.which("bash") is None:
+        pytest.skip("Production Weekly runner uses bash on Linux")
+    script = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")["run"]
+    fake_sh = tmp_path / "sh"
+    fake_sh.write_text("#!/bin/sh\nexit 28\n", encoding="utf-8")
+    fake_sh.chmod(0o755)
+    env = os.environ.copy()
+    env.update(
+        PATH=f"{tmp_path}{os.pathsep}{env.get('PATH', '')}",
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_REPOSITORY="Jianyu010/PPMA",
+        GH_TOKEN="token-that-must-not-be-logged",
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=WORKFLOW.parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    log = result.stdout + result.stderr
+    assert result.returncode == 28, log
+    assert (
+        "::error::stable-prefetch failed at stage=resolve-ref target=github-api-tags exit=28" in log
+    )
+    assert "stage=parse-ref" not in log
+    assert "token-that-must-not-be-logged" not in log
+    assert not (tmp_path / "stable-release" / "release.json").exists()
+
+
+def test_stable_prefetch_attributes_corrupt_archive_to_local_unpack(tmp_path: Path) -> None:
+    """#2087 F1: successful curl followed by bad tar bytes is a local failure."""
+    if shutil.which("bash") is None:
+        pytest.skip("Production Weekly runner uses bash on Linux")
+    script = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")["run"]
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  auth) exit 0 ;;\n"
+        "  api)\n"
+        '    case "$2" in\n'
+        "      */commits/*) printf '%s\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;\n"
+        "      *) printf 'refs/tags/ppma-v0.1.0\\nrefs/tags/ppma-v0.1.13\\n' ;;\n"
+        "    esac ;;\n"
+        "  *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_curl = tmp_path / "curl"
+    fake_curl.write_text(
+        "#!/bin/sh\n"
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = "-o" ]; then shift; printf "bad tar" > "$1"; exit 0; fi\n'
+        "  shift\n"
+        "done\n"
+        "exit 9\n",
+        encoding="utf-8",
+    )
+    for fake in (fake_gh, fake_curl):
+        fake.chmod(0o755)
+    env = os.environ.copy()
+    env.update(
+        PATH=f"{tmp_path}{os.pathsep}{env.get('PATH', '')}",
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_REPOSITORY="Jianyu010/PPMA",
+        GITHUB_API_URL="https://api.invalid",
+        GH_TOKEN="token-that-must-not-be-logged",
+    )
+    for name in (
+        "PPMA_REF",
+        "PPMA_SOURCE",
+        "PPMA_HANDED_OVER",
+        "PPMA_HANDOVER_SRC",
+        "PPMA_HANDOVER_CHANNEL",
+        "PPMA_HANDOVER_REF",
+    ):
+        env.pop(name, None)
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=WORKFLOW.parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    log = result.stdout + result.stderr
+    assert result.returncode != 0, log
+    assert "stable-prefetch stage=tree-tarball target=github-api-tarball" in log
+    assert "stable-prefetch stage=unpack-tree target=local-archive" in log
+    assert (
+        "::error::stable-prefetch failed at stage=unpack-tree target=local-archive "
+        f"exit={result.returncode}"
+    ) in log
+    assert "token-that-must-not-be-logged" not in log
+    assert "api.invalid" not in log
+    assert not (tmp_path / "stable-release" / "release.json").exists()
+
+
 def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path) -> None:
     """Run the workflow selector offline with a newer nightly than stable tag."""
     if shutil.which("bash") is None:
         pytest.skip("Production Weekly runner uses bash on Linux")
     stable = next(step for step in _jobs()["weekly"]["steps"] if step.get("id") == "stable")
-    line = next(
+    selector = [
         line.strip()
         for line in stable["run"].splitlines()
         if "scripts/install.sh --print-ref" in line
-    )
-    assert "PPMA_CHANNEL=stable" in line
+        or 'read -r channel ref < "$RUNNER_TEMP/stable-ref"' in line
+    ]
+    assert len(selector) == 2
+    assert "PPMA_CHANNEL=stable" in selector[0]
     fake_gh = tmp_path / "gh"
     fake_gh.write_text(
         "#!/bin/sh\n"
@@ -618,6 +731,7 @@ def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path
         PATH=f"{tmp_path}:{env.get('PATH', '')}",
         PPMA_CHANNEL="nightly",
         GITHUB_REPOSITORY="Jianyu010/PPMA",
+        RUNNER_TEMP=str(tmp_path),
     )
     for name in (
         "PPMA_REF",
@@ -628,7 +742,7 @@ def test_weekly_stable_prefetch_ignores_inherited_nightly_channel(tmp_path: Path
         "PPMA_HANDOVER_REF",
     ):
         env.pop(name, None)
-    command = line + '\nprintf "%s %s\\n" "$channel" "$ref"\n'
+    command = "\n".join(selector) + '\nprintf "%s %s\\n" "$channel" "$ref"\n'
     result = subprocess.run(
         ["bash", "-e", "-u", "-o", "pipefail", "-c", command],
         cwd=WORKFLOW.parents[2],

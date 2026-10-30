@@ -255,13 +255,16 @@ jobs:
           }
           trap on_exit EXIT
           at resolve-ref github-api-tags
-          read -r channel ref < <(PPMA_CHANNEL=stable PPMA_REPO="$GITHUB_REPOSITORY" sh scripts/install.sh --print-ref)
+          PPMA_CHANNEL=stable PPMA_REPO="$GITHUB_REPOSITORY" sh scripts/install.sh --print-ref > "$RUNNER_TEMP/stable-ref"
+          at parse-ref local-validation
+          read -r channel ref < "$RUNNER_TEMP/stable-ref"
           [[ "$channel" == stable && "$ref" =~ ^ppma-v[0-9]+\.[0-9]+\.0$ ]] || {
             echo "::error::no stable ppma-vX.Y.0 release resolved ($channel $ref)"; exit 2; }
           # Through a file, not a command substitution: capturing stdout would swallow the marker.
           at resolve-sha github-api-commits
           gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha > "$RUNNER_TEMP/stable-sha"
           sha=$(cat "$RUNNER_TEMP/stable-sha")
+          at validate-sha local-validation
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
           at tree-tarball github-api-tarball
           printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
@@ -269,8 +272,10 @@ jobs:
               -H "Accept: application/vnd.github+json" \
               -o "$RUNNER_TEMP/stable-tree.tar.gz" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$sha"
+          at unpack-tree local-archive
           tar -xzf "$RUNNER_TEMP/stable-tree.tar.gz" -C "$dir/src" --strip-components=1 --no-same-owner
           rm -f "$RUNNER_TEMP/stable-tree.tar.gz"
+          at validate-version local-validation
           version=$(sed -n 's/^ELECTRON_VERSION="\([0-9.]*\)"$/\1/p' "$dir/src/scripts/install.sh")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
           case "$(uname -m)" in aarch64 | arm64) arch=arm64 ;; *) arch=x64 ;; esac
@@ -282,6 +287,7 @@ jobs:
           curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
             -o "$RUNNER_TEMP/SHASUMS256.txt" \
             "https://github.com/electron/electron/releases/download/v$version/SHASUMS256.txt"
+          at verify-checksums local-checksum
           want=$(grep " \*\{0,1\}$zip\$" "$RUNNER_TEMP/SHASUMS256.txt" | cut -d' ' -f1)
           [[ "$want" =~ ^[0-9a-f]{64}$ ]] || exit 2
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma"
@@ -290,8 +296,10 @@ jobs:
             at electron-zip electron-mirror
             curl -fsSL --connect-timeout 10 --max-time 600 --retry 2 --retry-all-errors \
               -o "$RUNNER_TEMP/$zip" "${ELECTRON_MIRROR%/}/v$version/$zip"
+            at verify-electron local-checksum
             [ "$(sha256sum "$RUNNER_TEMP/$zip" | cut -d' ' -f1)" = "$want" ] || {
               echo "::error::$zip does not match Electron's SHASUMS256.txt"; exit 2; }
+            at cache-electron local-assembly
             mv "$RUNNER_TEMP/$zip" "$cache/$zip"
           fi
           # Past this point nothing touches the network: a failure is local assembly, not a hop.
