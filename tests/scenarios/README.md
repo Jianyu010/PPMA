@@ -250,7 +250,7 @@ which read as a failed installer (#1284).
 `install-clean/linux-upgrade` and `install-clean/linux-rollback` run
 `install_entrypoint.py::run_upgrade_case`: the same pre-fetched previous stable is installed into
 a fresh `HOME`, populated through the installed server's HTTP API and its own storage adapter
-(events in two spaces, a synthetic app credential, an unanswered command and its open work,
+(events in two spaces, a synthetic app credential, an unfinished import as pending work,
 unknown/pending/settled/unsent monetary obligations, an import, and a settings marker in
 `desktop.json`), and given an automatic checkpoint backup. The checkpoint is copied to a private
 path before the candidate starts, so later backup rotation cannot change the rollback input. Only

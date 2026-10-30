@@ -220,6 +220,7 @@ jobs:
 
       - name: Resolve the exact candidate build version
         id: candidate-version
+        continue-on-error: true # only the drill declines; unrelated Weekly scenarios still run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

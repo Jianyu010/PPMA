@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from scripts import ci_upgrade
 from scripts.ci_upgrade import Server, UpgradeError
 from tests.scenarios import case_checks, install_entrypoint, runner
 from tests.scenarios.schema import Case, _read_yaml
@@ -227,6 +228,7 @@ def serve(data, backup, port):
         for room in state["spaces"].values():
             room.pop("command", None)
             room.pop("pending", None)
+            room.pop("pending_import", None)
     state_bytes = save_state(data, state)
     sync_backup(backup, state_bytes)
     apply_markers(backup)
@@ -298,8 +300,8 @@ def serve(data, backup, port):
                     commands = ([{"key": "commands/command-1",
                                   "value": {"command_id": "command-1"}, "outcomes": []}]
                                 if room.get("command") else [])
-                    work = ([{"key": "surface/work/command-1",
-                              "value": {"status": "open"}}] if room.get("pending") else [])
+                    work = ([{"key": "imports/" + room["pending_import"],
+                              "value": {"status": "open"}}] if room.get("pending_import") else [])
                     archive.writestr("commands.jsonl", "".join(
                         json.dumps(row) + "\\n" for row in commands))
                     archive.writestr("state/other.jsonl", "".join(
@@ -333,9 +335,8 @@ def serve(data, backup, port):
                 room = state["spaces"].setdefault(space, {"events": [], "imports": 0})
                 for message in json.loads(body or b'{"messages": []}').get("messages", []):
                     room["events"].append(message)
-                    if message.get("type") == "user.request":
-                        room["command"] = "command-1"
-                        room["pending"] = True
+                    if message.get("type") == "import.started":
+                        room["pending_import"] = message["payload"]["import_id"]
                 state_bytes = save_state(data, state)
                 sync_backup(backup, state_bytes)
                 self._send(202, {})
@@ -1001,6 +1002,47 @@ def test_a_settings_merge_failure_is_logged(
 
 
 @pytest.mark.usefixtures("loopback_only")
+def test_a_money_probe_timeout_is_an_evidenced_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = Server.call
+
+    def no_money_route(
+        server: Any,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        ctype: str = "application/json",
+        *,
+        timeout: float = 150.0,
+    ) -> tuple[int, bytes]:
+        if path.startswith("/_local/money"):
+            return 404, b"{}"
+        return call(server, method, path, body, ctype, timeout=timeout)
+
+    run = subprocess.run
+
+    def timeout_probe(command: list[str], **kwargs: Any) -> Any:
+        if len(command) > 2 and command[1] == "-c" and "monetary_budget" in command[2]:
+            raise subprocess.TimeoutExpired(command, 60)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(Server, "call", no_money_route)
+    monkeypatch.setattr(subprocess, "run", timeout_probe)
+    monkeypatch.setattr(ci_upgrade, "installed_python", lambda ppma: Path(sys.executable))
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        UPGRADE_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert receipt["steps"][1] is False
+    assert receipt["hard_invariants"] is False
+    assert "the money probe failed:" in (tmp_path / "evidence" / "log.txt").read_text()
+
+
+@pytest.mark.usefixtures("loopback_only")
 def test_rollback_restores_the_private_checkpoint_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1058,6 +1100,20 @@ def test_a_missing_prefetch_is_a_blocked_attempt(
     )
     assert receipt["calls_used"] == 0
     assert receipt["blocked"].startswith("PPMA_SCENARIO_STABLE_RELEASE")
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_an_unresolved_candidate_version_is_blocked_before_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(install_entrypoint.RELEASE_ENV, str(_release(tmp_path)))
+    monkeypatch.setattr(install_entrypoint, "CANDIDATE_ROOT", _candidate(tmp_path))
+    monkeypatch.delenv(install_entrypoint.CANDIDATE_VERSION_ENV, raising=False)
+    case = Case.model_validate(_read_yaml(UPGRADE_YAML)).model_dump(mode="json")
+    receipt = install_entrypoint.run_upgrade_case(case, _context(tmp_path))
+    assert receipt["calls_used"] == 0
+    assert receipt["blocked"].startswith("PPMA_SCENARIO_CANDIDATE_VERSION")
+    assert (tmp_path / "evidence" / "blocked.txt").is_file()
 
 
 @pytest.mark.usefixtures("loopback_only")

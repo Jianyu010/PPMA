@@ -257,11 +257,11 @@ def test_snapshot_and_missing_cover_credentials_work_and_commands() -> None:
         archive.writestr("commands.jsonl", json.dumps({"key": "commands/c1"}) + "\n")
         archive.writestr(
             "state/other.jsonl",
-            json.dumps({"key": "surface/work/c1", "value": {"status": "open"}}) + "\n",
+            json.dumps({"key": "imports/pending", "value": {"status": "open"}}) + "\n",
         )
     snap = snapshot(out.getvalue())
     assert snap.commands == frozenset({"commands/c1"})
-    assert snap.open_work == frozenset({"surface/work/c1"})
+    assert snap.open_work == frozenset({"imports/pending"})
     assert snap.credentials == 1
     lost = SpaceSnapshot(frozenset(), frozenset(), 0)
     assert missing(snap, lost) == [

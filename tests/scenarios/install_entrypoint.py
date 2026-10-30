@@ -31,7 +31,7 @@ never a PASS.
 ``install-clean/cases/linux-rollback`` (stop the candidate, restore the checkpoint backup into
 an isolated rollback installation, do useful work again). Both install the pre-fetched previous
 stable into a fresh home, populate it through the installed server's HTTP API and its own storage
-adapter (events in two spaces, a synthetic app credential, an unanswered command and open work,
+adapter (events in two spaces, a synthetic app credential, an unfinished import as pending work,
 unknown/pending/settled/unsent monetary obligations, an import and a settings marker), take its
 automatic checkpoint backup and preserve a private copy, then hand the
 *candidate* — this entrypoint's own tree at the lane-pinned SHA — to the candidate's installer.
@@ -806,7 +806,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
     """The weekly candidate-upgrade and rollback drill on the pre-fetched previous stable.
 
     Both checked-in cases share one body: install the previous stable into a fresh home, populate
-    it (events, a synthetic credential, an unanswered command and open work, monetary obligations,
+    it (events, a synthetic credential, an unfinished import as pending work, monetary obligations,
     an import and a settings marker) and take its checkpoint backup, hand
     the candidate tree to the candidate's installer, and continue useful work on the migrated
     data. The rollback case then stops the candidate, reinstalls the previous stable into an
@@ -834,6 +834,11 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
     try:
         directory, ref, sha = _release()
         candidate = _candidate(CANDIDATE_ROOT)
+        expected_candidate_version = os.environ.get(CANDIDATE_VERSION_ENV)
+        if not expected_candidate_version:
+            raise Blocked(
+                f"{CANDIDATE_VERSION_ENV} is not set: the candidate version is unresolved"
+            )
     except Blocked as exc:
         output.mkdir(parents=True, exist_ok=True)
         (output / "blocked.txt").write_text(f"{exc}\n", encoding="utf-8")
@@ -963,7 +968,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
             )
             if cran:
                 candidate_ppma, candidate_version = _installed_candidate(
-                    home, candidate_ref, stable_version, os.environ.get(CANDIDATE_VERSION_ENV)
+                    home, candidate_ref, stable_version, expected_candidate_version
                 )
                 if candidate_ppma is None:
                     problems.append(str(candidate_version))

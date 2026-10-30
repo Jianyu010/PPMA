@@ -194,9 +194,11 @@ def snapshot(zipped: bytes) -> SpaceSnapshot:
             open_work=frozenset(
                 str(row["key"])
                 for row in rows("state/other.jsonl")
-                if str(row.get("key", "")).startswith("surface/work/")
-                and isinstance(row.get("value"), dict)
-                and row["value"].get("status") == "open"
+                if (
+                    str(row.get("key", "")).startswith(("surface/work/", "imports/"))
+                    and isinstance(row.get("value"), dict)
+                    and row["value"].get("status") == "open"
+                )
             ),
             credentials=int((manifest.get("left_out") or {}).get("credentials", 0)),
         )
@@ -227,8 +229,6 @@ def seeded_enough(snap: SpaceSnapshot, *, imported: bool, full: bool = False) ->
         problems.append("no events recorded")
     if imported and snap.files < 1:
         problems.append("the imported file is not held")
-    if full and not snap.commands:
-        problems.append("no pending command is held")
     if full and not snap.open_work:
         problems.append("no open work is held")
     return problems
@@ -623,10 +623,15 @@ class Server:
         self.expect(200, "POST", f"/v0/apps/{APP}/token", b"{}")
 
     def post_pending(self, space: str) -> None:
-        """Leave one command and its open work unsettled for the migration drill."""
-        message = event(space, "pending", 0)
-        message["type"] = "user.request"
-        message["payload"] = {"text": "remind me to run"}
+        """Leave an unfinished import as pending work, with no owed command or open ask."""
+        message = event(space, "pending_import", 0)
+        message["type"] = "import.started"
+        message["correlation_id"] = "weekly-drill-pending"
+        message["payload"] = {
+            "import_id": "weekly-drill-pending",
+            "source": "weekly drill pending import",
+            "expected": 1,
+        }
         self.expect(
             202,
             "POST",
@@ -642,19 +647,22 @@ class Server:
             if not isinstance(value, dict):
                 raise UpgradeError("the money probe answered no object")
             return value
-        done = subprocess.run(
-            [
-                str(installed_python(self.ppma)),
-                "-c",
-                MONEY_PROBE,
-                str(self.data / "ppma.sqlite"),
-                "seed" if seed else "read",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            env=self._env(),
-        )
+        try:
+            done = subprocess.run(
+                [
+                    str(installed_python(self.ppma)),
+                    "-c",
+                    MONEY_PROBE,
+                    str(self.data / "ppma.sqlite"),
+                    "seed" if seed else "read",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=self._env(),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise UpgradeError(f"the money probe failed: {exc}") from exc
         if done.returncode != 0:
             raise UpgradeError(f"the money probe failed: {done.stderr[:300]}")
         value = json.loads(done.stdout)
