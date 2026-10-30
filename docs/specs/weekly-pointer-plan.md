@@ -122,3 +122,15 @@ aliases are outside that writer contract and remain `BLOCKED` in the
 read-only audit, rather than silently dereferencing an unsupported form.
 The immutable dated Weekly checkpoint may still be annotated and is
 validated/dereferenced separately. No production pointer write is enabled.
+
+## CAS confirmation namespace race guard (2026-10-30)
+
+The disconnected GraphQL adapter now reads the complete Weekly checkpoint
+namespace **twice** during post-CAS confirmation, around its final pointer
+read. A new or changed checkpoint between those reads returns `BLOCKED`,
+including an idempotent no-write retry. Both namespace reads must have the
+same authenticated repository identity and completeness. This closes a
+read-window where a newer immutable checkpoint could appear after the sole
+post-CAS namespace sample while the pointer still named the old checkpoint.
+These separate API reads remain observations, not a server-atomic snapshot;
+they do not authorize a production pointer write or a release.

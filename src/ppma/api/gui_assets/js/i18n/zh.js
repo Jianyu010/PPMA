@@ -839,6 +839,7 @@ export default {
   "Last local skip: observed answers exceeded the attempt budget.": "上次跳过本地：耗时超出限制。",
   "Last local skip: the text exceeded one message.": "上次跳过本地：文本过长。",
   "Last local skip: this task has not passed its quality checks.": "上次跳过本地：该任务尚未通过质量检查。",
+  "Last local skip: this answer shape could not be verified.": "上次跳过本地：无法验证此回答结构。",
   "The last ask took {n} s.": "最近一次提问用时 {n} 秒。",
   "Add a local model": "添加本地模型",
   "PPMA can download and check one for you. Answering from the API engine alone works too.": "PPMA 可以为你下载并检查一个本地模型。只用 API 模型回答也完全可以。",
