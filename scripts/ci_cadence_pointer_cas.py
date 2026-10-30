@@ -20,6 +20,11 @@ from scripts.ci_cadence_pointer import CAS_REQUIRED_REASON, plan_latest_weekly_p
 
 ZERO = "0" * 40
 POINTER = "refs/tags/latest-weekly-pass"
+
+
+class TransportError(Exception):
+    """Explicit transport failure/ambiguous response, never a programming error."""
+
 _NODE = re.compile(r"[A-Za-z0-9_-]{8,256}\Z")
 _MUTATION = "mutation($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}"
 
@@ -59,8 +64,8 @@ def cas_request(
 def attempt_cas(
     *,
     post_graphql: Callable[[Mapping[str, Any]], Any],
-    read_pointer: Callable[[], str | None],
-    read_checkpoints: Callable[[], tuple[Mapping[str, str], bool]],
+    read_pointer: Callable[[], tuple[str, str | None]],
+    read_checkpoints: Callable[[], tuple[str, Mapping[str, str], bool]],
     repository_node_id: str,
     proof: Decision,
     checkpoint_refs: Mapping[str, str],
@@ -73,7 +78,10 @@ def attempt_cas(
 
     The planner is the independent monotonic precondition. Its default
     mutation decision stays BLOCKED for callers without this atomic adapter.
-    No REST PATCH, write on an unproved run or ref rollback is possible here.
+    Read callbacks must return the authenticated repository node ID with every
+    pointer/namespace observation. No REST PATCH, write on an unproved run or
+    ref rollback is possible here. Only declared transport errors are masked;
+    callback contract/programming errors propagate instead of becoming BLOCKED.
     """
     decision = plan_latest_weekly_pass(
         proof=proof,
@@ -87,14 +95,18 @@ def attempt_cas(
         return decision
     if not isinstance(decision.sha, str) or SHA.fullmatch(decision.sha) is None:
         return Decision("BLOCKED", "planner returned invalid CAS target")
+    if not isinstance(repository_node_id, str) or _NODE.fullmatch(repository_node_id) is None:
+        return Decision("BLOCKED", "invalid repository identity", decision.sha)
 
     def confirm() -> Decision:
         # Both no-write retries and ambiguous writes need fresh observations.
         try:
-            observed = read_pointer()
-            refs_after, complete_after = read_checkpoints()
-        except (OSError, ValueError, TypeError, RuntimeError, HTTPException):
-            return Decision("BLOCKED", "post-CAS evidence unavailable", decision.sha)
+            pointer_repo, observed = read_pointer()
+            refs_repo, refs_after, complete_after = read_checkpoints()
+        except (OSError, HTTPException, TransportError):
+            return Decision("BLOCKED", "post-CAS transport evidence unavailable", decision.sha)
+        if pointer_repo != repository_node_id or refs_repo != repository_node_id:
+            return Decision("BLOCKED", "post-CAS repository identity mismatch", decision.sha)
         if observed != decision.sha:
             return Decision("BLOCKED", "pointer differs from planned SHA", decision.sha)
         verified = plan_latest_weekly_pass(
@@ -118,6 +130,19 @@ def attempt_cas(
 
     if decision.state == "PASS":
         return confirm()  # Idempotent event: no write, but still re-read.
+    # A write must be bound to the same authenticated repository as both reads.
+    # Revalidate the caller snapshot before issuing any irreversible mutation.
+    try:
+        pointer_repo, pointer_before = read_pointer()
+        refs_repo, refs_before, complete_before = read_checkpoints()
+    except (OSError, HTTPException, TransportError):
+        return Decision("BLOCKED", "pre-CAS transport evidence unavailable", decision.sha)
+    if pointer_repo != repository_node_id or refs_repo != repository_node_id:
+        return Decision("BLOCKED", "pre-CAS repository identity mismatch", decision.sha)
+    if pointer_before != current_pointer_sha:
+        return Decision("BLOCKED", "pointer changed since planning", decision.sha)
+    if complete_before is not True or refs_before != checkpoint_refs:
+        return Decision("BLOCKED", "checkpoint namespace changed since planning", decision.sha)
     try:
         payload = cas_request(
             repository_node_id=repository_node_id,
@@ -127,6 +152,6 @@ def attempt_cas(
     except ValueError:
         return Decision("BLOCKED", "invalid atomic CAS request", decision.sha)
     # Caller supplies a trusted transport; ambiguous replies are never retried.
-    with suppress(OSError, ValueError, TypeError, RuntimeError, HTTPException):
+    with suppress(OSError, HTTPException, TransportError):
         post_graphql(payload)
     return confirm()
