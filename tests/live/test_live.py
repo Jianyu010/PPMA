@@ -511,8 +511,11 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
         response = await helpers.request(app, "GET", "/_local/timezone", headers=AUTH)
         assert response.status == 200, response.body
         tz = ZoneInfo(str(response.json()["zone"]))
-        tomorrow = (datetime.now(tz) + timedelta(days=1)).date()
-        friday = tomorrow + timedelta(days=(4 - tomorrow.weekday()) % 7)
+        today = datetime.now(tz).date()
+        tomorrow = today + timedelta(days=1)
+        # "Friday" is the coming Friday from the day the user speaks; on a Friday run that is
+        # today, not next week — anchoring on tomorrow would demand a Friday the user never said.
+        friday = today + timedelta(days=(4 - today.weekday()) % 7)
         print(f"\n[live] moved reminder: tomorrow={tomorrow} friday={friday} zone={tz}")
 
         pending = [
