@@ -1026,6 +1026,9 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         # Phase 5 (rollback case) — stop the candidate, restore the checkpoint into an isolated
         # rollback installation, start it and do useful work again.
         if contract == "rollback":
+            # A rollback attempt is judged on restored-binary evidence only; never inherit the
+            # candidate's files when rollback install, startup, or a required read fails.
+            files = {}
             rhome = work / "rollback-home"
             (rhome / "tmp").mkdir(parents=True)
             rcache = rhome / ".cache" / "ppma"

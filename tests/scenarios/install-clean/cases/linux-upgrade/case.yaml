@@ -10,7 +10,7 @@ entrypoint: tests/scenarios/install_entrypoint.py::run_upgrade_case
 differs_by: state
 platforms: [linux]
 backends: [any]
-budget: {calls: 1, minutes: 45}
+budget: {calls: 1, minutes: 20}
 setup: {profile: populated-upgrade, channel: stable, candidate: nightly}
 steps:
   - install: {platform: linux, action: install, channel: stable}

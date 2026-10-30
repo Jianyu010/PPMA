@@ -269,8 +269,10 @@ storage schema than the rollback binary reads, or was made by a different PPMA v
 rollback writes `rollback.json` beside the §7.3 files: the checkpoint, version/backup/schema
 digests, the recovery point, the exact row the rollback is supported on and the recovery
 instructions, with post-backup changes and untested platforms outside the promise. Missing or
-failed §7.3 evidence reads fail the case rather than becoming NOT_VERIFIED beside an OBSERVED_PASS.
-The physical
+failed §7.3 evidence reads fail the case rather than becoming NOT_VERIFIED beside an OBSERVED_PASS;
+a rollback attempt never inherits the candidate's evidence files. Each case has a 20-minute
+attempt budget, so the runner's three repeats of both cases take at most 120 of the Weekly job's
+360 minutes, leaving 240 for other scenarios and soak/live. The physical
 Linux drill runs on the trusted-main Weekly lane only; until its receipt exists both cases stay
 probation and the lane stays report-only. Offline rehearsals and every refusal path run on a
 stateful loopback stub in `test_upgrade_entrypoint.py`, and the release-time `scripts/ci_upgrade.py`

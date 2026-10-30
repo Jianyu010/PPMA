@@ -541,6 +541,10 @@ def test_a_failed_required_evidence_read_never_qualifies(
     assert "injected required evidence failure" in (tmp_path / "evidence" / "log.txt").read_text()
     if case_yaml == ROLLBACK_YAML:
         assert not (tmp_path / "evidence" / "rollback.json").exists()
+        for name in ("status.json", "ledger.json", "feed.json"):
+            assert not (tmp_path / "evidence" / name).exists(), (
+                "candidate evidence leaked into rollback"
+            )
 
 
 @pytest.mark.usefixtures("loopback_only")
@@ -854,9 +858,9 @@ def test_a_candidate_cleanup_failure_fails_the_drill(
     def fail_candidate_stop(server: Any) -> None:
         nonlocal calls
         calls += 1
+        stop(server)
         if calls == 2:
             raise UpgradeError("the candidate did not stop cleanly")
-        stop(server)
 
     monkeypatch.setattr(Server, "stop", fail_candidate_stop)
     receipt = _run(
@@ -1034,6 +1038,7 @@ def test_the_drill_cases_are_automated_through_this_entrypoint() -> None:
         assert case.entrypoint == "tests/scenarios/install_entrypoint.py::run_upgrade_case"
         assert case.backends == ["any"]  # never selected on the fake row
         assert case.platforms == ["linux"]
+        assert case.budget.minutes <= 20, "three repeats of both drills must leave Weekly headroom"
 
 
 def _through_runner(tmp_path: Path, yaml_path: Path) -> dict[str, Any]:
