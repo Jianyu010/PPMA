@@ -305,45 +305,79 @@ SCRIPTS = WORKFLOW.parents[2] / "scripts"
 
 
 def _imports(name: str, seen: set[str]) -> set[str]:
-    """All scripts modules imported during module initialization, transitively.
+    """Find transitive scripts imports executed while loading a module.
 
-    Parse *every* name in "from scripts import a, b, c", including imports
-    inside top-level try/except blocks. The old regex silently missed b/c.
-    Function-local imports are not needed by the initial runner import.
+    Class bodies and control-flow suites run during import; function bodies do not.
+    Skip TYPE_CHECKING and constant-false suites to avoid type-only dependencies.
     """
     if name in seen:
         return seen
     seen.add(name)
     tree = ast.parse((SCRIPTS / f"{name}.py").read_text(encoding="utf-8"))
 
-    def walk(statements: list[ast.stmt]) -> None:
-        for node in statements:
-            modules: list[str] = []
-            if isinstance(node, ast.ImportFrom):
-                if node.module == "scripts":
-                    modules = [alias.name for alias in node.names]
-                elif node.module and node.module.startswith("scripts."):
-                    modules = [node.module.split(".")[1]]
-            elif isinstance(node, ast.Import):
-                modules = [
-                    alias.name.split(".")[1]
-                    for alias in node.names
-                    if alias.name.startswith("scripts.")
-                ]
-            elif isinstance(node, (ast.Try, ast.If)):
-                walk(node.body)
-                walk(node.orelse)
-                if isinstance(node, ast.Try):
-                    for handler in node.handlers:
-                        walk(handler.body)
-                    walk(node.finalbody)
+    class LoadTimeImports(ast.NodeVisitor):
+        def follow(self, modules: list[str]) -> None:
             for module in modules:
                 if (SCRIPTS / f"{module}.py").is_file():
                     _imports(module, seen)
 
-    walk(tree.body)
-    return seen
+        def visit_Import(self, node: ast.Import) -> None:
+            self.follow(
+                [alias.name.split(".")[1] for alias in node.names
+                 if alias.name.startswith("scripts.")]
+            )
 
+        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+            if node.level == 1 and node.module is None:
+                self.follow([alias.name for alias in node.names])
+            elif node.level == 1 and node.module:
+                self.follow([node.module.split(".")[0]])
+            elif node.level == 0 and node.module == "scripts":
+                self.follow([alias.name for alias in node.names])
+            elif node.level == 0 and node.module and node.module.startswith("scripts."):
+                self.follow([node.module.split(".")[1]])
+
+        def visit_If(self, node: ast.If) -> None:
+            test = node.test
+            is_type_checking = (
+                isinstance(test, ast.Name) and test.id == "TYPE_CHECKING"
+            ) or (
+                isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+                and isinstance(test.value, ast.Name)
+                and test.value.id == "typing"
+            )
+            if is_type_checking or isinstance(test, ast.Constant) and not test.value:
+                suites = [node.orelse]
+            elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and (
+                isinstance(test.operand, ast.Name) and test.operand.id == "TYPE_CHECKING"
+            ):
+                suites = [node.body]
+            elif isinstance(test, ast.Constant) and bool(test.value):
+                suites = [node.body]
+            else:
+                suites = [node.body, node.orelse]
+            for suite in suites:
+                for statement in suite:
+                    self.visit(statement)
+
+        def visit_While(self, node: ast.While) -> None:
+            if isinstance(node.test, ast.Constant) and not node.test.value:
+                for statement in node.orelse:
+                    self.visit(statement)
+            else:
+                self.generic_visit(node)
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            pass
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            pass
+
+        def visit_Lambda(self, node: ast.Lambda) -> None:
+            pass
+
+    LoadTimeImports().visit(tree)
+    return seen
 
 def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -374,3 +408,28 @@ def test_release_job_fetches_its_transitive_imports() -> None:
     required |= {f"{name}.py" for name in _imports("ci_connectors", set())}
     assert {"ci_release_evidence.py", "ci_release_matrix.py", "ci_capability_probe.py"} <= required
     assert required <= listed
+
+
+def test_import_closure_visits_load_time_suites_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tests.ci.test_ci_nightly_tag.SCRIPTS", tmp_path)
+    (tmp_path / "root.py").write_text(
+        "from typing import TYPE_CHECKING\n"
+        "with open('unused', 'w'):\n    from scripts import with_dep\n"
+        "for x in ():\n    import scripts.for_dep\n"
+        "class C:\n    from . import class_dep\n"
+        "match 1:\n    case 1:\n        from .relative_dep import thing\n"
+        "if TYPE_CHECKING:\n    from scripts import type_dep\n"
+        "else:\n    from scripts import else_dep\n"
+        "if False:\n    from scripts import dead_dep\n"
+        "while False:\n    from scripts import loop_dep\n"
+        "def unused():\n    from scripts import function_dep\n",
+        encoding="utf-8",
+    )
+    expected = {"root", "with_dep", "for_dep", "class_dep", "relative_dep", "else_dep"}
+    for module in expected - {"root"}:
+        (tmp_path / f"{module}.py").write_text("", encoding="utf-8")
+    for module in {"type_dep", "dead_dep", "loop_dep", "function_dep"}:
+        (tmp_path / f"{module}.py").write_text("", encoding="utf-8")
+    assert _imports("root", set()) == expected
