@@ -25,6 +25,7 @@ from ppma.hyper_agent.ports import (
     MissionAnswer,
     MoneyPolicy,
     TrustLevel,
+    Usage,
 )
 from ppma.hyper_agent.ports.ask import JsonShape
 from ppma.hyper_agent.ports.errors import (
@@ -214,6 +215,52 @@ def test_permanent_failure_is_a_failed_proposal(tmp_path: Path) -> None:
     assert result.outcome is DispatchOutcome.FAILED
     assert "boom" in result.log
     assert result.proposed_delta is None
+
+
+@pytest.mark.parametrize(
+    ("outcome", "error"),
+    [
+        (DispatchOutcome.FAILED, PermanentInferenceError("boom")),
+        (DispatchOutcome.BUDGET_EXCEEDED, BudgetExhaustedError("spent")),
+        (DispatchOutcome.FAILED, UnverifiableBudgetError("cannot verify the provider cap")),
+    ],
+)
+def test_a_failed_ask_keeps_the_usage_the_engine_reported(
+    tmp_path: Path, outcome: DispatchOutcome, error: Exception
+) -> None:
+    """#2115: tokens a failed ask spent are the result's, not silently zero.
+
+    Every engine failure this harness turns into a proposal carries what the engine said it spent
+    before it failed. Dropping it made a dispatch that burned several attempts inside its wall
+    budget read as free to per-dispatch accounting, while the money ledger — which settles at the
+    engine edge — disagreed.
+    """
+    error.usage = Usage(input_tokens=120, output_tokens=30)
+    agent = FakeAgent({"mission.run": error}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+
+    assert result.outcome is outcome
+    assert (result.usage.input_tokens, result.usage.output_tokens) == (120, 30)
+    assert "120 input and 30 output tokens before the failure" in result.log
+    assert result.provenance.model is None, "a failure names no engine identity (#2115)"
+
+
+def test_a_failure_whose_engine_reported_no_usage_says_so(tmp_path: Path) -> None:
+    """``Usage()`` is the port's "nobody said", never a measured zero (#2115)."""
+    agent = FakeAgent({"mission.run": PermanentInferenceError("boom")}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+
+    assert result.usage == Usage()
+    assert result.usage.cost_known is False
+    assert "the engine reported no usage for this failure" in result.log
+
+
+def test_a_failure_that_never_asked_adds_no_usage_note(tmp_path: Path) -> None:
+    """A spent wall budget asks nothing, so no figure is missing and the log says nothing."""
+    agent = FakeAgent(clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path, seconds=0)))
+    assert result.log == "dispatch budget is spent"
+    assert result.usage == Usage()
 
 
 @pytest.mark.parametrize("calls", [0, 1])
