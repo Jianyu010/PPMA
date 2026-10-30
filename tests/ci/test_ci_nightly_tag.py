@@ -317,7 +317,7 @@ def _imports(name: str, seen: set[str]) -> set[str]:
 def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     tag = jobs["tag"]
-    assert tag["needs"] == ["check", "soak", "live", "missions-fake"]
+    assert tag["needs"] == ["check", "soak", "live", "missions-fake", "preflight"]
     assert jobs["missions-fake"]["env"]["PPMA_MISSIONS"] == "on"
     assert "github.ref == 'refs/heads/main'" in tag["if"]
     assert tag["runs-on"] == ["self-hosted", "ppma-gate"]
