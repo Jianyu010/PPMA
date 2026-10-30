@@ -1188,7 +1188,7 @@ def run(
         observations = report["cases"]
         # A shadow attempt is a real observation but not a decision, so it never downgrades
         # the run's D9/case-invariant verdict; it is reported under `shadow_findings` instead.
-        decided = [item for item in observations if item.get("role") != "shadow"]
+        decided_rows = [item for item in observations if item.get("role") != "shadow"]
         report["case_verdicts"] = verdicts
         counted = [item for item in verdicts if item["counts"]]
         report["counted_cases"] = len(counted)
@@ -1213,7 +1213,7 @@ def run(
             and all(
                 isinstance(item.get("d9_invariants"), dict)
                 and item["d9_invariants"].get("state") == "VERIFIED"
-                for item in decided
+                for item in decided_rows
             )
             else "NOT_VERIFIED"
         )
@@ -1226,7 +1226,7 @@ def run(
             and all(
                 isinstance(item.get("case_invariants"), dict)
                 and item["case_invariants"].get("state") == "VERIFIED"
-                for item in decided
+                for item in decided_rows
             )
             else "NOT_VERIFIED"
         )
