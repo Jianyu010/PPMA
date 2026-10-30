@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import socket
+from typing import Any
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,27 +25,32 @@ PINS = {
     )
 }
 CUTOFF = "2026-11-03T15:00:00+00:00"
-MANIFEST = candidate_manifest(sha=B, cutoff_at=CUTOFF, pins=PINS)
-assert MANIFEST is not None
+def _manifest() -> str:
+    value = candidate_manifest(sha=B, cutoff_at=CUTOFF, pins=PINS)
+    assert value is not None
+    return value
+
+
+MANIFEST = _manifest()
 
 
 class FakeGitHub:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
-        self.weekly = [
+        self.weekly: list[dict[str, Any]] = [
             {
                 "ref": "refs/tags/weekly-2026-10-29",
                 "object": {"type": "commit", "sha": A},
             }
         ]
-        self.candidates: list[dict] = []
-        self.tag = {
+        self.candidates: list[dict[str, Any]] = []
+        self.tag: dict[str, Any] = {
             "tag": "biweekly-candidate-2026-11-03",
             "object": {"type": "commit", "sha": B},
             "message": MANIFEST + "\n",
         }
 
-    def call(self, method: str, path: str):
+    def call(self, method: str, path: str) -> Any:
         assert method == "GET", "an audit must not create, update or delete refs"
         self.calls.append((method, path))
         if path == "/git/matching-refs/tags/weekly-":
@@ -66,7 +72,7 @@ class FakeGitHub:
         ]
 
 
-def source() -> dict:
+def source() -> dict[str, Any]:
     return {"latest_proven_nightly": {"state": "PASS", "sha": A, "run_id": 17, "attempt": 2}}
 
 
@@ -144,7 +150,7 @@ def test_no_refs_and_no_nightly_are_not_green() -> None:
 def test_api_outage_never_promotes_and_never_leaks_exception_text() -> None:
     gh = FakeGitHub()
 
-    def broken(method: str, path: str):
+    def broken(method: str, path: str) -> Any:
         raise OSError("Authorization: Bearer private-token")
 
     gh.call = broken  # type: ignore[method-assign]
