@@ -72,14 +72,12 @@ def _read_weekly_pointer(gh: Any) -> str | None:
     if not isinstance(ref, Mapping) or ref.get("ref") != "refs/tags/latest-weekly-pass":
         raise ValueError("invalid Weekly pointer ref identity")
     obj = ref.get("object")
-    if (
-        not isinstance(obj, Mapping)
-        or obj.get("type") != "commit"
-        or not isinstance(obj.get("sha"), str)
-        or SHA.fullmatch(obj["sha"]) is None
-    ):
+    if not isinstance(obj, Mapping) or obj.get("type") != "commit":
         raise ValueError("invalid Weekly pointer commit")
-    return obj["sha"]
+    sha = obj.get("sha")
+    if not isinstance(sha, str) or SHA.fullmatch(sha) is None:
+        raise ValueError("invalid Weekly pointer SHA")
+    return sha
 
 
 def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
