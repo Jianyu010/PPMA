@@ -368,8 +368,28 @@ def code_view() -> SpaceView:
 
 
 def code_command(type_: str, args: dict[str, Any], reason: str, target: str = "code") -> Any:
+    view = code_view()
+    if type_ == "code.claim_issue":
+        # Claims must start from unclaimed work. Already-won claims are deliberately
+        # withheld by rule 15 (#2109), before content-copy validation is needed.
+        work = view.entries["work"]
+        assert work.hold is not None
+        unclaimed = work.model_copy(
+            update={
+                "hold": work.hold.model_copy(
+                    update={"holder": "none", "claim": None, "claim_state": None}
+                )
+            }
+        )
+        view = replace(
+            view,
+            entries={**view.entries, "work": unclaimed},
+            external=tuple(
+                unclaimed if entry.entry_id == "work" else entry for entry in view.external
+            ),
+        )
     return assemble(
-        code_view(),
+        view,
         WokeBy(kinds=("surface",), refs=("work",)),
         CommanderAnswer(
             commands=[
