@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
+from urllib.error import HTTPError
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from scripts.ci_cadence_pointer_probe import QUERY, assess, main
+from scripts.ci_cadence_pointer_probe import QUERY, _query, assess, main
 
 REPO = "Jianyu010/PPMA"
 
@@ -88,3 +90,33 @@ def test_cli_transport_failure_writes_redacted_blocked_receipt(
     body = out.read_text(encoding="utf-8")
     assert "secret-must-not-appear" not in body
     assert json.loads(body)["state"] == "BLOCKED"
+
+
+def test_query_uses_runner_graphql_endpoint_without_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GITHUB_GRAPHQL_URL", "https://github.example.com/api/graphql")
+    with patch("urllib.request.urlopen") as urlopen:
+        urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(
+            good()
+        ).encode("utf-8")
+        assert _query("synthetic-token", REPO) == good()
+        request = urlopen.call_args.args[0]
+        assert request.full_url == "https://github.example.com/api/graphql"
+        assert request.get_method() == "POST"
+
+
+def test_http_error_closes_response_and_redacts_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = tmp_path / "http-error.json"
+    body = BytesIO(b"secret-must-not-appear")
+    error = HTTPError("https://api.github.com/graphql", 403, "denied", {}, body)
+    monkeypatch.setenv("GITHUB_TOKEN", "secret-must-not-appear")
+    monkeypatch.setattr("sys.argv", ["probe", "--repo", REPO, "--out", str(out)])
+    with patch("scripts.ci_cadence_pointer_probe._query", side_effect=error):
+        assert main() == 1
+    assert body.closed
+    receipt = out.read_text(encoding="utf-8")
+    assert "secret-must-not-appear" not in receipt
+    assert json.loads(receipt)["state"] == "BLOCKED"
