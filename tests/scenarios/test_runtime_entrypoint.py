@@ -433,3 +433,21 @@ def test_a_failed_ledger_read_is_not_empty_evidence(
     predicate = {"ledger": {"kind": "event", "type": "fake.note", "count": "==0"}}
     assert loop.run_until_complete(attempt._until(predicate, 0.01)) is False
     loop.close()
+
+
+@pytest.mark.parametrize(("status", "body"), [(503, b"unavailable"), (200, b'{"not":"a list"}')])
+def test_a_failed_feed_read_is_not_empty_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, body: bytes
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    cast(Any, attempt.generation).app = object()
+
+    async def route(app: Any, method: str, path: str, **kwargs: Any) -> Any:
+        if path.startswith("/_local/ledger"):
+            return SimpleNamespace(status=200, body=b'{"entries":[]}')
+        return SimpleNamespace(status=status, body=body)
+
+    monkeypatch.setattr(api_helpers, "request", route)
+    with pytest.raises(runtime._EvidenceReadError):
+        attempt.loops[0].run_until_complete(attempt._read_evidence())
+    attempt.loops[0].close()

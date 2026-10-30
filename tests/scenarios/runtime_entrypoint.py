@@ -712,9 +712,15 @@ class _Attempt:
         ledger = await self._ledger()
         feed: list[dict[str, Any]] = []
         response = await helpers.request(app, "GET", "/_local/feed", headers=helpers.AUTH)
-        if response.status == 200:
+        if response.status != 200:
+            raise _EvidenceReadError(f"feed evidence route answered {response.status}")
+        try:
             body = json.loads(response.body)
-            feed = body if isinstance(body, list) else []
+        except (TypeError, ValueError) as exc:
+            raise _EvidenceReadError("feed evidence route returned malformed JSON") from exc
+        if not isinstance(body, list):
+            raise _EvidenceReadError("feed evidence has no list")
+        feed = body
         status = await self._status()
         flow: dict[str, Any] | None = None
         with contextlib.suppress(ValueError, httpx.RequestError):
