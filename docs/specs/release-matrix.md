@@ -179,9 +179,14 @@ one is `BLOCKED`, never `NOT_RUN`.
 It lists the repository's Actions artifacts, keeps the two kinds a release needs — `#988`'s
 `e2e-evidence-*` receipts and the owner's `manual-signoff-<sha>-<platform>` documents — and
 authenticates each one by hashing the downloaded bytes against the `digest` the Actions API
-reported. Anything unauthenticated, unparseable, or bound to another SHA or manifest digest is
-dropped. What survives is judged by `evaluate` above, at the frozen SHA's own manifest, and the
-resulting rows are what `ci_cadence.release_evidence` accepts.
+reported **and** checking the artifact's Actions run ID against the trusted producer run:
+repository/head repository, main branch, head SHA, completed-success status and workflow path.
+E2E receipts must come from the trusted `nightly.yml` caller; manual sign-offs must come from
+`manual-signoff.yml` dispatched by `Jianyu010`. A matching digest from a PR workflow is not
+proof. Anything unauthenticated, unparseable, or bound to another SHA or manifest digest is
+dropped. What survives is judged by `evaluate` at the frozen SHA's own manifest. Only required
+matrix rows and required manual sign-offs feed `ci_cadence.release_evidence`; optional macOS
+failures remain reportable but cannot block a required-row release decision.
 
 The manual sign-off has one producer: `.github/workflows/manual-signoff.yml`, an owner-only
 dispatch that writes a redacted document and uploads it as an artifact. A committed YAML file is
