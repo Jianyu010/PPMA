@@ -399,14 +399,24 @@ def test_bisect_night_comments_once_with_the_culprit(monkeypatch: pytest.MonkeyP
     assert "First bad commit: `c3` (#7)." in body["body"]
 
 
-def test_a_failed_pull_lookup_still_comments_the_culprit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Review F1: a 403 on ``/commits/{sha}/pulls`` must not lose the comment."""
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.HTTPError("pulls", 403, "Forbidden", Message(), None),
+        TimeoutError("the read timed out"),
+        ConnectionResetError("the connection was reset"),
+    ],
+)
+def test_a_failed_pull_lookup_still_comments_the_culprit(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Review F1: a 403, a read timeout or a reset must not lose the comment."""
     _stub_probes(monkeypatch, "c3")
     gh = red_night()
 
     def call(method: str, path: str, body: Any = None) -> Any:
         if path.endswith("/pulls"):
-            raise urllib.error.HTTPError(path, 403, "Forbidden", Message(), None)
+            raise error
         return FakeGitHub.call(gh, method, path, body)
 
     monkeypatch.setattr(gh, "call", call)

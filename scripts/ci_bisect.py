@@ -260,8 +260,9 @@ class GitHub:
         """The pull requests a commit reached ``main`` through; a failed lookup names none."""
         try:
             pulls = self.call("GET", f"/commits/{sha}/pulls") or []
-        except (urllib.error.HTTPError, urllib.error.URLError) as exc:
-            # A 403 (no `pull-requests: read`) or a transient error must not lose the comment.
+        except (urllib.error.URLError, OSError) as exc:
+            # A 403 (no `pull-requests: read`), a timeout or a reset must not lose the comment:
+            # ``urlopen(...).read()`` raises ``OSError`` outside urllib's own wrapping (#2063 F1).
             print(f"::warning::could not list the pull requests of {sha[:7]}: {type(exc).__name__}")
             return []
         return [int(pull["number"]) for pull in pulls if "number" in pull]
