@@ -849,6 +849,71 @@ def test_a_failed_candidate_step_writes_no_rollback_receipt(
 
 
 @pytest.mark.usefixtures("loopback_only")
+def test_a_failed_stable_skips_every_later_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    channels: list[str] = []
+
+    def fail_install(
+        src: Path,
+        ref: str,
+        env: dict[str, str],
+        log: Path,
+        window: float,
+        *,
+        channel: str = "stable",
+    ) -> bool:
+        channels.append(channel)
+        return False
+
+    monkeypatch.setattr(install_entrypoint, "_install", fail_install)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        ROLLBACK_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert channels == ["stable"]
+    assert receipt["steps"] == [False] * 5
+    assert "install.sh failed" in (tmp_path / "evidence" / "log.txt").read_text()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_failed_candidate_skips_the_rollback_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = install_entrypoint._install
+    channels: list[str] = []
+
+    def fail_candidate(
+        src: Path,
+        ref: str,
+        env: dict[str, str],
+        log: Path,
+        window: float,
+        *,
+        channel: str = "stable",
+    ) -> bool:
+        channels.append(channel)
+        if channel == "nightly":
+            return False
+        return install(src, ref, env, log, window, channel=channel)
+
+    monkeypatch.setattr(install_entrypoint, "_install", fail_candidate)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        ROLLBACK_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert channels == ["stable", "nightly"]
+    assert receipt["steps"] == [True, True, False, False, False]
+    assert not (tmp_path / "evidence" / "rollback.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
 def test_a_candidate_cleanup_failure_fails_the_drill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -938,36 +938,39 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         steps.append(populated)
 
         # Phase 3 — hand the exact candidate tree to the candidate's installer, over the same
-        # home: the installer a user runs, not a second mechanism.
-        csrc = work / "src-candidate"
-        shutil.copytree(
-            candidate,
-            csrc,
-            symlinks=True,
-            ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".claude", "output"),
-        )
-        cinstall_log = work / "candidate-install.log"
-        cinstall_log.write_text(f"installing the candidate ({candidate_ref}) over {ref}\n")
-        cran = _install(
-            csrc,
-            candidate_ref,
-            env,
-            cinstall_log,
-            _install_window(until),
-            channel=CANDIDATE_CHANNEL,
-        )
+        # home: the installer a user runs, not a second mechanism. A failed stable phase cannot
+        # support an upgrade proof, so do not spend the remaining budget on further installs.
+        cran = False
         candidate_ppma = None
         candidate_version = None
-        if cran:
-            candidate_ppma, candidate_version = _installed_candidate(
-                home, candidate_ref, stable_version, os.environ.get(CANDIDATE_VERSION_ENV)
+        cinstall_log = work / "candidate-install.log"
+        cinstall_log.write_text(f"installing the candidate ({candidate_ref}) over {ref}\n")
+        if populated:
+            csrc = work / "src-candidate"
+            shutil.copytree(
+                candidate,
+                csrc,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".claude", "output"),
             )
-            if candidate_ppma is None:
-                problems.append(str(candidate_version))
-                candidate_version = None
-        if not _settings_kept(home):
-            problems.append("the candidate installer did not keep the app's settings")
-        steps.append(cran and candidate_ppma is not None and _settings_kept(home))
+            cran = _install(
+                csrc,
+                candidate_ref,
+                env,
+                cinstall_log,
+                _install_window(until),
+                channel=CANDIDATE_CHANNEL,
+            )
+            if cran:
+                candidate_ppma, candidate_version = _installed_candidate(
+                    home, candidate_ref, stable_version, os.environ.get(CANDIDATE_VERSION_ENV)
+                )
+                if candidate_ppma is None:
+                    problems.append(str(candidate_version))
+                    candidate_version = None
+            if not _settings_kept(home):
+                problems.append("the candidate installer did not keep the app's settings")
+        steps.append(populated and cran and candidate_ppma is not None and _settings_kept(home))
 
         # Phase 4 — the migrated candidate must hold every seeded space and record new work.
         if candidate_ppma is not None and populated:
@@ -1024,8 +1027,12 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
             steps.append(candidate_phase.work_posted)
 
         # Phase 5 (rollback case) — stop the candidate, restore the checkpoint into an isolated
-        # rollback installation, start it and do useful work again.
-        if contract == "rollback":
+        # rollback installation, start it and do useful work again. A failed candidate install
+        # cannot support a rollback proof and gets no third install.
+        rinstall_log = work / "rollback-install.log"
+        restore_ok = False
+        rproblems: list[str] = []
+        if contract == "rollback" and populated and steps[2]:
             # A rollback attempt is judged on restored-binary evidence only; never inherit the
             # candidate's files when rollback install, startup, or a required read fails.
             files = {}
@@ -1038,7 +1045,6 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
             renv = _environment(rhome)
             rsrc = work / "src-rollback"
             shutil.copytree(directory / "src", rsrc, symlinks=True)
-            rinstall_log = work / "rollback-install.log"
             rinstall_log.write_text(f"installing the rollback {ref} ({sha}) into a clean home\n")
             rran = _install(rsrc, ref, renv, rinstall_log, _install_window(until))
             rppma, rproblems = _installed(rhome, ref) if rran else (None, ["install.sh failed"])
@@ -1173,6 +1179,8 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 }
             if receipt is not None:
                 files["rollback.json"] = receipt
+        elif contract == "rollback":
+            steps.extend((False, False))
 
         log = _read(install_log) + _read(cinstall_log)
         if contract == "rollback":
