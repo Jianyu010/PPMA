@@ -43,15 +43,8 @@ jobs:
 
       - name: Authenticate completed jobs and downloaded artifact ZIPs
         id: verify
-        # A validly observed FAIL/BLOCKED verdict exits the verifier nonzero by
-        # design; the verdict belongs in proof.json, not in a red run that
-        # duplicates the source lane's own failure (#2155). Genuine observer
-        # breakage (a step crash before the receipt is written, the fallback
-        # or the upload) still fails the job. steps.verify.outcome stays
-        # "failure" here (it is read before continue-on-error applies), so the
-        # fail-closed fallback below keeps its OBSERVED_PASS-only-if-successful
-        # check.
-        continue-on-error: true
+        # Valid FAIL/BLOCKED verdicts return zero after writing proof.json.
+        # Unexpected verifier crashes remain red; fallback publishes BLOCKED.
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -184,12 +177,10 @@ jobs:
           valid = False
           try:
               candidate = json.loads(target.read_text(encoding="utf-8"))
-              # The verifier intentionally exits nonzero for valid BLOCKED/FAIL
-              # evidence. Preserve its specific reason; only OBSERVED_PASS
-              # requires a successful verifier step.
+              # Every valid verdict exits zero. Never trust a receipt left
+              # by a verifier that subsequently crashed.
               valid = trustworthy_shape(candidate) and (
-                  candidate["state"] != "OBSERVED_PASS"
-                  or os.environ.get("VERIFY_OUTCOME") == "success"
+                  os.environ.get("VERIFY_OUTCOME") == "success"
               )
           except (OSError, ValueError, TypeError, KeyError):
               pass
