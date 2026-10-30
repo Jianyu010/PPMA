@@ -9,8 +9,9 @@ accepts.
 
 Sign-offs are produced only by ``.github/workflows/manual-signoff.yml``: one owner dispatch per
 case, uploaded as an artifact named ``manual-signoff-<sha>-<platform>``. A document is evidence
-only when GitHub reports a digest for the artifact it came in and the bytes we read hash to it,
-so a sign-off cannot be forged by committing a file or by re-uploading someone else's.
+only when GitHub reports a digest matching the downloaded bytes **and** the artifact's Actions
+run resolves to the trusted main workflow (and owner for a sign-off). A PR workflow's matching
+digest is never sufficient to authenticate the producer.
 
 Fail-closed: anything missing, unauthenticated, unparseable or bound to another SHA is dropped,
 and a candidate with no authenticated document at all reports no rows rather than a partial
