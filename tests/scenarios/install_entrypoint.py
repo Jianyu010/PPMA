@@ -1011,6 +1011,8 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 candidate_phase.evidence = _evidence_ok(read)
                 if candidate_phase.evidence:
                     files = _with_flow(cserver, read, until)
+                else:
+                    problems.append("candidate required status evidence missing")
             except (UpgradeError, OSError, ValueError) as exc:
                 problems.append(f"the candidate ppma failed: {exc}")
             finally:
@@ -1118,6 +1120,8 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                                 rollback.evidence = _evidence_ok(read)
                                 if rollback.evidence:
                                     files = _with_flow(rserver, read, until)
+                                else:
+                                    problems.append("rollback required status evidence missing")
                             except (UpgradeError, OSError, ValueError) as exc:
                                 problems.append(f"the rollback ppma failed: {exc}")
                             finally:
@@ -1132,6 +1136,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 and candidate_phase.preserved
                 and candidate_phase.work_recorded
                 and candidate_phase.evidence
+                and rollback.evidence
                 and restore_ok
                 and not rproblems
                 and rollback.preserved
@@ -1183,7 +1188,14 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
             _write(output, files, log)
         except OSError:
             return declined
-        hard = not stalls and _settled_count(list(phases)) == 0
+        # Required §7.3 reads must complete on the installed candidate and, for a rollback,
+        # on the restored binary. Successful work alone cannot make absent evidence PASS.
+        hard = (
+            not stalls
+            and _settled_count(list(phases)) == 0
+            and candidate_phase.evidence
+            and (contract != "rollback" or rollback.evidence)
+        )
         if contract == "upgrade":
             predicates = [
                 stable.started and not record_problems,
