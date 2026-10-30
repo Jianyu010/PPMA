@@ -84,6 +84,8 @@ pointer and the complete immutable checkpoint namespace even for duplicate
 no-write events. A newer checkpoint appearing during CAS yields BLOCKED,
 not a false claim that the alias names the newest rollback point. The adapter has no HTTP transport
 or production caller and **does not move `latest-weekly-pass`**.
+The read callbacks now return the authenticated repository node ID **with each** pointer and checkpoint observation. The adapter rejects cross-repository reads, invalid IDs, changed pre-write snapshots, and post-write identity mismatch. Only explicit `TransportError`, `OSError`, or `HTTPException` are treated as ambiguous transport outcomes; callback signature/payload bugs and unrelated programming errors are not hidden. The production transport must implement this identity-and-error contract before wiring a writer.
+
 A CAS race, incomplete tag listing, unproved ancestry, stale checkpoint,
 missing approval, or unverifiable result is BLOCKED. A confirmed pointer
 is a rollback alias only, never release authorization.
