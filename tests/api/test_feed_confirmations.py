@@ -124,6 +124,19 @@ async def test_an_app_refusal_says_which_one(status: int, said: int) -> None:
 
 
 @pytest.mark.anyio
+async def test_ambiguous_confirmation_error_does_not_claim_the_action_was_not_sent() -> None:
+    apps = Apps()
+    apps.refuse = BridgeError("private transport error", 502)
+    async with _client(apps) as http:
+        response = await http.post(
+            "/_local/feed/01ASKED/confirm", json={"action": "allow", "digest": DIGEST}
+        )
+    assert response.status_code == 502
+    assert "may already have run" in response.json()["detail"]
+    assert "private" not in response.text
+
+
+@pytest.mark.anyio
 async def test_a_malformed_answer_never_reaches_the_app() -> None:
     apps = Apps()
     async with _client(apps) as http:

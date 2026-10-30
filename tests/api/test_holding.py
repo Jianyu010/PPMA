@@ -348,6 +348,47 @@ async def test_open_work_is_claimed_first_and_done_once_the_claim_wins(tmp_path:
 
 
 @pytest.mark.anyio
+async def test_repeat_claim_proposal_does_not_block_mission_after_success(tmp_path: Path) -> None:
+    def claim_and_dispatch(request: AskRequest) -> dict[str, Any]:
+        result = _dispatch_on_it(request)
+        if result.get("dispatch") is not None:
+            result["commands"] = [{**_fix(), "type": CLAIM, "args": {"work": WORK}}]
+        return result
+
+    agent = _agent(claim_and_dispatch)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await open_work(app)
+        claim = await _claim_of(app)
+        assert not await v0.records(app, "dispatches/")
+        await post(app, v0.outcome(claim, app="code"))
+        assert await v0.records(app, "dispatches/"), "mission starts on the won claim"
+        assert (await _types(app)).count(CLAIM) == 1
+
+
+@pytest.mark.anyio
+async def test_explicit_repeat_claim_does_not_replace_pending_or_won_claim(tmp_path: Path) -> None:
+    def claim_and_act(request: AskRequest) -> dict[str, Any]:
+        claim = {**_fix(), "type": CLAIM, "args": {"work": WORK}}
+        return v0.decide([claim, claim, _fix()])
+
+    agent = _agent(claim_and_act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await open_work(app)
+        claim = await _claim_of(app)
+        assert (await _types(app)).count(CLAIM) == 1
+        await post(app, opened())
+        assert (await _types(app)).count(CLAIM) == 1, "pending claim survives another wake"
+        await post(app, v0.outcome(claim, app="code"))
+        assert FIX in await _types(app), "successful claim lets the effect proceed"
+        assert (await _types(app)).count(CLAIM) == 1, "won claim is not issued again"
+        entry = await _commitment(app)
+        assert entry["hold"]["claim"] == claim.id
+        assert entry["hold"]["claim_state"] == "won"
+
+
+@pytest.mark.anyio
 async def test_a_lost_claim_starts_no_work_and_wakes_the_commander(tmp_path: Path) -> None:
     agent = _agent(act)
     async with v0.v0_backend(tmp_path, agent) as app:

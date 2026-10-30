@@ -506,8 +506,11 @@ modules and their record shapes; its §12 lists where the code deviates from the
   transitions in `core/surface/holding.py`; only the Core or the entry's own app sets it). The
   Commander withholds an effect bound to work the user or someone else holds, asks once about a
   soft hold of the user's, and claims open or handed-over work first through the app's
-  `holding: claim` tool (`core/commander/holding.py`); the claim's outcome wakes it. PPMA's own
-  checks and lookups bind no held work and are not checked. The owner pins `take_open` per app on
+  `holding: claim` tool (`core/commander/holding.py`); the claim's outcome wakes it. Explicit
+  claim proposals cannot replace a pending claim or re-claim work PPMA already holds;
+  this includes duplicate proposals within one decision (#2109).
+  PPMA's own checks and lookups bind no held work and are not checked. The owner pins `take_open`
+  per app on
   `/v0/spaces/{space}/holding` (`core/facade/holding_policy.py`).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
