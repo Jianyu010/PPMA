@@ -269,6 +269,43 @@ constant: a cold `uv tool install` of PPMA's dependency tree is minutes of downl
 240 s window expired under it on the gate box — three repeats at 240.29 s with 1.35 s of CPU,
 which read as a failed installer (#1284).
 
+### Weekly candidate upgrade and rollback drill (#2049)
+
+`install-clean/linux-upgrade` and `install-clean/linux-rollback` run
+`install_entrypoint.py::run_upgrade_case`: the same pre-fetched previous stable is installed into
+a fresh `HOME`, populated through the installed server's HTTP API and its own storage adapter
+(events in two spaces, a synthetic app credential, an unfinished import as pending work,
+unknown/pending/settled/unsent monetary obligations, an import, and a settings marker in
+`desktop.json`), and given an automatic checkpoint backup. The checkpoint is copied to a private
+path before the candidate starts, so later backup rotation cannot change the rollback input. Only
+non-secret export counts and synthetic balances are compared; tokens never enter evidence. Then the
+candidate — the entrypoint's own tree, pinned by the lane to `CANDIDATE_SHA`, handed over as
+`channel: nightly` with the commit in `PPMA_SCENARIO_CANDIDATE_SHA` — is installed over the same
+home by the candidate's own `scripts/install.sh`. The trusted lane resolves that SHA's exact build
+version with its GitHub credential and forwards only `PPMA_SCENARIO_CANDIDATE_VERSION`; the child
+needs no token when the tarball installer can record only a `+unknown` floor. The upgrade case
+stops there: the migrated
+candidate must hold every seeded space and record new work, and its version must strictly
+supersede the stable (an old stable re-installing cannot substitute). The rollback case then
+stops the candidate, reinstalls the previous stable into an isolated rollback home, and refuses
+the restore before it starts on a checkpoint that is corrupt, names a newer backup format or
+storage schema than the rollback binary reads, or was made by a different PPMA version. A passing
+rollback writes `rollback.json` beside the §7.3 files: the checkpoint, version/backup/schema
+digests, the recovery point, the exact row the rollback is supported on and the recovery
+instructions, with post-backup changes and untested platforms outside the promise. Missing or
+failed §7.3 evidence reads fail the case rather than becoming NOT_VERIFIED beside an OBSERVED_PASS;
+a rollback attempt never inherits the candidate's evidence files. Each case has a 20-minute
+attempt budget, so the runner's three repeats of both cases take at most 120 of the Weekly job's
+360 minutes, leaving 240 for other scenarios and soak/live. Within an attempt, each remaining
+install gets a fair share of the deadline and all three homes share one uv cache, so the rollback
+install is not a second cold download. Restore, schema, evidence, and money probes use the same
+remaining deadline. The physical
+Linux drill runs on the trusted-main Weekly lane only; until its receipt exists both cases stay
+probation and the lane stays report-only. Offline rehearsals and every refusal path run on a
+stateful loopback stub in `test_upgrade_entrypoint.py`, and the release-time `scripts/ci_upgrade.py`
+test gained the same rollback phase (with the same pure refusals, unit-tested in
+`tests/ci/test_ci_upgrade.py`).
+
 ### Missions cadence bridge (#1477, #1492 J/L)
 
 The generic `run` command now exists; newer main also supplies a zero-call fake row.

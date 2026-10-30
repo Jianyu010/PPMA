@@ -564,6 +564,11 @@ def _case_result(
             # A directory the workflow pre-fetched the stable release into (#1785); a path,
             # never a credential: the GitHub token that fetched it stays in the workflow.
             "PPMA_SCENARIO_STABLE_RELEASE",
+            # The lane-pinned candidate commit the upgrade/rollback drill installs (#2049);
+            # a 40-hex identity, not a credential.
+            "PPMA_SCENARIO_CANDIDATE_SHA",
+            # The trusted lane resolves this with its token; the child gets only the result.
+            "PPMA_SCENARIO_CANDIDATE_VERSION",
         )
         env = {key: os.environ[key] for key in allowed if key in os.environ}
         if backend == "fake":
