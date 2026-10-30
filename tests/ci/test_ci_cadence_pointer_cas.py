@@ -19,11 +19,22 @@ NODE = "R_kgDONeWJbw"
 
 
 class FakeCAS:
-    def __init__(self, *, pointer: str | None = A, lose_reply: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        pointer: str | None = A,
+        lose_reply: bool = False,
+        runtime_reply: bool = False,
+        newer_after_post: bool = False,
+    ) -> None:
         self.pointer = pointer
         self.lose_reply = lose_reply
+        self.runtime_reply = runtime_reply
+        self.newer_after_post = newer_after_post
+        self.refs = {OLD: A, NEW: B}
         self.posts: list[Mapping[str, Any]] = []
         self.rereads = 0
+        self.ref_reads = 0
 
     def post(self, payload: Mapping[str, Any]) -> None:
         self.posts.append(payload)
@@ -33,6 +44,10 @@ class FakeCAS:
         if actual != expected:
             raise ValueError("CAS conflict: concurrent writer won")
         self.pointer = update["afterOid"]
+        if self.newer_after_post:
+            self.refs["weekly-2026-11-02"] = C
+        if self.runtime_reply:
+            raise RuntimeError("transport response lost")
         if self.lose_reply:
             raise OSError("response lost after atomic commit")
 
@@ -40,11 +55,16 @@ class FakeCAS:
         self.rereads += 1
         return self.pointer
 
+    def read_refs(self) -> tuple[Mapping[str, str], bool]:
+        self.ref_reads += 1
+        return dict(self.refs), True
+
 
 def attempt(gh: FakeCAS, **overrides: Any) -> Decision:
     options: dict[str, Any] = {
         "post_graphql": gh.post,
         "read_pointer": gh.read,
+        "read_checkpoints": gh.read_refs,
         "repository_node_id": NODE,
         "proof": PROOF,
         "checkpoint_refs": {OLD: A, NEW: B},
@@ -102,7 +122,30 @@ def test_duplicate_event_never_writes() -> None:
     result = attempt(gh, current_pointer_sha=B)
     assert result.state == "PASS"
     assert gh.posts == []
-    assert gh.rereads == 0
+    assert gh.rereads == 1
+    assert gh.ref_reads == 1
+
+
+def test_no_write_snapshot_is_rechecked_before_pass() -> None:
+    gh = FakeCAS(pointer=C)
+    assert attempt(gh, current_pointer_sha=B).state == "BLOCKED"
+    assert gh.posts == []
+    assert gh.rereads == 1
+
+
+def test_newer_checkpoint_arriving_during_cas_blocks_latest_claim() -> None:
+    gh = FakeCAS(newer_after_post=True)
+    assert attempt(gh).state == "BLOCKED"
+    assert gh.pointer == B
+    assert len(gh.posts) == 1
+    assert gh.ref_reads == 1
+
+
+def test_runtime_transport_error_after_commit_is_rechecked() -> None:
+    gh = FakeCAS(runtime_reply=True)
+    assert attempt(gh).state == "PASS"
+    assert len(gh.posts) == 1
+    assert gh.rereads == 1
 
 
 @pytest.mark.parametrize(
