@@ -68,3 +68,28 @@ re-authenticates the Nightly and the run through the Actions API before it passe
 the published receipt and the API disagree. The **mutable** `latest-weekly-pass` pointer is
 still disconnected: `policy_approved` is fail-closed and no atomic expected-old-SHA primitive
 exists.
+
+## Atomic GraphQL CAS adapter (not connected to a workflow)
+
+GitHub's GraphQL `updateRefs` mutation accepts a `RefUpdate.beforeOid`
+precondition and applies the update atomically. The all-zero SHA means
+"the ref must not exist". This differs from REST `PATCH /git/refs`, which
+does not support an expected-old-SHA condition. Official schema:
+https://docs.github.com/en/graphql/reference/git#updaterefs
+
+`scripts/ci_cadence_pointer_cas.py` now constructs the exact one-ref
+`updateRefs` request, requires the existing monotonic proof planner to
+accept the candidate, attempts at most one mutation, and re-reads the
+pointer after an ambiguous response. The adapter has no HTTP transport
+or production caller and **does not move `latest-weekly-pass`**.
+A CAS race, incomplete tag listing, unproved ancestry, stale checkpoint,
+missing approval, or unverifiable result is BLOCKED. A confirmed pointer
+is a rollback alias only, never release authorization.
+
+Before enabling a writer, bind the adapter to an authenticated, trusted
+`weekly-checkpoint.yml` receipt, verify the repository node ID, complete
+immutable checkpoint namespace and commit ancestry through GitHub, use
+the workflow's `contents: write` token only in the observer, and test
+the real GraphQL schema/permission against a non-release disposable ref.
+Keep the current create-only checkpoint and release path unchanged until
+that evidence and the full remote checks are accepted.
