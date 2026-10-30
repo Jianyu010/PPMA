@@ -20,20 +20,14 @@ from scripts.ci_cadence_pointer import CAS_REQUIRED_REASON, plan_latest_weekly_p
 ZERO = "0" * 40
 POINTER = "refs/tags/latest-weekly-pass"
 _NODE = re.compile(r"[A-Za-z0-9_-]{8,256}\Z")
-_MUTATION = (
-    "mutation($input:UpdateRefsInput!){"
-    "updateRefs(input:$input){clientMutationId}}"
-)
+_MUTATION = "mutation($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}"
 
 
 def cas_request(
     *, repository_node_id: str, before_sha: str | None, after_sha: str
 ) -> dict[str, Any]:
     """Build exactly one atomic update; absent ref uses GitHub's zero-OID CAS."""
-    if (
-        not isinstance(repository_node_id, str)
-        or _NODE.fullmatch(repository_node_id) is None
-    ):
+    if not isinstance(repository_node_id, str) or _NODE.fullmatch(repository_node_id) is None:
         raise ValueError("invalid repository node id")
     if not isinstance(after_sha, str) or SHA.fullmatch(after_sha) is None:
         raise ValueError("invalid target SHA")
