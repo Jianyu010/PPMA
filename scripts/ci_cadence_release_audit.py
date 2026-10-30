@@ -159,17 +159,30 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         before = _read_weekly_pointer(gh)
         after = _read_weekly_pointer(gh)
         checkpoint = report["weekly_checkpoint"]
+        # Bracket the alias reads with a second full Weekly inventory.
+        # If the namespace changes or becomes unreadable, invalidate BOTH
+        # observations: retaining the old checkpoint would mislead consumers.
+        # No two separate GitHub reads form an atomic snapshot.
+        try:
+            refreshed = _read_weekly_checkpoint(gh)
+        except (OSError, ValueError, TypeError, KeyError):
+            report["weekly_checkpoint"] = {
+                "state": "BLOCKED",
+                "reason": "Weekly checkpoint rescan unavailable or malformed",
+            }
+            raise
+        if refreshed != checkpoint:
+            report["weekly_checkpoint"] = {
+                "state": "BLOCKED",
+                "reason": "Weekly checkpoint changed during inventory",
+            }
+            raise ValueError("Weekly checkpoint changed during inventory")
         if before != after:
             raise ValueError("Weekly pointer changed during inventory")
-        # Bracket the alias reads with a second full Weekly inventory. This
-        # also distinguishes an absent ref from a 404 caused by lost access.
-        # No two separate GitHub reads form an atomic snapshot.
-        if _read_weekly_checkpoint(gh) != checkpoint:
-            raise ValueError("Weekly checkpoint changed during inventory")
         if after is None:
             report["latest_weekly_pointer"] = {
                 "state": "BLOCKED",
-                "reason": "alias absent; no production CAS advancement observed",
+                "reason": "alias not observed (404); absence and CAS progress unverified",
             }
         elif checkpoint.get("state") != "RECORDED_UNVERIFIED":
             report["latest_weekly_pointer"] = {
