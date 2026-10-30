@@ -143,7 +143,7 @@ def test_invalid_or_unproved_input_never_calls_graphql(
 def test_malformed_cas_request_is_refused(
     before: str | None, after: str, node: str
 ) -> None:
-    with pytest.raises(ValueError, match="invalid|duplicate"):
+    with pytest.raises(ValueError, match=r"invalid|duplicate"):
         cas_request(repository_node_id=node, before_sha=before, after_sha=after)
 
 
