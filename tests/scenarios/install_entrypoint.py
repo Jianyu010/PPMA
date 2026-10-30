@@ -1032,10 +1032,11 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         rinstall_log = work / "rollback-install.log"
         restore_ok = False
         rproblems: list[str] = []
-        if contract == "rollback" and populated and steps[2]:
-            # A rollback attempt is judged on restored-binary evidence only; never inherit the
-            # candidate's files when rollback install, startup, or a required read fails.
+        if contract == "rollback":
+            # A rollback attempt is judged on restored-binary evidence only, including when the
+            # rollback phase is skipped after a candidate failure.
             files = {}
+        if contract == "rollback" and populated and steps[2]:
             rhome = work / "rollback-home"
             (rhome / "tmp").mkdir(parents=True)
             rcache = rhome / ".cache" / "ppma"

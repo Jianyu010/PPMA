@@ -846,6 +846,10 @@ def test_a_failed_candidate_step_writes_no_rollback_receipt(
     )
     assert receipt["steps"][2] is False
     assert not (tmp_path / "evidence" / "rollback.json").exists()
+    for name in ("status.json", "ledger.json", "feed.json"):
+        assert not (tmp_path / "evidence" / name).exists(), (
+            "candidate evidence leaked into a skipped rollback"
+        )
 
 
 @pytest.mark.usefixtures("loopback_only")
