@@ -218,6 +218,20 @@ jobs:
         id: check
         run: make check BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"
 
+      - name: Resolve the exact candidate build version
+        id: candidate-version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The scenario child gets no token; the trusted lane resolves the tarball's SHA here.
+          version=$(uv run --no-project --quiet --python 3.12 python -I \
+            src/ppma/common/version.py --source "$GITHUB_WORKSPACE" --repo "$GITHUB_REPOSITORY" \
+            --commit "$CANDIDATE_SHA" --ref "$CANDIDATE_SHA")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+)?$ ]] || {
+            echo "::error::candidate version is not an exact resolved build: $version"; exit 2; }
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
       # install-clean/linux-stable (#1785) installs the current stable release, but a case child
       # gets no GitHub token (runner.py) and the repo is private. So the job token resolves the
       # tag here with the installer's own rule (gh api, no git) and fetches its API tarball; the
@@ -285,6 +299,7 @@ jobs:
           PPMA_SCENARIO_STABLE_RELEASE: ${{ runner.temp }}/stable-release
           # The exact candidate the upgrade/rollback drill installs over the stable one (#2049).
           PPMA_SCENARIO_CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+          PPMA_SCENARIO_CANDIDATE_VERSION: ${{ steps.candidate-version.outputs.version }}
         run: |
           set -euo pipefail
           if [ -z "$SOAK_MODEL" ]; then

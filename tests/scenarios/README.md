@@ -253,7 +253,10 @@ a fresh `HOME`, populated through the installed server's HTTP API (events in two
 import, a settings marker in `desktop.json`), and given an automatic checkpoint backup; then the
 candidate — the entrypoint's own tree, pinned by the lane to `CANDIDATE_SHA`, handed over as
 `channel: nightly` with the commit in `PPMA_SCENARIO_CANDIDATE_SHA` — is installed over the same
-home by the candidate's own `scripts/install.sh`. The upgrade case stops there: the migrated
+home by the candidate's own `scripts/install.sh`. The trusted lane resolves that SHA's exact build
+version with its GitHub credential and forwards only `PPMA_SCENARIO_CANDIDATE_VERSION`; the child
+needs no token when the tarball installer can record only a `+unknown` floor. The upgrade case
+stops there: the migrated
 candidate must hold every seeded space and record new work, and its version must strictly
 supersede the stable (an old stable re-installing cannot substitute). The rollback case then
 stops the candidate, reinstalls the previous stable into an isolated rollback home, and refuses

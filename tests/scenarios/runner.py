@@ -567,6 +567,8 @@ def _case_result(
             # The lane-pinned candidate commit the upgrade/rollback drill installs (#2049);
             # a 40-hex identity, not a credential.
             "PPMA_SCENARIO_CANDIDATE_SHA",
+            # The trusted lane resolves this with its token; the child gets only the result.
+            "PPMA_SCENARIO_CANDIDATE_VERSION",
         )
         env = {key: os.environ[key] for key in allowed if key in os.environ}
         if backend == "fake":

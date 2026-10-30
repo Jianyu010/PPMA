@@ -80,6 +80,8 @@ RELEASE_ENV = "PPMA_SCENARIO_STABLE_RELEASE"
 """The pre-fetched release directory; a path, never a credential."""
 CANDIDATE_ENV = "PPMA_SCENARIO_CANDIDATE_SHA"
 """The lane-pinned candidate commit the workflow hands the drill (40 hex, not a credential)."""
+CANDIDATE_VERSION_ENV = "PPMA_SCENARIO_CANDIDATE_VERSION"
+"""The candidate build version the trusted lane resolves with its GitHub credential."""
 CANDIDATE_CHANNEL = "nightly"
 """The channel a SHA-pinned candidate install records: a nightly build of ``main``."""
 STABLE_TAG = re.compile(r"ppma-v(\d+\.\d+\.0)\Z")
@@ -683,13 +685,15 @@ def _settings_kept(home: Path) -> bool:
 
 
 def _installed_candidate(
-    home: Path, ref: str, stable_version: str
+    home: Path, ref: str, stable_version: str, expected_version: str | None
 ) -> tuple[Path | None, str | None]:
     """The installed candidate ``ppma`` and its version, or the problems with the install record.
 
     The candidate install must record the hand-over (channel ``nightly``, the exact ref), name a
     ``ppma`` inside the same home, and — the check old-stable-only confidence cannot substitute —
-    carry a version that strictly supersedes the stable it replaces (#2049).
+    carry a version that strictly supersedes the stable it replaces (#2049). A source tarball has
+    no git history and the child has no GitHub credential, so its installer records the floor
+    ``+unknown``; the trusted lane's independently resolved version supplies the build identity.
     """
     try:
         text = (home / ".config" / "ppma" / "desktop.json").read_text(encoding="utf-8")
@@ -702,9 +706,13 @@ def _installed_candidate(
         return None, f"the candidate install recorded channel {record.get('channel')!r}"
     if record.get("ref") != ref:
         return None, f"the candidate install recorded ref {record.get('ref')!r}, not {ref!r}"
-    version = record.get("version")
-    if not isinstance(version, str) or not version:
-        return None, f"the candidate install recorded no version: {version!r}"
+    recorded = record.get("version")
+    if not isinstance(recorded, str) or not recorded:
+        return None, f"the candidate install recorded no version: {recorded!r}"
+    unknown = recorded.endswith("+unknown")
+    version = expected_version if unknown and expected_version else recorded
+    if expected_version is not None and not unknown and recorded != expected_version:
+        return None, f"the candidate install recorded version {recorded}, not {expected_version}"
     if not supersedes(version, stable_version):
         return (
             None,
@@ -733,6 +741,17 @@ def _schema_of(ppma: Path, env: dict[str, str]) -> int | None:
     except (OSError, subprocess.SubprocessError):
         pass
     python = ppma.parent / "python"
+    if not python.is_file():
+        try:
+            shebang = ppma.read_text(encoding="utf-8").splitlines()[0]
+        except (OSError, UnicodeError, IndexError):
+            pass
+        else:
+            # A uv-tool launcher lives in ~/.local/bin; its shebang names the tool env's Python.
+            if shebang.startswith("#!"):
+                named = Path(shebang[2:].strip())
+                if named.is_file():
+                    python = named
     if python.is_file():
         try:
             done = subprocess.run(
@@ -863,12 +882,12 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                 for space in DRILL_SPACES:
                     server.post_events(space, "seeded", 3)
                 server.import_file(DRILL_SPACES[0])
-                # The checkpoint must capture everything committed so far: the marker is taken
-                # before the settle, and settling is the quiesce point a backup is recorded at
-                # (the real server reaches the same from its interval timer).
-                marked = datetime.now(UTC)
+                # The checkpoint must capture everything committed so far: take the cutoff only
+                # after every space has reached its quiesce point, or an earlier automatic backup
+                # can satisfy the wait while the last settles are still committing entries.
                 for space in DRILL_SPACES:
                     server.settle(space)
+                marked = datetime.now(UTC)
                 stable.before = {space: server.export(space) for space in DRILL_SPACES}
                 for space, snap in stable.before.items():
                     if reasons := seeded_enough(snap, imported=space == DRILL_SPACES[0]):
@@ -912,7 +931,7 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         candidate_version = None
         if cran:
             candidate_ppma, candidate_version = _installed_candidate(
-                home, candidate_ref, stable_version
+                home, candidate_ref, stable_version, os.environ.get(CANDIDATE_VERSION_ENV)
             )
             if candidate_ppma is None:
                 problems.append(str(candidate_version))
@@ -968,6 +987,10 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
         if contract == "rollback":
             rhome = work / "rollback-home"
             (rhome / "tmp").mkdir(parents=True)
+            rcache = rhome / ".cache" / "ppma"
+            rcache.mkdir(parents=True)
+            for archive in sorted((directory / "electron").glob("electron-v*.zip")):
+                shutil.copy2(archive, rcache / archive.name)
             renv = _environment(rhome)
             rsrc = work / "src-rollback"
             shutil.copytree(directory / "src", rsrc, symlinks=True)
@@ -997,59 +1020,72 @@ def run_upgrade_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str,
                     problems.append("rollback refused: " + "; ".join(rollback_problems))
                 else:
                     rdata = work / "rollback-data"
-                    done = subprocess.run(
-                        [str(rppma), "restore", str(checkpoint_copy), "--data-dir", str(rdata)],
-                        capture_output=True,
-                        text=True,
-                        timeout=300,
-                        env=renv,
-                    )
-                    if done.returncode != 0:
-                        problems.append(f"the rollback restore failed: {done.stderr[:300]}")
-                    else:
-                        restore_ok = True
-                        rserver = _Installed(
-                            rppma,
-                            data=rdata,
-                            backup=work / "rollback-backup",
-                            home=rhome,
-                            log=work / "rollback-serve.log",
+                    try:
+                        done = subprocess.run(
+                            [str(rppma), "restore", str(checkpoint_copy), "--data-dir", str(rdata)],
+                            capture_output=True,
+                            text=True,
+                            timeout=300,
                             env=renv,
                         )
-                        try:
-                            rserver.start()
-                            rollback.entered = True
-                            rollback.started = True
-                            rollback.preserved = True
-                            for space in DRILL_SPACES:
-                                if lost := missing(stable.before[space], rserver.export(space)):
-                                    problems.append(
-                                        f"the rollback lost in {space}: {', '.join(lost)}"
-                                    )
-                                    rollback.preserved = False
-                            marker = _drill_event(DRILL_SPACES[0], "after_rollback")
-                            _post_known(rserver, DRILL_SPACES[0], marker)
-                            rollback.work_posted = True
-                            rserver.settle(DRILL_SPACES[0])
-                            rollback.work_recorded = (
-                                str(marker["id"]) in rserver.export(DRILL_SPACES[0]).events
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        problems.append(f"the rollback restore failed: {exc}")
+                    else:
+                        if done.returncode != 0:
+                            problems.append(f"the rollback restore failed: {done.stderr[:300]}")
+                        else:
+                            restore_ok = True
+                            rserver = _Installed(
+                                rppma,
+                                data=rdata,
+                                backup=work / "rollback-backup",
+                                home=rhome,
+                                log=work / "rollback-serve.log",
+                                env=renv,
                             )
-                            if not rollback.work_recorded:
-                                problems.append("the rollback did not record new work")
-                            rollback.hold(rserver, stalls, until, "rollback")
-                            read = _evidence(rserver, until)
-                            if isinstance(read["status.json"], dict) and read["status.json"]:
-                                files = _with_flow(rserver, read, until)
-                        except (UpgradeError, OSError, ValueError) as exc:
-                            problems.append(f"the rollback ppma failed: {exc}")
-                        finally:
                             try:
-                                rserver.stop()
-                            except UpgradeError as exc:
-                                problems.append(str(exc))
+                                rserver.start()
+                                rollback.entered = True
+                                rollback.started = True
+                                rollback.preserved = True
+                                for space in DRILL_SPACES:
+                                    if lost := missing(stable.before[space], rserver.export(space)):
+                                        problems.append(
+                                            f"the rollback lost in {space}: {', '.join(lost)}"
+                                        )
+                                        rollback.preserved = False
+                                marker = _drill_event(DRILL_SPACES[0], "after_rollback")
+                                _post_known(rserver, DRILL_SPACES[0], marker)
+                                rollback.work_posted = True
+                                rserver.settle(DRILL_SPACES[0])
+                                rollback.work_recorded = (
+                                    str(marker["id"]) in rserver.export(DRILL_SPACES[0]).events
+                                )
+                                if not rollback.work_recorded:
+                                    problems.append("the rollback did not record new work")
+                                rollback.hold(rserver, stalls, until, "rollback")
+                                read = _evidence(rserver, until)
+                                if isinstance(read["status.json"], dict) and read["status.json"]:
+                                    files = _with_flow(rserver, read, until)
+                            except (UpgradeError, OSError, ValueError) as exc:
+                                problems.append(f"the rollback ppma failed: {exc}")
+                            finally:
+                                try:
+                                    rserver.stop()
+                                except UpgradeError as exc:
+                                    problems.append(str(exc))
             steps.append(rran and rppma is not None and restore_ok)
             steps.append(rollback.work_posted)
-            if manifest is not None and not rollback_problems:
+            recovery_proved = (
+                populated
+                and candidate_phase.preserved
+                and candidate_phase.work_recorded
+                and restore_ok
+                and rollback.preserved
+                and rollback.started
+                and rollback.work_recorded
+            )
+            if manifest is not None and not rollback_problems and recovery_proved:
                 receipt = rollback_receipt(
                     rollback_version=stable_version,
                     checkpoint=str(stable.checkpoint.get("copy")) if stable.checkpoint else "",

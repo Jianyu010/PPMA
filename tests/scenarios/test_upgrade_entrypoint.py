@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import socket
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -400,10 +401,109 @@ def _run(
     else:
         monkeypatch.setenv(install_entrypoint.RELEASE_ENV, str(release))
     monkeypatch.setenv(install_entrypoint.CANDIDATE_ENV, SHA)
+    expected = candidate / "stub-version"
+    monkeypatch.setenv(
+        install_entrypoint.CANDIDATE_VERSION_ENV,
+        expected.read_text() if expected.is_file() else CANDIDATE_VERSION,
+    )
     monkeypatch.setattr(install_entrypoint, "CANDIDATE_ROOT", candidate)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-live-row-key")
     case = Case.model_validate(_read_yaml(case_yaml)).model_dump(mode="json")
     return install_entrypoint.run_upgrade_case(case, _context(tmp_path))
+
+
+def test_the_candidate_version_comes_from_the_trusted_lane_for_a_tarball(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    ppma = home / ".local" / "bin" / "ppma"
+    ppma.parent.mkdir(parents=True)
+    ppma.write_text("")
+    ppma.chmod(0o755)
+    config = home / ".config" / "ppma" / "desktop.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps(
+            {
+                "ppma": str(ppma),
+                "install": {"channel": "nightly", "ref": SHA, "version": "0.1.0+unknown"},
+            }
+        )
+    )
+    assert install_entrypoint._installed_candidate(
+        home, SHA, STABLE_VERSION, CANDIDATE_VERSION
+    ) == (ppma, CANDIDATE_VERSION)
+
+
+def test_the_schema_probe_reads_a_uv_tool_launchers_interpreter(tmp_path: Path) -> None:
+    ppma = tmp_path / "bin" / "ppma"
+    ppma.parent.mkdir()
+    ppma.write_text(f"#!{sys.executable}\nraise SystemExit(2)\n")
+    ppma.chmod(0o755)
+    assert install_entrypoint._schema_of(ppma, {"PYTHONPATH": str(REPO / "src")}) == 2
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_failed_restore_writes_no_rollback_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = subprocess.run
+
+    def fail_restore(command: list[str], **kwargs: Any) -> Any:
+        if len(command) > 1 and command[1] == "restore":
+            return SimpleNamespace(returncode=1, stdout="", stderr="restore failed")
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fail_restore)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        ROLLBACK_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert receipt["steps"][3:] == [False, False]
+    assert not (tmp_path / "evidence" / "rollback.json").exists()
+    assert (
+        "the rollback restore failed: restore failed"
+        in (tmp_path / "evidence" / "log.txt").read_text()
+    )
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_an_unproven_candidate_writes_no_rollback_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run(
+        tmp_path,
+        monkeypatch,
+        ROLLBACK_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path, version=STABLE_VERSION),
+    )
+    assert not (tmp_path / "evidence" / "rollback.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_restore_timeout_is_a_failed_attempt_with_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = subprocess.run
+
+    def timeout_restore(command: list[str], **kwargs: Any) -> Any:
+        if len(command) > 1 and command[1] == "restore":
+            raise subprocess.TimeoutExpired(command, 300)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", timeout_restore)
+    receipt = _run(
+        tmp_path,
+        monkeypatch,
+        ROLLBACK_YAML,
+        release=_release(tmp_path),
+        candidate=_candidate(tmp_path),
+    )
+    assert receipt["steps"][3:] == [False, False]
+    assert not (tmp_path / "evidence" / "rollback.json").exists()
+    assert "the rollback restore failed:" in (tmp_path / "evidence" / "log.txt").read_text()
 
 
 @pytest.mark.usefixtures("loopback_only")
