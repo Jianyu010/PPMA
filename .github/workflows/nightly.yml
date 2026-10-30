@@ -1045,6 +1045,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
+          # #2067: a night dispatched by hp-laptop's timer carries `night=true`; the streak
+          # counts only scheduled nights, never `Nightly (by hand)`.
+          NIGHT: ${{ inputs.night }}
           PREFLIGHT_SUMMARY: ${{ needs.preflight.outputs.summary }}
           SOAK_SUMMARY: ${{ needs.soak.outputs.summary }}
           LIVE_SUMMARY: ${{ needs.live.outputs.summary }}
