@@ -97,7 +97,7 @@ def test_exact_server_atomic_precondition_and_no_rest_patch() -> None:
     assert result.state == "PASS"
     assert gh.pointer == B
     assert gh.rereads == 3
-    assert gh.ref_reads == 2
+    assert gh.ref_reads == 3
     assert len(gh.posts) == 1
     payload = gh.posts[0]
     assert "updateRefs" in payload["query"]
@@ -137,7 +137,7 @@ def test_duplicate_event_never_writes() -> None:
     assert result.state == "PASS"
     assert gh.posts == []
     assert gh.rereads == 2
-    assert gh.ref_reads == 1
+    assert gh.ref_reads == 2
 
 
 def test_no_write_snapshot_is_rechecked_before_pass() -> None:
@@ -152,7 +152,7 @@ def test_newer_checkpoint_arriving_during_cas_blocks_latest_claim() -> None:
     assert attempt(gh).state == "BLOCKED"
     assert gh.pointer == B
     assert len(gh.posts) == 1
-    assert gh.ref_reads == 2
+    assert gh.ref_reads == 3
 
 
 def test_runtime_transport_error_after_commit_is_rechecked() -> None:
@@ -299,6 +299,42 @@ def test_duplicate_confirmation_race_is_blocked_without_write() -> None:
     # Inject a competing writer at that first listing instead.
     def racing_refs() -> tuple[str, Mapping[str, str], bool]:
         gh.pointer = C
+        return gh.read_node, dict(gh.refs), True
+
+    result = attempt(gh, current_pointer_sha=B, read_checkpoints=racing_refs)
+    assert result.state == "BLOCKED"
+    assert gh.posts == []
+
+
+def test_new_checkpoint_between_confirmation_namespace_reads_blocks() -> None:
+    gh = FakeCAS()
+    reads = 0
+
+    def racing_refs() -> tuple[str, Mapping[str, str], bool]:
+        nonlocal reads
+        reads += 1
+        # First read precedes the write; a new checkpoint appears only
+        # at the second confirmation read.
+        if reads == 3:
+            gh.refs["weekly-2026-11-02"] = C
+        return gh.read_node, dict(gh.refs), True
+
+    result = attempt(gh, read_checkpoints=racing_refs)
+    assert result.state == "BLOCKED"
+    assert "checkpoint namespace changed during post-CAS confirmation" in result.reason
+    assert gh.pointer == B
+    assert len(gh.posts) == 1
+
+
+def test_duplicate_no_write_namespace_race_blocks() -> None:
+    gh = FakeCAS(pointer=B)
+    reads = 0
+
+    def racing_refs() -> tuple[str, Mapping[str, str], bool]:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            gh.refs["weekly-2026-11-02"] = C
         return gh.read_node, dict(gh.refs), True
 
     result = attempt(gh, current_pointer_sha=B, read_checkpoints=racing_refs)
