@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from email.message import Message
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -112,7 +113,7 @@ def test_http_error_closes_response_and_redacts_receipt(
 ) -> None:
     out = tmp_path / "http-error.json"
     body = BytesIO(b"secret-must-not-appear")
-    error = HTTPError("https://api.github.com/graphql", 403, "denied", {}, body)
+    error = HTTPError("https://api.github.com/graphql", 403, "denied", Message(), body)
     monkeypatch.setenv("GITHUB_TOKEN", "secret-must-not-appear")
     monkeypatch.setattr("sys.argv", ["probe", "--repo", REPO, "--out", str(out)])
     with patch("scripts.ci_cadence_pointer_probe._query", side_effect=error):
