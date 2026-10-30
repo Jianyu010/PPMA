@@ -87,3 +87,40 @@ outside the workspace.
 - Phase 2 — a deterministic executor that pushes the branch and opens a draft PR after the
   owner's confirmation, with a scoped token, and the connector tools it needs — is not decided
   here.
+
+
+## Amendment 1 — Native tools for every mission (2026-10-30, #1466)
+
+Owner-directed change: task execution is general, not reserved for code checkouts. A PPT
+mission returned HTML plus an unexecuted generator because the five-tool allowlist excluded
+shell. The owner explicitly requested removal of that task-level restriction for all missions.
+
+This supersedes decision 3 and the execution-opt-in part of decision 1. Every Claude Code
+mission uses `--tools default`, with named headless approvals for Bash/PowerShell, file and
+notebook editing, web fetch/search and native delegation. `default` is a tool-selection preset,
+not an allow rule; an unanchored `*` allow rule is also invalid. The adapter supplies named
+approvals without `bypassPermissions`, so managed CLI deny rules remain effective. Tools added
+by future CLI versions may require an adapter approval update; availability and provider web
+support are owned by the installed engine, not promised universally by PPMA.
+
+`PPMA_MISSION_CODE` retains its on/off parsing and default, but now controls only the shallow
+clone, local branch and automatic patch/commit collection. Archive exports and empty workspaces
+can execute scripts and install dependencies in the workspace without that switch. Repository
+approval still controls which owner files are staged, not which tools the engine exposes.
+
+The existing Missions -> HyperAgent Harness call path is sufficient. Do not remove Missions'
+workspace, lifecycle, budget, cancellation or staging responsibilities. Do not assume all
+third-party CLIs provide equivalent isolation: Claude uses PPMA's outer confined process;
+Codex retains workspace-write mode and that outer wall; OpenCode retains its build agent and
+outer wall. Unsupported sandbox hosts still fail closed unless the owner already selected the
+existing unsandboxed mode. No new permission to disable isolation is implied.
+
+Core's inference asks remain tool-free except attachment reads. Host MCP servers, executable
+hooks and settings are not imported into missions: native execution is not authorization to
+inherit unrelated host integrations or credentials. Clearance, provenance, Core proposal review
+and owner-confirmed publication remain unchanged. Native shell/network capability does not
+itself enforce application effect policy; PPMA still does not provision publication credentials.
+
+Validation uses fake subprocesses for invocation and capability regression tests. Actual PPT
+and web generation, runtime availability and stop/revoke require separate live acceptance;
+offline success does not establish that an arbitrary model completed those tasks.

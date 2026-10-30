@@ -123,6 +123,26 @@ _MAX_NAME = 100
 INLINE_TEXT = 256 * 1024
 """Bytes of attachment text one prompt carries inline, in total; past it a text file is Read."""
 
+_NATIVE_TOOL_APPROVALS = (
+    "Bash",
+    "PowerShell",
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "NotebookEdit",
+    "WebFetch",
+    "WebSearch",
+    "Agent",
+    "Task",
+)
+"""Headless approvals for native work tools, not a tool availability filter (#1466).
+``--tools default`` selects the CLI's tools; neither ``default`` nor ``*`` is a valid
+all-tools allow rule. Managed deny rules and the outer mission sandbox still apply.
+Host MCP servers, hooks and settings are deliberately not inherited.
+"""
+
 _PROVIDER_SETTINGS_ENV = frozenset(
     {
         "ANTHROPIC_API_KEY",
@@ -394,7 +414,8 @@ class ClaudeCodeAgent:
         if live:  # the session's input stays open for the mission's live input (#279)
             argv += ["--input-format", "stream-json"]
         if self._tools:
-            argv += ["--allowedTools", tools, "--add-dir", str(workdir)]
+            approvals = ",".join(_NATIVE_TOOL_APPROVALS) if "default" in self._tools else tools
+            argv += ["--allowedTools", approvals, "--add-dir", str(workdir)]
         elif with_files:
             argv += ["--add-dir", str(workdir)]
         if isinstance(request.shape, JsonShape) and _native_json_schema(

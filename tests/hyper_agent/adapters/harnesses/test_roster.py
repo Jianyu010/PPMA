@@ -709,8 +709,8 @@ async def test_decide_capabilities_follow_check_in_and_are_vendor_free() -> None
 
     source.candidates = [_cli("claude-code"), _openai()]
     files_only = await harness.capabilities(frozenset({"general"}))
-    assert "easy: can read and edit files; no command execution" in files_only
-    assert "hard: can read and edit files; no command execution" in files_only
+    assert "easy: can read and edit files and run commands; native web tools" in files_only
+    assert "hard: can read and edit files and run commands; native web tools" in files_only
     assert "persistent artifact store" in files_only
     assert "historical capability failures" in files_only
     assert "does not require a repository checkout" in files_only
@@ -738,7 +738,7 @@ async def test_decide_capabilities_name_the_approved_repositories() -> None:
     assert "owner-approved repository" in hint
     assert "`repo/`" in hint
     assert "owner/repo" in hint
-    assert "cannot commit, push" in hint
+    assert "no Git history or credentials" in hint
     plain, _ = _harness(FixedSource([_cli("claude-code")]))
     without = await plain.capabilities(frozenset({"general"}))
     assert "owner/repo" not in without
@@ -752,13 +752,13 @@ async def test_code_capabilities_advertise_local_commits_but_no_push() -> None:
     harness, _ = _harness(source, repos=("owner/repo",), code=True)
     hint = await harness.capabilities(frozenset({"general"}))
     assert "shallow clone" in hint
-    assert "run commands and make local commits" in hint
+    assert "and make local commits on a `mission/" in hint
     assert "cannot push" in hint
 
     read_only, _ = _harness(FixedSource([_cli("claude-code")]), repos=("owner/repo",))
     plain = await read_only.capabilities(frozenset({"general"}))
-    assert "no command execution" in plain
-    assert "cannot commit, push" in plain
+    assert "can read and edit files and run commands" in plain
+    assert "no Git history or credentials" in plain
     assert "run commands and make local commits" not in plain
 
 
@@ -779,15 +779,14 @@ async def test_code_capabilities_name_the_fallback_as_command_capable() -> None:
 
 @pytest.mark.anyio
 async def test_decide_capabilities_report_the_chosen_engine_at_each_difficulty() -> None:
-    # F1: hard/medium prefer a file-only engine over a command-capable engine,
-    # while easy chooses the command-capable one. Never promise the union.
+    # #1466: both native CLI engines can execute; only advertise their actual capabilities.
     source = FixedSource([_cli("claude-code"), _cli("codex")])
     harness, _ = _harness(source)
     hint = await harness.capabilities(frozenset({"general"}))
     assert "easy: can read and edit files and run commands" in hint
-    assert "medium: can read and edit files; no command execution" in hint
-    assert "hard: can read and edit files; no command execution" in hint
-    assert "medium: can read and edit files and run commands" not in hint
+    assert "medium: can read and edit files and run commands; native web tools" in hint
+    assert "hard: can read and edit files and run commands; native web tools" in hint
+    assert "medium: can read and edit files and run commands" in hint
 
 
 @pytest.mark.anyio
@@ -822,7 +821,7 @@ async def test_decide_capabilities_qualify_the_engine_when_clearances_change_ran
     harness, _ = _harness(source)
     hint = await harness.capabilities(frozenset({"general"}))
     assert "medium: depends on mission sensitivity" in hint
-    assert "can read and edit files; no command execution" in hint
+    assert "can read and edit files and run commands; native web tools" in hint
     assert "can read and edit files and run commands" in hint
     assert "the selected tool capability is not guaranteed until dispatch" in hint
     assert ") OR (" in hint
@@ -855,7 +854,7 @@ async def test_decide_capabilities_describe_each_configured_fallback() -> None:
     workspace_hint = await with_fallback(workspace).capabilities(frozenset({"health"}))
     assert "fallback can read and edit workspace files" in workspace_hint
     assert "subject to its own clearance" in workspace_hint
-    assert "not run commands" in workspace_hint
+    assert "workspace files and run commands" in workspace_hint
 
     url_only = AskHarness(RecordingAgent("url"), clock=now)
     url_hint = await with_fallback(url_only).capabilities(frozenset({"health"}))

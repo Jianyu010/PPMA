@@ -910,6 +910,22 @@ def test_a_mission_agent_gets_its_tools_pre_approved_in_its_workspace(tmp_path: 
     assert runner.invocations[0].cwd == tmp_path
 
 
+def test_native_mission_tools_can_execute_without_a_repository(tmp_path: Path) -> None:
+    """#1466: native tools are available and executable in an empty mission workspace."""
+    runner = StubRunner([_ok(_result(text="fine"))])
+    agent = _agent(runner, cwd=tmp_path, tools=("default",))
+    asyncio.run(agent.ask(_request(TextShape())))
+    argv = list(runner.invocations[0].argv)
+    assert argv[argv.index("--tools") + 1] == "default"
+    approvals = set(argv[argv.index("--allowedTools") + 1].split(","))
+    assert {"Bash", "PowerShell", "Read", "Edit", "Write", "WebFetch", "WebSearch"} <= approvals
+    assert "default" not in approvals  # A tool preset is not a permission rule.
+    assert "*" not in approvals  # CLI allow rules do not support an unanchored wildcard.
+    assert "--strict-mcp-config" in argv
+    assert "--dangerously-skip-permissions" not in argv
+    assert runner.invocations[0].cwd == tmp_path
+
+
 def test_a_host_sessions_variables_never_reach_an_agent_process() -> None:
     # #586: a sidecar started from a Claude Code session inherits its variables, among them a
     # messaging token for the host and a flag saying a host refreshes auth.

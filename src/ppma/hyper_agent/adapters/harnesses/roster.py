@@ -457,7 +457,7 @@ class RosterHarness:
         ``owner/name`` repositories the owner approved for checkout (#862): a mission whose work
         names one gets its tracked revision staged at ``repo/`` in its workspace. ``code`` (owner
         opt-in, ``PPMA_MISSION_CODE=on``) stages that checkout as a shallow clone with its own
-        ``.git`` and grants Bash, so the mission can run commands and commit locally; it still
+        ``.git`` so the mission can commit locally; native tools do not require a checkout. It still
         holds no credentials and cannot push. ``money`` is the owner's admission policy, handed
         to the harness this one makes for a dispatch so its ask carries the ledger's terms
         (#157). ``live`` declares the deployment's live input (#279): a dispatch on a streaming
@@ -533,12 +533,12 @@ class RosterHarness:
                     if isinstance(self._fallback, WorkspaceHarness):
                         ability = (
                             "no checked-in engine qualifies; the fallback can read and edit "
-                            "workspace files (subject to its own clearance)"
+                            "workspace files and run commands (subject to its own clearance)"
                         )
                         ability += (
                             " and, in an approved repository, run commands and commit locally"
                             if self._code and self._repos
-                            else ", but not run commands"
+                            else ""
                         )
                     elif isinstance(self._fallback, AskHarness):
                         ability = (
@@ -565,10 +565,8 @@ class RosterHarness:
                     ability = "can research and draft only; no file editing or commands"
                 elif picked.kind == "claude-code":
                     ability = (
-                        "can read and edit files and, in an owner-approved repository, run "
-                        "commands and make local commits; cannot push or open a pull request"
-                        if self._code and self._repos
-                        else "can read and edit files; no command execution"
+                        "can read and edit files and run commands; native web tools are available "
+                        "where the selected engine supports them"
                     )
                 else:
                     ability = "can read and edit files and run commands"
@@ -599,7 +597,8 @@ class RosterHarness:
             if self._repos and self._code
             else " A mission whose work names an owner-approved repository starts with that "
             "repository's tracked files staged at `repo/`, which it may read and edit; it holds "
-            "no credentials, so it cannot commit, push or open a pull request. Approved "
+            "no Git history or credentials; existing history and automatic patch collection "
+            "require code checkout mode. Publication requires separate owner approval. Approved "
             f"repositories: {', '.join(self._repos)}."
             if self._repos
             else " Mission workspaces start empty: no repository checkout, GitHub credentials "

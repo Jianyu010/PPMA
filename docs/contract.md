@@ -764,10 +764,16 @@ to the existing bootstrap settings when it starts a sidecar; explicit environmen
 These fields do not disable isolation, enable managed Missions or authorize publishing.
 The backend still validates the Git worktrees; restart it after editing desktop settings.
 
-`PPMA_MISSION_CODE` (`on|off`, default `off`) lets a mission execute in an approved checkout
-(#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git
-identity and a `mission/<dispatch>` branch, and the harness tool scope gains `Bash` for a
-workspace that holds a `.git`. The clone has no remote and no credentials: the mission may run
+Claude Code missions use the CLI default native tools, including shell execution and supported
+web tools, in every workspace (#1466, ADR-0047 Amendment 1). No Git checkout or per-task switch
+is required. Dependencies must be installed inside the workspace (for example a local virtual
+environment); host runtimes, network access and provider web support are not guaranteed.
+Core inference stays tool-free except attachment reading. Host MCP servers, hooks and settings
+are not inherited; the existing outer sandbox, clearance, deadlines and Core review still apply.
+
+`PPMA_MISSION_CODE` (`on|off`, default `off`) controls Git staging and patch collection in an
+approved checkout (#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git
+identity and a `mission/<dispatch>` branch. Native tools are independent of this setting. The clone has no remote and no credentials: the mission may run
 commands and commit locally, but cannot push or open a pull request. After the run PPMA collects
 `mission.patch` (the work tree against the clone's base, untracked files included),
 `mission-base.txt` (the base commit) and `mission-commits.txt` as artifacts, so the result stays a
