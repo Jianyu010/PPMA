@@ -126,15 +126,24 @@ def collect(
     receipts: list[dict[str, Any]] = []
     signoffs: list[dict[str, Any]] = []
     digests: list[str] = []
-    for artifact in list(listed)[:MAX_ARTIFACTS]:
-        name = artifact.get("name")
+    # Filter by name before the cap: a repository's recent artifacts are mostly other lanes',
+    # and truncating first would quietly hide a candidate's own evidence.
+    named = [
+        artifact
+        for artifact in listed
+        if isinstance(artifact.get("name"), str)
+        and (
+            artifact["name"].startswith(RECEIPT_PREFIX)
+            or _name_matches(artifact["name"], frozen_sha)
+        )
+    ]
+    for artifact in named[:MAX_ARTIFACTS]:
+        name = str(artifact["name"])
         url = artifact.get("archive_download_url")
         claimed = artifact.get("digest")
-        if not isinstance(name, str) or not isinstance(url, str) or artifact.get("expired") is True:
+        if not isinstance(url, str) or artifact.get("expired") is True:
             continue
         is_receipt = name.startswith(RECEIPT_PREFIX)
-        if not is_receipt and not _name_matches(name, frozen_sha):
-            continue
         try:
             payload = fetch(url)
         except (urllib.error.URLError, OSError, TimeoutError):
