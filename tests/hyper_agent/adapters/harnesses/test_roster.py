@@ -1090,6 +1090,57 @@ async def test_an_unchecked_cli_does_not_make_a_capped_dispatch_a_refusal() -> N
 
 
 @pytest.mark.anyio
+async def test_a_slot_the_choice_would_discard_does_not_defeat_the_refusal() -> None:
+    """#2118 review F1: the refusal asks the same question the choice does.
+
+    An ``openai`` slot that nobody checked in can bound one attempt on paper, but ``choose``
+    never picks it. Counting it as servable made the capped dispatch fall through to the
+    fallback, which then refuses at its own edge and records a model failure against an engine
+    that was never asked.
+    """
+    agent = RecordingAgent("never-asked")
+    source = FixedSource([_cli("claude-code"), _openai(agent=agent, checked_in=False)])
+    harness, fallback = _harness_with_money(source)
+    result = await harness.run(_costed())
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert agent.requests == []
+    assert fallback.ran == [], "the capped envelope is not handed to the fallback"
+
+
+@pytest.mark.anyio
+async def test_a_slot_uncleared_for_the_sensitivity_does_not_defeat_the_refusal() -> None:
+    """#2118 review F1: an uncleared slot is one the choice discards, so it is not servable."""
+    source = FixedSource(
+        [
+            _cli("claude-code"),
+            _openai(checked_in=True, trust=EngineTrust.of(TrustLevel.CLOUD)),
+        ]
+    )
+    harness, fallback = _harness_with_money(source)
+    result = await harness.run(_costed(sensitivity=frozenset({"personal"})))
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert fallback.ran == []
+
+
+@pytest.mark.anyio
+async def test_a_cli_uncleared_for_the_sensitivity_is_not_a_cost_refusal() -> None:
+    """#2118 review F1: a trust mismatch is not a ceiling no engine can honour.
+
+    The only checked-in engine cannot see this dispatch's labels, so ``choose`` picks nothing and
+    the fallback answers — as it did before the ceiling existed. Reporting BUDGET_EXCEEDED here
+    blamed the cost ceiling for a trust decision.
+    """
+    cloud_cli = _cli("claude-code", trust=EngineTrust.of(TrustLevel.CLOUD))
+    harness, fallback = _harness_with_money(FixedSource([cloud_cli]))
+    result = await harness.run(_costed(sensitivity=frozenset({"personal"})))
+
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert len(fallback.ran) == 1
+
+
+@pytest.mark.anyio
 async def test_a_text_only_gateway_keeps_its_fallback_route_under_a_ceiling() -> None:
     """#807's rule already excludes it and the fallback answers; #2118 does not change that."""
     own = StubHarness()

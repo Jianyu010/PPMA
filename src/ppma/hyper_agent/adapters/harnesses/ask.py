@@ -408,13 +408,16 @@ def _usage_note(error: InferenceError | None) -> str:
     """The log's own statement about the usage above, so "unknown" is never read as "free".
 
     A failure that never reached an engine (``error`` is ``None``: a spent wall budget, an
-    envelope with no instructions) reports nothing here, because nothing was asked and no figure
-    is missing. One that did names either the tokens it reported or that it reported none.
+    envelope with no instructions; or one with ``calls == 0``: a trust refusal, an unverifiable
+    cap, a preflight budget) reports nothing here, because nothing was asked and no figure is
+    missing. One that did names either the tokens it reported or that it reported none.
+    ``Usage()`` is the port's "nobody said", never a measured zero, so it takes the second
+    sentence rather than reporting 0 input and 0 output tokens.
     """
-    if error is None:
+    if error is None or error.calls == 0:
         return ""
     usage = error.usage
-    if usage is None:
+    if usage is None or usage == Usage():
         return "; the engine reported no usage for this failure"
     return (
         f"; the engine reported {usage.input_tokens} input and {usage.output_tokens} output "

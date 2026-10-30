@@ -212,6 +212,27 @@ class RosterSource(Protocol):
     async def dispatch_candidates(self) -> Sequence[Candidate]: ...
 
 
+def usable_candidates(
+    candidates: Sequence[Candidate], sensitivity: frozenset[str] | None
+) -> list[Candidate]:
+    """The candidates ``choose`` may pick from: checked in, available, cleared, known kind (#2118).
+
+    Named and shared rather than inlined, so the refusal in ``run`` asks the same question the
+    choice does (review F1): a candidate this drops is never chosen, so it must not be able to
+    keep a capped dispatch from being refused either — that mismatch sent the capped envelope to
+    the fallback, and a trust mismatch was reported as a cost refusal.
+    """
+    labels = SENSITIVE if sensitivity is None else frozenset(sensitivity)
+    return [
+        candidate
+        for candidate in candidates
+        if candidate.checked_in
+        and candidate.available
+        and not candidate.trust.missing(labels)
+        and (candidate.kind in CLI_KINDS or candidate.kind in _URL_KINDS)
+    ]
+
+
 def choose(
     candidates: Sequence[Candidate],
     difficulty: str,
@@ -237,15 +258,7 @@ def choose(
     follows the new dispatch.
     """
     level = difficulty if difficulty in _EFFORT else "medium"
-    labels = SENSITIVE if sensitivity is None else frozenset(sensitivity)
-    usable = [
-        candidate
-        for candidate in candidates
-        if candidate.checked_in
-        and candidate.available
-        and not candidate.trust.missing(labels)
-        and (candidate.kind in CLI_KINDS or candidate.kind in _URL_KINDS)
-    ]
+    usable = usable_candidates(candidates, sensitivity)
     preferred = _preferred(usable, level, preferred_engine, preferred_trust_generation)
     if preferred is not None:
         return preferred
@@ -668,20 +681,22 @@ class RosterHarness:
         """
         candidates = await self._source.dispatch_candidates()
         cost_admitted = self._admits_cost(envelope)
+        # The same set the choice is made from, so "nothing can serve this" means exactly that and
+        # not "an engine the choice would have discarded exists" (review F1). A candidate that is
+        # unchecked, unavailable or uncleared for this sensitivity is not one the roster would have
+        # sent this dispatch to, so it neither keeps the refusal from firing nor causes one.
+        usable = usable_candidates(candidates, envelope.sensitivity)
         # A text-only A2A engine cannot be granted a tool scope, obey a stop condition or enforce
         # a hard token budget (#807 review F3), and no engine without a bounded attempt can honour
         # a hard cost ceiling (#2118): both are refusals at send time, so neither is a candidate
         # for this dispatch in the first place.
         servable = [
-            item for item in candidates if _can_serve(envelope, item, cost_admitted=cost_admitted)
+            item for item in usable if _can_serve(envelope, item, cost_admitted=cost_admitted)
         ]
         if (
             envelope.budget.max_cost_usd is not None
             and not servable
-            and any(
-                item.kind != JIUWENSWARM_KIND and item.checked_in and item.available
-                for item in candidates
-            )
+            and any(item.kind != JIUWENSWARM_KIND for item in usable)
         ):
             # An engine the roster would otherwise have chosen and sent to refuses this dispatch
             # at its own edge before sending, so there is nothing to send. Reported as the budget

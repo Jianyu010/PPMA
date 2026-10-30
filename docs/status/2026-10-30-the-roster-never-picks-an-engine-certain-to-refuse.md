@@ -11,3 +11,7 @@
   decides; `capabilities()` says so too, so a ceiling no engine can honour is visible before a
   mission is started. Without a ceiling the choice is unchanged, the text-only A2A route keeps its
   #807 behaviour, and `refuse_unverified_hard_cost` still stands as the ADR-0028 B2 guarantee.
+  The refusal asks exactly what the choice asks (review F1): the checked-in, available, cleared,
+  known-kind set is computed once and shared, so a slot `choose` would have discarded cannot keep
+  a capped dispatch from being refused, and an engine uncleared for the dispatch's sensitivity is
+  a trust decision the fallback answers rather than a cost refusal it is blamed for.
