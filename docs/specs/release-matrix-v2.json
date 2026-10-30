@@ -50,7 +50,8 @@
       "evidence": {
         "kind": "manual-signoff",
         "case": "core-confidence/semester-long-trace",
-        "case_hash": "81aab4d836fba150f0a53b6987e01204f0f2697b8eebd1e1caeb6af873096f84"
+        "case_hash": "81aab4d836fba150f0a53b6987e01204f0f2697b8eebd1e1caeb6af873096f84",
+        "required_checks": 4
       },
       "executor": {
         "session": "interactive-desktop"
@@ -69,7 +70,8 @@
       "evidence": {
         "kind": "manual-signoff",
         "case": "core-confidence/semester-long-trace",
-        "case_hash": "81aab4d836fba150f0a53b6987e01204f0f2697b8eebd1e1caeb6af873096f84"
+        "case_hash": "81aab4d836fba150f0a53b6987e01204f0f2697b8eebd1e1caeb6af873096f84",
+        "required_checks": 4
       },
       "executor": {
         "session": "interactive-desktop"
@@ -88,7 +90,8 @@
       "evidence": {
         "kind": "manual-signoff",
         "case": "core-confidence/desktop-install-and-controls",
-        "case_hash": "a420b17b1ac104508a0ba68506834f2b1bc7b5799276f04215f58858c9ae07d2"
+        "case_hash": "a420b17b1ac104508a0ba68506834f2b1bc7b5799276f04215f58858c9ae07d2",
+        "required_checks": 6
       },
       "executor": {
         "session": "interactive-desktop"

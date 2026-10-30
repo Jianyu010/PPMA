@@ -226,6 +226,13 @@ class ManifestTests(unittest.TestCase):
         for manual in (r for r in rows if r.evidence_kind == "manual-signoff"):
             assert manual.case in hashes
             assert manual.case_hash == hashes[str(manual.case)]
+            scenario, case = str(manual.case).split("/")
+            path = ROOT / "tests/scenarios" / scenario / "cases" / case / "case.md"
+            body = path.read_text(encoding="utf-8").split("## Pass when\n", 1)[1]
+            pass_section = body.split("\n## ", 1)[0]
+            assert manual.required_checks == sum(
+                line.startswith("- [ ] ") for line in pass_section.splitlines()
+            )
         assert row.case == "core-confidence/desktop-install-and-controls"
         assert row.case_hash == hashes[row.case]
         report = judge(document, frozen_at=FROZEN)
@@ -234,11 +241,22 @@ class ManifestTests(unittest.TestCase):
 
         evidence = signoff(case=row.case, case_hash=row.case_hash, checked=[1, 2, 3, 4, 5, 6])
         assert statuses(judge(document, signoffs=[evidence], frozen_at=FROZEN))[row.id] == "PASS"
+        for checked in ([1, 2, 3], [1, 2, 3, 4, 5, 5], [1, 2, 3, 4, 5, 7]):
+            evidence["checked"] = checked
+            assert (
+                statuses(judge(document, signoffs=[evidence], frozen_at=FROZEN))[row.id]
+                == "BLOCKED"
+            )
+        evidence["checked"] = [1, 2, 3, 4, 5, 6]
         evidence["candidate_sha"] = OTHER
         assert statuses(judge(document, signoffs=[evidence], frozen_at=FROZEN))[row.id] == "STALE"
         evidence["candidate_sha"] = SHA
         evidence["case_hash"] = "e" * 64
         assert statuses(judge(document, signoffs=[evidence], frozen_at=FROZEN))[row.id] == "STALE"
+
+        desktop = next(r for r in document["rows"] if r["id"] == row.id)
+        del desktop["evidence"]["required_checks"]
+        assert not parse_manifest(document)[0]
 
     def test_the_checked_in_manifest_is_valid(self) -> None:
         document = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))

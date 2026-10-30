@@ -16,7 +16,9 @@ reads no GitHub token, writes no ref, opens no PR and changes no status: every r
 the Windows `desktop-install-and-controls` manual checklist as a required row, pinned to its
 current case hash. A missing or stale sign-off blocks that row. This does not authenticate a
 signer or bind the matrix to a release; those remain prerequisites for the #1288 evidence reader.
-The existing v1 demonstration continues to use v1 and is not evidence for v2.
+Each v2 manual row declares the number of checklist boxes; a PASS requires each numbered box
+exactly once. Tests check these counts against the corresponding case files. The existing v1
+demonstration continues to use v1 and is not evidence for v2; v1 does not enforce completeness.
 
 ## Run
 
