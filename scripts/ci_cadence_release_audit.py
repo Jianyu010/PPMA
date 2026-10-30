@@ -10,6 +10,7 @@ No release or pointer is ever written here.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -28,7 +29,11 @@ _CANDIDATE = re.compile(r"biweekly-candidate-(\d{4}-\d{2}-\d{2})\Z")
 
 
 def _latest_ref(
-    gh: Any, prefix: str, pattern: re.Pattern[str]
+    gh: Any,
+    prefix: str,
+    pattern: re.Pattern[str],
+    *,
+    inventory: list[tuple[str, str, str]] | None = None,
 ) -> tuple[str, Mapping[str, Any]] | None:
     refs = gh.call("GET", f"/git/matching-refs/tags/{prefix}")
     if not isinstance(refs, list):
@@ -57,15 +62,34 @@ def _latest_ref(
                 raise ValueError("future Weekly checkpoint")
         except ValueError as exc:
             raise ValueError("invalid cadence ref date") from exc
+        if inventory is not None:
+            # Compare the complete validated namespace, not only the newest tag.
+            obj = item.get("object")
+            if (
+                not isinstance(obj, Mapping)
+                or obj.get("type") not in ("tag", "commit")
+                or not isinstance(obj.get("sha"), str)
+                or SHA.fullmatch(obj["sha"]) is None
+            ):
+                raise ValueError("invalid Weekly inventory object")
+            inventory.append((name, obj["type"], obj["sha"]))
         candidates.append((name, item))
     return max(candidates, key=lambda entry: entry[0]) if candidates else None
 
 
 def _read_weekly_checkpoint(gh: Any) -> dict[str, Any]:
     """Read the newest immutable Weekly ref; this is not an authenticated PASS."""
-    latest = _latest_ref(gh, "weekly-", _WEEKLY)
+    inventory: list[tuple[str, str, str]] = []
+    latest = _latest_ref(gh, "weekly-", _WEEKLY, inventory=inventory)
+    inventory_sha256 = hashlib.sha256(
+        json.dumps(sorted(inventory), separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
     if latest is None:
-        return {"state": "BLOCKED", "reason": "no recorded Weekly checkpoint"}
+        return {
+            "state": "BLOCKED",
+            "reason": "no recorded Weekly checkpoint",
+            "inventory_sha256": inventory_sha256,
+        }
     name, ref = latest
     obj = ref.get("object")
     if isinstance(obj, Mapping) and obj.get("type") == "tag":
@@ -87,6 +111,7 @@ def _read_weekly_checkpoint(gh: Any) -> dict[str, Any]:
         "state": "RECORDED_UNVERIFIED",
         "tag": name,
         "sha": obj["sha"],
+        "inventory_sha256": inventory_sha256,
         "reason": "immutable ref exists; authenticated checkpoint receipt required",
     }
 
@@ -143,9 +168,11 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
                     "attempt": attempt,
                 }
 
+    initial_inventory_ok = True
     try:
         report["weekly_checkpoint"] = _read_weekly_checkpoint(gh)
     except (OSError, ValueError, TypeError, KeyError):
+        initial_inventory_ok = False
         report["weekly_checkpoint"] = {
             "state": "BLOCKED",
             "reason": "Weekly ref inventory unavailable or malformed",
@@ -179,6 +206,12 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
                 "reason": "Weekly checkpoint rescan unavailable or malformed",
             }
             raise
+        if not initial_inventory_ok:
+            report["weekly_checkpoint"] = {
+                "state": "BLOCKED",
+                "reason": "initial Weekly checkpoint inventory unavailable or malformed",
+            }
+            raise ValueError("initial Weekly inventory unavailable")
         if refreshed != checkpoint:
             report["weekly_checkpoint"] = {
                 "state": "BLOCKED",
