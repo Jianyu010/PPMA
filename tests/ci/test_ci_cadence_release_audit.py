@@ -63,6 +63,11 @@ class FakeGitHub:
             return self.candidates[0]
         if path == "/git/tags/" + ("d" * 40):
             return self.tag
+        if path == "/git/tags/" + ("e" * 40):
+            return {
+                "tag": "weekly-2026-10-29",
+                "object": {"type": "commit", "sha": A},
+            }
         raise AssertionError(f"unexpected API path: {path}")
 
     def frozen(self) -> None:
@@ -124,6 +129,45 @@ def test_invalid_newest_weekly_object_never_looks_like_proof() -> None:
     assert inspect(gh, source())["weekly_checkpoint"]["state"] == "BLOCKED"
 
 
+def test_annotated_weekly_ref_is_dereferenced_without_promotion() -> None:
+    gh = FakeGitHub()
+    gh.weekly[0]["object"] = {"type": "tag", "sha": "e" * 40}
+    report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["sha"] == A
+    assert report["weekly_checkpoint"]["state"] == "RECORDED_UNVERIFIED"
+    assert ("GET", "/git/tags/" + "e" * 40) in gh.calls
+
+
+def test_future_weekly_ref_cannot_hide_a_completed_checkpoint() -> None:
+    gh = FakeGitHub()
+    gh.weekly.append(
+        {
+            "ref": "refs/tags/weekly-2099-01-01",
+            "object": {"type": "commit", "sha": B},
+        }
+    )
+    assert inspect(gh, source())["weekly_checkpoint"]["state"] == "BLOCKED"
+
+
+def test_more_than_thirty_returned_weekly_refs_are_all_considered() -> None:
+    # The Git matching-refs API returns the matching array, not a paginated
+    # list; process every returned item rather than stopping after 30.
+    gh = FakeGitHub()
+    gh.weekly = [
+        {
+            "ref": f"refs/tags/weekly-2026-09-{day:02d}",
+            "object": {"type": "commit", "sha": A},
+        }
+        for day in range(1, 31)
+    ]
+    gh.weekly.append(
+        {"ref": "refs/tags/weekly-2026-10-01", "object": {"type": "commit", "sha": B}}
+    )
+    report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["tag"] == "weekly-2026-10-01"
+    assert report["weekly_checkpoint"]["sha"] == B
+
+
 def test_forged_candidate_manifest_and_wrong_sha_fail_closed() -> None:
     gh = FakeGitHub()
     gh.frozen()
@@ -171,3 +215,7 @@ def test_workflow_runs_inventory_on_trusted_main_without_ref_write() -> None:
     assert "--nightly-report" in workflow
     assert "promotion.json" in workflow
     assert "contents: read" in workflow
+    inventory = workflow.split(
+        "name: Inventory recorded Weekly and frozen candidate refs (read-only)", 1
+    )[1].split("- name:", 1)[0]
+    assert "continue-on-error: true" in inventory
