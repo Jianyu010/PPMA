@@ -50,6 +50,7 @@ class FakeGitHub:
         self.candidates: list[dict[str, Any]] = []
         self.pointer: str | None = None
         self.pointer_reads = 0
+        self.weekly_reads = 0
         self.tag: dict[str, Any] = {
             "tag": "biweekly-candidate-2026-11-03",
             "object": {"type": "commit", "sha": B},
@@ -68,6 +69,7 @@ class FakeGitHub:
                 "object": {"type": "commit", "sha": self.pointer},
             }
         if path == "/git/matching-refs/tags/weekly-":
+            self.weekly_reads += 1
             return self.weekly
         if path == "/git/matching-refs/tags/biweekly-candidate-":
             return self.candidates
@@ -270,6 +272,67 @@ def test_alias_changing_between_reads_blocks_observation() -> None:
     report = inspect(gh, source())
     assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
     assert gh.pointer_reads == 2
+
+
+def test_weekly_rollover_during_alias_inventory_blocks_stale_snapshot() -> None:
+    gh = FakeGitHub()
+    gh.pointer = A
+
+    def racing(method: str, path: str) -> Any:
+        if path == "/git/matching-refs/tags/weekly-" and gh.weekly_reads == 1:
+            gh.weekly.append(
+                {
+                    "ref": "refs/tags/weekly-2026-10-30",
+                    "object": {"type": "commit", "sha": B},
+                }
+            )
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = racing  # type: ignore[method-assign]
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    assert report["weekly_checkpoint"]["sha"] == A
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert gh.weekly_reads == 2
+    assert all(method == "GET" for method, _ in gh.calls)
+
+
+def test_alias_404_after_repo_access_loss_is_not_claimed_absent() -> None:
+    gh = FakeGitHub()
+
+    def access_lost(method: str, path: str) -> Any:
+        if path == "/git/matching-refs/tags/weekly-" and gh.weekly_reads == 1:
+            raise OSError("Authorization: Bearer private-token")
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = access_lost  # type: ignore[method-assign]
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
+        report = inspect(gh, source())
+    alias = report["latest_weekly_pointer"]
+    assert alias["state"] == "BLOCKED"
+    assert "alias absent" not in alias["reason"]
+    assert "private-token" not in json.dumps(report)
+    assert gh.weekly_reads == 1
+    assert all(method == "GET" for method, _ in gh.calls)
+
+
+def test_annotated_alias_is_outside_lightweight_cas_contract() -> None:
+    gh = FakeGitHub()
+
+    def annotated(method: str, path: str) -> Any:
+        if path == "/git/ref/tags/latest-weekly-pass":
+            gh.pointer_reads += 1
+            return {
+                "ref": "refs/tags/latest-weekly-pass",
+                "object": {"type": "tag", "sha": "d" * 40},
+            }
+        return FakeGitHub.call(gh, method, path)
+
+    gh.call = annotated  # type: ignore[method-assign]
+    report = inspect(gh, source())
+    assert report["latest_weekly_pointer"]["state"] == "BLOCKED"
+    assert report["stable_release"]["state"] == "BLOCKED"
+    assert all(method == "GET" for method, _ in gh.calls)
 
 
 def test_workflow_runs_inventory_on_trusted_main_without_ref_write() -> None:
