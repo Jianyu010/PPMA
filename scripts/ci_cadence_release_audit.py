@@ -14,7 +14,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -46,8 +46,14 @@ def _latest_ref(
             # of an older green one.
             raise ValueError("invalid cadence ref name")
         try:
-            if date.fromisoformat(match.group(1)).isoformat() != match.group(1):
+            day = date.fromisoformat(match.group(1))
+            if day.isoformat() != match.group(1):
                 raise ValueError("noncanonical ref date")
+            # A future Weekly tag cannot be a completed rollback checkpoint.
+            # Candidate fixtures may describe the next release Tuesday, so this
+            # temporal rule is deliberately limited to observed Weekly refs.
+            if prefix == "weekly-" and day > datetime.now(UTC).date():
+                raise ValueError("future Weekly checkpoint")
         except ValueError as exc:
             raise ValueError("invalid cadence ref date") from exc
         candidates.append((name, item))
@@ -91,6 +97,14 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
         if latest is not None:
             name, ref = latest
             obj = ref.get("object")
+            if isinstance(obj, Mapping) and obj.get("type") == "tag":
+                tag_sha = obj.get("sha")
+                if not isinstance(tag_sha, str) or SHA.fullmatch(tag_sha) is None:
+                    raise ValueError("invalid annotated Weekly ref")
+                tag = gh.call("GET", f"/git/tags/{tag_sha}")
+                if not isinstance(tag, Mapping) or tag.get("tag") != name:
+                    raise ValueError("mismatched annotated Weekly tag")
+                obj = tag.get("object")
             if (
                 not isinstance(obj, Mapping)
                 or obj.get("type") != "commit"
@@ -98,7 +112,7 @@ def inspect(gh: Any, nightly: Mapping[str, Any]) -> dict[str, Any]:
                 or SHA.fullmatch(obj["sha"]) is None
             ):
                 raise ValueError("invalid Weekly ref object")
-            # A lightweight tag has no proof digest: do not claim full PASS.
+            # A ref is an observation, not a proof digest or a promotion PASS.
             report["weekly_checkpoint"] = {
                 "state": "RECORDED_UNVERIFIED",
                 "tag": name,
