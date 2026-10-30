@@ -308,7 +308,7 @@ def test_an_inline_finding_is_answered_by_a_pr_conversation_comment() -> None:
 
 def test_the_pending_status_names_the_route_that_wakes_the_gate() -> None:
     """The instruction fits the 140-character status, so truncation never hides it (#943)."""
-    tail = "answer in a PR comment 'F<n>: <fix or reason>' or resolve its thread"
+    tail = f"answer 'F<n>: …' or resolve, then post {ci_gate.EVALUATE_MARKER}"
     for first in (1, 1000):  # three- and four-digit IDs take more of the budget
         gh = FakeGitHub()
         gh.review_list = [_findings_review(*(f"F{i}" for i in range(first, first + 9)))]

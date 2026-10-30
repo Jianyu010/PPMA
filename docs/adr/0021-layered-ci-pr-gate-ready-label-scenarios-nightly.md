@@ -1311,3 +1311,37 @@ scenario pool and its coverage/cadence campaigns. A complete mechanism must refu
 evidence. M4 can complete on its verified mechanisms without claiming that M6 content exists;
 full cadence assurance needs both. No Core boundary, north contract, app authority or PR
 live-call rule is changed.
+
+## Amendment 21 (Accepted 2026-10-30, owner, #2150): an answer round wakes the gate once
+
+**Why.** Amendment 9 made a PR conversation comment the immediate route for any finding, so every
+`F<n>: …` reply woke `Gate queue`: `auto` re-judged the PR and `merge` walked every open PR.
+Agents answer a review in one round — a line per finding, inline replies, resolved threads — and
+the round often spans several comments. On 2026-10-30 PR #2108 posted two answers 8 s apart and
+started two runs, the second cancelling the first; a resolve-only round started no run at all and
+waited for the sweep or a manual dispatch. The per-comment wake bought seconds and cost a runner
+job and a merger pass per reply.
+
+1. **Only the round's summary comment wakes the route.** A PR conversation comment wakes `auto`
+   and `merge` only when it carries `<!-- ppma-gate:evaluate -->`. Plain answers, edited or
+   deleted comments and thread resolutions are evidence and wake nothing.
+2. **Answers are unchanged.** What counts as an answer, who may give it, and the provenance and
+   freshness rules of Amendment 7 point 3 stay as they are. The marker is a trigger, not a
+   credential: a marker posted while findings remain unanswered still leaves the gate pending
+   (fail closed), and a bot's comment is still excluded.
+3. **The round closes once.** The author posts one summary comment carrying the marker after the
+   answers and resolutions; it may also hold every `F<n>: <fix or reason>` line. That comment is
+   exactly one `auto` and one `merge`, so an answer round costs one evaluation instead of one per
+   reply.
+4. **The sweep stays the fallback.** Answers, inline replies and resolutions without the marker
+   are read by the 15-minute sweep (Amendment 8) exactly as before, and the manual dispatch
+   (`gh workflow run gate-queue.yml -f pr=<n>`) still re-evaluates any PR at once. Nothing waits
+   on a marker for correctness; only latency does.
+5. **The pending status names the marker.** `review_finding_problems` puts the route inside the
+   140-character status description, eliding finding IDs before it never elides the instruction.
+
+**Verification.** `tests/ci/test_workflow_gate_split.py` asserts the marker on both jobs and its
+negative cases (a plain answer, a bot's comment, a merger notice);
+`tests/ci/test_ci_gate_auto.py` covers the status wording and its length. The acceptance test is
+one live round: several answers and a thread resolution start no run, and the summary comment
+starts exactly one `auto` and one `merge`.

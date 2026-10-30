@@ -95,7 +95,8 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert gate_ran in merge
     main_moved = "workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'"
     assert main_moved in merge
-    # Human PR conversation replies wake both re-evaluation and the merger directly.
+    # One end-of-round summary comment wakes both re-evaluation and the merger directly; plain
+    # answers and thread resolutions accumulate and wait for the sweep (#2150).
     comment = "github.event_name == 'issue_comment' && github.event.issue.pull_request"
     assert comment in auto
     assert comment in merge
@@ -104,6 +105,14 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     merger_mark = "!contains(github.event.comment.body, '<!-- ci-merge:')"
     assert merger_mark in auto
     assert merger_mark in merge
+    # The literal is ci_gate.EVALUATE_MARKER; the status instruction names the same marker.
+    marker = "contains(github.event.comment.body, '<!-- ppma-gate:evaluate -->')"
+    assert marker in auto
+    assert marker in merge
+    from scripts.ci_gate import EVALUATE_MARKER
+
+    assert EVALUATE_MARKER == "<!-- ppma-gate:evaluate -->"
+    assert marker.count(EVALUATE_MARKER) == 1
 
 
 def test_the_runner_timer_dispatches_just_the_sweep() -> None:
@@ -163,12 +172,25 @@ def test_merger_owner_token_comment_negative_cases() -> None:
         assert "github.event.comment.user.type != 'Bot'" in clause
         exclusions = re.findall(r"!contains\(github\.event\.comment\.body, '([^']+)'\)", clause)
         assert exclusions == ["<!-- ci-merge:"]
+        # One end-of-round summary comment is the only comment that wakes the jobs (#2150).
+        required = re.findall(r"(?<!!)contains\(github\.event\.comment\.body, '([^']+)'\)", clause)
+        assert required == ["<!-- ppma-gate:evaluate -->"]
         for body, author_type, expected in [
-            ("F5: addressed by the author", "User", True),
-            ("ordinary conversation reply", "User", True),
-            ("bot status", "Bot", False),
-            ("conflict\n<!-- ci-merge:conflict sha=abc -->", "User", False),
+            ("F5: addressed by the author", "User", False),
+            ("ordinary conversation reply", "User", False),
+            ("summary\nF5: fixed\n<!-- ppma-gate:evaluate -->", "User", True),
+            ("<!-- ppma-gate:evaluate -->", "User", True),
+            ("<!-- ppma-gate:evaluate -->", "Bot", False),
+            (
+                "conflict\n<!-- ci-merge:conflict sha=abc -->\n<!-- ppma-gate:evaluate -->",
+                "User",
+                False,
+            ),
             ("refused\n<!-- ci-merge:refused-merge sha=abc -->", "User", False),
         ]:
-            accepted = author_type != "Bot" and all(excluded not in body for excluded in exclusions)
+            accepted = (
+                author_type != "Bot"
+                and all(excluded not in body for excluded in exclusions)
+                and all(mark in body for mark in required)
+            )
             assert accepted is expected, (body, author_type)
