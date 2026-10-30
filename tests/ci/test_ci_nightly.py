@@ -79,6 +79,8 @@ def test_a_failed_night_opens_one_issue_with_the_commit_range() -> None:
     assert body["labels"] == REPORT_LABELS
     assert "`scenarios`" in body["body"]
     assert "https://gh/o/r/compare/abc...f00dbeef1234" in body["body"]
+    # #2063: the marker names the red SHA and the run, so the bisect can find this issue.
+    assert "<!-- nightly-red: sha=f00dbeef1234 run=9 -->" in body["body"]
 
 
 def test_a_second_failed_night_comments_instead_of_opening() -> None:
@@ -230,9 +232,9 @@ def test_the_nightly_fetches_no_git() -> None:
     report = source.split("\n  report:\n", 1)[1].split("\n  tag:\n", 1)[0]
     tag = source.split("\n  tag:\n", 1)[1]
     assert tag.count("/contents/scripts/") == 1  # the tag job's scripts, one bounded loop (#1303)
-    # The report and findings scripts are fetched from the contents API, each with its own step
-    # and timeout, so one slow fetch cannot redden or starve the other (#594 reviews F1, F11).
-    assert report.count("/contents/scripts/") == 2
+    # The report, findings and bisect scripts are fetched from the contents API, each with its
+    # own step and timeout, so one slow fetch cannot redden or starve another (#594 F1/F11, #2063).
+    assert report.count("/contents/scripts/") == 3
     # A report that cannot run still says so on the run (#892), but the findings step's own
     # failure must not redden the night (#594).
     assert "failure() || cancelled()" in report
