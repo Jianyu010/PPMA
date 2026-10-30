@@ -17,10 +17,10 @@
 #   re-evaluates it on a `pr/hold` change or a draft conversion. A PR conversation comment that
 #   carries `<!-- ppma-gate:evaluate -->` — the end-of-round summary, which may also hold every
 #   `F<n>: <fix or reason>` answer (#943, #2150) — wakes it directly; a manual dispatch from main
-#   does too. Plain answers, edits and thread resolutions accumulate silently, so one answer round
-#   costs one evaluation, not one per reply (ADR-0021 Amendment 21). The sweep that reads inline
-#   review replies and thread resolution (whose Actions events do not run trusted main code) is
-#   dispatched every 15 minutes
+#   does too. Plain answers and thread resolutions accumulate silently, and an edit or a deletion
+#   starts no run at all, so one answer round costs one evaluation, not one per reply (ADR-0021
+#   Amendment 21). The sweep that reads inline review replies and thread resolution (whose Actions
+#   events do not run trusted main code) is dispatched every 15 minutes
 #   by hp-laptop's own timer (`tools/ci/gate-sweep.timer`, #943); GitHub's `schedule` is the
 #   fallback while that timer is not installed, because GitHub runs it only best-effort.
 #   A newer auto run for the same head replaces an older one.
@@ -53,7 +53,8 @@ on:
         type: boolean
         default: false
   issue_comment:
-    types: [created, edited, deleted]
+    # Only a posted comment ever wakes a job; an edit or a deletion runs nothing at all (#2150).
+    types: [created]
   schedule:
     - cron: "*/15 * * * *" # fallback only: GitHub runs schedules best-effort; the runner timer dispatches the sweep (#943)
 

@@ -306,6 +306,26 @@ def test_an_inline_finding_is_answered_by_a_pr_conversation_comment() -> None:
     assert _state(gh) == "success"
 
 
+def test_the_summary_comment_answers_as_a_markdown_list() -> None:
+    """One marker comment closes the round, so its answers count as a list too (#2150)."""
+    gh = FakeGitHub()
+    gh.review_list = [_findings_review("F1", "F2", "F3", "F4")]
+    gh.thread_list = [_thread("F1")]
+    assert "F1" in _reason(gh)
+    gh.discussion_list = [
+        _comment(
+            "Closing this round.\n"
+            "- F1: fixed in 1a2b3c4\n"
+            "* F2: not applicable, the contract already covers it\n"
+            "**F3:** fixed by the same commit\n"
+            "4. F4: deferred to #999\n"
+            "<!-- ppma-gate:evaluate -->"
+        )
+    ]
+    gh.posted.clear()
+    assert _state(gh) == "success"
+
+
 def test_the_pending_status_names_the_route_that_wakes_the_gate() -> None:
     """The instruction fits the 140-character status, so truncation never hides it (#943)."""
     tail = f"answer 'F<n>: …' or resolve, then post {ci_gate.EVALUATE_MARKER}"

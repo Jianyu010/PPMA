@@ -398,8 +398,9 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
      CI files, ADRs, AGENTS.md §4 and the release PR take it too
      (Amendment 6, #545).
      Re-evaluated when tier 1 or the review finishes, on `pr/hold` and draft changes, on a PR
-     conversation comment carrying `<!-- ppma-gate:evaluate -->` — the end-of-round summary, which
-     may also hold every `F<n>: <fix or reason>` answer (#943, #2150, ADR-0021 Amendment 21) — and
+     conversation comment posted with `<!-- ppma-gate:evaluate -->` — the end-of-round summary,
+     which may also hold every `F<n>: <fix or reason>` answer (#943, #2150, ADR-0021
+     Amendment 21) — and
      every 15 minutes for the PRs it posted (plain answers, inline review replies and thread
      resolutions do not run trusted main code): hp-laptop's own systemd timer dispatches that
      sweep (`tools/ci/gate-sweep.timer`; install it with the script at `~/ppma-ci/gate-sweep`,
@@ -524,7 +525,8 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
      or reason. Answers are evidence, not wakes (#2150, ADR-0021 Amendment 21): reply in inline
      threads, resolve threads and post the `F<n>:` answers without starting a run, then close the
      round with **one** summary comment carrying `<!-- ppma-gate:evaluate -->` (it may hold every
-     answer). That comment wakes the automatic route and the merger once, so an answer round
+     answer, one per list item or paragraph, e.g. `- F1: fixed`). That comment wakes the
+     automatic route and the merger once, so an answer round
      costs one evaluation, not one per reply. Without the marker the answers are still counted,
      at the next sweep (hp-laptop's 15-minute timer, or a Gate queue dispatch). The author/owner's
      response is recorded, even for suggestions that the reviewer considers non-blocking. An

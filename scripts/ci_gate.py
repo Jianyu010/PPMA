@@ -39,12 +39,13 @@ only when ``github-actions[bot]`` posted it with the head's marker while a succe
 ``pull_request_target`` run of main's ``opencode-review.yml`` for that head was running. Anything
 missing keeps the gate pending (fail closed); ``ready`` stays the route a person can always take.
 It runs when a tier-1 run or the review finishes (``workflow_run``), when ``pr/hold`` changes or the
-PR becomes or stops being a draft, when a PR conversation comment carries ``EVALUATE_MARKER``, on a
-manual dispatch from ``main``, and periodically over the PRs it posted (``--all``). A finding is
-answered by a conversation comment beginning ``F2: <fix or reason>`` or by its resolved/replied
-thread, but answers are evidence, not wakes: the author closes an answer round with one summary
-comment carrying the marker, and that comment alone re-evaluates at once (ADR-0021 Amendment 21,
-#2150). Plain answers and inline replies do not run trusted main code; the sweep reads them.
+PR becomes or stops being a draft, when a PR conversation comment is posted carrying
+``EVALUATE_MARKER``, on a manual dispatch from ``main``, and periodically over the PRs it posted
+(``--all``). A finding is answered by a conversation comment line beginning ``F2: <fix or reason>``
+— at the start of a markdown list item too — or by its resolved/replied thread, but answers are
+evidence, not wakes: the author closes an answer round with one summary comment carrying the
+marker, and that comment alone re-evaluates at once (ADR-0021 Amendment 21, #2150). Plain answers,
+inline replies, edits and deletions do not run trusted main code; the sweep reads them.
 A base change makes the earlier tier 1 and review stale until a new push, so ``guard`` sets the
 gate of a retargeted PR the automatic route made green to pending at once, and ``auto`` posts
 success only when a fresh read shows the head and base it judged. The sweep does not wait for
@@ -94,7 +95,12 @@ REVIEW_AUTHOR = "github-actions[bot]"
 REVIEW_MARKER = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
 REVIEW_STATE = re.compile(r"<!--\s*opencode-review:state=([A-Za-z0-9+/=_-]+)\s*-->")
 REVIEW_FINDING = re.compile(r"<!--\s*opencode-review:finding=(F[1-9][0-9]*)\s*-->")
-FINDING_REPLY = re.compile(r"(?m)^\s*(?:Re:\s*)?(F[1-9][0-9]*)\s*[:-]\s*\S", re.I)
+# `F2: <fix or reason>`, also at the start of a markdown list item or in bold, so one summary
+# comment can carry every answer as a list (#2150).
+FINDING_REPLY = re.compile(
+    r"(?m)^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:Re:\s*)?(F[1-9][0-9]*)\s*(?:\*\*|__)?\s*[:-]\s*\S",
+    re.I,
+)
 REVIEW_HEADING = "### OpenCode review"
 REVIEW_CLEAN = "**Verdict: ✅ no blocking findings.**"
 RELEVANCE_REQUEST = re.compile(
@@ -840,11 +846,12 @@ def review_finding_problems(
     The review is authenticated separately by review_problems. The reviewer's own ledger
     identifies F1/F2 across rounds; random PR text or a verdict line cannot erase findings.
     Any finding, with or without an inline thread, is answered by a resolved thread, an
-    author/owner reply in its thread, or a conversation comment beginning with
-    'F2: <reason or fix>' posted after the review (ADR-0021 Amendment 9). Answers are evidence,
-    not wakes: the author closes the round with one conversation comment carrying
-    ``EVALUATE_MARKER``, which wakes Gate queue once (ADR-0021 Amendment 21, #2150). Plain
-    answers, replies and resolutions are read by the 15-minute sweep.
+    author/owner reply in its thread, or a line of a conversation comment beginning
+    'F2: <reason or fix>' — with or without a markdown list marker — posted after the review
+    (ADR-0021 Amendment 9). Answers are evidence, not wakes: the author closes the round with one
+    conversation comment carrying ``EVALUATE_MARKER``, which wakes Gate queue once and may hold
+    every answer as a list (ADR-0021 Amendment 21, #2150). Plain answers, replies, edits and
+    deletions are read by the 15-minute sweep.
     """
     sha, number = pull["head"]["sha"], int(pull["number"])
     own = [
@@ -1219,9 +1226,9 @@ SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one e
 def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP_BUDGET_S) -> None:
     """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
 
-    A PR conversation comment carrying ``EVALUATE_MARKER`` wakes the trusted main workflow
-    directly (#2150, ADR-0021 Amendment 21). Plain answers, inline review replies and thread
-    resolution do not run trusted main code, so the scheduled sweep catches them. The
+    A PR conversation comment posted with ``EVALUATE_MARKER`` wakes the trusted main workflow
+    directly (#2150, ADR-0021 Amendment 21). Plain answers, edits, deletions, inline review replies
+    and thread resolution do not run trusted main code, so the scheduled sweep catches them. The
     sweep never waits for ``mergeable``, starts no PR after
     ``budget_s`` seconds and makes no API
     call after ``SWEEP_GRACE_S`` more, so it ends inside its job's timeout. It starts one PR

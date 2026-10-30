@@ -1323,14 +1323,16 @@ waited for the sweep or a manual dispatch. The per-comment wake bought seconds a
 job and a merger pass per reply.
 
 1. **Only the round's summary comment wakes the route.** A PR conversation comment wakes `auto`
-   and `merge` only when it carries `<!-- ppma-gate:evaluate -->`. Plain answers, edited or
-   deleted comments and thread resolutions are evidence and wake nothing.
+   and `merge` only when it is posted and carries `<!-- ppma-gate:evaluate -->`; Gate queue's
+   `issue_comment` trigger is `types: [created]`, so editing or deleting a comment starts no run
+   at all. Plain answers, edits, deletions and thread resolutions are evidence and wake nothing.
 2. **Answers are unchanged.** What counts as an answer, who may give it, and the provenance and
    freshness rules of Amendment 7 point 3 stay as they are. The marker is a trigger, not a
    credential: a marker posted while findings remain unanswered still leaves the gate pending
    (fail closed), and a bot's comment is still excluded.
 3. **The round closes once.** The author posts one summary comment carrying the marker after the
-   answers and resolutions; it may also hold every `F<n>: <fix or reason>` line. That comment is
+   answers and resolutions; it may also hold every `F<n>: <fix or reason>` answer, as `FINDING_REPLY`
+   accepts one at the start of a markdown list item (`- F1: fixed`) or in bold. That comment is
    exactly one `auto` and one `merge`, so an answer round costs one evaluation instead of one per
    reply.
 4. **The sweep stays the fallback.** Answers, inline replies and resolutions without the marker
