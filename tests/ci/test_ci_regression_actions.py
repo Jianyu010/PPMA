@@ -621,8 +621,10 @@ class TestTrustedMetricLanes(unittest.TestCase):
                 history=self.history,
             )
         assert len(list((self.history / "records").glob("*.json"))) == 1
+        repeated_weekly = FakeGitHub(1, self.archive)
+        repeated_weekly.run["path"] = ".github/workflows/cadence-evidence.yml"
         assert collect(
-            FakeGitHub(1, self.archive),
+            repeated_weekly,
             lambda artifact_id: self.archive,
             run_id=1,
             expected_sha=SHA,
