@@ -1,10 +1,13 @@
 """The Stage-B executor stays trusted-main, cold-startable, bounded and non-mutating (#988)."""
 
+import re
 from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/e2e-evidence.yml"
+RE_BOUNDED = re.compile(r"timeout --kill-after=(\d+) (\d+)")
+RE_PAUSE = re.compile(r'if \[ "\$attempt" -lt 2 \]; then sleep (\d+)')
 
 
 def test_workflow_is_only_callable_from_trusted_main_nightly() -> None:
@@ -49,7 +52,7 @@ def test_workflow_requires_confirmation_and_bounds_the_real_run() -> None:
     assert 'LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"' in executor
     assert '--max-calls "$MAX_CALLS_INPUT"' in source
     assert "--timeout-seconds 9000" in source
-    assert "timeout-minutes: 180" in source
+    assert "timeout-minutes: 225" in source
     assert "cancel-in-progress: false" in source
     assert "make soak" not in source  # the fixed command lives in the trusted coordinator
     assert "scripts.ci_e2e_evidence" in source
@@ -82,6 +85,13 @@ def test_workflow_survives_a_flaky_package_download() -> None:
     # written with its reason instead of the run dying on `set -e`.
     assert "for attempt in 1 2; do" in steps["install"]["run"]
     assert steps["install"]["continue-on-error"] is True
+    # Run 41182332315: attempt 1 spent nineteen minutes on a cold runner's cache, and the step's
+    # own cap killed the retry before it could use what that attempt had already downloaded. Each
+    # attempt is bounded, so the retry always gets its turn (the budget itself is asserted by
+    # `test_uv_fetch_has_bounded_per_request_headroom`).
+    assert "timeout --kill-after=30 1200" in steps["install"]["run"]
+    # A failed last attempt must not spend the pause before the block receipt is written.
+    assert 'if [ "$attempt" -lt 2 ]; then sleep 15; fi' in steps["install"]["run"]
 
 
 def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
@@ -121,6 +131,24 @@ def test_uv_fetch_has_bounded_per_request_headroom() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     evidence = jobs["evidence"]
     assert evidence["env"]["UV_HTTP_TIMEOUT"] == "120"
-    install = next(step for step in evidence["steps"] if step.get("id") == "install")
-    assert install["timeout-minutes"] == 20
+    steps = evidence["steps"]
+    install = next(step for step in steps if step.get("id") == "install")
+    # The budgets are derived from what the step actually runs, never pinned here: the bootstrap
+    # and each sync attempt are bounded, with a SIGKILL grace and a pause between attempts (#1284).
+    bounds = [(int(g), int(s)) for g, s in RE_BOUNDED.findall(install["run"])]
+    assert len(bounds) == 2, "the Python bootstrap and each sync attempt are bounded"
+    attempt = max(seconds for _, seconds in bounds)
+    bootstrap = min(seconds for _, seconds in bounds)
+    grace = max(each for each, _ in bounds)
+    pause_match = RE_PAUSE.search(install["run"])
+    assert pause_match is not None, "the retry pause must remain explicitly bounded"
+    pause = int(pause_match.group(1))
+    worst = 2 * (attempt + grace) + pause + bootstrap + grace
+    assert install["timeout-minutes"] * 60 >= worst
+    # The job must fit every step before the install, the install, and the bounded evidence run.
+    route = next(step for step in steps if step.get("id") == "evidence")
+    before = sum(step.get("timeout-minutes") or 0 for step in steps[: steps.index(install)])
+    assert evidence["timeout-minutes"] >= (
+        before + install["timeout-minutes"] + route["timeout-minutes"]
+    )
     assert install["continue-on-error"] is True  # receipt remains BLOCKED on exhaustion
