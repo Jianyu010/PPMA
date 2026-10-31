@@ -21,8 +21,12 @@ There is deliberately **no production authenticator or workflow call site** in
 this slice: #2052 and #2053 must supply those proofs first. A callback that
 returns true without checking the API is test-only and never valid for production.
 
-Each required case pins case/fixture, backend/model, environment, price revision,
-measurement source, rubric and confirmed reference revision. Its candidate must
+Each required case pins the exact eight-key set: case_hash (SHA-256), backend,
+model, environment, price_revision, measurement_source, rubric_revision and
+reference_revision. Missing, empty, non-string or extra keys are rejected even if
+the candidate and reference omit the same key. The reference must have a distinct
+Actions run ID and artifact ID from the candidate; a self-referential baseline is
+BLOCKED, even when its payload claims CONFIRMED. Its candidate must
 pass independent hard invariants and have exactly three distinct first-attempt
 successful repeats. Every physical attempt, including retries/failures, must have
 explicit nonnegative integer model calls and input/output tokens, and USD cost with price/source
