@@ -535,6 +535,7 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["reason"] == (
             "weekly: no counted (active) case passed"
             " (missions-delegation/real-engine-request-to-review 2/3 hard)"
+            "; 1 hard-invariant failure(s)"
         )
 
     def test_a_probation_hard_failure_still_refuses_the_checkpoint(self) -> None:
