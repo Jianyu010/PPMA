@@ -7,7 +7,10 @@ import io
 import json
 import shutil
 import socket
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime
@@ -943,3 +946,79 @@ class DemonstrationTests(unittest.TestCase):
                 assert report["verdict"] == {"state": "BLOCKED", "reason": reason}
                 assert report["rows"] == []
                 assert report["release_allowed"] is False
+
+
+WORKFLOW = ROOT / ".github/workflows/cadence-evidence.yml"
+
+
+class CadenceLaneTests(unittest.TestCase):
+    """The Weekly lane publishes the verdict; nothing may read it as permission (#1288)."""
+
+    def setUp(self) -> None:
+        self.source = WORKFLOW.read_text(encoding="utf-8")
+        self.job = self.source.split("\n  release-matrix:\n", 1)[1]
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def _run_guard(self, report: Any, sha: str = SHA) -> subprocess.CompletedProcess[str]:
+        # Exercise the exact embedded workflow guard, not a reimplementation.
+        embedded = self.job.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+        lane = self.root / "release-matrix"
+        lane.mkdir(exist_ok=True)
+        (lane / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        env = {
+            "RUNNER_TEMP": str(self.root),
+            "CANDIDATE_SHA": sha,
+            "GITHUB_STEP_SUMMARY": str(self.root / "summary.md"),
+        }
+        return subprocess.run(
+            [sys.executable, "-I", "-"],
+            input=textwrap.dedent(embedded),
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+
+    def test_the_lane_publishes_the_candidate_report_without_gating(self) -> None:
+        assert "continue-on-error: true" in self.job
+        assert '--candidate "$CANDIDATE_SHA"' in self.job
+        assert "name: release-matrix-${{ needs.audit.outputs.sha }}" in self.job
+        assert "if-no-files-found: error" in self.job
+        assert "needs: [audit, candidate-inputs]" in self.job
+        # Nothing may depend on the evidence job: a report is never a gate.
+        assert "needs: [release-matrix" not in self.source
+
+    def test_the_shipped_guard_accepts_only_a_report_only_bound_report(self) -> None:
+        result = self._run_guard(
+            {
+                "report_only": True,
+                "release_allowed": False,
+                "candidate_sha": SHA,
+                "verdict": {"state": "NOT_RUN", "reason": "no receipt for this candidate"},
+            }
+        )
+        assert result.returncode == 0, result.stderr
+        summary = (self.root / "summary.md").read_text(encoding="utf-8")
+        assert "Release matrix: NOT_RUN (report-only)" in summary
+        assert "No release is authorized." in summary
+
+    def test_a_report_that_claims_permission_or_another_candidate_is_refused(self) -> None:
+        good = {
+            "report_only": True,
+            "release_allowed": False,
+            "candidate_sha": SHA,
+            "verdict": {"state": "NOT_RUN", "reason": "no receipt for this candidate"},
+        }
+        for change in (
+            {"release_allowed": True},
+            {"report_only": False},
+            {"report_only": 1},
+            {"candidate_sha": OTHER},
+        ):
+            with self.subTest(change=change):
+                result = self._run_guard({**good, **change})
+                assert result.returncode != 0
+                assert "::error::" in result.stderr
+        assert not (self.root / "summary.md").exists()

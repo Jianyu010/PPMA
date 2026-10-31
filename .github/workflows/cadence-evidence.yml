@@ -1095,3 +1095,72 @@ jobs:
             echo "Candidate inputs: BLOCKED (invalid receipt)" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+
+  release-matrix:
+    needs: [audit, candidate-inputs]
+    # Candidate evidence must never turn an otherwise green Weekly into a red run.
+    continue-on-error: true
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+      MAIN_SCRIPT_REF: ${{ github.sha }}
+    steps:
+      - name: Fetch the trusted matrix reader and the candidate's manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          out="$RUNNER_TEMP/release-matrix"
+          rm -rf "$out"
+          mkdir -p "$out"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+              -H "Accept: application/vnd.github.raw" \
+              -o "$out/ci_release_matrix.py" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_release_matrix.py?ref=$MAIN_SCRIPT_REF"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+              -H "Accept: application/vnd.github.raw" \
+              -o "$out/manifest.json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/docs/specs/release-matrix-v1.json?ref=$CANDIDATE_SHA"
+      - name: Record the candidate's matrix verdict without promoting it
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-matrix"
+          env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I ci_release_matrix.py \
+            --manifest manifest.json --candidate "$CANDIDATE_SHA" --out report.json
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          report = json.loads(
+              Path(os.environ["RUNNER_TEMP"], "release-matrix/report.json").read_text(encoding="utf-8")
+          )
+          if report.get("report_only") is not True or report.get("release_allowed") is not False:
+              raise SystemExit("::error::a matrix report must stay report-only")
+          if report.get("candidate_sha") != os.environ["CANDIDATE_SHA"]:
+              raise SystemExit("::error::the matrix report is not bound to the candidate SHA")
+          verdict = report.get("verdict")
+          state = verdict.get("state") if isinstance(verdict, dict) else None
+          reason = verdict.get("reason") if isinstance(verdict, dict) else None
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("### Release matrix: %s (report-only)\n" % state)
+              summary.write("%s\nNo release is authorized.\n" % reason)
+          PY
+      - name: Publish the candidate matrix evidence (never a gate)
+        id: upload
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-matrix-${{ needs.audit.outputs.sha }}
+          path: ${{ runner.temp }}/release-matrix/report.json
+          # Candidate evidence outlives the Weekly it was observed in, like candidate inputs.
+          retention-days: 365
+          if-no-files-found: error

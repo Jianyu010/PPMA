@@ -31,8 +31,19 @@ python3 -m pytest -q tests/ci/test_ci_release_matrix.py
 `--receipts` reads `*.json` #988 receipts and `--signoffs` reads `*.yaml` spec §6 sign-offs, both
 at any depth below the named directory, because §7.3 nests them under scenario and case. The
 exit code is always 0: the verdict lives in the JSON body and in the final
-`<STATE>: <reason> (report-only; no release is authorized)` line. Nothing reads this report yet,
-and no exit code, artifact or status is a release permission.
+`<STATE>: <reason> (report-only; no release is authorized)` line. No exit code, artifact or
+status is a release permission.
+
+## The Weekly lane
+
+`cadence-evidence.yml` runs a `release-matrix` job after `candidate-inputs` on the authenticated
+`main` run. It fetches this reader and `release-matrix-v1.json` at the candidate SHA, runs them
+with no receipts and no sign-offs (the executor and the owner supply those out of band), and
+uploads `report.json` as `release-matrix-<candidate sha>`. The job is `continue-on-error`, no
+other job needs it, and an embedded guard refuses any report that is not `report_only: true`,
+`release_allowed: false` and bound to the candidate SHA. Without receipts every required row is
+`NOT_RUN`, so the published verdict is `NOT_RUN` — evidence of absence, never a PASS. Feeding
+that verdict into the #527 release PR still needs #1283 and stays open.
 
 ## The manifest
 
