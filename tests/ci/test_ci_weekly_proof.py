@@ -373,7 +373,7 @@ class WeeklyProofTests(unittest.TestCase):
             step["run"]
             for step in workflow["jobs"]["weekly"]["steps"]
             if step.get("name")
-            == "Publish redacted Weekly receipt and bounded soak checks (no raw model transcripts)"
+            == "Write redacted SHA-bound execution receipt"
         )
         assert "def seconds(value):" in receipt
         assert 'seconds(cause["wall_seconds"])' in receipt
