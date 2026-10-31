@@ -36,9 +36,22 @@ def _step(source: str, name: str) -> str:
     return source.split(header, 1)[1].split("\n      - ", 1)[0]
 
 
+def _check_source() -> str:
+    """The required job's text alone.
+
+    `scenarios-fake` (#2202) is an advisory job of its own and repeats two step names ("Install
+    ...", an `always()` upload): the fail-closed rules below qualify `check` and `check` only.
+    """
+    source = CI.read_text(encoding="utf-8")
+    start = source.index("\n  check:\n")
+    end = source.index("\n  scenarios-fake:\n")
+    assert start < end
+    return source[start:end]
+
+
 @pytest.mark.parametrize("name", STATIC + EXPENSIVE)
 def test_all_checks_stop_when_an_earlier_step_fails(name: str) -> None:
-    step = _step(CI.read_text(encoding="utf-8"), name)
+    step = _step(_check_source(), name)
     assert SYNC_GUARD in step
     assert "!cancelled()" not in step
     assert "always()" not in step
@@ -46,7 +59,7 @@ def test_all_checks_stop_when_an_earlier_step_fails(name: str) -> None:
 
 
 def test_static_gates_precede_every_expensive_check() -> None:
-    source = CI.read_text(encoding="utf-8")
+    source = _check_source()
     positions = [source.index(f"      - name: {name}\n") for name in STATIC + EXPENSIVE]
     assert positions == sorted(positions)
     install = _step(source, "Install (Python from .python-version, packages from uv.lock)")
@@ -61,7 +74,7 @@ def test_static_gates_precede_every_expensive_check() -> None:
 
 
 def test_contract_tag_dependency_remains_fail_closed() -> None:
-    source = CI.read_text(encoding="utf-8")
+    source = _check_source()
     tags = _step(source, "Contract tags (API, no git)")
     assert "id: tags" in tags
     breaking = _step(source, "Contract breaking change (make contracts-breaking)")
@@ -76,7 +89,10 @@ def test_only_the_evidence_upload_may_fail_without_failing_the_check() -> None:
     green test run red nor hide a red one. Anything else in the required job must fail the check.
     """
     parsed = yaml.safe_load(CI.read_text(encoding="utf-8"))
-    assert set(parsed["jobs"]) == {"check"}
+    # `check` is the required job; `scenarios-fake` (#2202) is advisory and not a required check,
+    # so its own tolerated upload neither weakens nor strengthens this rule. A further job must be
+    # added here deliberately.
+    assert set(parsed["jobs"]) == {"check", "scenarios-fake"}
     steps = parsed["jobs"]["check"]["steps"]
     tolerated = [step.get("name") for step in steps if step.get("continue-on-error") is True]
     assert tolerated == ["Upload pytest JUnit report"]
@@ -107,7 +123,7 @@ def test_required_check_and_all_entrypoints_are_preserved() -> None:
 
 @pytest.mark.parametrize("failed_gate", STATIC)
 def test_a_static_failure_blocks_all_later_expensive_steps(failed_gate: str) -> None:
-    source = CI.read_text(encoding="utf-8")
+    source = _check_source()
     static_order = [source.index(f"      - name: {name}\n") for name in STATIC]
     first_failure = source.index(f"      - name: {failed_gate}\n")
     assert first_failure in static_order
