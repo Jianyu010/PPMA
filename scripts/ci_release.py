@@ -390,7 +390,9 @@ def _artifact_bytes(gh: GitHub, url: str) -> bytes:
         return bytes(response.read())
 
 
-def collected_evidence(frozen: Frozen) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+def collected_evidence(
+    frozen: Frozen, *, report_sink: Callable[[Any], None] | None = None
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """The authenticated evidence that releases ``frozen`` (#1288, #1284).
 
     ``ci_cadence.release_evidence`` accepts only rows authenticated from the Actions API for this
@@ -413,6 +415,7 @@ def collected_evidence(frozen: Frozen) -> tuple[list[dict[str, Any]], dict[str, 
             listed=gh.pages("/actions/artifacts?per_page=100", key="artifacts"),
             fetch=lambda url: _artifact_bytes(gh, url),
             run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
+            report_sink=report_sink,
         )
     except (KeyError, OSError, ValueError, urllib.error.URLError):
         return [], None
