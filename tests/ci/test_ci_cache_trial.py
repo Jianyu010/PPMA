@@ -46,8 +46,13 @@ class FakeTransport:
         )
 
 
-def _plan(trials: int = 3, sends: int = 3, prefix_tokens: int = 2048) -> list[Send]:
-    return plan(trials=trials, sends=sends, prefix_tokens=prefix_tokens)
+RUN = "0f1e2d3c4b5a6978"
+
+
+def _plan(
+    trials: int = 3, sends: int = 3, prefix_tokens: int = 2048, run_id: str | None = RUN
+) -> list[Send]:
+    return plan(trials=trials, sends=sends, prefix_tokens=prefix_tokens, run_id=run_id)
 
 
 def _records(
@@ -75,9 +80,11 @@ def _document(
     return report(
         _records(_plan(), cold=cold, identical=identical, append=append),
         model="fake",
+        run_id=RUN,
         trials=3,
         sends=3,
         prefix_tokens=2048,
+        planned_calls=21,
     )
 
 
@@ -95,7 +102,19 @@ def test_every_trial_starts_its_own_prefix_so_it_is_cold() -> None:
     # each of them a cold start rather than a reheated neighbour.
     assert len(set(openings)) == len(openings) == 9
     for send in firsts:
-        assert send.messages[0]["content"].startswith(f"trial={send.shape}/{send.trial}")
+        assert send.messages[0]["content"].startswith(f"run={RUN} trial={send.shape}/{send.trial}")
+
+
+def test_two_runs_do_not_share_a_prefix_because_the_cache_outlives_the_process() -> None:
+    # The salt is the run's, not the trial's: a second invocation of the same shapes would
+    # otherwise start warm on the first run's prompts and have no cold baseline at all (F1).
+    first = [send.messages[0]["content"] for send in _plan(run_id=None)]
+    second = [send.messages[0]["content"] for send in _plan(run_id=None)]
+    assert first != second
+
+
+def test_an_explicit_run_id_makes_the_plan_reproducible() -> None:
+    assert _plan() == _plan()
 
 
 def test_warm_identical_repeats_the_request_unchanged() -> None:
@@ -153,6 +172,63 @@ def test_plan_mode_sends_nothing(
     monkeypatch.setattr(ci_cache_trial, "HttpTransport", refuse)
     assert ci_cache_trial.main(["--plan"]) == 0
     assert "21 calls" in capsys.readouterr().out
+
+
+class FailingTransport(FakeTransport):
+    """Answers until the given call number, then fails the way a gateway does."""
+
+    def __init__(self, *, fail_at: int, cache_read: int | None = 0) -> None:
+        super().__init__(cache_read=cache_read)
+        self.fail_at = fail_at
+
+    def send(self, messages: Sequence[dict[str, str]]) -> Usage:
+        if len(self.sent) == self.fail_at:
+            raise ci_cache_trial.SendError("HTTP 502")
+        return super().send(messages)
+
+
+def test_a_failed_call_ends_the_run_and_keeps_what_it_bought() -> None:
+    planned = _plan()
+    transport = FailingTransport(fail_at=4)
+    records, failure = ci_cache_trial.run(planned, transport)
+    assert len(records) == 4
+    # Nothing is retried and nothing is counted as a success: the run stops at the failure.
+    assert len(transport.sent) == 4
+    assert failure is not None
+    stopped = planned[4]
+    assert failure == f"{stopped.shape} trial {stopped.trial} send {stopped.index}: HTTP 502"
+    document = report(
+        records,
+        model="fake",
+        run_id=RUN,
+        trials=3,
+        sends=3,
+        prefix_tokens=2048,
+        planned_calls=len(planned),
+        failure=failure,
+    )
+    # The counts already paid for survive, and the state says the run did not finish (F2).
+    assert document["state"] == "PARTIAL"
+    assert document["spent_calls"] == 4
+    assert document["failure"] == failure
+
+
+def test_the_cli_writes_a_partial_report_and_exits_nonzero_on_a_failed_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    transport = FailingTransport(fail_at=2)
+    monkeypatch.setenv("PPMA_CACHE_TRIAL_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("PPMA_CACHE_TRIAL_KEY", "unused")
+    monkeypatch.setattr(ci_cache_trial, "HttpTransport", lambda *a, **k: transport)
+    out = tmp_path / "trial.json"
+    code = ci_cache_trial.main(
+        ["--authorize", AUTHORIZATION, "--max-calls", "60", "--model", "fake", "--out", str(out)]
+    )
+    assert code == 1
+    document = json.loads(out.read_text(encoding="utf-8"))
+    assert document["state"] == "PARTIAL"
+    assert document["spent_calls"] == 2
+    assert "HTTP 502" in document["failure"]
 
 
 def test_the_cli_runs_an_authorized_plan_and_writes_its_report(

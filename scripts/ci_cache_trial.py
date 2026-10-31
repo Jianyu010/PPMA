@@ -16,11 +16,16 @@ Prompts are synthetic, generated here from the trial's own nonce and a filler se
 user note, event text or app content can reach the model or the report. The report keeps
 counts and latencies only — no prompts, completions, ids or keys.
 
+Every prompt is salted with the run's own id, because a provider's cache outlives the process:
+a rerun of the same text would start warm, and its ``cold`` shape would measure the previous
+run's prefixes rather than nothing.
+
 It is stdlib only, like the other CI scripts, and never runs itself: ``--plan`` prints the call
 plan without a request, and a live run needs ``--authorize RUN_BOUNDED_CACHE_TRIAL`` and a
 ``--max-calls`` ceiling the plan fits under, or it stops before the first call. The model
 endpoint comes from the environment (``PPMA_CACHE_TRIAL_URL``/``_MODEL``/``_KEY``) so a key
-never appears in a process list or a log.
+never appears in a process list or a log. A call that fails ends the run rather than being
+retried or counted, and what it already bought is still written, as a ``PARTIAL`` report.
 
 A provider that reports no cache field per ask leaves its shape ``UNREPORTED``; that is not a
 zero, and the attribution stays ``UNATTRIBUTED`` rather than guessing (#1959).
@@ -29,8 +34,10 @@ zero, and the attribution stays ``UNATTRIBUTED`` rather than guessing (#1959).
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
+import secrets
 import sys
 import time
 import urllib.error
@@ -57,6 +64,11 @@ MAX_TOKENS = 1
 answer would only add cost and latency variance."""
 
 TIMEOUT = 120.0
+
+
+class SendError(RuntimeError):
+    """A request that produced no usable usage record: an HTTP error, a timeout, or a gateway
+    that answered 200 with an error envelope or no choices."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,10 +111,15 @@ class Record:
     usage: Usage
 
 
-def nonce(shape: str, trial: int) -> str:
-    """A trial's own marker. It leads the system message, so two trials share no prefix: the
-    provider's cache matches from the first token (``docs/specs/prompt-cache.md`` §3)."""
-    return f"trial={shape}/{trial}"
+def nonce(shape: str, trial: int, run_id: str) -> str:
+    """A trial's own marker, and the run's before it.
+
+    It leads the system message, so two trials share no prefix: the provider's cache matches
+    from the first token (``docs/specs/prompt-cache.md`` §3). The run's own id goes first
+    because a provider's cache outlives the process — a rerun of the same prompts would start
+    warm, and its ``cold`` shape would measure the previous run's prefixes instead of nothing.
+    """
+    return f"run={run_id} trial={shape}/{trial}"
 
 
 def filler(tokens: int) -> str:
@@ -116,7 +133,7 @@ def filler(tokens: int) -> str:
 
 
 def messages_for(
-    shape: str, trial: int, index: int, prefix_tokens: int
+    shape: str, trial: int, index: int, prefix_tokens: int, run_id: str
 ) -> tuple[dict[str, str], ...]:
     """The messages one send carries.
 
@@ -124,16 +141,21 @@ def messages_for(
     grows the user turn by one line per send, so every send after the first extends what the
     provider was already shown.
     """
-    system = {"role": "system", "content": f"{nonce(shape, trial)} Reply with the word OK."}
+    system = {"role": "system", "content": f"{nonce(shape, trial, run_id)} Reply with OK."}
     body = filler(prefix_tokens)
     if shape == "warm-append":
         body = "\n".join([body, *(f"line {number}" for number in range(1, index + 1))])
     return (system, {"role": "user", "content": body})
 
 
-def plan(*, trials: int, sends: int, prefix_tokens: int) -> list[Send]:
+def plan(*, trials: int, sends: int, prefix_tokens: int, run_id: str | None = None) -> list[Send]:
     """Every request the three shapes make. ``trials`` independent trials per shape, each of
-    them starting cold, which is the "at least three independent trials per shape" of #1959."""
+    them starting cold, which is the "at least three independent trials per shape" of #1959.
+
+    ``run_id`` salts every prompt so a rerun cannot inherit the previous run's cached prefixes;
+    a caller passes one to make its plan reproducible.
+    """
+    salt = run_id if run_id is not None else secrets.token_hex(8)
     planned: list[Send] = []
     for shape in SHAPES:
         per_trial = 1 if shape == "cold" else sends
@@ -144,7 +166,7 @@ def plan(*, trials: int, sends: int, prefix_tokens: int) -> list[Send]:
                         shape=shape,
                         trial=trial,
                         index=index,
-                        messages=messages_for(shape, trial, index, prefix_tokens),
+                        messages=messages_for(shape, trial, index, prefix_tokens, salt),
                     )
                 )
     return planned
@@ -204,9 +226,21 @@ def attribution(shapes: dict[str, dict[str, Any]]) -> str:
 
 
 def report(
-    records: Sequence[Record], *, model: str, trials: int, sends: int, prefix_tokens: int
+    records: Sequence[Record],
+    *,
+    model: str,
+    run_id: str,
+    trials: int,
+    sends: int,
+    prefix_tokens: int,
+    planned_calls: int,
+    failure: str | None = None,
 ) -> dict[str, Any]:
-    """The privacy-safe result: per shape, its first (cold) sends against its later ones."""
+    """The privacy-safe result: per shape, its first (cold) sends against its later ones.
+
+    A run that stopped early still reports what it spent — ``state: PARTIAL`` and the ``failure``
+    that ended it — because losing the completed calls would force another full spend (F2).
+    """
     shapes: dict[str, dict[str, Any]] = {}
     for shape in SHAPES:
         mine = [record for record in records if record.send.shape == shape]
@@ -219,13 +253,16 @@ def report(
     return {
         "format": FORMAT,
         "model": model,
+        "run_id": run_id,
         "trials": trials,
         "sends_per_trial": sends,
         "prefix_tokens_requested": prefix_tokens,
+        "planned_calls": planned_calls,
         "spent_calls": spent,
         "shapes": shapes,
         "attribution": attribution(shapes),
-        "state": "COMPLETE",
+        "state": "COMPLETE" if failure is None and spent == planned_calls else "PARTIAL",
+        "failure": failure,
         "privacy": "Synthetic prompts only: no prompts, completions, ids or keys retained.",
     }
 
@@ -267,9 +304,21 @@ class HttpTransport:
             method="POST",
         )
         started = time.perf_counter()
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
-            answer = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                answer = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise SendError(f"HTTP {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            # ``HTTPException`` (BadStatusLine, IncompleteRead) is not an ``OSError``.
+            raise SendError(type(exc).__name__) from exc
+        except json.JSONDecodeError as exc:
+            raise SendError("the gateway answered with a body that is not JSON") from exc
         seconds = time.perf_counter() - started
+        if not isinstance(answer, dict) or answer.get("error") or not answer.get("choices"):
+            # A 200 with an error envelope or no choices is a failed call, not an ask that
+            # reported no cache: counting it as one would hide the failure behind UNATTRIBUTED.
+            raise SendError("the gateway answered with an error envelope or no choices")
         return _usage(answer, seconds)
 
 
@@ -296,17 +345,30 @@ def _usage(answer: dict[str, Any], seconds: float) -> Usage:
     )
 
 
-def run(planned: Sequence[Send], transport: Transport) -> list[Record]:
-    """Send every planned request, in order, keeping the order the report groups by."""
-    return [Record(send=send, usage=transport.send(send.messages)) for send in planned]
+def run(planned: Sequence[Send], transport: Transport) -> tuple[list[Record], str | None]:
+    """Send every planned request in order, stopping at the first failure.
+
+    A failed call ends the run rather than being retried or counted: the remaining calls would
+    be spent on a comparison that already lost a point, and what was bought is kept so the
+    report can be written (F2). Returns the completed records and the reason it stopped.
+    """
+    records: list[Record] = []
+    for send in planned:
+        try:
+            records.append(Record(send=send, usage=transport.send(send.messages)))
+        except SendError as exc:
+            return records, f"{send.shape} trial {send.trial} send {send.index}: {exc}"
+    return records, None
 
 
 def _summary(document: dict[str, Any]) -> str:
     lines = [
         f"cache trial: {document['spent_calls']} calls, model {document['model']}, "
-        f"prefix ~{document['prefix_tokens_requested']} tokens",
+        f"prefix ~{document['prefix_tokens_requested']} tokens, state {document['state']}",
         f"attribution: {document['attribution']}",
     ]
+    if document.get("failure"):
+        lines.append(f"stopped: {document['failure']}")
     for shape in SHAPES:
         row = document["shapes"][shape]
         lines.append(
@@ -341,7 +403,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.trials < 1 or args.sends < 1:
         print("cache trial: --trials and --sends must be at least 1", file=sys.stderr)
         return 2
-    planned = plan(trials=args.trials, sends=args.sends, prefix_tokens=args.prefix_tokens)
+    run_id = secrets.token_hex(8)
+    planned = plan(
+        trials=args.trials, sends=args.sends, prefix_tokens=args.prefix_tokens, run_id=run_id
+    )
     if args.plan:
         print(f"cache trial plan: {len(planned)} calls")
         for shape in SHAPES:
@@ -361,18 +426,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"cache trial: {refusal}", file=sys.stderr)
         return 2
     transport = HttpTransport(url, args.model, key)
-    records = run(planned, transport)
+    records, failure = run(planned, transport)
     document = report(
         records,
         model=args.model,
+        run_id=run_id,
         trials=args.trials,
         sends=args.sends,
         prefix_tokens=args.prefix_tokens,
+        planned_calls=len(planned),
+        failure=failure,
     )
     if args.out is not None:
         args.out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     print(_summary(document))
-    return 0
+    return 0 if failure is None else 1
 
 
 if __name__ == "__main__":
