@@ -29,7 +29,8 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
         # more than two spaces. Never silently skip a workflow that fetches scripts.
         header = re.search(r"(?m)^jobs[ \t]*:[ \t]*(?:#.*)?$", text)
         if header is None:
-            assert "contents/scripts/" not in text, f"{workflow.name}: unrecognized jobs header"
+            message = f"{workflow.name}: unrecognized jobs header"
+            assert "contents/scripts/" not in text, message
             continue
         body = text[header.end() :]
         first_job = re.search(r"(?m)^([ \t]+)([\w-]+):[ \t]*(?:#.*)?$", body)
