@@ -414,9 +414,7 @@ class WeeklyProofTests(unittest.TestCase):
             live = payload["weekly-scenarios/scenario-execution.json"]
             rows: list[dict[str, Any]] = []
             for index in range(3):
-                active = attempt_rows(
-                    "missions-delegation", f"active-{index}", 3, counts=True
-                )
+                active = attempt_rows("missions-delegation", f"active-{index}", 3, counts=True)
                 for row in active[:2]:
                     row["state"] = "FAIL"
                 rows.extend(active)
