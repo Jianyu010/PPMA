@@ -307,6 +307,23 @@ shapes and legitimate `task-model-v2`-style identifiers. It also covers the per-
 each case keeps its own baseline, an `INCOMPLETE`/`NO_BASELINE` scenario, refusal of mixed
 scenarios/runs/duplicate cases, and the CLI's JSON+Markdown output and selector refusals.
 
+### Trusted Actions lane isolation (advisory)
+
+The standalone Actions importer accepts only the trusted Nightly and Weekly
+observation workflows. Its `--workflow` selects the authenticated run path,
+and each successful import returns that workflow in the receipt. A persistent
+`--history` directory is bound to its **first authenticated workflow** in
+`.actions-workflow.json`, published under the same import lock and rollback
+marker as the records. Importing another lane into that history is **BLOCKED**;
+the comparator has no lane selector, so silently mixing the two would create
+a false five-run baseline. Reimporting the same lane is idempotent. An existing
+nonempty history without the marker is not silently adopted as trusted Actions
+history; start a fresh lane-specific directory and reimport authenticated
+artifacts. A mismatched or symlinked marker is rejected. Offline `ingest`
+remains a separate diagnostic path and is refused for a lane-bound history;
+its records must never be treated as authenticated Actions evidence. This is history isolation, **not** production artifact
+publication, durable retention or a best-verified promotion reference.
+
 ## Authenticated cross-run one-command report (advisory)
 
 For a **real** main Nightly candidate and up to 64 explicitly selected prior

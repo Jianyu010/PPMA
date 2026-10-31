@@ -540,6 +540,11 @@ def ingest(history: Path, run_file: Path, expected_sha: str) -> dict[str, int]:
         marker = history / ".import-incomplete"
         if marker.exists():
             raise MetricsError("metric history has an incomplete import; quarantine and inspect")
+        # Offline run.json is not authenticated Actions evidence. Do not allow
+        # local ingest to seed a history already bound to a trusted lane.
+        lane_marker = history / ".actions-workflow.json"
+        if lane_marker.exists() or lane_marker.is_symlink():
+            raise MetricsError("offline ingest cannot modify authenticated Actions history")
         # Detect conflicting identities before publishing the first record.
         for record in records:
             destination = history / "records" / f"{_identity(record)}.json"

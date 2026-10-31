@@ -1,6 +1,6 @@
 """One-command authenticated cross-run metric comparison (#1287).
 
-Fetch exact main Nightly Actions artifacts from the GitHub API, not a runner's
+Fetch exact main-lane Actions artifacts from the GitHub API, not a runner's
 local $HOME or an untrusted downloaded JSON file. All comparisons are advisory.
 This command never invokes a model, creates a release, or changes a CI gate.
 """
@@ -17,7 +17,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from scripts.ci_regression_actions import _WORKFLOW, collect
+from scripts.ci_regression_actions import _WORKFLOW, WORKFLOWS, collect
 from scripts.ci_regression_metrics import (
     MetricsError,
     _load_history,
@@ -28,22 +28,25 @@ from scripts.ci_regression_metrics import (
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _MAX_SOURCE_RUNS = 64
-_DISCOVERY_SCAN_PAGES = 1  # A bounded window of at most 100 recent Nightly runs.
+_DISCOVERY_SCAN_PAGES = 1  # A bounded window of at most 100 recent lane runs.
 
 
 def discover_prior_run_ids(
-    gh: Any, *, candidate_run_id: int, candidate_sha: str
+    gh: Any, *, candidate_run_id: int, candidate_sha: str, workflow: str = _WORKFLOW
 ) -> tuple[list[int], dict[str, Any]]:
-    """Find earlier main Nightly artifacts; collect() still authenticates every byte.
+    """Find earlier main-lane artifacts; collect() still authenticates every byte.
 
-    Metadata discovery is not a PASS and never silently treats an absent artifact
-    as a green sample. A capped window can yield NO_BASELINE, not an invented five.
+    ``workflow`` selects the trusted lane: the Nightly by default, or the Weekly
+    observation lane for cross-runner retrieval (#1287). Metadata discovery is not a PASS
+    and never silently treats an absent artifact as a green sample. A capped window can
+    yield NO_BASELINE, not an invented five.
     """
     if (
         type(candidate_run_id) is not int
         or candidate_run_id <= 0
         or not isinstance(candidate_sha, str)
         or not _SHA.fullmatch(candidate_sha)
+        or workflow not in WORKFLOWS
     ):
         raise MetricsError("invalid candidate identity for Actions discovery")
     candidate = gh.call("GET", f"/actions/runs/{candidate_run_id}")
@@ -52,25 +55,26 @@ def discover_prior_run_ids(
         or candidate.get("id") != candidate_run_id
         or candidate.get("head_sha") != candidate_sha
         or candidate.get("head_branch") != "main"
-        or candidate.get("path") != _WORKFLOW
+        or candidate.get("path") != workflow
         or candidate.get("event") not in ("schedule", "workflow_dispatch")
         or candidate.get("status") != "completed"
         or candidate.get("conclusion") != "success"
         or type(candidate.get("run_attempt")) is not int
         or candidate["run_attempt"] <= 0
     ):
-        raise MetricsError("candidate is not a completed trusted main Nightly")
+        raise MetricsError("candidate is not a completed trusted main metric lane")
     # Validate the candidate timestamp but do not use it as the baseline cutoff:
     # Actions reruns retain their original created_at, whereas comparable
     # case samples are ordered by authenticated finished_at in compare().
     candidate_created = _timestamp(candidate.get("created_at"))
+    lane = workflow.removeprefix(".github/workflows/")
     runs = gh.pages(
-        "/actions/workflows/nightly.yml/runs?branch=main&status=success",
+        f"/actions/workflows/{lane}/runs?branch=main&status=success",
         key="workflow_runs",
         limit=_DISCOVERY_SCAN_PAGES,
     )
     if not isinstance(runs, list) or len(runs) > 100 * _DISCOVERY_SCAN_PAGES:
-        raise MetricsError("invalid bounded Nightly discovery listing")
+        raise MetricsError("invalid bounded metric lane discovery listing")
     seen: set[int] = set()
     eligible: list[tuple[Any, int]] = []
     missing, expired = 0, 0
@@ -82,14 +86,14 @@ def discover_prior_run_ids(
             or run["id"] <= 0
             or run["id"] in seen
         ):
-            raise MetricsError("duplicate or malformed Nightly discovery result")
+            raise MetricsError("duplicate or malformed metric lane discovery result")
         run_id = run["id"]
         seen.add(run_id)
         if run_id == candidate_run_id:
             continue
         if (
             run.get("head_branch") != "main"
-            or run.get("path") != _WORKFLOW
+            or run.get("path") != workflow
             or run.get("event") not in ("schedule", "workflow_dispatch")
             or run.get("status") != "completed"
             or run.get("conclusion") != "success"
@@ -103,7 +107,7 @@ def discover_prior_run_ids(
             newer_or_tied_creation += 1
         attempt = run.get("run_attempt")
         if type(attempt) is not int or attempt <= 0:
-            raise MetricsError("invalid Nightly attempt during discovery")
+            raise MetricsError("invalid metric lane attempt during discovery")
         name = f"regression-metrics-{run_id}-{attempt}"
         # Server-side exact-name filtering avoids a false 'missing' when the
         # run uploaded hundreds of unrelated artifacts before this one.
@@ -113,22 +117,23 @@ def discover_prior_run_ids(
         if not isinstance(artifacts, list) or any(
             not isinstance(item, Mapping) or item.get("name") != name for item in artifacts
         ):
-            raise MetricsError("incomplete or unfiltered Nightly artifact discovery")
+            raise MetricsError("incomplete or unfiltered metric lane artifact discovery")
         matches = artifacts
         if not matches:
             missing += 1
             continue
         if len(matches) != 1:
-            raise MetricsError("ambiguous Nightly metric artifact during discovery")
+            raise MetricsError("ambiguous metric lane metric artifact during discovery")
         if matches[0].get("expired") is True:
             expired += 1
             continue
         if matches[0].get("expired") is not False:
-            raise MetricsError("unknown Nightly metric artifact expiry state")
+            raise MetricsError("unknown metric lane metric artifact expiry state")
         eligible.append((created, run_id))
     eligible.sort(reverse=True)
     selected = [run_id for _, run_id in eligible[:_MAX_SOURCE_RUNS]]
     return selected, {
+        "workflow": workflow,
         "mode": "bounded Actions metadata; verified by per-run collect",
         "scanned_runs": len(runs),
         "with_unexpired_artifact": len(eligible),
@@ -149,6 +154,7 @@ def authenticated_report(
     candidate_sha: str,
     prior_run_ids: list[int],
     case_id: str,
+    workflow: str = _WORKFLOW,
 ) -> dict[str, Any]:
     """Build a fresh, provenance-verified history; never trust cached local records."""
     if (
@@ -156,6 +162,7 @@ def authenticated_report(
         or candidate_run_id <= 0
         or not isinstance(candidate_sha, str)
         or not _SHA.fullmatch(candidate_sha)
+        or workflow not in WORKFLOWS
         or not isinstance(case_id, str)
         or not case_id
         or len(prior_run_ids) > _MAX_SOURCE_RUNS
@@ -192,9 +199,11 @@ def authenticated_report(
                 run_id=run_id,
                 expected_sha=sha,
                 history=history,
+                workflow=workflow,
             )
             sources.append(
                 {
+                    "workflow": workflow,
                     "actions_run_id": receipt["actions_run_id"],
                     "attempt": receipt["attempt"],
                     "sha": receipt["sha"],
@@ -256,6 +265,7 @@ def authenticated_report(
                 raise MetricsError("baseline provenance disagrees with selected case")
         report["evidence"] = {
             "state": "AUTHENTICATED_ACTIONS",
+            "workflow": workflow,
             "sources": sources,
             "source_count": len(sources),
             "retention": "Actions artifacts may expire; absent evidence is BLOCKED",
@@ -269,13 +279,13 @@ def _provenance_markdown(report: dict[str, Any]) -> str:
         "",
         "### Authenticated Actions provenance",
         "",
-        "| Run / attempt | SHA | ZIP SHA-256 | Case finished | Baseline rank | Role |",
-        "|---|---|---|---|---:|---|",
+        "| Workflow | Run / attempt | SHA | ZIP SHA-256 | Case finished | Baseline rank | Role |",
+        "|---|---|---|---|---|---:|---|",
     ]
     for source in report["evidence"]["sources"]:
         rank = source["baseline_rank"]
         lines.append(
-            f"| {source['actions_run_id']}/{source['attempt']} | "
+            f"| `{source['workflow']}` | {source['actions_run_id']}/{source['attempt']} | "
             f"`{source['sha']}` | `{source['artifact_sha256']}` | "
             f"{source['case_finished_at'] or 'not eligible'} | "
             f"{rank if rank is not None else '—'} | {source['role']} |"
@@ -305,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prior-run-id", type=int, action="append", default=[])
     parser.add_argument("--discover-prior", action="store_true")
     parser.add_argument("--case", required=True)
+    parser.add_argument("--workflow", choices=sorted(WORKFLOWS), default=_WORKFLOW)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--markdown-out", type=Path)
     args = parser.parse_args(argv)
@@ -324,7 +335,10 @@ def main(argv: list[str] | None = None) -> int:
         prior_run_ids = args.prior_run_id
         if args.discover_prior:
             prior_run_ids, discovered = discover_prior_run_ids(
-                gh, candidate_run_id=args.candidate_run_id, candidate_sha=args.candidate_sha
+                gh,
+                candidate_run_id=args.candidate_run_id,
+                candidate_sha=args.candidate_sha,
+                workflow=args.workflow,
             )
         report = authenticated_report(
             gh,
@@ -333,6 +347,7 @@ def main(argv: list[str] | None = None) -> int:
             candidate_sha=args.candidate_sha,
             prior_run_ids=prior_run_ids,
             case_id=args.case,
+            workflow=args.workflow,
         )
         if discovered is not None:
             report["evidence"]["discovery"] = discovered
