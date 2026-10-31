@@ -794,7 +794,10 @@ A new owner handover of work whose previous claim failed permits another claim a
 execution of the work. The successful claim outcome is still required. The same handover's
 replay, ordinary wakes, and unchanged holder refreshes do not loop claims. Claim failures retain
 the app's reported cause internally, so a network timeout is not presented as proof that someone
-else won the work. Pending/successful claims and hard holds by others retain their safeguards.
+else won the work. Successful claims and hard holds by others retain their safeguards. A new handover
+received while a claim is pending is remembered without replacing that command; if it fails,
+the newer instruction permits one replacement claim. A failure without a newer instruction
+stays lost and cannot retry itself.
 A short `#number` names work for handover only if it identifies exactly one reported work URI
 in the space; ambiguous numbers require the full URI or title.
 Core inference stays tool-free except attachment reading. Host MCP servers, hooks and settings

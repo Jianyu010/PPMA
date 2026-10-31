@@ -46,7 +46,7 @@ def test_queued_feedback_preserves_questions_external_commands_and_core_notices(
     commands = (
         replace(notice, core_notice=True),
         replace(notice, type="ui.ask"),
-        replace(notice, target="code"),
+        replace(notice, target="code", type="code.write"),
     )
     request = DispatchRequest(
         title="Slides",
@@ -56,3 +56,21 @@ def test_queued_feedback_preserves_questions_external_commands_and_core_notices(
         budget=Budget(max_wall_seconds=600),
     )
     assert queued_commands(commands, request, "old") == commands
+
+
+def test_queue_feedback_preserves_an_unrelated_notice_and_corrects_an_app_companion() -> None:
+    unrelated = replace(_notice("An unrelated reminder"), about=("other",))
+    companion = replace(_notice("Starting the task"), target="notes", about=("task",))
+    request = DispatchRequest(
+        title="Slides",
+        goal="Generate slides",
+        completion_criteria=(),
+        context=(),
+        budget=Budget(max_wall_seconds=600),
+        sources=("task",),
+    )
+    kept, queued = queued_commands((unrelated, companion), request, "old")
+    assert kept == unrelated
+    assert queued.target == "notes"
+    assert queued.about == ("task",)
+    assert "not started" in queued.args["title"]

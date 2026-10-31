@@ -18,6 +18,12 @@ from tests.core.surface.helpers import T0, add, core_actor
     [
         ("Please retry #7", ("code://github/acme/app/issues/7",), 1),
         ("Please retry #70", ("code://github/acme/app/issues/7",), 0),
+        ("Use #7f7f7f", ("code://github/acme/app/issues/7",), 0),
+        ("Explain C#7", ("code://github/acme/app/issues/7",), 0),
+        ("Explain F#7", ("code://github/acme/app/issues/7",), 0),
+        ("Explain issue#7", ("code://github/acme/app/issues/7",), 0),
+        ("Explain ##7", ("code://github/acme/app/issues/7",), 0),
+        ("请重试#7这个任务", ("code://github/acme/app/issues/7",), 1),
         (
             "Please retry #7",
             ("code://github/acme/app/issues/7", "code://github/acme/other/issues/7"),

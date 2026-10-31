@@ -271,7 +271,14 @@ def test_a_new_owner_request_does_not_replace_an_inflight_or_won_claim(state: st
     claimed = holding.claimed(handed, "c1", now=T0)
     if state == "won":
         claimed = holding.claim_answered(claimed, "c1", result="won", event_id="o1", now=T0)
-    assert holding.handed_over(claimed, "request", "r2", now=T0) == claimed
+    renewed = holding.handed_over(claimed, "request", "r2", now=T0)
+    if state == "won":
+        assert renewed == claimed
+    else:
+        assert renewed.claim == claimed.claim
+        assert renewed.claim_state == "pending"
+        assert renewed.handover == "r2"
+        assert renewed.claim_handover == "r1"
 
 
 def test_only_the_core_or_the_entrys_own_app_sets_a_holder() -> None:
@@ -435,3 +442,29 @@ def test_the_note_tells_the_model_it_may_take_work_handed_over_to_it() -> None:
     assert "only when it holds it" in hold_note("user", "hard", handed_over=False)
     assert "only when it holds it" in hold_note("other", "hard", handed_over=True)
     assert "PPMA holds this work" in hold_note("ppma", "hard", handed_over=True)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_handover_during_a_pending_claim_authorizes_one_retry_after_failure(legacy: bool) -> None:
+    first = holding.handed_over(report(None), "request", "r1", now=T0)
+    pending = holding.claimed(first, "c1")
+    if legacy:
+        pending = pending.model_copy(update={"claim_handover": None})
+    renewed = holding.handed_over(pending, "request", "r2", now=T0)
+    assert renewed.claim == "c1"
+    failed = holding.claim_answered(renewed, "c1", won=False, event_id="o1", now=T0)
+    assert failed.claim is None
+    assert failed.claim_state is None
+    assert failed.holder == "none"
+    assert holding.claim_answered(failed, "c1", won=True, event_id="late", now=T0) == failed
+    second = holding.claimed(failed, "c2")
+    lost = holding.claim_answered(second, "c2", won=False, event_id="o2", now=T0)
+    assert lost.claim_state == "lost"
+    assert holding.handed_over(lost, "request", "r2", now=T0) == lost
+
+
+def test_legacy_pending_claim_without_a_new_handover_does_not_retry_itself() -> None:
+    pending = holding.claimed(holding.handed_over(report(None), "request", "r1", now=T0), "c1")
+    pending = pending.model_copy(update={"claim_handover": None})
+    failed = holding.claim_answered(pending, "c1", won=False, event_id="o1", now=T0)
+    assert failed.claim_state == "lost"

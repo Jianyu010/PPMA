@@ -17,7 +17,11 @@ def queued_commands(
     """
     result = []
     for draft in commands:
-        if draft.core_notice or draft.target != "inbox" or draft.type != "ui.notify":
+        if (
+            draft.core_notice
+            or draft.type != "ui.notify"
+            or (draft.about and not set(draft.about).intersection(request.sources))
+        ):
             result.append(draft)
             continue
         language = select(str(draft.args.get("body", ""))).language

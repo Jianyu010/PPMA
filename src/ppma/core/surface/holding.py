@@ -157,6 +157,9 @@ def apply_report(
         handover_at=handover_at,
         claim=claim,
         claim_state=claim_state,
+        claim_handover=previous.claim_handover
+        if previous is not None and claim_state == "pending"
+        else None,
         claim_failure=previous.claim_failure
         if previous is not None and claim_state == "lost"
         else None,
@@ -206,6 +209,7 @@ def claimed(hold: Hold, command_id: str, *, now: datetime) -> Hold:
             "claim_failure": None,
             "claims": _attempts(hold.claims, command_id),
             "claimed_at": now,
+            "claim_handover": hold.handover or "",
         }
     )
 
@@ -248,9 +252,21 @@ def claim_answered(
     if result == "lost":
         if hold.claim != command_id:
             return hold.model_copy(update={"claims": gone})
+        # An owner instruction that arrived while this claim was still in flight permits one
+        # new claim: the Core never keeps the work held on a claim the app refused after the
+        # owner asked again (#2165). The instruction grants no ownership by itself.
+        retry = (
+            hold.claim_handover is not None
+            and hold.handover is not None
+            and hold.handover != hold.claim_handover
+            and hold.handover_kind in ("request", "answer")
+        )
         return hold.model_copy(
             update={
-                "claim_state": "lost",
+                "claim": None if retry else hold.claim,
+                "claim_state": None if retry else "lost",
+                "claim_handover": None,
+                "claimed_at": None if retry else hold.claimed_at,
                 "claim_failure": failure[:1000] if failure else None,
                 "claims": gone,
                 "event_id": event_id,
@@ -260,6 +276,7 @@ def claim_answered(
         update={
             "claim": command_id,
             "claim_state": "won",
+            "claim_handover": None,
             "claim_failure": None,
             "claims": _attempts(hold.claims, command_id),
             **_as_ppma(hold, event_id=event_id, now=now),
@@ -274,6 +291,7 @@ def claimed_internally(hold: Hold, decision_id: str, *, now: datetime) -> Hold:
         update={
             "claim": claim,
             "claim_state": "won",
+            "claim_handover": None,
             "claim_failure": None,
             "claimed_as": None,
             "claims": (claim,),
@@ -296,6 +314,7 @@ def released(hold: Hold, *, trigger: str, now: datetime) -> Hold:
             "held_since": now,
             "claim": None,
             "claim_state": None,
+            "claim_handover": None,
             "claim_failure": None,
             "claimed_as": None,
             "claims": (),
@@ -310,6 +329,19 @@ def released(hold: Hold, *, trigger: str, now: datetime) -> Hold:
 
 def handed_over(hold: Hold, kind: HandoverKind, ref: str, *, now: datetime) -> Hold:
     """The user handed the work to PPMA (a ``user.request`` naming it, a yes to rule 15's ask)."""
+    if kind in ("request", "answer") and hold.claim_state == "pending" and hold.handover != ref:
+        # Remember a later owner instruction without replacing the in-flight command. Its
+        # outcome may permit one new claim, never execution before successful ownership.
+        return hold.model_copy(
+            update={
+                "claim_handover": hold.claim_handover
+                if hold.claim_handover is not None
+                else (hold.handover or ""),
+                "handover": ref,
+                "handover_kind": kind,
+                "handover_at": now,
+            }
+        )
     if kind in ("request", "answer") and hold.claim_state == "lost" and hold.handover != ref:
         # A new owner instruction permits another claim, never the work itself. Keeping a lost
         # claim forever also keeps a transient refusal forever. Replaying the same handover must
@@ -319,6 +351,7 @@ def handed_over(hold: Hold, kind: HandoverKind, ref: str, *, now: datetime) -> H
             update={
                 "claim": None,
                 "claim_state": None,
+                "claim_handover": None,
                 "claim_failure": None,
                 "claimed_as": None,
                 "claimed_at": None,

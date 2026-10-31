@@ -163,7 +163,7 @@ def _request(entries: Entries, message: Message, core: Actor, *, now: datetime) 
     candidates = list(held(entries))
     # A short item reference is usable only when it identifies one reported work URI in the
     # space. Never guess between the same item number in two repositories/apps.
-    mentioned = set(re.findall(r"#([0-9]+)(?![0-9])", text))
+    mentioned = set(re.findall(r"(?<![0-9A-Za-z_#])#([0-9]+)(?![0-9A-Za-z_])", text))
     numbered: dict[str, set[str]] = {}
     for entry in candidates:
         assert entry.hold is not None
