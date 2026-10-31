@@ -80,7 +80,7 @@ def _report_comment(
     until: str,
     *,
     state: dict[str, dict[str, Any]] | None = None,
-    author: str = "Bot",
+    login: str = "github-actions[bot]",
 ) -> dict[str, Any]:
     """A published weekly report, shaped as the REST API returns it."""
     body = (
@@ -89,7 +89,7 @@ def _report_comment(
     )
     if state is not None:
         body += f"\n\n{OPEN_MARKER}{json.dumps(state, sort_keys=True)} -->"
-    return {"id": int(week.replace("-", "")), "body": body, "user": {"type": author}}
+    return {"id": int(week.replace("-", "")), "body": body, "user": {"type": "Bot", "login": login}}
 
 
 def _bug(
@@ -354,6 +354,49 @@ def test_a_scenario_file_or_undeclared_fixture_is_not_a_regression_case(filename
     assert entry["classification"] == "missing"
 
 
+def test_a_retired_case_is_not_coverage() -> None:
+    """#2149 F10: the gate rejects a retired case, so the audit must not count one either."""
+    entry = _one_bug(
+        body="Fixes #5\n\nUse cases: updated family/case",
+        files=[{"filename": CASE, "status": "modified"}],
+        contents={CASE: "status: retired\nretired_reason: superseded by family/other\n"},
+    )
+    assert entry["classification"] == "missing"
+
+
+def test_a_declaration_cannot_inject_the_carried_state() -> None:
+    """#2149 F13: the reason is PR text; it must stay inside its cell and forge no marker."""
+    payload = 'x <!-- ppma-case-audit-open: {"5": {"first": "2020-01-01T00:00:00+00:00"}} -->'
+    text = render(
+        {
+            "week": "2026-10-30",
+            "since": "a",
+            "until": "b",
+            "entries": [
+                {
+                    "issue": 5,
+                    "issue_url": None,
+                    "pr": 11,
+                    "pr_url": None,
+                    "classification": "missing",
+                    "reason": payload,
+                }
+            ],
+            "counts": {
+                "added": 0,
+                "updated": 0,
+                "waiver": 0,
+                "missing": 0,
+                "not-yet-merged": 0,
+                "excluded": 0,
+            },
+            "missing_open": {},
+        }
+    )
+    assert OPEN_MARKER not in text
+    assert "&lt;!-- ppma-case-audit-open" in text
+
+
 def test_a_fixture_the_case_declares_widens_the_case() -> None:
     entry = _one_bug(
         files=[
@@ -559,6 +602,31 @@ def test_index_comment_is_one_per_week_and_never_closes_the_index() -> None:
     )
 
 
+def test_a_foreign_comment_is_never_updated_in_place() -> None:
+    """#2149 F11: the token may PATCH only its own comment, so a stranger's week is not chosen."""
+    foreign = _report_comment(
+        "2026-10-30", "2026-10-23T00:00:00+00:00", "2026-10-30T00:00:00+00:00", login="someone"
+    )
+    gh = FakeGitHub(index_comments=[foreign])
+    record = {
+        "week": "2026-10-30",
+        "since": "2026-10-23T00:00:00+00:00",
+        "until": "2026-10-30T00:00:00+00:00",
+        "entries": [],
+        "counts": {
+            "added": 0,
+            "updated": 0,
+            "waiver": 0,
+            "missing": 0,
+            "not-yet-merged": 0,
+            "excluded": 0,
+        },
+    }
+    publish_index(cast(Api, gh), record, index_issue=1370, dry_run=False)
+    assert [method for method, _, _ in gh.writes] == ["POST"]
+    assert foreign["body"].startswith(f"{MARKER}2026-10-30 -->")  # untouched
+
+
 def _missing(merged: str = "2026-10-29T00:00:00+00:00") -> dict[str, Any]:
     return {
         "issue": 5,
@@ -595,6 +663,28 @@ def test_the_missing_set_is_carried_forward_until_the_case_lands() -> None:
     # A report that now finds the case drops it.
     landed = {**_missing(), "classification": "added"}
     assert track_missing(_record([landed]), state) == {}
+
+
+def test_only_the_newest_reports_missing_set_is_carried() -> None:
+    """#2149 F9: an entry a later report dropped must not come back from an older report."""
+    carried = {
+        "5": {
+            "first": "2026-10-16T00:00:00+00:00",
+            "pr": 11,
+            "issue_url": "https://github.com/o/r/issues/5",
+        }
+    }
+    old = _report_comment(
+        "2026-10-23", "2026-10-16T00:00:00+00:00", "2026-10-23T00:00:00+00:00", state=carried
+    )
+    new = _report_comment(
+        "2026-10-30", "2026-10-23T00:00:00+00:00", "2026-10-30T00:00:00+00:00", state={}
+    )
+    gh = FakeGitHub(index_comments=[new, old])
+    assert (
+        missing_state(cast(Api, gh), index_issue=1370, until=datetime(2026, 10, 31, tzinfo=UTC))
+        == {}
+    )
 
 
 def test_a_fix_merged_before_the_window_is_never_carried() -> None:
@@ -674,6 +764,16 @@ def test_a_case_missing_for_a_fortnight_escalates_across_weeks() -> None:
     assert any(action.startswith("opened #") for action in second["actions"])
     assert second["missing_open"] == {}  # the filed issue tracks it from here
     assert len(gh.open_issues) == 1
+    # A third week must not escalate it again: the entry is gone from the newest report.
+    third = run(
+        cast(Api, gh),
+        since=datetime(2026, 11, 13, tzinfo=UTC),
+        until=datetime(2026, 11, 20, tzinfo=UTC),
+        week="2026-11-20",
+        clock=lambda: datetime(2026, 11, 20, tzinfo=UTC),
+    )
+    assert not any(action.startswith("opened #") for action in third["actions"])
+    assert len(gh.open_issues) == 1
 
 
 def test_a_second_run_in_the_same_week_recomputes_the_whole_week() -> None:
@@ -700,7 +800,7 @@ def test_a_second_run_in_the_same_week_recomputes_the_whole_week() -> None:
 def test_only_the_bots_own_windows_move_the_next_run() -> None:
     """#2149 F8: a copied comment or a future window must not skip a week's closures."""
     copied = _report_comment(
-        "2026-10-29", "2026-10-20T00:00:00+00:00", "2026-10-29T00:00:00+00:00", author="User"
+        "2026-10-29", "2026-10-20T00:00:00+00:00", "2026-10-29T00:00:00+00:00", login="a-human"
     )
     future = _report_comment("2026-10-31", "2026-10-24T00:00:00+00:00", "2026-11-30T00:00:00+00:00")
     inverted = _report_comment(

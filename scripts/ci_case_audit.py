@@ -35,6 +35,7 @@ from scripts.ci_autolabel import GitHub
 from scripts.ci_hygiene import (
     CLOSING_REF,
     USE_CASES_LINE,
+    YAML_STATUS_RETIRED,
     declared_fixture,
     reason_is_meaningful,
     use_case_declaration,
@@ -44,7 +45,10 @@ MARKER = "<!-- ppma-case-audit: "
 MISSING_MARKER = "<!-- ppma-case-audit-missing: "
 OPEN_MARKER = "<!-- ppma-case-audit-open: "
 WINDOW = re.compile(r"Window: `([^`]+)` → `([^`]+)`")
-OPEN_STATE = re.compile(re.escape(OPEN_MARKER) + r"(\{.*\}) -->")
+# Anchored to a whole line: PR-controlled text is escaped into its cell, so the only marker in a
+# report body is the one render writes (#2149 F13).
+OPEN_STATE = re.compile(r"(?m)^" + re.escape(OPEN_MARKER) + r"(\{.*\}) -->$")
+BOT_LOGIN = "github-actions[bot]"
 INDEX_ISSUE = 1370
 ESCALATION_LABEL = "source/weekly"
 NEEDS_INFO = "status/needs-info"
@@ -173,17 +177,30 @@ def _merged_case_yaml(gh: Api, path: str, ref: str) -> str | None:
 def _declared_files(
     gh: Api, pr: dict[str, Any], files: Sequence[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Drop fixture changes the merged case.yaml does not declare (#2104).
+    """Drop what the merged tree says is not coverage (#2104).
 
-    The gate accepts a fixture only when the case's own ``case.yaml`` lists it; an arbitrary
-    file under ``fixtures/`` proves nothing, so the audit applies the same test.
+    The gate accepts a fixture only when the case's own ``case.yaml`` lists it, and rejects a
+    case whose merged ``status`` is ``retired`` (``ci_hygiene._scenario_case_change``); an
+    arbitrary file under ``fixtures/`` or a retirement proves nothing, so the audit applies the
+    same two tests (#2149 F10).
     """
     ref = str(pr.get("merge_commit_sha") or "")
     cache: dict[str, str | None] = {}
     kept: list[dict[str, Any]] = []
     for item in files:
-        match = FIXTURE_PATH.match(str(item.get("filename") or ""))
-        if match is None or str(item.get("status") or "") == "removed":
+        name = str(item.get("filename") or "")
+        if str(item.get("status") or "") == "removed":
+            kept.append(item)
+            continue
+        if CASE_PATH.match(name) is not None:
+            if name not in cache:
+                cache[name] = _merged_case_yaml(gh, name, ref)
+            text = cache[name]
+            if text is None or not YAML_STATUS_RETIRED.search(text):
+                kept.append(item)
+            continue
+        match = FIXTURE_PATH.match(name)
+        if match is None:
             kept.append(item)
             continue
         path = f"tests/scenarios/{match.group(1)}/cases/{match.group(2)}/case.yaml"
@@ -427,6 +444,16 @@ def audit(
     }
 
 
+def _cell(text: Any) -> str:
+    """PR-controlled text: one table cell, and never a line that could pass for the marker.
+
+    A declaration's waiver reason and a case directory name come from the merged PR; unescaped,
+    either could close the row and inject a hidden open-state line, which the next run would then
+    read as its carried set (#2149 F13).
+    """
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace("|", "\\|")
+
+
 def render(record: dict[str, Any]) -> str:
     """The per-week index comment: one row per bug, with links to the bug, PR and case."""
     lines = [
@@ -452,13 +479,14 @@ def render(record: dict[str, Any]) -> str:
         )
         detail = "—"
         if item.get("case"):
-            detail = f"`{item['case']}`"
+            detail = f"`{_cell(item['case'])}`"
         elif item.get("waiver"):
-            detail = f"waiver: {item['waiver']['reason']} (by @{item['waiver']['approved_by']})"
+            reason = _cell(item["waiver"]["reason"])
+            detail = f"waiver: {reason} (by @{_cell(item['waiver']['approved_by'])})"
         elif item.get("exclusion"):
-            detail = f"excluded: {item['exclusion']}"
+            detail = f"excluded: {_cell(item['exclusion'])}"
         elif item.get("reason"):
-            detail = str(item["reason"])
+            detail = _cell(item["reason"])
         lines.append(f"| {bug} | {pr} | `{item['classification']}` | {detail} |")
     if not record["entries"]:
         lines.append("| — | — | — | No in-scope bug closed in this window |")
@@ -490,6 +518,7 @@ def publish_index(gh: Api, record: dict[str, Any], *, index_issue: int, dry_run:
             item
             for item in comments
             if str(item.get("body") or "").startswith(f"{MARKER}{record['week']} -->")
+            and _is_audit_comment(item)
         ),
         None,
     )
@@ -502,17 +531,27 @@ def publish_index(gh: Api, record: dict[str, Any], *, index_issue: int, dry_run:
     return actions
 
 
+def _is_audit_comment(item: dict[str, Any]) -> bool:
+    """Whether the comment was written by this workflow's own token, and may be trusted.
+
+    ``github.token`` comments as ``github-actions[bot]``; another app or bot posting the marker
+    could otherwise move the window, carry a forged missing set, or own a week's comment that the
+    PAT-less token may not PATCH (#2149 F11, F12).
+    """
+    return str((item.get("user") or {}).get("login") or "") == BOT_LOGIN
+
+
 def published_reports(gh: Api, *, index_issue: int) -> list[dict[str, Any]]:
     """Every report this audit published on the pinned index, oldest week first.
 
-    Only the bot's own comments count. A copied or hand-written comment that happens to start
+    Only the audit's own comments count. A copied or hand-written comment that happens to start
     with the marker would otherwise move the next run's window forward and skip a week's
     closures, so the author is checked and a window that is inverted or in the future is ignored
-    by the caller (#2149 F8).
+    by the caller (#2149 F8, F12).
     """
     reports: list[dict[str, Any]] = []
     for item in _pages(gh, f"/issues/{index_issue}/comments"):
-        if str((item.get("user") or {}).get("type")) != "Bot":
+        if not _is_audit_comment(item):
             continue
         body = str(item.get("body") or "")
         if not body.startswith(MARKER):
@@ -586,23 +625,25 @@ def default_since(gh: Api, *, index_issue: int, until: datetime, week: str) -> d
 
 
 def missing_state(gh: Api, *, index_issue: int, until: datetime) -> dict[str, dict[str, Any]]:
-    """Bugs earlier reports recorded as missing, keyed by issue, with the week first seen."""
+    """The missing set the newest report before ``until`` published, keyed by issue.
+
+    Only that one report is read. A union over every past report would resurrect each entry a
+    later week dropped — a case that landed, or one already escalated and removed so its filed
+    issue can track it — and the escalation would repeat every week (#2149 F9).
+    """
+    newest = previous_report(gh, index_issue=index_issue, not_after=until)
     state: dict[str, dict[str, Any]] = {}
-    for report in published_reports(gh, index_issue=index_issue):
-        if report["until"] > until:
-            continue
-        for key, item in report["open"].items():
+    if newest is not None:
+        for key, item in newest["open"].items():
             try:
                 first = parse_time(str(item.get("first")))
             except (TypeError, ValueError):
                 continue
-            known = state.get(key)
-            if known is None or first < parse_time(str(known["first"])):
-                state[key] = {
-                    "first": first.isoformat(),
-                    "pr": item.get("pr"),
-                    "issue_url": item.get("issue_url"),
-                }
+            state[key] = {
+                "first": first.isoformat(),
+                "pr": item.get("pr"),
+                "issue_url": item.get("issue_url"),
+            }
     return state
 
 
@@ -614,9 +655,10 @@ def track_missing(
     A bug is audited in exactly one report — the week its fix closed — so a 14-day wait cannot be
     measured inside a one-week window (#2149 F6). Each report therefore carries the outstanding
     set forward in a hidden marker, and an entry leaves it when a later report classifies the bug
-    again (a case or waiver landed) or when it has been escalated. A fix merged before this
-    report's window is not added: a stale sweep that closes an old bug must not nag about a case
-    the fix never owed, before the rule existed.
+    again (a case or waiver landed) or when it has been escalated; the next run reads only the
+    newest report's set, so a removal sticks (#2149 F9). A fix merged before this report's window
+    is not added: a stale sweep that closes an old bug must not nag about a case the fix never
+    owed, before the rule existed.
     """
     outstanding = {key: dict(item) for key, item in history.items()}
     since, until = parse_time(str(record["since"])), parse_time(str(record["until"]))
@@ -697,11 +739,15 @@ def run(
         for key, item in outstanding.items()
         if now - parse_time(str(item["first"])) >= ESCALATE_AFTER
     }
-    # Escalated entries leave the carried set, so the next week neither repeats them nor keeps
-    # them in the report: the filed issue is what tracks them from here.
+    # Escalate first: if the issue write fails, `main` reports BLOCKED and the report is never
+    # published, so the entry survives in the last report and is retried next week. Publishing
+    # first would drop it from the carried set with no issue filed (#2149 F14).
+    actions = escalate(gh, due, dry_run=dry_run)
+    # Only once the issue is filed does the entry leave the carried set: the issue tracks it from
+    # here, so the next week neither repeats the escalation nor keeps it in the report.
     record["missing_open"] = {key: item for key, item in outstanding.items() if key not in due}
     record["actions"] = publish_index(gh, record, index_issue=index_issue, dry_run=dry_run)
-    record["actions"] += escalate(gh, due, dry_run=dry_run)
+    record["actions"] += actions
     return record
 
 
