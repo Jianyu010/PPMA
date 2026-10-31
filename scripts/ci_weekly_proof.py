@@ -436,11 +436,17 @@ def inspect(
                     return block(
                         "weekly: no counted (active) case passed"
                         + _name_failures(
-                            [
-                                item
-                                for item in verdicts
-                                if item["state"] != "PASS" or item["hard_failures"]
-                            ]
+                            sorted(
+                                (
+                                    item
+                                    for item in verdicts
+                                    if item["state"] != "PASS" or item["hard_failures"]
+                                ),
+                                # The receipt is bounded to three names: always show
+                                # the active case that failed the counted-pass bar before
+                                # probation failures, regardless of source row order.
+                                key=lambda item: not item["counts"],
+                            )
                         )
                     )
                 # §13.1's promotion matrix: a counted PASS plus *any* hard-invariant failure
