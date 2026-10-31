@@ -368,7 +368,9 @@ def test_independent_ledger_rejects_an_omitted_retry_with_rebalanced_totals() ->
         )
 
     result = evaluate(
-        required, measurement, reference,
+        required,
+        measurement,
+        reference,
         authenticate=lambda _: True,
         authenticate_ledger=verify_ledger,
     )
@@ -376,11 +378,14 @@ def test_independent_ledger_rejects_an_omitted_retry_with_rebalanced_totals() ->
     assert result["reason"] == "unverified_physical_ledger"
 
 
-@pytest.mark.parametrize(("name", "tokens", "warn"), [
-    ("output_tokens", 239, True),
-    ("output_tokens", 240, False),
-    ("input_tokens", 200, True),
-])
+@pytest.mark.parametrize(
+    ("name", "tokens", "warn"),
+    [
+        ("output_tokens", 239, True),
+        ("output_tokens", 240, False),
+        ("input_tokens", 200, True),
+    ],
+)
 def test_sharp_token_drop_requires_completeness_review(
     name: str, tokens: int, warn: bool
 ) -> None:
@@ -416,7 +421,9 @@ def test_ledger_verifier_exception_is_redacted() -> None:
         raise RuntimeError("secret-ledger-credential")
 
     result = evaluate(
-        required, measurement, reference,
+        required,
+        measurement,
+        reference,
         authenticate=lambda _: True,
         authenticate_ledger=broken,
     )
