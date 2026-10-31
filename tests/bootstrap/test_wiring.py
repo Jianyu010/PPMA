@@ -875,3 +875,19 @@ def test_a_bad_surface_menu_setting_fails_before_serving(
     monkeypatch.setenv("PPMA_SURFACE_MENU", "yes")
     with pytest.raises(ValueError, match="PPMA_SURFACE_MENU must be on or off"):
         _wire(tmp_path / "wired")
+
+
+def test_delivery_promotion_reads_one_policy_per_scheme() -> None:
+    """Activation is per target scheme; an unnamed or mistyped setting never activates (#2211)."""
+    from ppma.bootstrap.wiring import delivery_promotion
+    from ppma.common.delivery import PromotionPolicy
+
+    assert delivery_promotion({}) == {}, "nothing activates on its own by default"
+    assert delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github=auto, mail=never"}) == {
+        "github": PromotionPolicy.AUTO,
+        "mail": PromotionPolicy.NEVER,
+    }
+    with pytest.raises(ValueError, match="must be auto, ask or never"):
+        delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github=always"})
+    with pytest.raises(ValueError, match=r"<scheme>=<auto\|ask\|never>"):
+        delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github"})

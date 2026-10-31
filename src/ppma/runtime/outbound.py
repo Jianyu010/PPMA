@@ -15,6 +15,10 @@ Three properties are deliberate:
 * The record is the idempotency key. The delivery id is derived from the dispatch and target,
   so a repeated request returns the succeeded record instead of opening a second pull request,
   and a crash between the external write and the state commit retries into the same branch.
+* Activation is the owner's. A target may publish an artifact without activating it — a draft
+  pull request starts no CI — by reporting it as withheld; this service records that and applies
+  the owner's policy for the scheme, ``ask`` unless the owner named another. Activation is a
+  separate committed fact, so a failed promotion never rewrites a succeeded delivery.
 """
 
 from __future__ import annotations
@@ -29,17 +33,30 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Protocol
 
-from ppma.common.delivery import DeliveryRequest, DeliveryTarget
+from ppma.common.delivery import (
+    DeliveryRequest,
+    DeliveryTarget,
+    PromotableDelivery,
+    PromotionPolicy,
+    PromotionReceipt,
+    PromotionRequest,
+    Withheld,
+)
 from ppma.core import records
 from ppma.core.artifacts import MissionArtifacts
 from ppma.core.commit import MissionCommitted
 from ppma.core.delivery import (
     DELIVERY_PREFIX,
     MAX_BODY_CHARS,
+    MAX_COMMIT_CHARS,
     MAX_ERROR_CHARS,
+    MAX_PROMOTION_HEAD_CHARS,
+    MAX_PROMOTION_KIND_CHARS,
     MAX_TITLE_CHARS,
+    MAX_URL_CHARS,
     DeliveryRecord,
     DeliveryState,
+    PromotionState,
     delivery_key,
     parse_delivery_record,
 )
@@ -58,6 +75,7 @@ __all__ = ["MAX_PATCH_BYTES", "OutboundDelivery", "delivery_branch"]
 BRANCH_PREFIX = "ppma/mission/"
 """The remote branch namespace PPMA owns for delivered missions."""
 _BASE = re.compile(r"^[0-9a-f]{7,64}$")
+_REVISION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._:-]*$")
 _PATCH_NAME = "mission.patch"
 _BASE_NAME = "mission-base.txt"
 
@@ -90,11 +108,16 @@ class OutboundDelivery:
         committer: DeliveryCommitter,
         targets: Mapping[str, DeliveryTarget],
         *,
+        promotions: Mapping[str, PromotionPolicy] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._state = state
         self._committer = committer
         self._targets = dict(targets)
+        # Every scheme the owner did not name asks; activation is outward-facing by default.
+        self._promotions = {
+            scheme: PromotionPolicy(policy) for scheme, policy in (promotions or {}).items()
+        }
         self._artifacts = MissionArtifacts(state, files)
         self._clock = clock
         self._locks: dict[str, asyncio.Lock] = {}
@@ -119,14 +142,12 @@ class OutboundDelivery:
         ``ValueError`` names a refusal before any external write: an unknown target, a dispatch
         that did not complete, a repository mismatch, or a missing patch/base artifact.
         """
+        # One spelling per publication: the scheme and a GitHub repository's case are the
+        # adapter's business, not the record's (#2211 review F8).
+        target = _canonical_target(target)
         adapter = self._adapter(target)
         delivery = make_delivery_id(dispatch_id, target)
-        # An unqualified GitHub target can adopt a base-qualified receipt, so both spellings
-        # must serialize before reading/committing that receipt and invoking the adapter.
-        lock_target = _canonical_target(target)
-        if target.startswith("github://"):
-            lock_target = lock_target.partition("?")[0]
-        async with self._lock(make_delivery_id(dispatch_id, lock_target)):
+        async with self._lock(make_delivery_id(dispatch_id, _lock_target(target))):
             existing = await self._existing(space, dispatch_id, target)
             if existing is not None:
                 delivery = existing.delivery_id
@@ -134,6 +155,14 @@ class OutboundDelivery:
             if existing is not None and existing.state is DeliveryState.SUCCEEDED:
                 if existing.update_of != update_of:
                     raise ValueError("this dispatch was already delivered to another publication")
+                if (
+                    existing.promotion is PromotionState.PENDING
+                    and self._promotion_policy(existing.target) is PromotionPolicy.AUTO
+                    and isinstance(adapter, PromotableDelivery)
+                ):
+                    # An auto promotion that never committed (a crash between the delivery and
+                    # its activation) is finished by the next confirmed request.
+                    return await self._promote(existing)
                 return existing
             if existing is not None and existing.update_of != update_of:
                 raise ValueError("a retry cannot change the publication being updated")
@@ -211,25 +240,128 @@ class OutboundDelivery:
                 receipt_error = f"{type(exc).__name__}: {exc}"
                 return await self._failed(record, receipt_error, retryable=True)
             if receipt.ok:
-                if not receipt.url:
-                    return await self._failed(
-                        record, "the target reported success without a URL", retryable=False
-                    )
+                url = _recorded_url(receipt.url)
+                if url is None:
+                    return await self._failed(record, _unusable_url(receipt.url), retryable=False)
+                policy = self._promotion_policy(target)
+                withheld = receipt.withheld
+                # What the target reported is bounded to what the record can hold, so a target
+                # with an unusual revision writes a record that still parses (#2211 review F3).
+                kind = _recorded_kind(withheld)
+                withheld_url = _recorded_url(withheld.url) if withheld is not None else None
+                withheld_url = withheld_url or url
+                promotion = _withheld_promotion(withheld if kind else None, policy)
+                promotion_error = None
+                if promotion is PromotionState.PENDING and not isinstance(
+                    adapter, PromotableDelivery
+                ):
+                    # A target that withholds but cannot activate is a wiring fault, recorded
+                    # rather than raised out of a delivery that already succeeded (#2211 F5).
+                    promotion = PromotionState.FAILED
+                    promotion_error = f"the {adapter.name} target cannot activate what it published"
                 updated = record.model_copy(
                     update={
                         "state": DeliveryState.SUCCEEDED,
-                        "url": receipt.url,
-                        "commit": receipt.commit,
+                        "url": url,
+                        "commit": _recorded_commit(receipt.commit),
                         "error": None,
                         "retryable": False,
                         "updated_at": self._clock(),
+                        "promotion": promotion,
+                        "promotion_kind": kind,
+                        "promotion_head": _recorded_head(withheld) if kind else None,
+                        "promotion_url": withheld_url if kind else None,
+                        "promotion_error": promotion_error,
+                        "promotion_at": None,
                     }
                 )
                 await self._commit(updated, trigger="delivery.result")
+                if updated.promotion is PromotionState.PENDING and policy is PromotionPolicy.AUTO:
+                    # Activation runs after the delivery commit: a crash in between leaves a
+                    # recorded pending promotion the owner route can finish, never an
+                    # unrecorded external write.
+                    return await self._promote(updated)
                 return updated
             return await self._failed(
                 record, receipt.message or "the target refused the delivery", receipt.retryable
             )
+
+    async def promote(self, space: str, delivery_id: str) -> DeliveryRecord:
+        """Activate one withheld publication the owner's policy left pending (#2211).
+
+        ``ValueError`` names a refusal before any external write: an unknown delivery, one that
+        has not succeeded, one that published nothing withheld, one the owner's policy keeps
+        withheld, or a target that cannot activate what it published.
+        """
+        key = delivery_key(delivery_id)
+        stored = await self._state.get(space, key)
+        if stored is None:
+            raise ValueError(f"no delivery {delivery_id!r} in this space")
+        record = parse_delivery_record(key, stored.value)
+        # The same lock a repeated confirmation takes, derived the same way from the record, so
+        # an owner click and an auto-finish never call the target twice (#2211 review F1).
+        async with self._lock(make_delivery_id(record.dispatch_id, _lock_target(record.target))):
+            # Read again under the lock: a delivery or another promotion may have committed.
+            stored = await self._state.get(space, key)
+            if stored is None:
+                raise ValueError(f"no delivery {delivery_id!r} in this space")
+            return await self._promote(parse_delivery_record(key, stored.value))
+
+    async def _promote(self, record: DeliveryRecord) -> DeliveryRecord:
+        """Perform one promotion and commit its outcome; the delivery itself never changes."""
+        if record.state is not DeliveryState.SUCCEEDED:
+            raise ValueError("only a succeeded delivery can be promoted")
+        if record.promotion is PromotionState.PROMOTED:
+            return record
+        if record.promotion is PromotionState.SKIPPED:
+            raise ValueError("this delivery's target is set to never promote")
+        if record.promotion_kind is None or not record.url:
+            raise ValueError("this delivery published nothing withheld to promote")
+        adapter = self._adapter(record.target)
+        if not isinstance(adapter, PromotableDelivery):
+            raise ValueError(f"the {adapter.name} target cannot activate what it published")
+        request = PromotionRequest(
+            delivery_id=record.delivery_id,
+            space=record.space,
+            dispatch_id=record.dispatch_id,
+            target=record.target,
+            kind=record.promotion_kind,
+            url=record.promotion_url or record.url,
+            expected_head=record.promotion_head or record.commit,
+        )
+        try:
+            receipt = await adapter.promote(request)
+        except Exception as exc:  # a target must not leave a promotion unrecorded
+            logger.warning("promotion of %s raised", record.delivery_id, exc_info=exc)
+            receipt = PromotionReceipt(
+                ok=False, message=f"{type(exc).__name__}: {exc}", retryable=True
+            )
+        now = self._clock()
+        if receipt.ok:
+            updated = record.model_copy(
+                update={
+                    "promotion": PromotionState.PROMOTED,
+                    "promotion_error": None,
+                    "promotion_url": (
+                        record.promotion_url or _recorded_url(receipt.url) or record.url
+                    ),
+                    "promotion_at": now,
+                    "updated_at": now,
+                }
+            )
+        else:
+            updated = record.model_copy(
+                update={
+                    "promotion": PromotionState.FAILED,
+                    "promotion_error": (receipt.message or "the target refused the promotion")[
+                        :MAX_ERROR_CHARS
+                    ],
+                    "promotion_at": now,
+                    "updated_at": now,
+                }
+            )
+        await self._commit(updated, trigger="delivery.promotion")
+        return updated
 
     async def preview(
         self,
@@ -243,6 +375,9 @@ class OutboundDelivery:
         receipt_snapshot: Sequence[DeliveryRecord] | None = None,
     ) -> dict[str, Any]:
         """Read the concrete publication without committing or invoking the target."""
+        # A preview names the record `request` would create, so it reads the same one spelling
+        # (#2211 review F9).
+        target = _canonical_target(target)
         adapter = self._adapter(target)
         existing = await self._existing(space, dispatch_id, target, receipts=receipt_snapshot)
         if existing is not None and existing.update_of != update_of:
@@ -440,11 +575,19 @@ class OutboundDelivery:
     def _adapter(self, target: str) -> DeliveryTarget:
         """The adapter for ``target``'s scheme, or a refusal naming the supported schemes."""
         scheme, separator, location = target.partition("://")
-        adapter = self._targets.get(scheme)
+        adapter = self._targets.get(scheme.casefold())
         if not separator or not location or adapter is None:
             supported = ", ".join(sorted(self._targets)) or "none"
             raise ValueError(f"unsupported delivery target {target!r}; supported: {supported}")
         return adapter
+
+    def _promotion_policy(self, target: str) -> PromotionPolicy:
+        """The owner's policy for the target's scheme; an unnamed scheme asks.
+
+        The scheme is case-folded the way ``bootstrap.delivery_promotion`` folds the owner's
+        entries, so ``github=auto`` is not silently ignored (#2211 review F7).
+        """
+        return self._promotions.get(target.partition("://")[0].casefold(), PromotionPolicy.ASK)
 
     async def _dispatch_repository(
         self, space: str, dispatch_id: str, adapter: DeliveryTarget, target: str
@@ -511,10 +654,15 @@ class OutboundDelivery:
         return updated
 
     async def _commit(self, record: DeliveryRecord, *, trigger: str) -> None:
-        """Write one delivery record through the Core's commit seam (invariants 3 and 9)."""
-        plan = MissionCommit(
-            extra=(MissionWrite(delivery_key(record.delivery_id), record.model_dump(mode="json")),)
-        )
+        """Write one delivery record through the Core's commit seam (invariants 3 and 9).
+
+        The record is validated again here: ``model_copy`` does not check what a target reported,
+        and a value the model rejects would leave a record ``list()`` skips while the publication
+        exists (#2211 review F3).
+        """
+        checked = DeliveryRecord.model_validate(record.model_dump(mode="json"))
+        stored = checked.model_dump(mode="json")
+        plan = MissionCommit(extra=(MissionWrite(delivery_key(checked.delivery_id), stored),))
         await self._committer.commit_mission(
             record.space,
             plan,
@@ -537,10 +685,83 @@ def delivery_branch(dispatch_id: str) -> str:
     return f"{BRANCH_PREFIX}{safe or 'workspace'}"
 
 
+def _withheld_promotion(withheld: Withheld | None, policy: PromotionPolicy) -> PromotionState:
+    """The state recorded for a fresh success: nothing to activate, asked, or skipped."""
+    if withheld is None:
+        return PromotionState.NONE
+    return PromotionState.SKIPPED if policy is PromotionPolicy.NEVER else PromotionState.PENDING
+
+
+def _unusable_url(value: str | None) -> str:
+    """Why a success receipt's URL cannot be recorded, for the failed record's reason."""
+    if not (value or "").strip():
+        return "the target reported success without a URL"
+    return f"the target reported a URL longer than {MAX_URL_CHARS} characters"
+
+
+def _recorded_url(value: str | None) -> str | None:
+    """A target's URL as the record holds it, or nothing the record can name."""
+    url = (value or "").strip()
+    return url if url and len(url) <= MAX_URL_CHARS else None
+
+
+def _recorded_commit(value: str | None) -> str | None:
+    """The revision a target published, if the record can hold it whole."""
+    commit = (value or "").strip()
+    return commit if commit and len(commit) <= MAX_COMMIT_CHARS else None
+
+
+def _recorded_kind(withheld: Withheld | None) -> str | None:
+    """The target's word for its withheld state, if the record can hold it whole."""
+    if withheld is None:
+        return None
+    kind = withheld.kind.strip()
+    return kind if kind and len(kind) <= MAX_PROMOTION_KIND_CHARS else None
+
+
+def _recorded_head(withheld: Withheld | None) -> str | None:
+    """The revision a promotion binds: one opaque token, or nothing a promotion can verify.
+
+    The whole value is checked before it is bounded, so a revision too long for the record falls
+    back to the published commit instead of being truncated into a different head (#2211 F4).
+    """
+    if withheld is None or not withheld.expected_head:
+        return None
+    revision = withheld.expected_head.strip()
+    if len(revision) > MAX_PROMOTION_HEAD_CHARS or not _REVISION.fullmatch(revision):
+        return None
+    return revision
+
+
+def _lock_target(target: str) -> str:
+    """The target spelling ``request`` and ``promote`` serialize one delivery on.
+
+    An unqualified GitHub target can adopt a base-qualified receipt, so the base query, the
+    scheme's case and the repository's case are dropped before the lock key is derived
+    (#2211 review F1, F8).
+    """
+    canonical = _canonical_target(target)
+    return canonical.partition("?")[0] if canonical.startswith("github://") else canonical
+
+
 def _canonical_target(target: str) -> str:
-    """GitHub repository names ignore case; an optional base-branch query does not."""
+    """The one spelling ``request``, the lock and ``_matches_target`` compare.
+
+    A scheme is case-insensitive for every target (RFC 3986), so ``Mail://me`` and ``mail://me``
+    name one publication, exactly as the adapter lookup and the owner's policy already read it.
+    Below the scheme, case is folded only where the scheme says it carries no meaning: GitHub
+    repository names ignore case (#2211 review F8); a base query never is.
+    """
     location, separator, query = target.partition("?")
-    return location.casefold() + separator + query if location.startswith("github://") else target
+    scheme, mark, rest = location.partition("://")
+    if not mark:
+        return target
+    folded = scheme.casefold()
+    if folded == "github":
+        return f"github://{rest.casefold()}{separator}{query}"
+    if scheme != folded:
+        return f"{folded}://{rest}{separator}{query}"
+    return target
 
 
 def _matches_target(recorded: str, requested: str) -> bool:

@@ -67,6 +67,7 @@ from ppma.bootstrap.wiring import (
     cache_price_ratio,
     check_mission_sandbox,
     cli_mission_sandbox,
+    delivery_promotion,
     engine_reads,
     fast_events_enabled,
     is_live,
@@ -425,6 +426,9 @@ def _wire(
         mission_code=code_missions,
         mission_prepare=repair_checkout,
         outbound_targets={"github": GitHubPullRequestTarget()},
+        # Activation of a withheld publication is the owner's policy; ``ask`` unless named
+        # (#2211). A mistyped setting fails here rather than quietly asking.
+        delivery_promotions=delivery_promotion(os.environ),
         files=file_store,
         profiling=profiling,
     )

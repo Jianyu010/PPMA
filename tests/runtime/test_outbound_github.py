@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from ppma.common.delivery import DeliveryRequest
+from ppma.common.delivery import DeliveryRequest, PromotionRequest
 from ppma.runtime.outbound_github import (
     TOKEN_ENV,
     GitHubPullRequestTarget,
@@ -86,19 +86,30 @@ class _Api:
         default_branch: tuple[int, Any] = (200, {"default_branch": "main"}),
         pull: tuple[int, Any] = (201, {"html_url": _PR_URL}),
         existing: tuple[int, Any] | None = None,
+        pull_reads: list[tuple[int, Any]] | None = None,
+        graphql: tuple[int, Any] = (200, {"data": {}}),
     ) -> None:
         self.calls: list[tuple[str, str, Any]] = []
         self.commit = commit
         self.default_branch = default_branch
         self.pull = pull
         self.existing = existing
+        # Each GET of one pull request pops the next scripted read; the last read repeats.
+        self.pull_reads = list(pull_reads or [])
+        self.graphql = graphql
 
     def __call__(
         self, method: str, url: str, token: str, payload: Mapping[str, Any] | None
     ) -> tuple[int, Any]:
         self.calls.append((method, url, payload))
+        if "/graphql" in url:
+            return self.graphql
         if method == "GET" and "/pulls?" in url:
             return self.existing if self.existing is not None else (200, [])
+        if method == "GET" and "/pulls/" in url:
+            if not self.pull_reads:
+                return (200, {})
+            return self.pull_reads.pop(0) if len(self.pull_reads) > 1 else self.pull_reads[0]
         if method == "GET" and "/commits/" in url:
             return self.commit
         if method == "GET":
@@ -151,6 +162,9 @@ async def test_a_delivery_pushes_a_branch_and_opens_a_draft_pull_request() -> No
     assert receipt.ok is True
     assert receipt.url == _PR_URL
     assert receipt.commit == _COMMIT
+    assert receipt.withheld is not None, "a draft PR is published, not activated (#2211)"
+    assert receipt.withheld.kind == "draft"
+    assert receipt.withheld.expected_head == _COMMIT
     assert git.applied == _PATCH, "the collected patch is what gets applied"
     apply = next(call for call in git.calls if call[0] == "apply")
     assert "--index" in apply, "the patch is staged directly, so .gitignore cannot drop a file"
@@ -331,3 +345,113 @@ async def test_a_delivery_with_no_recorded_repository_is_refused() -> None:
     receipt = await _target(_Git(), _Api()).deliver(_request(repository=None))
     assert receipt.ok is False
     assert "another repository" in receipt.message
+
+
+# --- Promoting a draft PR (#2211) ----------------------------------------------------------
+
+_PULL = {
+    "state": "open",
+    "draft": True,
+    "node_id": "PR_node_9",
+    "head": {"sha": _COMMIT, "repo": {"full_name": "owner/repo"}},
+}
+_READY = {**_PULL, "draft": False}
+
+
+def _promotion(**overrides: Any) -> PromotionRequest:
+    values: dict[str, Any] = {
+        "delivery_id": "delivery-1",
+        "space": "me",
+        "dispatch_id": _DISPATCH,
+        "target": "github://owner/repo",
+        "kind": "draft",
+        "url": _PR_URL,
+        "expected_head": _COMMIT,
+    }
+    values.update(overrides)
+    return PromotionRequest(**values)
+
+
+@pytest.mark.anyio
+async def test_a_promotion_marks_the_draft_ready_and_verifies_the_readback() -> None:
+    api = _Api(pull_reads=[(200, _PULL), (200, _READY)])
+    receipt = await _target(_Git(), api).promote(_promotion())
+
+    assert receipt.ok is True, receipt.message
+    assert receipt.url == _PR_URL
+    method, _, payload = next(call for call in api.calls if "/graphql" in call[1])
+    assert method == "POST"
+    assert "markPullRequestReadyForReview" in payload["query"]
+    assert payload["variables"] == {"id": "PR_node_9"}
+    assert api.calls[-1][0] == "GET", "success is what the read-back establishes (ADR-0051)"
+
+
+@pytest.mark.anyio
+async def test_a_pull_request_already_ready_is_a_no_op() -> None:
+    api = _Api(pull_reads=[(200, _READY)])
+    receipt = await _target(_Git(), api).promote(_promotion())
+
+    assert receipt.ok is True
+    assert not any("/graphql" in call[1] for call in api.calls)
+
+
+@pytest.mark.anyio
+async def test_a_changed_head_refuses_the_promotion() -> None:
+    moved = {**_PULL, "head": {"sha": "c" * 40, "repo": {"full_name": "owner/repo"}}}
+    api = _Api(pull_reads=[(200, moved)])
+    receipt = await _target(_Git(), api).promote(_promotion())
+
+    assert receipt.ok is False
+    assert receipt.retryable is False
+    assert "head changed" in receipt.message
+    assert not any("/graphql" in call[1] for call in api.calls)
+
+
+@pytest.mark.anyio
+async def test_a_graphql_error_refuses_the_promotion() -> None:
+    api = _Api(
+        pull_reads=[(200, _PULL)],
+        graphql=(200, {"errors": [{"message": "Could not resolve to a node"}]}),
+    )
+    receipt = await _target(_Git(), api).promote(_promotion())
+
+    assert receipt.ok is False
+    assert "Could not resolve to a node" in receipt.message
+
+
+@pytest.mark.anyio
+async def test_a_promotion_that_reads_back_as_a_draft_is_refused() -> None:
+    api = _Api(pull_reads=[(200, _PULL), (200, _PULL)])
+    receipt = await _target(_Git(), api).promote(_promotion())
+
+    assert receipt.ok is False
+    assert receipt.retryable is True
+    assert "no completed promotion" in receipt.message
+
+
+@pytest.mark.anyio
+async def test_a_promotion_needs_the_token_and_the_published_head() -> None:
+    api = _Api(pull_reads=[(200, _PULL)])
+    refused = await _target(_Git(), api, token=None).promote(_promotion())
+    assert refused.ok is False
+    assert TOKEN_ENV in refused.message
+    assert api.calls == []
+
+    api = _Api(pull_reads=[(200, _PULL)])
+    refused = await _target(_Git(), api).promote(_promotion(expected_head=None))
+    assert refused.ok is False
+    assert "published head" in refused.message
+    assert api.calls == []
+
+
+@pytest.mark.anyio
+async def test_a_promotion_refuses_another_repository_or_kind() -> None:
+    api = _Api(pull_reads=[(200, _PULL)])
+    target = _target(_Git(), api)
+    refused = await target.promote(_promotion(url="https://github.com/other/repo/pull/9"))
+    assert refused.ok is False
+    assert "another repository" in refused.message
+    refused = await target.promote(_promotion(kind="unlisted"))
+    assert refused.ok is False
+    assert "cannot activate" in refused.message
+    assert api.calls == []

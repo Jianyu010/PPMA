@@ -1,15 +1,34 @@
 """Outbound delivery: owner-confirmed, recorded, idempotent (#1826, ADR-0049)."""
 
+import asyncio
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
-from ppma.common.delivery import DeliveryReceipt, DeliveryRequest, DeliveryTarget
+from ppma.common.delivery import (
+    DeliveryReceipt,
+    DeliveryRequest,
+    DeliveryTarget,
+    PromotionPolicy,
+    PromotionReceipt,
+    PromotionRequest,
+    Withheld,
+)
 from ppma.core import records
 from ppma.core.artifacts import MissionArtifacts
 from ppma.core.commit import MissionCommitted
-from ppma.core.delivery import DeliveryRecord, DeliveryState, delivery_id, delivery_key
+from ppma.core.delivery import (
+    MAX_COMMIT_CHARS,
+    MAX_PROMOTION_HEAD_CHARS,
+    MAX_URL_CHARS,
+    DeliveryRecord,
+    DeliveryState,
+    PromotionState,
+    delivery_id,
+    delivery_key,
+)
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.runtime.outbound import OutboundDelivery, delivery_branch
 from ppma.storage.adapters.memory import InMemoryFileStore, InMemoryStateStore
@@ -63,13 +82,19 @@ class _Target:
 
     name = "github"
 
-    def __init__(self, repository: str | None = "owner/repo") -> None:
+    def __init__(
+        self, repository: str | None = "owner/repo", *, withheld: Withheld | None = None
+    ) -> None:
         self._repository = repository
         self.requests: list[DeliveryRequest] = []
         self.receipt = DeliveryReceipt(
             ok=True, url="https://github.com/owner/repo/pull/7", commit="b" * 40
         )
+        self.withheld = withheld
         self.error: Exception | None = None
+        self.promotions: list[PromotionRequest] = []
+        self.promotion = PromotionReceipt(ok=True, url="https://github.com/owner/repo/pull/7")
+        self.promotion_error: Exception | None = None
 
     def repository(self, target: str) -> str | None:
         return self._repository
@@ -78,7 +103,62 @@ class _Target:
         self.requests.append(request)
         if self.error is not None:
             raise self.error
-        return self.receipt
+        if self.withheld is None:
+            return self.receipt
+        return replace(self.receipt, withheld=self.withheld)
+
+    async def promote(self, request: PromotionRequest) -> PromotionReceipt:
+        self.promotions.append(request)
+        if self.promotion_error is not None:
+            raise self.promotion_error
+        return self.promotion
+
+
+class _GatedTarget(_Target):
+    """A target whose activation waits, so two entry points can be interleaved."""
+
+    def __init__(
+        self, repository: str | None = "owner/repo", *, withheld: Withheld | None = None
+    ) -> None:
+        super().__init__(repository, withheld=withheld)
+        self.gated = False
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def promote(self, request: PromotionRequest) -> PromotionReceipt:
+        if not self.gated:
+            return await super().promote(request)
+        self.entered.set()
+        await self.release.wait()
+        return await super().promote(request)
+
+
+class _PlainTarget:
+    """A target that publishes only active artifacts and cannot activate anything."""
+
+    name = "github"
+
+    def repository(self, target: str) -> str | None:
+        return "owner/repo"
+
+    async def deliver(self, request: DeliveryRequest) -> DeliveryReceipt:
+        return DeliveryReceipt(
+            ok=True,
+            url="https://example.invalid/7",
+            withheld=Withheld(kind="draft"),
+        )
+
+
+class _MailTarget(_Target):
+    """A target bound to no repository, so one dispatch can reach several of its paths."""
+
+    name = "mail"
+
+    def __init__(self) -> None:
+        super().__init__(repository=None)
+
+    def repository(self, target: str) -> str | None:
+        return None
 
 
 class _Wired:
@@ -92,13 +172,24 @@ class _Wired:
         patch: bytes | None = _PATCH,
         base: str = _BASE,
         target: _Target | None = None,
+        promotions: dict[str, PromotionPolicy] | None = None,
+        delivery_target: DeliveryTarget | None = None,
+        adapters: dict[str, DeliveryTarget] | None = None,
     ) -> None:
         self.state = InMemoryStateStore()
         self.files = InMemoryFileStore()
         self.committer = _Committer(self.state)
         self.target = target if target is not None else _Target()
         self.service = OutboundDelivery(
-            self.state, self.files, self.committer, {"github": self.target}, clock=lambda: _NOW
+            self.state,
+            self.files,
+            self.committer,
+            {
+                "github": delivery_target if delivery_target is not None else self.target,
+                **(adapters or {}),
+            },
+            promotions=promotions,
+            clock=lambda: _NOW,
         )
         self.status = status
         self.work = work
@@ -331,6 +422,19 @@ async def test_preview_does_not_publish_and_binds_the_actual_patch() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_preview_names_the_record_the_confirmation_creates() -> None:
+    """A mixed-case spelling previews the id and target `request` will commit (#2211 F9)."""
+    wired = _Wired()
+    await wired.add_dispatch()
+    preview = await wired.service.preview(_SPACE, _DISPATCH, "GitHub://Owner/Repo", title="Fix")
+    record = await wired.service.request(_SPACE, _DISPATCH, "GitHub://Owner/Repo", title="Fix")
+
+    assert preview["delivery_id"] == record.delivery_id
+    assert preview["target"] == record.target == "github://owner/repo"
+    assert wired.committer.plans[0][0] == "delivery.request"
+
+
+@pytest.mark.anyio
 async def test_a_published_url_does_not_depend_on_retained_patch_bytes() -> None:
     wired = _Wired()
     first = await wired.request()
@@ -367,3 +471,332 @@ async def test_feed_receipts_are_cached_and_publication_invalidates_the_cache(
     assert reads == before_refresh + 1
     assert len(await wired.service.recent(_SPACE)) == 1
     assert reads == before_refresh + 1
+
+
+# --- Promotion of a withheld publication (#2211) -------------------------------------------
+
+_WITHHELD = Withheld(
+    kind="draft", url="https://github.com/owner/repo/pull/7", expected_head="b" * 40
+)
+
+
+@pytest.mark.anyio
+async def test_an_asked_promotion_is_recorded_pending_and_not_executed() -> None:
+    """The default policy asks: the publication is recorded, activation waits for the owner."""
+    target = _Target(withheld=_WITHHELD)
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.promotion is PromotionState.PENDING
+    assert record.promotion_kind == "draft"
+    assert record.promotion_head == "b" * 40
+    assert target.promotions == []
+    assert (await _stored(wired.state, record.delivery_id)).promotion is PromotionState.PENDING
+
+
+@pytest.mark.anyio
+async def test_auto_promotion_activates_the_published_head_once() -> None:
+    target = _Target(withheld=_WITHHELD)
+    wired = _Wired(target=target, promotions={"github": PromotionPolicy.AUTO})
+    record = await wired.request()
+
+    assert record.promotion is PromotionState.PROMOTED
+    assert record.promotion_url == record.url
+    assert record.promotion_at is not None
+    assert len(target.promotions) == 1
+    request = target.promotions[0]
+    assert (request.delivery_id, request.kind, request.url) == (
+        record.delivery_id,
+        "draft",
+        record.url,
+    )
+    assert request.expected_head == "b" * 40, "activation never moves past the published head"
+
+    assert (await wired.service.promote(_SPACE, record.delivery_id)) == record
+    assert len(target.promotions) == 1, "a promoted delivery is never promoted twice"
+
+
+@pytest.mark.anyio
+async def test_never_records_skipped_and_refuses_promotion() -> None:
+    target = _Target(withheld=_WITHHELD)
+    wired = _Wired(target=target, promotions={"github": PromotionPolicy.NEVER})
+    record = await wired.request()
+
+    assert record.promotion is PromotionState.SKIPPED
+    with pytest.raises(ValueError, match="set to never promote"):
+        await wired.service.promote(_SPACE, record.delivery_id)
+    assert target.promotions == []
+
+
+@pytest.mark.anyio
+async def test_the_owner_promotes_a_pending_delivery_once() -> None:
+    target = _Target(withheld=_WITHHELD)
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    promoted = await wired.service.promote(_SPACE, record.delivery_id)
+    assert promoted.state is DeliveryState.SUCCEEDED
+    assert promoted.promotion is PromotionState.PROMOTED
+    assert len(target.promotions) == 1
+    assert (await _stored(wired.state, record.delivery_id)).promotion is (PromotionState.PROMOTED)
+    assert (await wired.service.promote(_SPACE, record.delivery_id)) == promoted
+    assert len(target.promotions) == 1
+
+
+@pytest.mark.anyio
+async def test_a_failed_promotion_keeps_the_delivery_and_can_be_retried() -> None:
+    target = _Target(withheld=_WITHHELD)
+    target.promotion = PromotionReceipt(ok=False, message="GitHub refused", retryable=True)
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    failed = await wired.service.promote(_SPACE, record.delivery_id)
+    assert failed.state is DeliveryState.SUCCEEDED, "the artifact is published either way"
+    assert failed.promotion is PromotionState.FAILED
+    assert failed.promotion_error == "GitHub refused"
+
+    target.promotion = PromotionReceipt(ok=True)
+    retried = await wired.service.promote(_SPACE, record.delivery_id)
+    assert retried.promotion is PromotionState.PROMOTED
+    assert retried.promotion_error is None
+    assert len(target.promotions) == 2
+
+
+@pytest.mark.anyio
+async def test_a_raising_target_is_a_recorded_promotion_failure() -> None:
+    target = _Target(withheld=_WITHHELD)
+    target.promotion_error = OSError("network down")
+    wired = _Wired(target=target, promotions={"github": PromotionPolicy.AUTO})
+    record = await wired.request()
+
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.promotion is PromotionState.FAILED
+    assert "network down" in (record.promotion_error or "")
+
+
+@pytest.mark.anyio
+async def test_a_published_active_delivery_has_nothing_to_promote() -> None:
+    wired = _Wired()
+    record = await wired.request()
+    assert record.promotion is PromotionState.NONE
+    with pytest.raises(ValueError, match="nothing withheld"):
+        await wired.service.promote(_SPACE, record.delivery_id)
+
+
+@pytest.mark.anyio
+async def test_an_unknown_delivery_cannot_be_promoted() -> None:
+    wired = _Wired()
+    with pytest.raises(ValueError, match="no delivery"):
+        await wired.service.promote(_SPACE, delivery_id(_DISPATCH, _TARGET))
+
+
+@pytest.mark.anyio
+async def test_a_target_that_cannot_activate_is_refused() -> None:
+    wired = _Wired(delivery_target=_PlainTarget())
+    record = await wired.request()
+    with pytest.raises(ValueError, match="cannot activate"):
+        await wired.service.promote(_SPACE, record.delivery_id)
+
+
+@pytest.mark.anyio
+async def test_a_retried_request_finishes_an_auto_promotion_that_never_committed() -> None:
+    target = _Target(withheld=_WITHHELD)
+    wired = _Wired(target=target, promotions={"github": PromotionPolicy.AUTO})
+    record = await wired.request()
+    # A crash between the delivery commit and its activation leaves the record pending.
+    pending = record.model_copy(update={"promotion": PromotionState.PENDING})
+    await wired.state.commit(
+        _SPACE,
+        [StateChange(delivery_key(record.delivery_id), pending.model_dump(mode="json"))],
+        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=_NOW),
+    )
+
+    again = await wired.request()
+    assert again.promotion is PromotionState.PROMOTED
+    assert len(target.promotions) == 2
+
+
+_BASE_TARGET = "github://owner/repo?base=release"
+
+
+@pytest.mark.anyio
+async def test_the_owner_route_and_a_repeated_confirmation_activate_once() -> None:
+    """Both entry points serialize on one lock, however the target was spelled (#2211 F1)."""
+    target = _GatedTarget(withheld=_WITHHELD)
+    wired = _Wired(target=target, promotions={"github": PromotionPolicy.AUTO})
+    record = await wired.request(target=_BASE_TARGET)
+    # A crash between the delivery commit and its activation leaves the record pending.
+    pending = record.model_copy(update={"promotion": PromotionState.PENDING, "promotion_at": None})
+    await wired.state.commit(
+        _SPACE,
+        [StateChange(delivery_key(record.delivery_id), pending.model_dump(mode="json"))],
+        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=_NOW),
+    )
+    target.promotions.clear()
+    target.gated = True
+
+    clicked = asyncio.create_task(wired.service.promote(_SPACE, record.delivery_id))
+    await target.entered.wait()
+    # The owner's confirmation, spelled without the base query, adopts the same record.
+    repeated = asyncio.create_task(wired.request())
+    await asyncio.sleep(0)
+    target.release.set()
+    promoted, again = await asyncio.gather(clicked, repeated)
+
+    assert len(target.promotions) == 1, "one withheld publication is activated once"
+    assert promoted.promotion is PromotionState.PROMOTED
+    assert again.promotion is PromotionState.PROMOTED
+
+
+@pytest.mark.anyio
+async def test_a_promotion_targets_the_withheld_url_not_the_receipt_url() -> None:
+    """The withheld URL is carried through, so a target that names another location works."""
+    target = _Target(withheld=_WITHHELD)
+    target.receipt = DeliveryReceipt(
+        ok=True, url="https://example.invalid/canonical/7", commit="b" * 40
+    )
+    target.withheld = Withheld(
+        kind="draft", url="https://example.invalid/edit/7", expected_head="b" * 40
+    )
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    assert record.url == "https://example.invalid/canonical/7"
+    assert record.promotion_url == "https://example.invalid/edit/7"
+
+    promoted = await wired.service.promote(_SPACE, record.delivery_id)
+    assert target.promotions[0].url == "https://example.invalid/edit/7"
+    assert promoted.promotion_url == "https://example.invalid/edit/7"
+
+
+@pytest.mark.anyio
+async def test_a_revision_the_record_cannot_hold_falls_back_to_the_commit() -> None:
+    """A target's own revision still commits a readable record (#2211 F3)."""
+    target = _Target(withheld=Withheld(kind="draft", expected_head="release candidate 1"))
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    assert record.promotion is PromotionState.PENDING
+    assert record.promotion_head is None
+    stored = await _stored(wired.state, record.delivery_id)
+    assert stored.promotion is PromotionState.PENDING
+    assert [item.delivery_id for item in await wired.service.list(_SPACE)] == [record.delivery_id]
+
+    await wired.service.promote(_SPACE, record.delivery_id)
+    assert target.promotions[0].expected_head == record.commit
+
+
+@pytest.mark.anyio
+async def test_a_withheld_publication_without_a_kind_is_not_promotable() -> None:
+    target = _Target(withheld=Withheld(kind="   "))
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    assert record.promotion is PromotionState.NONE
+    assert record.promotion_kind is None
+    with pytest.raises(ValueError, match="nothing withheld"):
+        await wired.service.promote(_SPACE, record.delivery_id)
+
+
+@pytest.mark.anyio
+async def test_an_unusable_kind_records_no_part_of_a_promotion() -> None:
+    """State, kind, head and URL agree: `none` names nothing (#2211 F10)."""
+    target = _Target(withheld=Withheld(kind="   ", expected_head="c" * 40))
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.promotion is PromotionState.NONE
+    assert record.promotion_head is None
+    assert record.promotion_url is None
+
+
+@pytest.mark.anyio
+async def test_a_revision_longer_than_the_record_can_hold_falls_back_to_the_commit() -> None:
+    """The whole revision is checked before it is bounded, never truncated (#2211 F4)."""
+    target = _Target(
+        withheld=Withheld(kind="draft", expected_head="v" + "1" * MAX_PROMOTION_HEAD_CHARS)
+    )
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    assert record.promotion_head is None
+    await wired.service.promote(_SPACE, record.delivery_id)
+    assert target.promotions[0].expected_head == record.commit
+
+
+@pytest.mark.anyio
+async def test_a_withholding_target_that_cannot_activate_is_recorded_not_raised() -> None:
+    """A confirmed delivery that published answers with its record, never a refusal (#2211 F5)."""
+    wired = _Wired(delivery_target=_PlainTarget(), promotions={"github": PromotionPolicy.AUTO})
+    record = await wired.request()
+
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.promotion is PromotionState.FAILED
+    assert "cannot activate" in (record.promotion_error or "")
+    assert (await wired.request()).promotion is PromotionState.FAILED
+
+
+@pytest.mark.anyio
+async def test_a_url_the_record_cannot_hold_is_recorded_instead_of_raised() -> None:
+    """An over-long URL never escapes as a refusal after the target published (#2211 F6)."""
+    wired = _Wired()
+    wired.target.receipt = DeliveryReceipt(
+        ok=True, url="https://example.invalid/" + "x" * MAX_URL_CHARS, commit="b" * 40
+    )
+    record = await wired.request()
+
+    assert record.state is DeliveryState.FAILED
+    assert record.retryable is False
+    assert str(MAX_URL_CHARS) in (record.error or "")
+
+
+@pytest.mark.anyio
+async def test_a_commit_the_record_cannot_hold_is_left_off_the_record() -> None:
+    wired = _Wired()
+    wired.target.receipt = DeliveryReceipt(
+        ok=True, url="https://github.com/owner/repo/pull/7", commit="c" * (MAX_COMMIT_CHARS + 1)
+    )
+    record = await wired.request()
+
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.commit is None
+
+
+@pytest.mark.anyio
+async def test_a_policy_matches_the_target_scheme_whatever_its_case() -> None:
+    """The owner's `github=auto` is not ignored for a target written `GitHub://` (#2211 F7)."""
+    target = _Target(withheld=_WITHHELD)
+    wired = _Wired(target=target, promotions={"github": PromotionPolicy.AUTO})
+    record = await wired.request(target="GitHub://owner/repo")
+
+    assert record.promotion is PromotionState.PROMOTED
+    assert len(target.promotions) == 1
+
+
+@pytest.mark.anyio
+async def test_two_spellings_of_one_scheme_are_one_publication() -> None:
+    """A mixed-case target and its lowercase spelling share one record and one lock (#2211 F8)."""
+    wired = _Wired()
+    first = await wired.request(target="GitHub://owner/repo")
+    second = await wired.request(target="github://owner/repo")
+
+    assert second.delivery_id == first.delivery_id
+    assert second.target == first.target
+    assert len(wired.target.requests) == 1, "one publication, however the scheme was written"
+
+
+@pytest.mark.anyio
+async def test_a_scheme_never_names_a_publication_but_a_path_keeps_its_case() -> None:
+    """Every scheme folds; below it only GitHub folds, so a mail path stays two publications."""
+    mail = _MailTarget()
+    wired = _Wired(adapters={"mail": mail})
+    first = await wired.request(target="Mail://Owner/Inbox")
+    second = await wired.request(target="mail://Owner/Inbox")
+    other = await wired.request(target="mail://owner/inbox")
+
+    assert second.delivery_id == first.delivery_id
+    assert second.target == "mail://Owner/Inbox", "a path keeps the case the owner wrote"
+    assert len(mail.requests) == 2, "one call per publication, and two paths are two"
+    assert other.delivery_id != first.delivery_id

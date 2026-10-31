@@ -16,7 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from ppma.common.delivery import DeliveryTarget
+from ppma.common.delivery import DeliveryTarget, PromotionPolicy
 from ppma.common.mission_protocol import MissionInbox
 from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring, TraceLink
 from ppma.common.trace import TRACE_TOKEN
@@ -258,6 +258,7 @@ class Runtime:
         mission_code: bool = False,
         mission_prepare: CheckoutPreparer | None = None,
         outbound_targets: Mapping[str, DeliveryTarget] | None = None,
+        delivery_promotions: Mapping[str, PromotionPolicy] | None = None,
         files: FileReader | None = None,
         profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
@@ -375,6 +376,7 @@ class Runtime:
                 files,
                 mission_committer,
                 outbound_targets,
+                promotions=delivery_promotions,
                 clock=clock,
             )
             if state is not None

@@ -703,6 +703,13 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   `runtime/outbound_github.py`, applies the patch to its base, pushes `ppma/mission/<dispatch>`
   and opens a **draft** pull request with the owner's `PPMA_GITHUB_TOKEN`; the mission never holds
   that token, and PPMA never merges or force-pushes.
+  A target may publish without activating — a draft PR starts no CI — and reports that as
+  `withheld`; the Runtime records it and applies the owner's `PPMA_DELIVERY_PROMOTION` policy for
+  the scheme (`auto | ask | never`, default `ask`), continuing through
+  `PromotableDelivery.promote` and `POST /_local/deliveries/{id}/promote` (#2211, ADR-0053).
+  Promotion binds the published head, verifies by read-back, and never rewrites a succeeded
+  delivery. Nothing here names pull requests, so a mail, docs or calendar target reuses the
+  policy, record and route.
   The legacy dispatch runner also retains completed result files through Core before review
   and workspace cleanup (#2128). Their file references stay on the dispatch record, so the
   same artifact reader and delivery service work after cleanup; a file-store failure becomes

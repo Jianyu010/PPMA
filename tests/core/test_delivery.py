@@ -9,6 +9,7 @@ from ppma.core.delivery import (
     DELIVERY_PREFIX,
     DeliveryRecord,
     DeliveryState,
+    PromotionState,
     delivery_id,
     delivery_key,
     parse_delivery_record,
@@ -98,3 +99,52 @@ def test_the_parser_refuses_a_record_under_another_key() -> None:
 def test_a_delivery_without_a_repository_is_valid() -> None:
     """A target that is not repo-bound still has a record, so the port stays target-neutral."""
     assert _record(repository=None).repository is None
+
+
+_SUCCEEDED = {
+    "state": DeliveryState.SUCCEEDED,
+    "url": "https://github.com/owner/repo/pull/7",
+    "commit": "b" * 40,
+}
+
+
+def test_a_record_written_before_promotion_still_parses() -> None:
+    """Promotion is additive: records committed by an older build keep parsing (#2211)."""
+    stored = _record(**_SUCCEEDED).model_dump(mode="json")
+    for field in ("promotion", "promotion_kind", "promotion_head", "promotion_url"):
+        stored.pop(field)
+    stored.pop("promotion_error")
+    stored.pop("promotion_at")
+    record = parse_delivery_record(delivery_key(stored["delivery_id"]), stored)
+    assert record.promotion is PromotionState.NONE
+
+
+def test_only_a_succeeded_delivery_carries_a_promotion() -> None:
+    with pytest.raises(ValidationError, match="only a succeeded delivery can carry a promotion"):
+        _record(promotion=PromotionState.PENDING)
+
+
+def test_nothing_withheld_names_no_kind_head_or_url() -> None:
+    """`none` and a binding cannot both be on one record (#2211 F10)."""
+    with pytest.raises(ValidationError, match="only a withheld publication carries"):
+        _record(**_SUCCEEDED, promotion_head="b" * 40)
+    with pytest.raises(ValidationError, match="only a withheld publication carries"):
+        _record(**_SUCCEEDED, promotion_kind="draft")
+
+
+def test_a_promotion_state_names_its_evidence() -> None:
+    with pytest.raises(ValidationError, match="needs the time it was promoted"):
+        _record(**_SUCCEEDED, promotion=PromotionState.PROMOTED)
+    with pytest.raises(ValidationError, match="needs its reason"):
+        _record(**_SUCCEEDED, promotion=PromotionState.FAILED)
+    with pytest.raises(ValidationError, match="only a failed promotion carries an error"):
+        _record(**_SUCCEEDED, promotion=PromotionState.PENDING, promotion_error="gone")
+
+    promoted = _record(
+        **_SUCCEEDED,
+        promotion=PromotionState.PROMOTED,
+        promotion_kind="draft",
+        promotion_head="b" * 40,
+        promotion_at=_NOW,
+    )
+    assert promoted.promotion is PromotionState.PROMOTED
