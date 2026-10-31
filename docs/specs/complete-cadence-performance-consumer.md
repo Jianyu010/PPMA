@@ -32,12 +32,21 @@ successful repeats. Every physical attempt, including retries/failures, must hav
 explicit nonnegative integer model calls and input/output tokens, and USD cost with price/source
 identity; each physical attempt's measurement source must match the pinned source, and the declared totals must match the physical attempt sum. The authenticated
 producer must independently prove `physical_ledger_complete` (a JSON boolean alone
-is insufficient). Required metric values must be finite and cost/token projections
+is insufficient). The separate required `authenticate_ledger(case_id, case, measurement)`
+callback must check an independently authenticated #2052 attempt inventory (including
+failures, retries and repairs) against this candidate run/attempt/case; merely checking
+`physical_ledger_complete` or re-hashing the same candidate payload is not proof.
+Missing, false or throwing ledger verification produces `BLOCKED` with no leaked details. Required metric values must be finite and cost/token projections
 must agree with the physical totals. Missing values are never zero.
 
 For a **positive** best-verified reference, the consumer uses the pinned at-most-5%
 tolerance and an independent absolute cap/floor. A worse-than-limit observation is
-`FAIL`; a greater-than-20% worsening is also listed in `critical_metrics`. Missing
+`FAIL`; a greater-than-20% worsening is also listed in `critical_metrics`.
+A greater-than-20% drop in comparable input/output tokens is listed in
+`completeness_warnings` and yields `BLOCKED` (`token_completeness_review`) even if
+other metrics pass; exact 20% is not flagged. A token metric present on only one
+side is `BLOCKED` as missing comparison. This is a conservative truncation signal,
+not a claim that all shorter responses are incorrect. Missing
 case/metric, stale candidate, wrong pins, unknown costs, incomplete retry ledger,
 NO_BASELINE, unconfirmed history (fewer than six cohorts), hard failure and forged
 provenance are `BLOCKED`. Zero/signed references and noise-adjusted limits are
