@@ -6,12 +6,10 @@ tag's night publishes, all offline (invariant 12).
 
 from __future__ import annotations
 
-import ast
 import io
 import json
 import re
 import urllib.error
-from collections.abc import Iterator
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -22,6 +20,7 @@ import yaml  # type: ignore[import-untyped]
 from scripts import ci_nightly_tag
 from scripts.ci_gate import GitHub
 from scripts.ci_nightly_tag import Decision, decide, next_tag, run
+from tests.ci.script_imports import script_closure
 
 SHA = "c" * 40
 MAIN = "refs/heads/main"
@@ -302,40 +301,6 @@ def test_main_writes_the_line_to_the_run_summary(
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly.yml"
-SCRIPTS = WORKFLOW.parents[2] / "scripts"
-
-
-def _imports(name: str, seen: set[str]) -> set[str]:
-    """``name`` and every ``scripts`` module it imports at load time, transitively."""
-    if name in seen:
-        return seen
-    seen.add(name)
-    tree = ast.parse((SCRIPTS / f"{name}.py").read_text(encoding="utf-8"))
-    for node in _load_time(tree):
-        if isinstance(node, ast.ImportFrom) and not node.level and node.module:
-            parts = node.module.split(".")
-            if parts[0] != "scripts":
-                continue
-            # `from scripts import a, b` names modules; `from scripts.x import y` names x.
-            imported = [alias.name for alias in node.names] if len(parts) == 1 else [parts[1]]
-            for module in imported:
-                if module != "*":
-                    _imports(module, seen)
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                parts = alias.name.split(".")
-                if len(parts) == 2 and parts[0] == "scripts":
-                    _imports(parts[1], seen)
-    return seen
-
-
-def _load_time(node: ast.AST) -> Iterator[ast.AST]:
-    """What a module evaluates on import: blocks yes, function and class bodies no."""
-    for child in ast.iter_child_nodes(node):
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            continue
-        yield child
-        yield from _load_time(child)
 
 
 def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
@@ -350,13 +315,13 @@ def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     assert "tag" not in jobs["report"]["needs"]
     fetch = tag["steps"][0]["run"]
     listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).replace("\\", " ").split())  # type: ignore[union-attr]
-    assert {f"{name}.py" for name in _imports("ci_nightly_tag", set())} <= listed
+    assert {f"{name}.py" for name in script_closure("ci_nightly_tag")} <= listed
     assert "scripts.ci_nightly_tag" in tag["steps"][1]["run"]
 
 
 def test_the_closure_reads_every_name_of_a_multi_name_import() -> None:
     """`from scripts import a, b, c` and a module-level `try:` both count (#2168)."""
-    closure = _imports("ci_nightly_tag", set())
+    closure = script_closure("ci_nightly_tag")
     # ci_release's `from scripts import ci_cadence, ci_release_evidence, ci_upgrade`, then the
     # evidence reader's matrix reader, whose module-level `try:` imports the capability probe.
     assert {"ci_release_evidence", "ci_release_matrix", "ci_capability_probe"} <= closure
