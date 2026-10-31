@@ -546,3 +546,48 @@ class TestActionsMetricsImport(unittest.TestCase):
         assert "metric history lock release failed" in output
         assert "inspect the lock before retrying" in output
         assert "Traceback" not in output
+
+
+class TestTrustedMetricLanes(unittest.TestCase):
+    """#1287: the Weekly lane is retrievable, but only when the caller names it."""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.history = Path(temp.name) / "portable-history"
+        name, payload = record_member(1)
+        self.archive = zip_members({name: payload})
+
+    def test_the_weekly_lane_is_refused_until_the_caller_names_it(self) -> None:
+        gh = FakeGitHub(1, self.archive)
+        gh.run["path"] = ".github/workflows/cadence-evidence.yml"
+        with pytest.raises(MetricsError):
+            collect(
+                gh,
+                lambda artifact_id: self.archive,
+                run_id=1,
+                expected_sha=SHA,
+                history=self.history,
+            )
+        accepted = collect(
+            gh,
+            lambda artifact_id: self.archive,
+            run_id=1,
+            expected_sha=SHA,
+            history=self.history,
+            workflow=".github/workflows/cadence-evidence.yml",
+        )
+        assert accepted["inserted"] == 1
+
+    def test_an_arbitrary_workflow_path_is_never_trusted(self) -> None:
+        gh = FakeGitHub(1, self.archive)
+        gh.run["path"] = ".github/workflows/other.yml"
+        with pytest.raises(MetricsError):
+            collect(
+                gh,
+                lambda artifact_id: self.archive,
+                run_id=1,
+                expected_sha=SHA,
+                history=self.history,
+                workflow=".github/workflows/other.yml",
+            )

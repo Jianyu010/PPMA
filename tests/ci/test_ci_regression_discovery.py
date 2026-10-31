@@ -20,8 +20,9 @@ WORKFLOW = ".github/workflows/nightly.yml"
 
 
 class FakeDiscovery:
-    def __init__(self, total: int = 8, candidate: int = 6) -> None:
+    def __init__(self, total: int = 8, candidate: int = 6, *, workflow: str = WORKFLOW) -> None:
         self.candidate = candidate
+        self.workflow = workflow
         self.runs: dict[int, dict[str, Any]] = {}
         self.artifacts: dict[int, list[dict[str, Any]]] = {}
         start = datetime(2026, 10, 1, tzinfo=UTC)
@@ -30,7 +31,7 @@ class FakeDiscovery:
                 "id": number,
                 "head_sha": SHA,
                 "head_branch": "main",
-                "path": WORKFLOW,
+                "path": workflow,
                 "event": "workflow_dispatch",
                 "status": "completed",
                 "conclusion": "success",
@@ -53,7 +54,8 @@ class FakeDiscovery:
 
     def pages(self, path: str, *, key: str, limit: int) -> list[dict[str, Any]]:
         if key == "workflow_runs":
-            assert path == ("/actions/workflows/nightly.yml/runs?branch=main&status=success")
+            lane = self.workflow.removeprefix(".github/workflows/")
+            assert path == f"/actions/workflows/{lane}/runs?branch=main&status=success"
             assert limit == 1
             return [deepcopy(self.runs[number]) for number in self.listing]
         assert key == "artifacts"
@@ -180,6 +182,39 @@ def test_candidate_rerun_keeps_later_created_potential_history() -> None:
         ids, details = _discover(gh)
     assert ids == [8, 7, 6, 5, 4, 2, 1]
     assert details["newer_or_tied_creation"] == 5
+
+
+def test_discovery_finds_the_weekly_observation_lane_when_named() -> None:
+    weekly = ".github/workflows/cadence-evidence.yml"
+    gh = FakeDiscovery(workflow=weekly)
+    with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
+        ids, details = discover_prior_run_ids(
+            gh, candidate_run_id=gh.candidate, candidate_sha=SHA, workflow=weekly
+        )
+    assert gh.candidate not in ids
+    assert ids == [8, 7, 5, 4, 3, 2, 1]
+    assert details["selected_prior_runs"] == 7
+
+
+def test_a_lane_is_never_silently_substituted_for_another() -> None:
+    # A Weekly run is not a Nightly candidate, even when it is complete and green.
+    gh = FakeDiscovery(workflow=".github/workflows/cadence-evidence.yml")
+    with pytest.raises(MetricsError, match="trusted main metric lane"):
+        _discover(gh)
+
+
+def test_an_unlisted_workflow_path_is_refused_before_any_request() -> None:
+    gh = FakeDiscovery()
+    with (
+        patch.object(gh, "call", side_effect=AssertionError("no request")),
+        pytest.raises(MetricsError, match="invalid candidate identity"),
+    ):
+        discover_prior_run_ids(
+            gh,
+            candidate_run_id=6,
+            candidate_sha=SHA,
+            workflow=".github/workflows/pull_request.yml",
+        )
 
 
 def test_cli_discovery_passes_selected_ids_to_authenticated_collector(

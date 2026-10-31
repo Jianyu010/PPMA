@@ -35,6 +35,10 @@ _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _DIGEST = re.compile(r"sha256:([0-9a-f]{64})\Z")
 _MEMBER = re.compile(r"records/[0-9a-f]{64}\.json\Z")
 _WORKFLOW = ".github/workflows/nightly.yml"
+# A metric artifact is trusted only from a lane that observes main in its own workflow file:
+# the Nightly and the Weekly observation lane (#1287). Any other path is refused, so a PR
+# workflow cannot mint a green sample by copying the artifact name.
+WORKFLOWS = frozenset({_WORKFLOW, ".github/workflows/cadence-evidence.yml"})
 _MAX_ZIP = 32 * 1024 * 1024
 _MAX_UNCOMPRESSED = 32 * 1024 * 1024
 _MAX_RECORDS = 256
@@ -47,22 +51,25 @@ def collect(
     run_id: int,
     expected_sha: str,
     history: Path,
+    workflow: str = _WORKFLOW,
 ) -> dict[str, Any]:
-    """Verify the current main Nightly run/attempt and import metric-only records.
+    """Verify the current main run/attempt and import metric-only records.
 
-    A content hash alone is not provenance: both run and artifact identity come
-    from authenticated Actions API calls. Recheck the attempt before publishing.
-    No partial history is published when any archive member is invalid.
+    ``workflow`` is one of ``WORKFLOWS`` (Nightly, or the Weekly observation lane for
+    cross-runner retrieval). A content hash alone is not provenance: both run and artifact
+    identity come from authenticated Actions API calls. Recheck the attempt before
+    publishing. No partial history is published when any archive member is invalid.
     """
     if (
         type(run_id) is not int
         or run_id <= 0
         or not isinstance(expected_sha, str)
         or not _SHA.fullmatch(expected_sha)
+        or workflow not in WORKFLOWS
         or history.is_symlink()
         or (history / "records").is_symlink()
     ):
-        raise MetricsError("invalid run, SHA or history path")
+        raise MetricsError("invalid run, SHA, workflow or history path")
     try:
         run = gh.call("GET", f"/actions/runs/{run_id}")
         if (
@@ -70,18 +77,18 @@ def collect(
             or run.get("id") != run_id
             or run.get("head_sha") != expected_sha
             or run.get("head_branch") != "main"
-            or run.get("path") != _WORKFLOW
+            or run.get("path") != workflow
             or run.get("event") not in ("schedule", "workflow_dispatch")
             or run.get("status") != "completed"
             or run.get("conclusion") != "success"
         ):
-            raise MetricsError("run is not a completed trusted main Nightly on the requested SHA")
+            raise MetricsError("run is not a completed trusted main workflow on the requested SHA")
         ancestry = gh.call("GET", f"/compare/{expected_sha}...main?per_page=1")
         if not isinstance(ancestry, Mapping) or ancestry.get("status") not in (
             "ahead",
             "identical",
         ):
-            raise MetricsError("Nightly SHA is not on current main ancestry")
+            raise MetricsError("run SHA is not on current main ancestry")
         attempt = run.get("run_attempt")
         if type(attempt) is not int or attempt <= 0:
             raise MetricsError("missing Actions run attempt")
@@ -246,6 +253,7 @@ def main() -> int:
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--expected-sha", required=True)
     parser.add_argument("--history", type=Path, required=True)
+    parser.add_argument("--workflow", choices=sorted(WORKFLOWS), default=_WORKFLOW)
     args = parser.parse_args()
     try:
         repo = (os.environ.get("GITHUB_REPOSITORY") or "").strip()
@@ -261,6 +269,7 @@ def main() -> int:
             run_id=args.run_id,
             expected_sha=args.expected_sha,
             history=args.history,
+            workflow=args.workflow,
         )
     except MetricsError as exc:
         parser.exit(1, f"BLOCKED: {_format_metrics_error(exc)}\n")
