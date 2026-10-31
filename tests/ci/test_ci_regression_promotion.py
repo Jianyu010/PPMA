@@ -1,0 +1,220 @@
+"""Offline fail-closed tests for the non-activating #2054 decision slice."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+import pytest
+
+from scripts.ci_regression_promotion import assess_complete_cadence
+
+SHA = "a" * 40
+OLD_SHA = "b" * 40
+DIGEST = "c" * 64
+CASE = "core-confidence/respond-once"
+PINS = {
+    "case_hash": "d" * 64,
+    "backend": "fake",
+    "model": "synthetic-model",
+    "environment": "synthetic-linux",
+    "price_revision": "test-price-v1",
+    "measurement_source": "synthetic-provider",
+    "rubric_revision": "synthetic-rubric",
+    "reference_revision": "confirmed-test-v1",
+}
+
+
+def fixture() -> tuple[dict, dict, dict]:
+    """Explicitly synthetic evidence; no actual Actions artifact is asserted."""
+    source = {
+        "sha": SHA,
+        "run_id": 10,
+        "attempt": 1,
+        "workflow": ".github/workflows/cadence-evidence.yml",
+        "artifact_id": 99,
+        "artifact_sha256": DIGEST,
+    }
+    attempts = [
+        {
+            "repeat": i,
+            "retry": 0,
+            "state": "PASS",
+            "model_calls": 1,
+            "input_tokens": 100,
+            "output_tokens": 100,
+            "cost_usd": 1.0,
+            "price_revision": "test-price-v1",
+            "measurement_source": "synthetic-provider",
+        }
+        for i in (1, 2, 3)
+    ]
+    measurement = {
+        "source": source,
+        "state": "PASS",
+        "cases": {
+            CASE: {
+                "pins": PINS,
+                "state": "PASS",
+                "hard_invariants": "PASS",
+                "physical_ledger_complete": True,
+                "physical_attempts": attempts,
+                "totals": {
+                    "model_calls": 3,
+                    "input_tokens": 300,
+                    "output_tokens": 300,
+                    "cost_usd": 3.0,
+                },
+                "metrics": {"cost_usd": 3.0, "accuracy_score": 0.99},
+            }
+        },
+    }
+    reference = {
+        "source": {**source, "sha": OLD_SHA, "run_id": 4, "artifact_id": 50},
+        "state": "CONFIRMED",
+        "cohort_count": 6,
+        "cases": {CASE: {"pins": PINS, "metrics": {"cost_usd": 3.0, "accuracy_score": 0.99}}},
+    }
+    required = {
+        CASE: {
+            "pins": PINS,
+            "metrics": {
+                "cost_usd": {"direction": "lower", "tolerance": 0.05, "absolute_limit": 4.0},
+                "accuracy_score": {
+                    "direction": "higher",
+                    "tolerance": 0.05,
+                    "absolute_limit": 0.9,
+                },
+            },
+        }
+    }
+    return required, measurement, reference
+
+
+def evaluate(required: dict, measurement: dict, reference: dict, *, authenticate=None) -> dict:
+    """Run the pure consumer with an explicit independent-authenticator stub."""
+    return assess_complete_cadence(
+        candidate_sha=SHA,
+        run_id=10,
+        attempt=1,
+        required=required,
+        measurement=measurement,
+        reference=reference,
+        authenticate=authenticate,
+    )
+
+
+def test_complete_synthetic_proof_is_not_release_authorization() -> None:
+    required, measurement, reference = fixture()
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+    assert result["promotion_authorized"] is False
+    assert result["legacy_checkpoint"] == "UNCHANGED"
+    assert result["rollout"] == "REPORT_ONLY"
+
+
+def test_no_independent_authenticator_never_accepts_a_self_claim() -> None:
+    required, measurement, reference = fixture()
+    measurement["authenticated"] = True
+    assert evaluate(required, measurement, reference)["complete_cadence"] == "BLOCKED"
+    assert (
+        evaluate(required, measurement, reference, authenticate=lambda _: False)["reason"]
+        == "unverified_provenance"
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation,expected",
+    [
+        ("sha", "stale_candidate"),
+        ("missing_case", "missing_case"),
+        ("no_baseline", "no_confirmed_baseline"),
+        ("hard_failure", "hard_failure"),
+        ("retry_omitted", "retry_cost_omitted"),
+        ("unknown_cost", "invalid_measurement"),
+        ("wrong_price", "missing_price_provenance"),
+        ("wrong_pin", "mismatched_pins"),
+        ("missing_metric", "missing_metric"),
+        ("unverified_digest", "unverified_provenance"),
+        ("missing_repeat", "incomplete_physical_attempts"),
+        ("not_run", "no_confirmed_baseline"),
+    ],
+)
+def test_missing_stale_or_forged_proof_is_blocked(mutation: str, expected: str) -> None:
+    required, measurement, reference = fixture()
+    if mutation == "sha":
+        measurement["source"]["sha"] = OLD_SHA
+    elif mutation == "missing_case":
+        measurement["cases"].clear()
+    elif mutation == "no_baseline":
+        reference["cohort_count"] = 5
+    elif mutation == "hard_failure":
+        measurement["cases"][CASE]["hard_invariants"] = "FAIL"
+    elif mutation == "retry_omitted":
+        row = deepcopy(measurement["cases"][CASE]["physical_attempts"][0])
+        row["retry"] = 1
+        row["state"] = "FAIL"
+        measurement["cases"][CASE]["physical_attempts"].append(row)
+    elif mutation == "unknown_cost":
+        measurement["cases"][CASE]["physical_attempts"][0]["cost_usd"] = None
+    elif mutation == "wrong_price":
+        measurement["cases"][CASE]["physical_attempts"][0]["price_revision"] = "unknown"
+    elif mutation == "wrong_pin":
+        measurement["cases"][CASE]["pins"] = {**PINS, "model": "other"}
+    elif mutation == "missing_metric":
+        measurement["cases"][CASE]["metrics"].pop("cost_usd")
+    elif mutation == "unverified_digest":
+        measurement["source"]["artifact_sha256"] = "invalid"
+    elif mutation == "missing_repeat":
+        measurement["cases"][CASE]["physical_attempts"].pop()
+    elif mutation == "not_run":
+        measurement["state"] = "NOT_RUN"
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == expected
+    assert result["promotion_authorized"] is False
+
+
+def test_sustained_regression_fails_without_relaxing_reference() -> None:
+    required, measurement, reference = fixture()
+    measurement["cases"][CASE]["metrics"]["cost_usd"] = 3.5
+    measurement["cases"][CASE]["physical_attempts"][0]["cost_usd"] = 1.5
+    measurement["cases"][CASE]["totals"]["cost_usd"] = 3.5
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "FAIL"
+    assert result["reason"] == "metric_breach"
+    assert result["promotion_authorized"] is False
+
+
+def test_critical_regression_is_reported_separately() -> None:
+    required, measurement, reference = fixture()
+    measurement["cases"][CASE]["metrics"]["accuracy_score"] = 0.7
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "FAIL"
+    assert result["critical_metrics"] == [f"{CASE}:accuracy_score"]
+
+
+def test_zero_reference_is_blocked_until_absolute_calibration() -> None:
+    required, measurement, reference = fixture()
+    reference["cases"][CASE]["metrics"]["cost_usd"] = 0
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "uncalibrated_metric"
+
+
+def test_metric_projection_cannot_disagree_with_physical_cost() -> None:
+    required, measurement, reference = fixture()
+    measurement["cases"][CASE]["metrics"]["cost_usd"] = 1.0
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "retry_cost_omitted"
+
+
+def test_authenticator_error_is_redacted_and_blocks() -> None:
+    required, measurement, reference = fixture()
+
+    def broken(_: dict) -> bool:
+        raise RuntimeError("private-provider-token")
+
+    result = evaluate(required, measurement, reference, authenticate=broken)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert "private-provider-token" not in str(result)
