@@ -10,5 +10,6 @@
   written by `github-actions[bot]` are trusted — for the window, the carried set and the week's own
   comment (F8, F11, F12) — a window that is inverted or ends in the future is ignored, and
   PR-controlled text is escaped into its table cell so a waiver reason cannot forge the marker
-  (F13). A retired `case.yaml` no longer counts as coverage, matching the gate (F10), and a
-  missing-declaration row names the fix PR rather than the bug (F5).
+  (F13). A retired `case.yaml` no longer counts as coverage, nor does a fixture it declares,
+  matching the gate (F10), and a missing-declaration row names the fix PR rather than the bug
+  (F5).

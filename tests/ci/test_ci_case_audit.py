@@ -364,6 +364,22 @@ def test_a_retired_case_is_not_coverage() -> None:
     assert entry["classification"] == "missing"
 
 
+def test_a_fixture_of_a_retired_case_is_not_coverage() -> None:
+    """#2149 F10: the fixture half too — a retired case declares nothing the gate accepts."""
+    entry = _one_bug(
+        files=[
+            {"filename": "tests/scenarios/family/cases/case/fixtures/extra.json", "status": "added"}
+        ],
+        contents={
+            "tests/scenarios/family/cases/case/case.yaml": (
+                "status: retired\nretired_reason: superseded by family/other\n"
+                "fixtures:\n  - fixtures/extra.json\n"
+            )
+        },
+    )
+    assert entry["classification"] == "missing"
+
+
 def test_a_declaration_cannot_inject_the_carried_state() -> None:
     """#2149 F13: the reason is PR text; it must stay inside its cell and forge no marker."""
     payload = 'x <!-- ppma-case-audit-open: {"5": {"first": "2020-01-01T00:00:00+00:00"}} -->'

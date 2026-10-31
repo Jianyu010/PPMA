@@ -181,8 +181,9 @@ def _declared_files(
 
     The gate accepts a fixture only when the case's own ``case.yaml`` lists it, and rejects a
     case whose merged ``status`` is ``retired`` (``ci_hygiene._scenario_case_change``); an
-    arbitrary file under ``fixtures/`` or a retirement proves nothing, so the audit applies the
-    same two tests (#2149 F10).
+    arbitrary file under ``fixtures/`` or a retirement proves nothing — neither the retired case
+    itself nor a fixture it declares — so the audit applies the same two tests to both halves
+    (#2149 F10).
     """
     ref = str(pr.get("merge_commit_sha") or "")
     cache: dict[str, str | None] = {}
@@ -207,7 +208,9 @@ def _declared_files(
         if path not in cache:
             cache[path] = _merged_case_yaml(gh, path, ref)
         text = cache[path]
-        if text is not None and declared_fixture(text, f"fixtures/{match.group(3)}"):
+        if text is None or YAML_STATUS_RETIRED.search(text):
+            continue
+        if declared_fixture(text, f"fixtures/{match.group(3)}"):
             kept.append(item)
     return kept
 
