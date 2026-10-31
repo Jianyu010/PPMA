@@ -2,9 +2,9 @@
 # with `make nightly`.
 #
 # - check: tier 1 (`make check`) on main, reusing ci.yml.
-# - caps: the soak and live jobs' `timeout-minutes`, computed in a shell step: GitHub expressions
-#   have no arithmetic, and an arithmetic expression makes GitHub reject the whole workflow file,
-#   so no night starts at all (#1325).
+# - caps: the soak, live and scenario jobs' `timeout-minutes`, computed in a shell step: GitHub
+#   expressions have no arithmetic, and an arithmetic expression makes GitHub reject the whole
+#   workflow file, so no night starts at all (#1325).
 # - soak: the live-model soak (`make soak`, #330) on main (ADR-0021 Amendment 3 point 3, #442).
 #   OFF until the owner turns it on: the repository variable SOAK_NIGHTLY=true runs it every night;
 #   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. The agent is
@@ -35,6 +35,11 @@
 #   into the issue below. A green nightly (every job) makes `main`'s commit a release candidate.
 #   `live.log` goes to the `live-<run id>-<attempt>` artifact, kept 30 days (#900, ADR-0035
 #   Amendment 1).
+# - scenarios-live (#2095): the reservoir's `tier: nightly` live cases, impact-selected
+#   (`tests.scenarios run --impact`, §8.2) by the files changed since the last green Nightly, on
+#   the soak's runner, agent and model. SCENARIO_MAX_CALLS [120] caps the lane's calls. It is
+#   evidence only for now — not in `report.needs`, so its failures do not make a night red until
+#   the follow-up re-derives the night's call cap around it (§11.2).
 # - live-app-e2e (#1708): separate Nightly-only, advisory REAL-APP evidence status. Off/absent\n#   independently sourced connector-event + app ACK + readback proof reports NOT_RUN/BLOCKED,\n#   pass rate N/A, never PASS. #988 still needs to implement/provision the trusted app executor.\n# - status-summary: folds the status entry files in docs/status/ (and any dated AGENTS.md §2 entry)
 #   into one §2 entry and deletes the files, through a PR from `status-summary/nightly`
 #   (scripts/ci_status_summary.py, #731, #809). One model call
@@ -163,17 +168,27 @@ jobs:
     outputs:
       soak: ${{ steps.caps.outputs.soak }}
       live: ${{ steps.caps.outputs.live }}
+      scenarios: ${{ steps.caps.outputs.scenarios }}
     steps:
-      - name: Compute the soak and live job caps
+      - name: Compute the soak, live and scenario job caps
         id: caps
         shell: bash
         env:
           LIMIT: ${{ vars.SOAK_LLM_TIMEOUT || '120' }}
+          # The lane's own cap, the same value it hands `--max-calls`: its reserved ceiling is
+          # whatever the selection admits, never a number this formula assumes.
+          MAX_CALLS: ${{ vars.SCENARIO_MAX_CALLS || '120' }}
         run: |
           case "$LIMIT" in
             ''|*[!0-9]*)
               echo "::warning::SOAK_LLM_TIMEOUT is not a positive integer ($LIMIT); using 120"
               LIMIT=120
+              ;;
+          esac
+          case "$MAX_CALLS" in
+            ''|*[!0-9]*|0)
+              echo "::warning::SCENARIO_MAX_CALLS is not a positive integer ($MAX_CALLS); using 120"
+              MAX_CALLS=120
               ;;
           esac
           if [ "$LIMIT" -ge 180 ]; then
@@ -186,9 +201,17 @@ jobs:
           else
             live=156
           fi
+          # The scenario lane's reserved ceiling is its own `--max-calls`, each call bounded by the
+          # per-ask wall, plus 1500 s of tree setup and entrypoint waits. A fixed 75-minute
+          # timeout would kill a slow night halfway through a case, which reads as a case failure
+          # rather than a timeout. The job runs on the self-hosted gate runner like soak and live,
+          # so it is not held to GitHub-hosted runners' 360-minute ceiling: emit the computed
+          # budget, or a supported slow-model night is cut below its own reserved calls (#2095 F9).
+          scenarios=$(( (MAX_CALLS * LIMIT + 1500 + 59) / 60 + 15 ))
           {
             echo "soak=$soak"
             echo "live=$live"
+            echo "scenarios=$scenarios"
           } >> "$GITHUB_OUTPUT"
 
   check:
@@ -949,6 +972,220 @@ jobs:
               echo "Artifact: [\`live-${{ github.run_id }}-${{ github.run_attempt }}\`]($ARTIFACT_URL) (log; 30 days)."
             else
               echo "No artifact: the live log was not published (see the job's warnings)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # #2095: the reservoir's own live lane. Before this job a night ran the scenarios only through
+  # `missions-fake` (fake backend) and the GUI lane, so the three `tier: nightly` live cases —
+  # `core-confidence/ambiguous-request`, `history-import-then-operate/synthetic-note` and
+  # `apps-sender-receiver-roundtrip/sender-only` — were executed by the Tuesday Weekly at the
+  # earliest. The selector (`scripts/ci_scenario_select.py`) narrows the night to the protected
+  # core, the cases the changed paths name and a SHA-seeded sample; with no diff it never narrows
+  # below the core, and on tonight's nightly-tier rows the core is all three of those cases.
+  #
+  # Evidence only for now: the job is not in `report.needs`, so its first nights cannot raise the
+  # red-streak throttle while the lane earns a baseline. Counting it belongs to the follow-up that
+  # also re-derives the night's 300-call cap around this lane (§11.2).
+  scenarios-live:
+    name: Scenario reservoir (impact-selected live cases)
+    needs: [soak, caps, preflight]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.soak.result == 'success'
+            && needs.preflight.result == 'success' }}
+    runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
+    # Three live cases whose own outer waits are the long part (WAIT/SETTLE in tests/live), plus
+    # a retry reserve each: the same shape as the live job, without the seven-test sum, and the
+    # same rule for the cap — the per-ask wall times the reserved calls, computed in `caps`.
+    timeout-minutes: ${{ fromJSON(needs.caps.outputs.scenarios || '350') }}
+    permissions:
+      contents: read
+      actions: read # the last green Nightly's SHA and the compare that names the changed paths
+      issues: write # a shadow failure files one `source/nightly` finding (#2095)
+    env:
+      LIVE_ON: >-
+        ${{ ((github.event_name == 'schedule' || inputs.night) && vars.SOAK_NIGHTLY == 'true')
+        || (github.event_name == 'workflow_dispatch' && inputs.soak) }}
+    steps:
+      - name: The scenario lane is off
+        if: ${{ env.LIVE_ON != 'true' }}
+        run: echo "The scenario lane runs with the soak; the owner sets SOAK_NIGHTLY=true (#527)."
+
+      # Not actions/checkout, as the soak and live jobs: the tree is the API tarball at
+      # github.sha; github.com stalls on hp-laptop while the API works (#892).
+      - name: Fetch the tree (API tarball, no git)
+        if: ${{ env.LIVE_ON == 'true' }}
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
+            --no-same-owner
+          rm -f "$RUNNER_TEMP/tree.tar.gz"
+
+      - uses: astral-sh/setup-uv@v7
+        if: ${{ env.LIVE_ON == 'true' && runner.environment == 'github-hosted' }}
+
+      - name: Install (packages from uv.lock)
+        if: ${{ env.LIVE_ON == 'true' }}
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+
+      - name: Prepare the selection inputs (last green SHA and changed paths)
+        id: inputs
+        if: ${{ env.LIVE_ON == 'true' }}
+        # Bounded and never fatal: a diff that cannot be read leaves both files empty, and the
+        # runner's own fail-open rule selects every applicable case instead (§8.2). A red step
+        # here would fail the night over an input the lane is designed to do without.
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/scenarios"
+          GITHUB_TOKEN="$GH_TOKEN" env -u PYTHONPATH -u PYTHONSAFEPATH \
+            uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_nightly_scenarios \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --changed-paths-out "$RUNNER_TEMP/scenarios/changed-paths.txt" \
+            --last-green-out "$RUNNER_TEMP/scenarios/last-green-sha.txt" \
+            > "$RUNNER_TEMP/scenarios/inputs.json"
+          cat "$RUNNER_TEMP/scenarios/inputs.json"
+
+      - name: Execute the selected scenario cases
+        id: scenarios
+        if: ${{ env.LIVE_ON == 'true' }}
+        shell: bash
+        env:
+          CANDIDATE_SHA: ${{ github.sha }}
+          PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ vars.SOAK_MODEL }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+          PPMA_AGENT_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
+          # The lane's own cap, not a share of the soak's: the three nightly-tier live cases
+          # reserve 72 calls with their retry, and the runner refuses the set before any call
+          # when a wider selection does not fit.
+          SCENARIO_MAX_CALLS: ${{ vars.SCENARIO_MAX_CALLS || '120' }}
+        run: |
+          set -euo pipefail
+          # The soak's model: SOAK_MODEL, else PPMA's default (a gateway model, openai only).
+          if [ -z "$SOAK_MODEL" ]; then
+            if [ "$PPMA_LIVE_AGENT" != "openai" ]; then
+              echo "::error::SOAK_AGENT=$PPMA_LIVE_AGENT needs SOAK_MODEL set to one of its models"
+              exit 2
+            fi
+            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
+              'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
+          fi
+          export PPMA_LLM_MODEL="$SOAK_MODEL" PPMA_AGENT_MODEL="$SOAK_MODEL"
+          # The backend follows the soak's agent, as the Weekly lane's does: the runner's
+          # `--backend` must match the agent it was told to drive.
+          case "$PPMA_LIVE_AGENT" in
+            openai) BACKEND=openai-compat ;;
+            claude-code) BACKEND=claude-code ;;
+            jiuwenswarm) BACKEND=jiuwenswarm ;;
+            *) echo "::error::BLOCKED: unsupported pinned nightly agent"; exit 2 ;;
+          esac
+          last_green=$(cat "$RUNNER_TEMP/scenarios/last-green-sha.txt" 2>/dev/null || true)
+          args=(--tier nightly --impact --backend "$BACKEND" --platform linux
+                --agent "$PPMA_LIVE_AGENT" --agent-model "$SOAK_MODEL"
+                --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/scenarios/run")
+          if [ -f "$RUNNER_TEMP/scenarios/changed-paths.txt" ]; then
+            args+=(--changed-paths-file "$RUNNER_TEMP/scenarios/changed-paths.txt")
+          fi
+          if [ -n "$last_green" ]; then
+            args+=(--last-green-sha "$last_green")
+          fi
+          set +e
+          # The fetched tree is the only import root: never inherit a persistent runner's.
+          env -u PYTHONPATH -u PYTHONSAFEPATH \
+            uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run "${args[@]}" \
+            2>&1 | tee "$RUNNER_TEMP/scenarios/run.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          report="$RUNNER_TEMP/scenarios/run/scenario-execution.json"
+          {
+            echo "summary<<SCENARIO_SUMMARY_END"
+            echo "tier nightly, backend $BACKEND, platform linux, cap $SCENARIO_MAX_CALLS calls, base \`${last_green:-none}\`; exit $status"
+            echo '```'
+            if [ -f "$report" ]; then
+              env -u PYTHONPATH -u PYTHONSAFEPATH \
+                uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_nightly_scenarios \
+                --summarize-report "$report" ||
+                echo "the report could not be summarized (see the run log)"
+            else
+              echo "no scenario-execution.json: the runner stopped before writing its receipt"
+            fi
+            echo '```'
+            echo "SCENARIO_SUMMARY_END"
+          } >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: File the shadow sample's findings
+        # A selection miss is learned, never hidden (#2095): the shadow cases ran once, never
+        # entered the verdict, and each failure names one `source/nightly` finding.
+        if: ${{ always() && env.LIVE_ON == 'true' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/scenarios/run/scenario-execution.json"
+          if [ ! -f "$report" ]; then
+            echo "no report to read; nothing to file"
+            exit 0
+          fi
+          env -u PYTHONPATH -u PYTHONSAFEPATH \
+            uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_scenario_select \
+            --file-shadow-report "$report" --sha "$GITHUB_SHA" --run-url "$RUN_URL"
+
+      - name: Upload the run's evidence
+        id: upload
+        if: ${{ always() && env.LIVE_ON == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenarios-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/scenarios/inputs.json
+            ${{ runner.temp }}/scenarios/changed-paths.txt
+            ${{ runner.temp }}/scenarios/run.log
+            ${{ runner.temp }}/scenarios/run/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Night summary (scenarios)
+        if: ${{ always() }}
+        continue-on-error: true
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+          SCENARIO_SUMMARY: ${{ steps.scenarios.outputs.summary }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          if [ "$LIVE_ON" != "true" ]; then
+            echo "The night's scenario lane was off: set \`SOAK_NIGHTLY=true\` to run it." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "## Scenario reservoir (impact-selected live cases)"
+            echo
+            echo "**Result:** $JOB_STATUS"
+            echo
+            if [ -n "$SCENARIO_SUMMARY" ]; then
+              printf '%s\n\n' "$SCENARIO_SUMMARY"
+            fi
+            if [ -n "$ARTIFACT_URL" ]; then
+              echo "Artifact: [\`scenarios-${{ github.run_id }}-${{ github.run_attempt }}\`]($ARTIFACT_URL) (30 days)."
+            else
+              echo "No artifact: the run's evidence was not published (see the job's warnings)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
