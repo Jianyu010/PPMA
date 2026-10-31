@@ -21,38 +21,56 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 # `do`/`done` pair up by nesting, so an inner script loop is found and a literal "done" in a
 # message cannot end the outer loop early (OpenCode F5). The header is the nearest
 # `for <var> in <entries>` immediately before a `do`; the body runs to its own `done`.
-DO = re.compile(r"\bdo\b")
-DONE = re.compile(r"\bdone\b")
+# Only a shell keyword counts, so `echo done`, `state=done` and `do-it` are not tokens: a
+# keyword starts a command (`;`, `|`, `&`, `(`, `)`, a newline) and is a word of its own.
+DO = re.compile(r"(?<![\w-])do(?=[\s;|&)]|$)")
+DONE = re.compile(r"(?<![\w-])done(?=[\s;|&)]|$)")
+COMMAND_START = ";&|()\n"
 FOR_HEADER = re.compile(r"\bfor\s+(?P<var>\w+)\s+in\s+(?P<entries>[^;\n]*?)\s*;?\s*$")
-# A `NAME=value` assignment, inline ones included, e.g. `BASE=https://...` after a `;`.
-ASSIGN = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;]*)")
+# A `NAME=value` assignment at a shell word start, inline ones included, e.g. after a `;`.
+# The word start matters: `?ref=$REF` in a URL is a query parameter, not an assignment.
+ASSIGN = re.compile(r"(?<!\S)([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;]*)")
 # A YAML env entry, e.g. `BASE: https://api.github.com/contents/scripts`.
 ENV_LINE = re.compile(r"^[ \t]*([A-Za-z_]\w*):[ \t]*(\"[^\"]*\"|'[^']*'|\S+)[ \t]*$")
 SCRIPT_SUFFIX = re.compile(r"/([A-Za-z_]\w*\.py)\?ref=")
 FETCH = re.compile(r"\b(?:curl|wget|gh)\b")
+# A default expansion such as `BASE="${BASE:-https://host/contents/scripts}"`.
+DEFAULT_EXPANSION = re.compile(r"^\$\{[A-Za-z_]\w*:?-(?P<default>.*)\}$")
+# A value that is only another variable, e.g. `COPY=$BASE`.
+COPY = re.compile(r"^\$\{?([A-Za-z_]\w*)\}?/?$")
+COMMENT_BOUNDARY = " \t;&|()<>"
+
+
+def _comment_start(line: str, *, quotes: bool) -> tuple[int, bool]:
+    """Comment index in ``line`` and whether a quote is still open at the end."""
+    quote = ""
+    for index, char in enumerate(line):
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if quotes and char in "'\"":
+            quote = char
+            continue
+        if char == "#" and (index == 0 or line[index - 1] in COMMENT_BOUNDARY):
+            return index, False
+    return len(line), bool(quote)
 
 
 def executable_lines(shell: str) -> list[str]:
-    """Shell lines without full-line or trailing comments (OpenCode F5/F4).
+    """Shell lines without full-line or trailing comments (OpenCode F5/F4/F7).
 
-    Only an unquoted ``#`` that starts a word begins a comment, so ``${VAR#prefix}`` and a
-    ``#`` inside quotes survive.
+    A comment starts at a word boundary, so ``echo ok;# curl ...`` is stripped too, and an
+    unquoted ``#`` inside a word (``${VAR#prefix}``) survives. A line whose quote never closes
+    is YAML prose (``main's``), not shell: there a word-start ``#`` still ends the line.
     """
     lines = []
     for line in shell.splitlines():
         if line.lstrip().startswith("#"):
             continue
-        quote = ""
-        cut = len(line)
-        for index, char in enumerate(line):
-            if quote:
-                if char == quote:
-                    quote = ""
-            elif char in "'\"":
-                quote = char
-            elif char == "#" and (index == 0 or line[index - 1] in " \t"):
-                cut = index
-                break
+        cut, unbalanced = _comment_start(line, quotes=True)
+        if unbalanced:
+            cut, _ = _comment_start(line, quotes=False)
         lines.append(line[:cut])
     return lines
 
@@ -83,14 +101,26 @@ def mask_quotes(text: str) -> str:
     return "".join(masked)
 
 
+def _keywords(masked: str, pattern: re.Pattern[str]) -> list[int]:
+    """``pattern`` matches that start a command, not an argument or a name (OpenCode F5)."""
+    positions = []
+    for match in pattern.finditer(masked):
+        index = match.start() - 1
+        while index >= 0 and masked[index] in " \t":
+            index -= 1
+        if index < 0 or masked[index] in COMMAND_START:
+            positions.append(match.start())
+    return positions
+
+
 def loop_bodies(shell: str) -> list[tuple[str, str, str]]:
     """``(variable, entries, body)`` for every ``for`` loop, nesting preserved."""
     # Mask per line: an apostrophe in a YAML prose line (``main's``) must not swallow the
     # shell below it, and shell quotes never span lines here.
     masked = "\n".join(mask_quotes(line) for line in shell.split("\n"))
     tokens = sorted(
-        [(match.start(), "do") for match in DO.finditer(masked)]
-        + [(match.start(), "done") for match in DONE.finditer(masked)]
+        [(position, "do") for position in _keywords(masked, DO)]
+        + [(position, "done") for position in _keywords(masked, DONE)]
     )
     opened: list[int] = []
     loops = []
@@ -116,7 +146,11 @@ def loop_bodies(shell: str) -> list[tuple[str, str, str]]:
 
 
 def _is_scripts_base(value: str) -> bool:
-    text = value.strip().strip("'\"").rstrip("/")
+    text = value.strip().strip("'\"").strip()
+    default = DEFAULT_EXPANSION.match(text)
+    if default:
+        text = default.group("default").strip().strip("'\"").strip()
+    text = text.rstrip("/")
     return text == "contents/scripts" or text.endswith("/contents/scripts")
 
 
@@ -125,16 +159,29 @@ def scripts_base_variables(lines: list[str]) -> set[str]:
 
     The assigned value is checked, not the rest of the line: ``BASE=$API/contents/scripts``
     names ``BASE``, not ``API``, and a ``contents/scripts-archive`` value is no base
-    (OpenCode F6). Inline assignments and YAML ``env:`` entries count too.
+    (OpenCode F6). Inline assignments, YAML ``env:`` entries, a default expansion
+    (``BASE="${BASE:-...}"``) and a copy of another base all count.
     """
-    variables = set()
+    assignments: list[tuple[str, str]] = []
+    variables: set[str] = set()
     for line in lines:
         for assignment in ASSIGN.finditer(line):
+            assignments.append((assignment.group(1), assignment.group(2)))
             if _is_scripts_base(assignment.group(2)):
                 variables.add(assignment.group(1))
         env = ENV_LINE.match(line)
-        if env and _is_scripts_base(env.group(2)):
-            variables.add(env.group(1))
+        if env:
+            assignments.append((env.group(1), env.group(2)))
+            if _is_scripts_base(env.group(2)):
+                variables.add(env.group(1))
+    changed = True
+    while changed:
+        changed = False
+        for name, value in assignments:
+            copied = COPY.match(value.strip().strip("'\""))
+            if name not in variables and copied and copied.group(1) in variables:
+                variables.add(name)
+                changed = True
     return variables
 
 
@@ -151,7 +198,8 @@ def script_names(line: str, base_vars: set[str]) -> set[str]:
         if prefix.endswith("contents/scripts"):
             names.add(Path(match.group(1)).stem)
             continue
-        built_from = re.search(r"\$\{?([A-Za-z_]\w*)\}?$", prefix)
+        # The quote may close the base before the path: `curl "$BASE"/entry.py?ref=`.
+        built_from = re.search(r"\$\{?([A-Za-z_]\w*)\}?[\"']?$", prefix)
         if built_from and built_from.group(1) in base_vars:
             names.add(Path(match.group(1)).stem)
     return names
@@ -192,8 +240,9 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
     """Scripts fetched per job, including single-file downloads and split-line shell loops."""
     lists = []
     for workflow in sorted((*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml"))):
-        # Normalize explicit CRLF and lone CR for checkouts on different platforms.
-        text = workflow.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        # Decode raw bytes: read_text would already translate newlines, which would hide a
+        # CRLF regression behind its own normalization (OpenCode F11).
+        text = workflow.read_bytes().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         # The workflows are job-scoped: a file fetched by another job is not available here.
         # A valid YAML jobs header may have a comment/spacing and job keys may use
         # more than two spaces. Never silently skip a workflow that fetches scripts.
@@ -223,7 +272,7 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
                     # An unresolved array/glob/variable in a script-fetch loop must not
                     # silently make its imports appear complete (OpenCode F7). The body
                     # decides: a loop that fetches nothing script-shaped is unrelated.
-                    if any(char in entry for char in "$*([{"):
+                    if any(char in entry for char in "$*([{?`~"):
                         if _fetches_script_with(loop_body, variable, base_vars):
                             raise AssertionError(
                                 f"{workflow.name}:{job.group(1)}: dynamic script-fetch loop"
@@ -231,10 +280,12 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
                         continue
                     if entry.endswith(".py"):
                         listed.add(Path(entry).stem)
-            # Match every executable line, not only the curl line: a URL kept in a variable
-            # or fetched by `gh`/`wget` is still a download (OpenCode F3).
+            # Match every line that fetches or stores a URL, not only a `curl` prefix: a URL
+            # kept in a variable or fetched by `gh`/`wget` is still a download (OpenCode F3).
+            # A URL merely echoed, or named in YAML prose, is not (OpenCode F10).
             for line in lines:
-                listed.update(script_names(line, base_vars))
+                if FETCH.search(line) or ASSIGN.search(line) or ENV_LINE.match(line):
+                    listed.update(script_names(line, base_vars))
             if listed:
                 lists.append((f"{workflow.name}:{job.group(1)}", listed))
     return lists
@@ -616,6 +667,111 @@ def test_a_base_is_the_assigned_value_not_the_rest_of_the_line(
     )
     monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
     assert ("example.yml:check", {"entry"}) in fetch_lists()
+
+
+def test_a_bare_done_word_does_not_end_the_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`echo done`, `state=done` and `do-it` are arguments, not the shell keyword (F5)."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "example.yml").write_text(
+        "jobs:\n  check:\n    steps:\n      - run: |\n"
+        "          for file in $FILES; do\n"
+        "            state=done\n"
+        "            echo done\n"
+        "            run-do-it\n"
+        "            curl https://api.github.com/contents/scripts/$file?ref=$REF\n"
+        "          done\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
+    with pytest.raises(AssertionError, match="dynamic script-fetch loop"):
+        fetch_lists()
+
+
+def test_a_comment_after_a_semicolon_is_still_a_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `#` at a shell word boundary starts a comment, even right after `;` (OpenCode F7)."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "entry.py").write_text("from scripts import helper\n", encoding="utf-8")
+    (scripts / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "example.yml").write_text(
+        "jobs:\n  check:\n    steps:\n      - run: |\n"
+        "          curl https://api.github.com/contents/scripts/entry.py?ref=$REF\n"
+        "          echo ok;# curl https://api.github.com/contents/scripts/helper.py?ref=$REF\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(script_imports, "SCRIPTS", scripts)
+    monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
+    with pytest.raises(AssertionError, match="helper"):
+        test_every_fetch_list_covers_the_imports_of_what_it_downloads()
+
+
+def test_an_echoed_script_url_is_not_a_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A URL in help text names no download (OpenCode F10)."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "entry.py").write_text("from scripts import helper\n", encoding="utf-8")
+    (scripts / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "example.yml").write_text(
+        "jobs:\n  check:\n    steps:\n"
+        "      - name: See https://api.github.com/contents/scripts/helper.py?ref=$REF\n"
+        "        run: |\n"
+        "          curl https://api.github.com/contents/scripts/entry.py?ref=$REF\n"
+        '          echo "see https://api.github.com/contents/scripts/helper.py?ref=$REF"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(script_imports, "SCRIPTS", scripts)
+    monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
+    with pytest.raises(AssertionError, match="helper"):
+        test_every_fetch_list_covers_the_imports_of_what_it_downloads()
+
+
+def test_a_glob_entry_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `?` glob is unresolved, not a filename (OpenCode F9)."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "example.yml").write_text(
+        "jobs:\n  check:\n    steps:\n      - run: |\n"
+        "          for file in ci_?.py; do\n"
+        "            curl https://api.github.com/contents/scripts/$file?ref=$REF\n"
+        "          done\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
+    with pytest.raises(AssertionError, match="dynamic script-fetch loop"):
+        fetch_lists()
+
+
+def test_a_default_expansion_or_copied_base_is_recognized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`${BASE:-...}`, `COPY=$BASE` and a separately quoted base are bases (OpenCode F6)."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "example.yml").write_text(
+        "jobs:\n"
+        "  default:\n    steps:\n      - run: |\n"
+        '          BASE="${BASE:-https://api.github.com/contents/scripts}"\n'
+        "          COPY=$BASE\n"
+        '          curl "$COPY"/entry.py?ref=$REF\n'
+        "  copied:\n    steps:\n      - run: |\n"
+        "          BASE=https://api.github.com/contents/scripts\n"
+        '          curl "$BASE"/helper.py?ref=$REF\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
+    assert ("example.yml:default", {"entry"}) in fetch_lists()
+    assert ("example.yml:copied", {"helper"}) in fetch_lists()
 
 
 def test_crlf_workflow_fetches_are_parsed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
