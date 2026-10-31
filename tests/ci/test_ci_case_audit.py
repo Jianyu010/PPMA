@@ -17,14 +17,18 @@ import scripts.ci_case_audit as case_audit
 from scripts.ci_case_audit import (
     MARKER,
     MISSING_MARKER,
+    OPEN_MARKER,
     Api,
     audit,
     classify,
     declaration,
-    file_escalations,
+    default_since,
+    escalate,
+    missing_state,
     publish_index,
     render,
     run,
+    track_missing,
     waiver_reason,
 )
 
@@ -68,6 +72,24 @@ def test_the_audit_job_writes_only_its_report_and_leaves_the_weekly_lane_pinned(
 
 def _labels(*names: str) -> list[dict[str, str]]:
     return [{"name": name} for name in names]
+
+
+def _report_comment(
+    week: str,
+    since: str,
+    until: str,
+    *,
+    state: dict[str, dict[str, Any]] | None = None,
+    author: str = "Bot",
+) -> dict[str, Any]:
+    """A published weekly report, shaped as the REST API returns it."""
+    body = (
+        f"{MARKER}{week} -->\n## Bug → regression case audit ({week})\n\n"
+        f"Window: `{since}` → `{until}`. Report-only; this audit never blocks a merge."
+    )
+    if state is not None:
+        body += f"\n\n{OPEN_MARKER}{json.dumps(state, sort_keys=True)} -->"
+    return {"id": int(week.replace("-", "")), "body": body, "user": {"type": author}}
 
 
 def _bug(
@@ -189,7 +211,12 @@ class FakeGitHub:
     def _write(self, method: str, path: str, body: Any) -> Any:
         self._next += 1
         if method == "POST" and re.fullmatch(r"/issues/\d+/comments", path):
-            comment = {"id": self._next, "body": body["body"]}
+            # The API stamps the token's own identity, and the audit only trusts a Bot's report.
+            comment = {
+                "id": self._next,
+                "body": body["body"],
+                "user": {"type": "Bot", "login": "github-actions[bot]"},
+            }
             self.comments.append(comment)
             return comment
         if method == "PATCH" and re.fullmatch(r"/issues/comments/\d+", path):
@@ -271,7 +298,7 @@ def test_waiver_reason_uses_the_gates_placeholder_rules() -> None:
 def test_docs_and_dependency_fixes_are_recorded_exclusions(
     files: list[dict[str, Any]], exclusion: str
 ) -> None:
-    entry = classify(_pr(11), files, [], issue_number=5)
+    entry = classify(_pr(11), files, [])
     assert entry["classification"] == "excluded"
     assert entry["exclusion"] == exclusion
 
@@ -281,7 +308,6 @@ def test_a_revert_is_an_exclusion_not_a_missing_case() -> None:
         _pr(11, title='Revert "Fix parser"'),
         [{"filename": "src/parser.py", "status": "modified"}],
         [],
-        issue_number=5,
     )
     assert entry["classification"] == "excluded"
     assert entry["exclusion"] == "revert"
@@ -304,6 +330,13 @@ def test_a_claim_without_a_tree_change_is_missing() -> None:
     entry = _one_bug(files=[{"filename": "src/parser.py", "status": "modified"}])
     assert entry["classification"] == "missing"
     assert "changes no file under tests/scenarios" in entry["reason"]
+
+
+def test_a_missing_declaration_names_the_fix_pr_not_the_bug() -> None:
+    """#2149 F5: the reason is about the PR, so it prints the PR's number, not the bug's."""
+    entry = _one_bug(body="Fixes #5\n\nno declaration here")
+    assert entry["classification"] == "missing"
+    assert entry["reason"] == "PR #11 has no single `Use cases:` declaration"
 
 
 @pytest.mark.parametrize(
@@ -337,14 +370,7 @@ def test_a_fixture_the_case_declares_widens_the_case() -> None:
 def test_the_window_continues_from_the_previous_published_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prior = {
-        "id": 900,
-        "body": (
-            f"{MARKER}2026-10-23 -->\n## Bug → regression case audit (2026-10-23)\n\n"
-            "Window: `2026-10-16T00:00:00+00:00` → `2026-10-23T00:00:00+00:00`. "
-            "Report-only; this audit never blocks a merge."
-        ),
-    }
+    prior = _report_comment("2026-10-23", "2026-10-16T00:00:00+00:00", "2026-10-23T00:00:00+00:00")
     gh = FakeGitHub(index_comments=[prior])
 
     class Stub:
@@ -407,7 +433,8 @@ def test_an_explicit_since_overrides_the_previous_report(
     record = json.loads(out.read_text(encoding="utf-8"))
     assert code == 0
     assert record["since"] == "2026-10-20T00:00:00+00:00"
-    assert not any("comments" in path for _, path, _ in gh.calls)
+    # The index is still read, for the carried missing set, but never to move the window.
+    assert record["missing_open"] == {}
 
 
 def test_a_waiver_needs_an_approved_maintainer_review() -> None:
@@ -532,12 +559,13 @@ def test_index_comment_is_one_per_week_and_never_closes_the_index() -> None:
     )
 
 
-def _missing(closed: str, merged: str = "2026-10-24T00:00:00+00:00") -> dict[str, Any]:
+def _missing(merged: str = "2026-10-29T00:00:00+00:00") -> dict[str, Any]:
     return {
         "issue": 5,
+        "issue_url": "https://github.com/o/r/issues/5",
         "pr": 11,
         "classification": "missing",
-        "closed_at": closed,
+        "closed_at": "2026-10-29T10:00:00+00:00",
         "merged_at": merged,
     }
 
@@ -550,35 +578,142 @@ def _record(entries: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def test_the_missing_set_is_carried_forward_until_the_case_lands() -> None:
+    """#2149 F6: a bug is audited once, so the set must survive the weeks that follow."""
+    carried = _record([_missing()])
+    state = track_missing(carried, {})
+    assert state == {
+        "5": {
+            "first": "2026-10-30T00:00:00+00:00",
+            "pr": 11,
+            "issue_url": "https://github.com/o/r/issues/5",
+        }
+    }
+    # A later week that does not mention bug 5 at all keeps its original first-seen stamp.
+    later = track_missing(_record([]), state)
+    assert later == state
+    # A report that now finds the case drops it.
+    landed = {**_missing(), "classification": "added"}
+    assert track_missing(_record([landed]), state) == {}
+
+
+def test_a_fix_merged_before_the_window_is_never_carried() -> None:
+    # A stale sweep closing an old bug must not file a case issue for a fix that predates the rule.
+    stale = _record([_missing(merged="2026-06-01T00:00:00+00:00")])
+    assert track_missing(stale, {}) == {}
+
+
 def test_a_missing_case_escalates_once_after_fourteen_days() -> None:
-    now = datetime(2026, 10, 30, tzinfo=UTC)
+    due = {
+        "5": {
+            "first": "2026-10-16T00:00:00+00:00",
+            "pr": 11,
+            "issue_url": "https://github.com/o/r/issues/5",
+        }
+    }
     gh = FakeGitHub()
-    record = _record([_missing("2026-10-01T00:00:00+00:00")])
-    actions = file_escalations(cast(Api, gh), record, now=now, dry_run=False)
+    actions = escalate(cast(Api, gh), due, dry_run=False)
     assert actions == ["opened #501"]
     assert gh.open_issues[0]["labels"] == _labels("source/weekly", "status/needs-info")
     created = gh.open_issues[0]["body"]
     assert created.startswith(f"{MISSING_MARKER}5 -->")
-    again = file_escalations(cast(Api, gh), record, now=now, dry_run=False)
-    assert again == ["commented on #501"]
+    assert "PR #11" in created
+    again = escalate(cast(Api, gh), due, dry_run=False)
+    assert again == ["commented on #501"]  # a re-run comments on the issue, never a second one
     assert len(gh.open_issues) == 1
 
 
-def test_a_recent_missing_case_is_not_escalated() -> None:
-    now = datetime(2026, 10, 30, tzinfo=UTC)
-    gh = FakeGitHub()
-    record = _record([_missing("2026-10-25T00:00:00+00:00")])
-    assert file_escalations(cast(Api, gh), record, now=now, dry_run=False) == []
-    assert gh.writes == []
+def test_a_second_week_with_a_missing_case_escalates_nothing_yet() -> None:
+    """Two runs a week apart: the age is measured from the first report, not the fix."""
+    gh = FakeGitHub(
+        issues=[_bug(5)],
+        timelines={5: _timeline(11)},
+        pulls={11: _pr(11, "Fixes #5")},
+        files={11: [{"filename": "src/parser.py", "status": "modified"}]},
+    )
+    first = run(
+        cast(Api, gh),
+        since=SINCE,
+        until=UNTIL,
+        week="2026-10-30",
+        clock=lambda: datetime(2026, 10, 30, tzinfo=UTC),
+    )
+    assert first["counts"]["missing"] == 1
+    assert first["missing_open"]["5"]["first"] == "2026-10-30T00:00:00+00:00"
+    assert gh.open_issues == []  # the window alone could never reach 14 days
+    # A re-run the same week keeps the original stamp instead of restarting the clock.
+    again = track_missing(
+        first, missing_state(cast(Api, gh), index_issue=1370, until=datetime.now(UTC))
+    )
+    assert again["5"]["first"] == "2026-10-30T00:00:00+00:00"
 
 
-def test_a_fix_merged_before_the_window_is_not_escalated() -> None:
-    # A stale sweep closing an old bug must not file a case issue for a fix that predates the rule.
-    now = datetime(2026, 10, 30, tzinfo=UTC)
-    gh = FakeGitHub()
-    record = _record([_missing("2026-10-01T00:00:00+00:00", merged="2026-06-01T00:00:00+00:00")])
-    assert file_escalations(cast(Api, gh), record, now=now, dry_run=False) == []
-    assert gh.writes == []
+def test_a_case_missing_for_a_fortnight_escalates_across_weeks() -> None:
+    gh = FakeGitHub(
+        issues=[_bug(5)],
+        timelines={5: _timeline(11)},
+        pulls={11: _pr(11, "Fixes #5")},
+        files={11: [{"filename": "src/parser.py", "status": "modified"}]},
+    )
+    run(
+        cast(Api, gh),
+        since=SINCE,
+        until=UNTIL,
+        week="2026-10-30",
+        clock=lambda: datetime(2026, 10, 30, tzinfo=UTC),
+    )
+    # Two weeks later the bug is outside every window, so only the carried set can escalate it.
+    second = run(
+        cast(Api, gh),
+        since=datetime(2026, 11, 6, tzinfo=UTC),
+        until=datetime(2026, 11, 13, tzinfo=UTC),
+        week="2026-11-13",
+        clock=lambda: datetime(2026, 11, 13, tzinfo=UTC),
+    )
+    assert second["counts"]["missing"] == 0
+    assert any(action.startswith("opened #") for action in second["actions"])
+    assert second["missing_open"] == {}  # the filed issue tracks it from here
+    assert len(gh.open_issues) == 1
+
+
+def test_a_second_run_in_the_same_week_recomputes_the_whole_week() -> None:
+    """#2149 F7: continuing from the same week's `until` would republish only the gap."""
+    prior = _report_comment("2026-10-30", "2026-10-23T00:00:00+00:00", "2026-10-30T06:00:00+00:00")
+    gh = FakeGitHub(index_comments=[prior])
+    same = default_since(
+        cast(Api, gh),
+        index_issue=1370,
+        until=datetime(2026, 10, 30, 12, tzinfo=UTC),
+        week="2026-10-30",
+    )
+    assert same == datetime(2026, 10, 23, tzinfo=UTC)
+    # A new week still continues from the previous report's end, so nothing is audited twice.
+    later = default_since(
+        cast(Api, gh),
+        index_issue=1370,
+        until=datetime(2026, 11, 6, tzinfo=UTC),
+        week="2026-11-06",
+    )
+    assert later == datetime(2026, 10, 30, 6, tzinfo=UTC)
+
+
+def test_only_the_bots_own_windows_move_the_next_run() -> None:
+    """#2149 F8: a copied comment or a future window must not skip a week's closures."""
+    copied = _report_comment(
+        "2026-10-29", "2026-10-20T00:00:00+00:00", "2026-10-29T00:00:00+00:00", author="User"
+    )
+    future = _report_comment("2026-10-31", "2026-10-24T00:00:00+00:00", "2026-11-30T00:00:00+00:00")
+    inverted = _report_comment(
+        "2026-10-31", "2026-10-30T00:00:00+00:00", "2026-10-20T00:00:00+00:00"
+    )
+    gh = FakeGitHub(index_comments=[copied, future, inverted])
+    since = default_since(
+        cast(Api, gh),
+        index_issue=1370,
+        until=datetime(2026, 10, 31, tzinfo=UTC),
+        week="2026-10-31",
+    )
+    assert since == datetime(2026, 10, 24, tzinfo=UTC)  # only the fallback: a full week
 
 
 def test_dry_run_reports_a_plan_and_writes_nothing() -> None:

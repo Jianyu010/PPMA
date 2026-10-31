@@ -6,10 +6,12 @@ record instead: every `type/bug` issue from `source/user` or `source/nightly` th
 window, the merged PR that fixed it, its `Use cases:` declaration, and the scenario tree diff.
 
 Each bug is classified `added`, `updated`, `waiver`, `missing` or `not-yet-merged`; docs-only
-fixes, dependency bumps and reverts are recorded as explicit exclusions. A `missing` entry older
-than 14 days files one `source/weekly` issue with `status/needs-info`. The report is published as
-one idempotent comment per week on the pinned reservoir index (#1370), which this script never
-closes and reopens if it is found closed.
+fixes, dependency bumps and reverts are recorded as explicit exclusions. A case still missing 14
+days after a report first recorded it files one `source/weekly` issue with `status/needs-info`: a
+bug is audited in the single week its fix closed, so each report carries its outstanding missing
+set forward in a hidden marker instead of measuring the age inside one seven-day window. The
+report is published as one idempotent comment per week on the pinned reservoir index (#1370),
+which this script never closes and reopens if it is found closed.
 
 An API failure is `BLOCKED`, never an empty report: the caller must not read a failed fetch as
 "no bugs this week". This audit never labels, merges, closes or blocks anything else.
@@ -40,7 +42,9 @@ from scripts.ci_hygiene import (
 
 MARKER = "<!-- ppma-case-audit: "
 MISSING_MARKER = "<!-- ppma-case-audit-missing: "
+OPEN_MARKER = "<!-- ppma-case-audit-open: "
 WINDOW = re.compile(r"Window: `([^`]+)` → `([^`]+)`")
+OPEN_STATE = re.compile(re.escape(OPEN_MARKER) + r"(\{.*\}) -->")
 INDEX_ISSUE = 1370
 ESCALATION_LABEL = "source/weekly"
 NEEDS_INFO = "status/needs-info"
@@ -208,8 +212,6 @@ def classify(
     pr: dict[str, Any],
     files: Sequence[dict[str, Any]],
     reviews: Sequence[dict[str, Any]],
-    *,
-    issue_number: int,
 ) -> dict[str, Any]:
     """One bug's classification: the tree and the declaration decide, never a claim alone."""
     entry: dict[str, Any] = {
@@ -253,7 +255,7 @@ def classify(
         )
         return entry
     if decl is None:
-        entry["reason"] = f"PR #{issue_number} has no single `Use cases:` declaration"
+        entry["reason"] = f"PR #{entry['pr']} has no single `Use cases:` declaration"
         return entry
     kind, detail = decl
     if kind in ("added", "updated"):
@@ -406,7 +408,7 @@ def audit(
             )
         else:
             pr, files, reviews = fix
-            base.update(classify(pr, _declared_files(gh, pr, files), reviews, issue_number=number))
+            base.update(classify(pr, _declared_files(gh, pr, files), reviews))
         entries.append(base)
     counts = {
         name: sum(1 for item in entries if item["classification"] == name)
@@ -462,6 +464,11 @@ def render(record: dict[str, Any]) -> str:
         lines.append("| — | — | — | No in-scope bug closed in this window |")
     counts = ", ".join(f"{name} {record['counts'][name]}" for name in CLASSIFICATIONS)
     lines.extend(["", f"Counts: {counts}.", ""])
+    missing_open = record.get("missing_open") or {}
+    if missing_open:
+        # Hidden state, parsed by the next run: which bugs are still missing a case and since
+        # when, so the 14-day escalation can survive a one-week window (#2149 F6).
+        lines.append(f"{OPEN_MARKER}{json.dumps(missing_open, sort_keys=True)} -->")
     return "\n".join(lines)
 
 
@@ -495,23 +502,142 @@ def publish_index(gh: Api, record: dict[str, Any], *, index_issue: int, dry_run:
     return actions
 
 
-def file_escalations(gh: Api, record: dict[str, Any], *, now: datetime, dry_run: bool) -> list[str]:
-    """One ``source/weekly`` issue per missing case older than 14 days; never a duplicate.
+def published_reports(gh: Api, *, index_issue: int) -> list[dict[str, Any]]:
+    """Every report this audit published on the pinned index, oldest week first.
 
-    Only a fix merged inside this report's window is escalated. A stale sweep that closes old
-    bugs pulls their long-merged PRs into the report, and nagging about cases those fixes never
-    owed — before the rule existed — would be noise, not an audit.
+    Only the bot's own comments count. A copied or hand-written comment that happens to start
+    with the marker would otherwise move the next run's window forward and skip a week's
+    closures, so the author is checked and a window that is inverted or in the future is ignored
+    by the caller (#2149 F8).
     """
-    since, until = parse_time(str(record["since"])), parse_time(str(record["until"]))
-    stale = [
-        item
-        for item in record["entries"]
-        if item["classification"] == "missing"
-        and item.get("merged_at")
-        and since <= parse_time(str(item["merged_at"])) <= until
-        and now - parse_time(str(item["closed_at"])) > ESCALATE_AFTER
+    reports: list[dict[str, Any]] = []
+    for item in _pages(gh, f"/issues/{index_issue}/comments"):
+        if str((item.get("user") or {}).get("type")) != "Bot":
+            continue
+        body = str(item.get("body") or "")
+        if not body.startswith(MARKER):
+            continue
+        found = WINDOW.search(body)
+        if found is None:
+            continue
+        try:
+            since, until = parse_time(found.group(1)), parse_time(found.group(2))
+        except ValueError:
+            continue
+        if since >= until:
+            continue
+        state: dict[str, dict[str, Any]] = {}
+        open_state = OPEN_STATE.search(body)
+        if open_state is not None:
+            try:
+                parsed = json.loads(open_state.group(1))
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                state = {
+                    str(key): dict(value)
+                    for key, value in parsed.items()
+                    if isinstance(value, dict)
+                }
+        reports.append(
+            {
+                "week": body[len(MARKER) :].split(" -->", 1)[0],
+                "since": since,
+                "until": until,
+                "open": state,
+            }
+        )
+    return sorted(reports, key=lambda report: report["week"])
+
+
+def previous_report(gh: Api, *, index_issue: int, not_after: datetime) -> dict[str, Any] | None:
+    """The newest published report that a run starting at ``not_after`` may continue from.
+
+    Scheduled starts drift (the workflow allows a multi-hour late start), so ``now - 7 days``
+    both misses fixes closed between the previous ``until`` and this run and re-audits days an
+    earlier report already covered (#2104). A report whose window ends in the future is skipped:
+    continuing from it would skip every closure between now and that date.
+    """
+    usable = [
+        report
+        for report in published_reports(gh, index_issue=index_issue)
+        if report["until"] <= not_after
     ]
-    if not stale:
+    return usable[-1] if usable else None
+
+
+def default_since(gh: Api, *, index_issue: int, until: datetime, week: str) -> datetime:
+    """Continue the audit where the last report ended; only the first run takes a full week.
+
+    A second run in the same week (a re-run, or a dispatch later the same UTC day) restarts from
+    that report's ``since`` so the whole week is recomputed: starting from its ``until`` would
+    re-audit only the gap and then overwrite the week's full report with those few rows (#2149
+    F7).
+    """
+    previous = previous_report(gh, index_issue=index_issue, not_after=until)
+    if previous is not None:
+        started: datetime = previous["since"]
+        ended: datetime = previous["until"]
+        if previous["week"] == week:
+            return started
+        if ended < until:
+            return ended
+    return until - timedelta(days=7)
+
+
+def missing_state(gh: Api, *, index_issue: int, until: datetime) -> dict[str, dict[str, Any]]:
+    """Bugs earlier reports recorded as missing, keyed by issue, with the week first seen."""
+    state: dict[str, dict[str, Any]] = {}
+    for report in published_reports(gh, index_issue=index_issue):
+        if report["until"] > until:
+            continue
+        for key, item in report["open"].items():
+            try:
+                first = parse_time(str(item.get("first")))
+            except (TypeError, ValueError):
+                continue
+            known = state.get(key)
+            if known is None or first < parse_time(str(known["first"])):
+                state[key] = {
+                    "first": first.isoformat(),
+                    "pr": item.get("pr"),
+                    "issue_url": item.get("issue_url"),
+                }
+    return state
+
+
+def track_missing(
+    record: dict[str, Any], history: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """The bugs still missing a case after this report, carried across weeks.
+
+    A bug is audited in exactly one report — the week its fix closed — so a 14-day wait cannot be
+    measured inside a one-week window (#2149 F6). Each report therefore carries the outstanding
+    set forward in a hidden marker, and an entry leaves it when a later report classifies the bug
+    again (a case or waiver landed) or when it has been escalated. A fix merged before this
+    report's window is not added: a stale sweep that closes an old bug must not nag about a case
+    the fix never owed, before the rule existed.
+    """
+    outstanding = {key: dict(item) for key, item in history.items()}
+    since, until = parse_time(str(record["since"])), parse_time(str(record["until"]))
+    for item in record["entries"]:
+        key = str(item["issue"])
+        if item["classification"] != "missing":
+            outstanding.pop(key, None)
+        elif key not in outstanding:
+            merged = item.get("merged_at")
+            if merged and since <= parse_time(str(merged)) <= until:
+                outstanding[key] = {
+                    "first": until.isoformat(),
+                    "pr": item.get("pr"),
+                    "issue_url": item.get("issue_url"),
+                }
+    return outstanding
+
+
+def escalate(gh: Api, due: dict[str, dict[str, Any]], *, dry_run: bool) -> list[str]:
+    """One ``source/weekly`` issue per case missing for more than 14 days; never a duplicate."""
+    if not due:
         return []
     label = ESCALATION_LABEL.replace("/", "%2F")
     open_issues = _pages(gh, f"/issues?state=open&labels={label}")
@@ -522,24 +648,25 @@ def file_escalations(gh: Api, record: dict[str, Any], *, now: datetime, dry_run:
         if found is not None:
             existing[int(found.group(1))] = open_issue
     actions: list[str] = []
-    for item in stale:
-        marker = f"{MISSING_MARKER}{item['issue']} -->"
-        issue = existing.get(int(item["issue"]))
+    for key, item in sorted(due.items(), key=lambda pair: int(pair[0])):
+        number = int(key)
+        marker = f"{MISSING_MARKER}{number} -->"
+        issue = existing.get(number)
         body = (
             f"{marker}\n"
-            f"Bug #{item['issue']} was fixed by PR #{item['pr'] or '?'} more than 14 days ago "
-            "and no scenario case or approved waiver records it (§11.3, #2104).\n\n"
+            f"Bug #{number} was fixed by PR #{item.get('pr') or '?'} more than 14 days ago and "
+            "still has no scenario case or approved waiver (§11.3, #2104).\n\n"
             "Add or widen the case, or record an approved `Use cases: not needed, because ...`."
         )
         if dry_run:
-            actions.append(f"would escalate #{item['issue']}")
+            actions.append(f"would escalate #{number}")
             continue
         if issue is None:
             created = gh.call(
                 "POST",
                 "/issues",
                 {
-                    "title": f"Case audit missing ({item['issue']})",
+                    "title": f"Case audit missing ({number})",
                     "body": body,
                     "labels": [ESCALATION_LABEL, NEEDS_INFO],
                 },
@@ -549,39 +676,6 @@ def file_escalations(gh: Api, record: dict[str, Any], *, now: datetime, dry_run:
             gh.call("POST", f"/issues/{issue['number']}/comments", {"body": body})
             actions.append(f"commented on #{issue['number']}")
     return actions
-
-
-def previous_window_end(gh: Api, *, index_issue: int) -> datetime | None:
-    """The newest published report's window end, so consecutive weeks neither gap nor overlap.
-
-    Scheduled starts drift (the workflow allows a multi-hour late start), so ``now - 7 days``
-    both misses fixes closed between the previous ``until`` and this run and re-audits days an
-    earlier report already covered (#2104).
-    """
-    newest: tuple[str, datetime] | None = None
-    for item in _pages(gh, f"/issues/{index_issue}/comments"):
-        body = str(item.get("body") or "")
-        if not body.startswith(MARKER):
-            continue
-        found = WINDOW.search(body)
-        if found is None:
-            continue
-        try:
-            until = parse_time(found.group(2))
-        except ValueError:
-            continue
-        week = body[len(MARKER) :].split(" -->", 1)[0]
-        if newest is None or week > newest[0]:
-            newest = (week, until)
-    return newest[1] if newest is not None else None
-
-
-def default_since(gh: Api, *, index_issue: int, until: datetime) -> datetime:
-    """Continue the audit where the last report ended; only the first run takes a full week."""
-    previous = previous_window_end(gh, index_issue=index_issue)
-    if previous is not None and previous < until:
-        return previous
-    return until - timedelta(days=7)
 
 
 def run(
@@ -597,8 +691,17 @@ def run(
     """The whole audit: classify, then (unless dry) publish and escalate."""
     record = audit(gh, since=since, until=until, week=week)
     now = clock() if clock is not None else datetime.now(UTC)
+    outstanding = track_missing(record, missing_state(gh, index_issue=index_issue, until=until))
+    due = {
+        key: item
+        for key, item in outstanding.items()
+        if now - parse_time(str(item["first"])) >= ESCALATE_AFTER
+    }
+    # Escalated entries leave the carried set, so the next week neither repeats them nor keeps
+    # them in the report: the filed issue is what tracks them from here.
+    record["missing_open"] = {key: item for key, item in outstanding.items() if key not in due}
     record["actions"] = publish_index(gh, record, index_issue=index_issue, dry_run=dry_run)
-    record["actions"] += file_escalations(gh, record, now=now, dry_run=dry_run)
+    record["actions"] += escalate(gh, due, dry_run=dry_run)
     return record
 
 
@@ -624,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("GITHUB_REPOSITORY and GITHUB_TOKEN are required")
         gh = GitHub(args.repo, args.token)
         if explicit_since is None:
-            since = default_since(gh, index_issue=args.index_issue, until=until)
+            since = default_since(gh, index_issue=args.index_issue, until=until, week=week)
         if since >= until:
             print("case audit: --since must be before --until", file=sys.stderr)
             return 2

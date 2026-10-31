@@ -916,10 +916,12 @@ previous published report (a full week only on the first run), the merged PR tha
 PR's declaration and its scenario-tree diff. Each bug is classified `added`, `updated`, `waiver`,
 `missing` or `not-yet-merged`; a docs-only fix, a dependency bump and a revert are recorded
 exclusions rather than missing cases. Only a case's own `case.yaml` or a fixture that `case.yaml`
-declares counts as a real case, as in the merge gate. A `missing` entry older than 14 days files
-one `source/weekly` issue with `status/needs-info`. The audit never labels, closes or blocks a
-merge, and an API failure is `BLOCKED` — never an empty report, because a week with no data must
-not read as a week without bugs.
+declares counts as a real case, as in the merge gate. A bug is audited in the one week its fix
+closed, so each report carries its still-missing set forward in a hidden marker; a case missing 14
+days after a report first recorded it files one `source/weekly` issue with `status/needs-info`, and
+the filed issue tracks it from then on. The audit never labels, closes or blocks a merge, and an
+API failure is `BLOCKED` — never an empty report, because a week with no data must not read as a
+week without bugs.
 
 ### 11.4 Ownership
 
@@ -936,7 +938,10 @@ body, and fail visibly if reopening or updating is denied. The hard-failing PR-c
 cannot repair a direct/manual closure; neither rule is activated by a docs-only change.
 
 The weekly bug→case audit (§11.3) publishes its report as one comment per week on the same pinned
-issue, updating that week's comment instead of adding another. It follows the same reopen rule —
+issue, updating that week's comment instead of adding another. A second run in the same week
+recomputes the whole week from that comment's window start, so a re-run rewrites the full report
+rather than only the hours since the first run. Only a comment the audit's own token wrote moves
+the next window, and a window ending in the future is ignored. It follows the same reopen rule —
 the index is reopened before the comment is written, and the audit never closes it — so a manual
 closure cannot silently stop the weekly report either.
 
