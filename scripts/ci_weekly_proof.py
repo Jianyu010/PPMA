@@ -435,20 +435,17 @@ def inspect(
                 if job_name == "weekly" and not counted_passes:
                     # The bounded three-name list prioritizes counted failures, but
                     # must never conceal a probation hard-invariant failure beyond it.
-                    reason = (
-                        "weekly: no counted (active) case passed"
-                        + _name_failures(
-                            sorted(
-                                (
-                                    item
-                                    for item in verdicts
-                                    if item["state"] != "PASS" or item["hard_failures"]
-                                ),
-                                # The receipt is bounded to three names: always show
-                                # the active case that failed the counted-pass bar before
-                                # probation failures, regardless of source row order.
-                                key=lambda item: not item["counts"],
-                            )
+                    reason = "weekly: no counted (active) case passed" + _name_failures(
+                        sorted(
+                            (
+                                item
+                                for item in verdicts
+                                if item["state"] != "PASS" or item["hard_failures"]
+                            ),
+                            # The receipt is bounded to three names: always show
+                            # the active case that failed the counted-pass bar before
+                            # probation failures, regardless of source row order.
+                            key=lambda item: not item["counts"],
                         )
                     )
                     hard_count = sum(bool(item["hard_failures"]) for item in verdicts)
