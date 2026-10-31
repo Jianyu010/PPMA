@@ -18,8 +18,11 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
+import yaml  # type: ignore[import-untyped]
+
 from scripts.ci_release_matrix import (
     REPORT_SCHEMA,
+    _load_json,
     contains_secret,
     evaluate,
     main,
@@ -984,24 +987,41 @@ class CadenceLaneTests(unittest.TestCase):
     def test_the_lane_publishes_the_candidate_report_without_gating(self) -> None:
         assert "continue-on-error: true" in self.job
         assert '--candidate "$CANDIDATE_SHA"' in self.job
-        assert "name: release-matrix-${{ needs.audit.outputs.sha }}" in self.job
-        assert "if-no-files-found: error" in self.job
         assert "needs: [audit, candidate-inputs]" in self.job
-        # Nothing may depend on the evidence job: a report is never a gate.
-        assert "needs: [release-matrix" not in self.source
-
-    def test_the_shipped_guard_accepts_only_a_report_only_bound_report(self) -> None:
-        result = self._run_guard(
-            {
-                "report_only": True,
-                "release_allowed": False,
-                "candidate_sha": SHA,
-                "verdict": {"state": "NOT_RUN", "reason": "no receipt for this candidate"},
-            }
+        # The run identity keeps a re-run of the same candidate from colliding, and a
+        # refused report is never published: the upload follows the guard's own outcome.
+        assert (
+            "name: release-matrix-${{ needs.audit.outputs.sha }}"
+            "-${{ github.run_id }}-${{ github.run_attempt }}" in self.job
         )
+        assert "if: ${{ always() && steps.guard.outcome == 'success' }}" in self.job
+        assert "if-no-files-found: error" in self.job
+
+    def test_no_job_needs_the_evidence_lane(self) -> None:
+        jobs = yaml.safe_load(self.source)["jobs"]
+        assert "release-matrix" in jobs
+        for name, job in jobs.items():
+            if name == "release-matrix":
+                continue
+            needs = job.get("needs", [])
+            needs = [needs] if isinstance(needs, str) else needs
+            with self.subTest(job=name):
+                assert "release-matrix" not in needs
+
+    def test_the_shipped_guard_accepts_the_real_no_evidence_report(self) -> None:
+        # The verdict the lane really publishes: v1 has a required manual Windows row, so a
+        # missing sign-off is BLOCKED and only the Linux rows are NOT_RUN.
+        report = evaluate(
+            manifest=_load_json(MANIFEST_PATH),
+            receipts=[],
+            signoffs=[],
+            candidate_sha=SHA,
+        )
+        assert report.verdict == "BLOCKED"
+        result = self._run_guard(report.payload())
         assert result.returncode == 0, result.stderr
         summary = (self.root / "summary.md").read_text(encoding="utf-8")
-        assert "Release matrix: NOT_RUN (report-only)" in summary
+        assert "Release matrix: BLOCKED (report-only)" in summary
         assert "No release is authorized." in summary
 
     def test_a_report_that_claims_permission_or_another_candidate_is_refused(self) -> None:
@@ -1009,7 +1029,7 @@ class CadenceLaneTests(unittest.TestCase):
             "report_only": True,
             "release_allowed": False,
             "candidate_sha": SHA,
-            "verdict": {"state": "NOT_RUN", "reason": "no receipt for this candidate"},
+            "verdict": {"state": "BLOCKED", "reason": "no receipt for this candidate"},
         }
         for change in (
             {"release_allowed": True},

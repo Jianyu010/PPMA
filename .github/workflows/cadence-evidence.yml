@@ -1130,6 +1130,7 @@ jobs:
               -o "$out/manifest.json" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/docs/specs/release-matrix-v1.json?ref=$CANDIDATE_SHA"
       - name: Record the candidate's matrix verdict without promoting it
+        id: guard
         shell: bash
         run: |
           set -euo pipefail
@@ -1156,10 +1157,12 @@ jobs:
           PY
       - name: Publish the candidate matrix evidence (never a gate)
         id: upload
-        if: ${{ always() }}
+        # A report the guard refused is never published: an invalid or unbound verdict
+        # must not survive as the candidate's evidence.
+        if: ${{ always() && steps.guard.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: release-matrix-${{ needs.audit.outputs.sha }}
+          name: release-matrix-${{ needs.audit.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-matrix/report.json
           # Candidate evidence outlives the Weekly it was observed in, like candidate inputs.
           retention-days: 365

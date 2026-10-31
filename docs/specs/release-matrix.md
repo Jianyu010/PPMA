@@ -39,11 +39,13 @@ status is a release permission.
 `cadence-evidence.yml` runs a `release-matrix` job after `candidate-inputs` on the authenticated
 `main` run. It fetches this reader and `release-matrix-v1.json` at the candidate SHA, runs them
 with no receipts and no sign-offs (the executor and the owner supply those out of band), and
-uploads `report.json` as `release-matrix-<candidate sha>`. The job is `continue-on-error`, no
-other job needs it, and an embedded guard refuses any report that is not `report_only: true`,
-`release_allowed: false` and bound to the candidate SHA. Without receipts every required row is
-`NOT_RUN`, so the published verdict is `NOT_RUN` — evidence of absence, never a PASS. Feeding
-that verdict into the #527 release PR still needs #1283 and stays open.
+uploads `report.json` as `release-matrix-<candidate sha>-<run id>-<attempt>`. The job is
+`continue-on-error`, no other job needs it, and an embedded guard refuses any report that is not
+`report_only: true`, `release_allowed: false` and bound to the candidate SHA; the upload is
+conditioned on that guard passing, so a refused report is never published. With no evidence the
+two Linux rows are `NOT_RUN` but the required Windows sign-off is `BLOCKED` ("How a row is
+judged"), so the published aggregate verdict is `BLOCKED` — evidence of absence, never a PASS.
+Feeding that verdict into the #527 release PR still needs #1283 and stays open.
 
 ## The manifest
 
