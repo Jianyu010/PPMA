@@ -147,9 +147,10 @@ model's own evidence claims.
 reported any observation. The line names the selected engine, the last phase, and the tool call,
 result and failure counts. It is content-free — no prompt, reasoning, argument, path, output or
 exit status — and prefixed so the Core reads it as PPMA's observation, not the mission's claim.
-An instrumented engine that reported no tool call gets the explicit sentence `the engine executed
-no tool for this dispatch`; a harness that reports no observation (a fake or in-process ask) adds
-no line at all rather than asserting a zero.
+An instrumented engine that reported no tool call gets the explicit sentence `the engine reported
+no tool call for this dispatch`: a zero is the engine's report, never proof that no tool ran,
+since a stream nobody parsed reports the same zero. A harness that reports no observation (a fake
+or in-process ask) adds no line at all rather than asserting a zero.
 
 This changes evidence, not authority: the result is still a proposal the Core reviews, the
 attempt still commits nothing, and the counts prove neither completion nor capability. The live

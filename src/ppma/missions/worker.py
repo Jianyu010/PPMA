@@ -144,12 +144,13 @@ def _observed_evidence(progress: ExecutionProgress) -> str:
 
     Content-free by construction: ``ExecutionProgress`` carries the engine and counts, never a
     prompt, argument, path or output. The line is prefixed so the Core reads it as PPMA's
-    observation rather than the mission's claim, and an instrumented engine that ran nothing is
-    named as such — that is the difference between an executed result and narration.
+    observation rather than the mission's claim, and a zero is named as the engine reporting no
+    tool call — not as proof that none ran, which a stream nobody parsed could also produce
+    (review F1). That report is still what separates an executed result from narration.
     """
     line = f"PPMA observed: {progress.diagnostic()}"
     if progress.tool_calls == 0:
-        return f"{line}; the engine executed no tool for this dispatch"
+        return f"{line}; the engine reported no tool call for this dispatch"
     return line
 
 

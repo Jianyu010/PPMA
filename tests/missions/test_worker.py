@@ -223,7 +223,11 @@ async def test_a_completed_dispatch_keeps_what_the_engine_executed(tmp_path: Pat
 
 @pytest.mark.anyio
 async def test_a_completed_dispatch_with_no_tool_execution_says_so(tmp_path: Path) -> None:
-    """#1466: an instrumented engine that ran no tool is narration, and the result says it."""
+    """#1466: an instrumented engine that reported no tool call is narration, and says so.
+
+    The line reports the zero the engine sent (review F1); it never claims that no tool ran,
+    because a stream nobody parsed would report the same zero.
+    """
 
     class NarrationHarness:
         name = "roster"
@@ -237,7 +241,7 @@ async def test_a_completed_dispatch_with_no_tool_execution_says_so(tmp_path: Pat
 
     result = await run_dispatch(NarrationHarness(), _envelope(tmp_path))
     assert "tool_calls=0; tool_results=0" in result.evidence[-1]
-    assert "executed no tool" in result.evidence[-1]
+    assert "reported no tool call" in result.evidence[-1]
 
 
 @pytest.mark.anyio
