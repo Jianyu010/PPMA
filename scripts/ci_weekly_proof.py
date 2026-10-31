@@ -199,7 +199,10 @@ def _name_failures(items: list[dict[str, Any]], *, limit: int = 3) -> str:
     if not items:
         return ""
     names = [
-        f"{item['scenario_id']}/{item['case_id']} {item['passes']}/{item['attempts']}"
+        (
+            f"{item['scenario_id']}/{item['case_id']} {item['passes']}/{item['attempts']}"
+            + (" hard" if item["hard_failures"] else "")
+        )
         for item in items[:limit]
     ]
     if len(items) > limit:
