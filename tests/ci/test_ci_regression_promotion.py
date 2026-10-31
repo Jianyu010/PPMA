@@ -386,9 +386,7 @@ def test_independent_ledger_rejects_an_omitted_retry_with_rebalanced_totals() ->
         ("input_tokens", 200, True),
     ],
 )
-def test_sharp_token_drop_requires_completeness_review(
-    name: str, tokens: int, warn: bool
-) -> None:
+def test_sharp_token_drop_requires_completeness_review(name: str, tokens: int, warn: bool) -> None:
     required, measurement, reference = fixture()
     row = measurement["cases"][CASE]
     row["physical_attempts"][0][name] = tokens - 200
