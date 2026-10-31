@@ -231,7 +231,9 @@ def claim_answered(
     takes back a win the app already reported as caused by that command.
 
     A ``lost`` outcome keeps the app's reported cause (``failure``, bounded) so the user is told
-    why PPMA could not take the work (#2165); it is never evidence of a competing holder.
+    why PPMA could not take the work (#2165); it is never evidence of a competing holder. A later
+    outcome for the same claim that names no cause keeps the one already reported: silence is not
+    a correction.
     """
     if hold.claim != command_id and command_id not in hold.claims:
         return hold
@@ -252,14 +254,16 @@ def claim_answered(
     if result == "lost":
         if hold.claim != command_id:
             return hold.model_copy(update={"claims": gone})
-        # An owner instruction that arrived while this claim was still in flight permits one
-        # new claim: the Core never keeps the work held on a claim the app refused after the
-        # owner asked again (#2165). The instruction grants no ownership by itself.
+        # An owner instruction or a fresh app offer that arrived while this claim was still in
+        # flight permits one new claim: the Core never keeps the work held on a claim the app
+        # refused after the invitation was renewed (#2165). Neither grants ownership by itself,
+        # and the comparison against ``claim_handover`` is what keeps one invitation to one
+        # retry.
         retry = (
             hold.claim_handover is not None
             and hold.handover is not None
             and hold.handover != hold.claim_handover
-            and hold.handover_kind in ("request", "answer")
+            and hold.handover_kind in ("request", "answer", "offered")
         )
         return hold.model_copy(
             update={
@@ -267,7 +271,7 @@ def claim_answered(
                 "claim_state": None if retry else "lost",
                 "claim_handover": None,
                 "claimed_at": None if retry else hold.claimed_at,
-                "claim_failure": failure[:1000] if failure else None,
+                "claim_failure": failure[:1000] if failure else hold.claim_failure,
                 "claims": gone,
                 "event_id": event_id,
             }

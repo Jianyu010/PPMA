@@ -469,3 +469,29 @@ def test_legacy_pending_claim_without_a_new_handover_does_not_retry_itself() -> 
     pending = pending.model_copy(update={"claim_handover": None})
     failed = holding.claim_answered(pending, "c1", result="lost", event_id="o1", now=T0)
     assert failed.claim_state == "lost"
+
+
+def test_an_offer_during_a_pending_claim_authorizes_one_replacement_claim() -> None:
+    # A claim issued with no hand-over behind it (``take_open``) remembers ``""`` (#2165 F7).
+    pending = holding.claimed(report(None), "c1", now=T0)
+    assert pending.claim_handover == ""
+    offered = report(pending, "none", offered=True, event_id="e2")
+    assert offered.claim == "c1"
+    assert offered.handover_kind == "offered"
+    refused = holding.claim_answered(offered, "c1", result="lost", event_id="o1", now=T0)
+    assert refused.claim is None
+    assert refused.claim_state is None
+    again = holding.claimed(refused, "c2", now=T0)
+    assert again.claim_handover == "e2"
+    repeated = holding.claim_answered(again, "c2", result="lost", event_id="o2", now=T0)
+    assert repeated.claim_state == "lost", "the same offer never authorizes a second retry"
+
+
+def test_a_later_refusal_without_a_cause_keeps_the_one_the_app_reported() -> None:
+    pending = holding.claimed(report(None), "c1", now=T0)
+    first = holding.claim_answered(
+        pending, "c1", result="lost", event_id="o1", now=T0, failure="GitHub refused it."
+    )
+    assert first.claim_failure == "GitHub refused it."
+    again = holding.claim_answered(first, "c1", result="lost", event_id="o2", now=T0)
+    assert again.claim_failure == "GitHub refused it.", "a silent outcome cannot erase the cause"
