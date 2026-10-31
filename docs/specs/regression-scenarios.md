@@ -902,10 +902,16 @@ all cases being in probation:
 | `history` | `history-import-then-operate` | the soak's import + three parallel operations | nightly |
 | `backends` | `backends-same-answer` on openai-compat and jiuwenswarm | the soak's agent options | nightly on one pinned backend; all at biweekly |
 | `missions` | `missions-dispatch-kinds` (investigation, execution, cron, custom trigger; stop; postpone) | `tests/live` dispatch tests | weekly |
-| `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py` (`install-clean/linux-stable`: the stable tag the Weekly pre-fetches, through its own `install.sh`, #1785; `linux-upgrade`/`linux-rollback`: the populated candidate upgrade and checkpoint rollback drill, #2049), plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
+| `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py` (`install-clean/linux-stable`: the stable tag the Weekly pre-fetches, through its own `install.sh`, #1785; `linux-upgrade`/`linux-rollback`: the populated candidate upgrade and checkpoint rollback drill, #2049), plus a manual `case.md` per platform (`windows-stable-manual`: the Windows installer's channel, checksum, startup, saved model, restart and uninstall, where the automated `windows-stable` row is retired in place because no lane passes a Windows platform; D10 makes the Windows row required, so it is a counted checklist with a sign-off, #2208) | weekly (floor_reason: platforms) |
 | `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): the nightly request-box core and the weekly settings controls are probation/automated on Linux fake. `nightly.yml`'s `gui-fake` job calls `gui-report.yml` (`soft_fail: true`) and that workflow runs `tests.scenarios run --tier weekly --gui`, so both cases are selected (EN/ZH, zero calls, CN tier-1 pool); the lane is advisory and consumes per-attempt observations only (§15). The cadence fake jobs never pass `--gui`, so they never select a `ui: web` case and the nightly tier cannot red them (§7.1). Run 40377307929 executed both cases at 4604498b and predates the tier/goal change, which alters `case_hash`, so a run on the merged SHA is the current receipt. A live-model configure → Test → feed-answer main path is **not yet** established; Electron and native windows manual | weekly (the coverage floor; selection is `--tier weekly`; probation, promotion pending) |
 | `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
 | `runtime` | `runtime-engine-outage`, `runtime-delivery-recovery` | `tests/api/test_engine_outage_recovery.py`, `test_restart.py` | weekly (fake row, zero calls; probation, promotion pending #1283) |
+
+A backend row executes only when the lane's pinned `SOAK_AGENT` is that backend: both live lanes
+map `jiuwenswarm` to `--backend jiuwenswarm`, so `backends-same-answer/jiuwenswarm-request` runs on
+the first night or week the owner pins that row, and until then it is a documented row no scheduled
+lane selects (#2208). Covering every backend therefore needs one run per pinned backend, not a code
+change.
 
 The soak's two phases move into `history-import-then-operate`; once that scenario has been green
 in the nightly for a week, `make soak` becomes `make scenarios TIER=nightly` and `tests/soak/`
