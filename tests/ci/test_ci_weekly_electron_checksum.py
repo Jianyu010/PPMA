@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+import pytest
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
 CHECKSUM = "a" * 64
@@ -29,6 +32,8 @@ def _checksum_shell() -> str:
 def _run(
     curl_mode: str, gh_mode: str, checksum_line: str
 ) -> tuple[subprocess.CompletedProcess[str], bool, str]:
+    if shutil.which("bash") is None or shutil.which("timeout") is None:
+        pytest.skip("Weekly checksum shell requires bash and GNU timeout on Linux")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         binary = root / "bin"
