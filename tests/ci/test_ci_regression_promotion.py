@@ -123,7 +123,7 @@ def test_no_independent_authenticator_never_accepts_a_self_claim() -> None:
 
 
 @pytest.mark.parametrize(
-    "mutation,expected",
+    ("mutation", "expected"),
     [
         ("sha", "stale_candidate"),
         ("missing_case", "missing_case"),
