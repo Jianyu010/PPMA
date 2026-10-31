@@ -68,12 +68,12 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
             # Match the module name in actual curl commands, including URLs built from
             # a shell BASE variable, not only literal contents/scripts paths (F6).
             # Ignore non-executable comments and non-curl prose (F5).
-            if "contents/scripts/" in shell:
+            if "contents/scripts" in shell:
                 for line in shell.splitlines():
                     if re.search(r"\bcurl(?:\s|$)", line):
                         listed.update(
                             Path(match.group(1)).stem
-                            for match in re.finditer(r"(?<![\w/])([A-Za-z_]\w*\.py)\?ref=", line)
+                            for match in re.finditer(r"/([A-Za-z_]\w*\.py)\?ref=", line)
                         )
             if listed:
                 lists.append((f"{workflow.name}:{job.group(1)}", listed))
