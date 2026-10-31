@@ -49,7 +49,7 @@ def test_workflow_requires_confirmation_and_bounds_the_real_run() -> None:
     assert 'LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"' in executor
     assert '--max-calls "$MAX_CALLS_INPUT"' in source
     assert "--timeout-seconds 9000" in source
-    assert "timeout-minutes: 180" in source
+    assert "timeout-minutes: 225" in source
     assert "cancel-in-progress: false" in source
     assert "make soak" not in source  # the fixed command lives in the trusted coordinator
     assert "scripts.ci_e2e_evidence" in source
@@ -130,5 +130,11 @@ def test_uv_fetch_has_bounded_per_request_headroom() -> None:
     assert evidence["env"]["UV_HTTP_TIMEOUT"] == "120"
     install = next(step for step in evidence["steps"] if step.get("id") == "install")
     # Two bounded attempts plus the pause between them must fit inside the step's own cap (#1284).
-    assert install["timeout-minutes"] >= 41
+    # 2 * (20m + 30s SIGKILL grace) + 15s retry pause + 5m Python bootstrap.
+    assert install["timeout-minutes"] * 60 >= 2 * (1200 + 30) + 15 + 5 * 60
+    # The job must also leave time for the 155m evidence step and always() receipts.
+    route = next(step for step in evidence["steps"] if step.get("id") == "evidence")
+    assert evidence["timeout-minutes"] >= (
+        install["timeout-minutes"] + route["timeout-minutes"] + 15
+    )
     assert install["continue-on-error"] is True  # receipt remains BLOCKED on exhaustion
