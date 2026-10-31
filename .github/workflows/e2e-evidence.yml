@@ -41,13 +41,16 @@ jobs:
     # Advisory until Issue/route receipts are validated by Stage C, never a release gate.
     continue-on-error: true
     runs-on: [self-hosted, ppma-gate]
-    # 50m install + 155m bounded evidence + 20m bootstrap/upload/receipt headroom.
-    # Job cap must not truncate the always() failure receipt on a cold runner (#1284).
-    timeout-minutes: 225
+    # Every step is bounded; their sum is 247m. The extra 8m is transition slack between steps,
+    # and a cap under that sum would truncate the always() failure receipt (#1284).
+    timeout-minutes: 255
     env:
       # The hp-laptop executor can take more than uv's 30s default per wheel (#988).
       # Remain bounded by the install step's 50-minute timeout.
       UV_HTTP_TIMEOUT: "120"
+      # One pin for both bootstrap paths: the PATH check refuses anything older, and the fallback
+      # installs exactly this version (#1284).
+      UV_VERSION: "0.13.6"
       TESTED_SHA: ${{ github.workflow_sha }}
       ISSUE_INPUT: ${{ inputs.issue }}
       ROUTE_INPUT: ${{ inputs.route }}
@@ -57,6 +60,7 @@ jobs:
       WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Define executor-local paths and runner identity
+        timeout-minutes: 1
         env:
           RUN_ROOT_INPUT: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}
           RUNNER_NAME_VALUE: ${{ runner.name }}
@@ -105,18 +109,47 @@ jobs:
           rm -f "$RUN_ROOT/tree.tar.gz"
           cmp "$BOOTSTRAP" "$SOURCE/scripts/ci_e2e_evidence.py"
 
-      # This action bootstraps uv when the clean executor has no global installation.
+      # Every other self-hosted lane (check, soak, live) just calls `uv`, so the pool carries it
+      # and using it costs no network at all (#1284, run 41192329529: setup-uv's `latest` lookup
+      # sat on raw.githubusercontent.com for five minutes and then died with `fetch failed`).
+      # A copy older than the pin is refused, so the fallback below takes over instead of the
+      # install failing later on a lockfile the pool's uv cannot read (review F1).
       - name: Bootstrap uv
         id: uv
         if: ${{ steps.source.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 2
+        env:
+          UV_PIN: ${{ env.UV_VERSION }}
+        run: |
+          set -euo pipefail
+          if ! command -v uv >/dev/null 2>&1; then
+            echo "::warning::the executor has no uv on PATH"
+            exit 1
+          fi
+          have=$(uv --version | sed 's/^uv //; s/ .*$//')
+          if [ "$(printf '%s\n%s\n' "$UV_PIN" "$have" | sort -V | head -n 1)" != "$UV_PIN" ]; then
+            echo "::warning::executor uv $have is older than the $UV_PIN pin"
+            exit 1
+          fi
+          echo "uv $have (>= $UV_PIN)"
+
+      # Cold-start fallback only. A pinned release skips the `latest` index that
+      # raw.githubusercontent.com serves and this link drops; the archive comes from the
+      # releases mirror instead (#1284).
+      - name: Bootstrap uv when the executor has none
+        id: uv_fetch
+        if: ${{ steps.source.outcome == 'success' && steps.uv.outcome != 'success' }}
+        continue-on-error: true
+        timeout-minutes: 8
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
+          version: ${{ env.UV_VERSION }}
 
       - name: Install the locked project in this run's isolated environment
         id: install
-        if: ${{ steps.source.outcome == 'success' && steps.uv.outcome == 'success' }}
+        if: ${{ steps.source.outcome == 'success' && (steps.uv.outcome == 'success' || steps.uv_fetch.outcome == 'success') }}
         continue-on-error: true
         # Room for two 20m attempts, 30s kill grace each, 15s pause, and Python bootstrap.
         timeout-minutes: 50
@@ -155,6 +188,7 @@ jobs:
         id: capability
         if: ${{ steps.install.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           mkdir -p "$ARTIFACT"
@@ -190,6 +224,7 @@ jobs:
       - name: Record a bootstrap, source or install block
         if: ${{ always() }}
         continue-on-error: true
+        timeout-minutes: 5
         env:
           PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
           PPMA_LLM_MODEL: ${{ vars.SOAK_MODEL }}
@@ -200,7 +235,7 @@ jobs:
           fi
           if [ '${{ steps.source.outcome }}' != success ]; then
             reason='trusted source fetch or integrity verification failed'
-          elif [ '${{ steps.uv.outcome }}' != success ]; then
+          elif [ '${{ steps.uv.outcome }}' != success ] && [ '${{ steps.uv_fetch.outcome }}' != success ]; then
             reason='uv bootstrap failed on the executor'
           elif [ '${{ steps.install.outcome }}' != success ]; then
             reason='locked isolated installation failed on the executor'
@@ -221,6 +256,7 @@ jobs:
       - name: Summarize the receipt
         if: ${{ always() }}
         continue-on-error: true
+        timeout-minutes: 2
         run: |
           python3 - "$ARTIFACT/receipt.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json, pathlib, sys
@@ -236,6 +272,7 @@ jobs:
 
       - name: Upload the bounded evidence artifact
         if: ${{ always() }}
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: e2e-evidence-${{ inputs.issue }}-${{ inputs.route }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -248,6 +285,7 @@ jobs:
 
       - name: Preserve non-passing evidence as a failed run
         if: ${{ always() }}
+        timeout-minutes: 2
         run: |
           python3 - "$ARTIFACT/receipt.json" <<'PY'
           import json, pathlib, sys
