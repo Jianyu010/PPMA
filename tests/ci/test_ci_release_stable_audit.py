@@ -1,0 +1,104 @@
+"""Zero-network negative tests for the report-only release stable-ref audit (#1284)."""
+
+from __future__ import annotations
+
+import socket
+from unittest.mock import patch
+
+from scripts.ci_release_stable_audit import compare, inventory
+
+A = "a" * 40
+B = "b" * 40
+REF = "refs/tags/ppma-v0.1.0"
+NEXT = "refs/tags/ppma-v0.2.0"
+
+
+class FakeGH:
+    def __init__(self, refs: list[dict[str, object]] | None = None) -> None:
+        self.refs = refs if refs is not None else [self.tag(REF, A)]
+        self.calls = 0
+
+    @staticmethod
+    def tag(name: str, sha: str, *, kind: str = "commit") -> dict[str, object]:
+        return {"ref": name, "object": {"type": kind, "sha": sha}}
+
+    def call(self, method: str, path: str) -> object:
+        assert (method, path) == ("GET", "/git/matching-refs/tags/ppma-v")
+        self.calls += 1
+        return self.refs
+
+
+def sample(gh: FakeGH | None = None, *, attempt: int = 2) -> dict[str, object]:
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+        return inventory(gh or FakeGH(), run_id=100, attempt=attempt, sha=A)
+
+
+def test_nightly_tags_are_not_stable() -> None:
+    result = sample(FakeGH([FakeGH.tag(REF, A), FakeGH.tag("refs/tags/ppma-v0.1.21", B)]))
+    assert result["state"] == "OBSERVED"
+    assert result["stable_refs"] == {REF: A}
+    assert len(result["inventory_sha256"]) == 64
+
+
+def test_failed_publish_with_no_new_stable_tags_is_only_an_observation() -> None:
+    before = sample()
+    after = sample()
+    result = compare(before, after, publish_outcome="failure")
+    assert result["state"] == "NO_NEW_STABLE_TAGS_OBSERVED"
+    assert result["new_stable_tags"] == []
+    assert result["candidate_failure_proven"] is False
+    assert result["stable_release_authorized"] is False
+    assert result["run_id"] == 100
+    assert result["attempt"] == 2
+
+
+def test_failed_publish_with_added_stable_tag_is_alert_not_pass() -> None:
+    before = sample()
+    after = sample(FakeGH([FakeGH.tag(REF, A), FakeGH.tag(NEXT, B)]))
+    result = compare(before, after, publish_outcome="failure")
+    assert result["state"] == "ALERT"
+    assert result["new_stable_tags"] == [{"ref": NEXT, "sha": B}]
+    assert result["stable_release_authorized"] is False
+
+
+def test_moved_or_deleted_stable_tag_is_always_alert() -> None:
+    before = sample()
+    for refs in ([FakeGH.tag(REF, B)], []):
+        result = compare(before, sample(FakeGH(refs)), publish_outcome="success")
+        assert result["state"] == "ALERT"
+        assert result["removed_or_moved_tags"]
+
+
+def test_missing_or_stale_before_snapshot_blocks() -> None:
+    before, after = sample(), sample()
+    assert compare(None, after, publish_outcome="failure")["state"] == "BLOCKED"
+    assert compare(before, None, publish_outcome="failure")["state"] == "BLOCKED"
+    assert compare(before, sample(attempt=3), publish_outcome="failure")["state"] == "BLOCKED"
+    before["inventory_sha256"] = "0" * 64
+    assert compare(before, after, publish_outcome="failure")["state"] == "BLOCKED"
+
+
+def test_bad_or_truncated_ref_inventory_blocks_without_leaking_api_errors() -> None:
+    cases = (
+        [FakeGH.tag("refs/tags/ppma-v0.1.bad", A)],
+        [FakeGH.tag(REF, "bad")],
+        [FakeGH.tag(REF, A, kind="tag")],
+        [FakeGH.tag(REF, A), FakeGH.tag(REF, A)],
+        [FakeGH.tag(REF, A)] * 1000,
+    )
+    for refs in cases:
+        assert sample(FakeGH(refs))["state"] == "BLOCKED"
+    assert sample(FakeGH([]))["state"] == "OBSERVED"
+
+
+def test_invalid_identity_calls_no_github_api() -> None:
+    gh = FakeGH()
+    result = inventory(gh, run_id=0, attempt=1, sha=A)
+    assert result["state"] == "BLOCKED"
+    assert gh.calls == 0
+
+
+def test_skipped_or_unknown_publish_does_not_claim_no_new_tags() -> None:
+    before, after = sample(), sample()
+    for outcome in ("skipped", "unknown", "cancelled"):
+        assert compare(before, after, publish_outcome=outcome)["state"] == "BLOCKED"
