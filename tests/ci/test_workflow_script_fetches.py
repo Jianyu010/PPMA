@@ -39,9 +39,7 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
                 shell,
             ):
                 listed.update(
-                    Path(entry).stem
-                    for entry in loop.group(1).split()
-                    if entry.endswith(".py")
+                    Path(entry).stem for entry in loop.group(1).split() if entry.endswith(".py")
                 )
             # Single-file API downloads can use -o "$script" rather than a literal
             # destination, so match the authenticated contents URL instead.
@@ -114,7 +112,7 @@ def test_split_line_loop_and_single_file_are_discovered(
         "  single:\n"
         "    steps:\n"
         "      - run: |\n"
-        "          curl -o \"$script\" "
+        '          curl -o "$script" '
         "https://api.github.com/contents/scripts/entry.py?ref=$REF\n",
         encoding="utf-8",
     )
@@ -134,7 +132,7 @@ def test_single_file_missing_import_fails_closed(
     workflows.mkdir()
     (workflows / "example.yml").write_text(
         "jobs:\n  check:\n    steps:\n      - run: |\n"
-        "          curl -o \"$script\" "
+        '          curl -o "$script" '
         "https://api.github.com/contents/scripts/entry.py?ref=$REF\n",
         encoding="utf-8",
     )
