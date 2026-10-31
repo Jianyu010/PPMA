@@ -1,0 +1,52 @@
+# #1284: optional main-only, read-only GitHub GraphQL schema compatibility probe.
+# No ref writes, candidate selection, release gate, or permission claim.
+name: Weekly pointer CAS schema probe (read-only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  schema:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 5
+    steps:
+      - name: Fetch only trusted main probe code (no checkout)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/weekly-pointer-probe/scripts"
+          chmod 700 "$RUNNER_TEMP/weekly-pointer-probe"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+              -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/weekly-pointer-probe/scripts/ci_cadence_pointer_probe.py" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_cadence_pointer_probe.py?ref=$REF"
+          touch "$RUNNER_TEMP/weekly-pointer-probe/scripts/__init__.py"
+
+      - name: Observe GraphQL schema without mutation
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/weekly-pointer-probe"
+          PYTHONPATH="$RUNNER_TEMP/weekly-pointer-probe" PYTHONSAFEPATH=1 python3 \
+            -m scripts.ci_cadence_pointer_probe \
+            --repo "$GITHUB_REPOSITORY" \
+            --out "$RUNNER_TEMP/weekly-pointer-schema.json"
+
+      - name: Upload redacted probe receipt even on failure
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: weekly-pointer-schema-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-pointer-schema.json
+          retention-days: 30
+          if-no-files-found: warn
