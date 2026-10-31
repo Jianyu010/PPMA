@@ -133,6 +133,7 @@ def discover_prior_run_ids(
     eligible.sort(reverse=True)
     selected = [run_id for _, run_id in eligible[:_MAX_SOURCE_RUNS]]
     return selected, {
+        "workflow": workflow,
         "mode": "bounded Actions metadata; verified by per-run collect",
         "scanned_runs": len(runs),
         "with_unexpired_artifact": len(eligible),
@@ -202,6 +203,7 @@ def authenticated_report(
             )
             sources.append(
                 {
+                    "workflow": workflow,
                     "actions_run_id": receipt["actions_run_id"],
                     "attempt": receipt["attempt"],
                     "sha": receipt["sha"],
@@ -263,6 +265,7 @@ def authenticated_report(
                 raise MetricsError("baseline provenance disagrees with selected case")
         report["evidence"] = {
             "state": "AUTHENTICATED_ACTIONS",
+            "workflow": workflow,
             "sources": sources,
             "source_count": len(sources),
             "retention": "Actions artifacts may expire; absent evidence is BLOCKED",
@@ -276,13 +279,13 @@ def _provenance_markdown(report: dict[str, Any]) -> str:
         "",
         "### Authenticated Actions provenance",
         "",
-        "| Run / attempt | SHA | ZIP SHA-256 | Case finished | Baseline rank | Role |",
-        "|---|---|---|---|---:|---|",
+        "| Workflow | Run / attempt | SHA | ZIP SHA-256 | Case finished | Baseline rank | Role |",
+        "|---|---|---|---|---|---:|---|",
     ]
     for source in report["evidence"]["sources"]:
         rank = source["baseline_rank"]
         lines.append(
-            f"| {source['actions_run_id']}/{source['attempt']} | "
+            f"| `{source['workflow']}` | {source['actions_run_id']}/{source['attempt']} | "
             f"`{source['sha']}` | `{source['artifact_sha256']}` | "
             f"{source['case_finished_at'] or 'not eligible'} | "
             f"{rank if rank is not None else '—'} | {source['role']} |"
