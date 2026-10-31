@@ -3,6 +3,9 @@
 # (workflow_call). One step per target so the first failing check is obvious; a failure skips all
 # following checks to save CI runner time. PR hygiene is .github/workflows/hygiene.yml;
 # the `ready` label and `merge-gate` are .github/workflows/gate.yml and gate-queue.yml.
+#
+# `scenarios-fake` (#2202) executes the reservoir's deterministic cases on a PR. It is advisory:
+# it is not in `REQUIRED_CHECKS`, so it names the broken case instead of blocking the merge.
 name: CI
 
 on:
@@ -168,3 +171,79 @@ jobs:
           ${{ success() && steps.sync.outcome == 'success'
           && steps.tags.outcome == 'success' }}
         run: make contracts-breaking BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"
+
+  # #2202: the reservoir's deterministic half, executed on the PR that writes it. `--backend fake`
+  # starts `ppma serve --profile fake` and makes no model call and no network call, which is what
+  # PR CI may do (§1, invariant 12). Before this job a broken setup, step or predicate was found by
+  # the next night's fake lane, on a cadence run whose redness costs a night; here it names the
+  # case in its own PR. Every applicable case runs, not only the ones the diff touches: 22 cases
+  # over 17 scenarios, 339 s on a developer box (three more are `ui: web` and need `--gui`), and a
+  # changed product path can break a case the PR never edited.
+  scenarios-fake:
+    # PRs only: a push to main and the nightly's `workflow_call` reuse already pay for `check`,
+    # and the cadence fake lanes run on main's own tree.
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+    runs-on: [self-hosted, ppma-ci-cn-check] # the pool that already runs PR-controlled code
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      # The tree executed is the one the tarball above unpacks: this event's merge commit, the
+      # same SHA `check` runs. The receipt must name that tree, not the PR head.
+      CANDIDATE_SHA: ${{ github.sha }}
+    steps:
+      - name: Fetch the tree (API tarball, no git)
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
+            --no-same-owner
+          rm -f "$RUNNER_TEMP/tree.tar.gz"
+
+      - uses: astral-sh/setup-uv@v7
+        if: ${{ runner.environment == 'github-hosted' }}
+        with:
+          enable-cache: true
+
+      - name: Validate and map the lock to the CN package mirror
+        timeout-minutes: 10
+        env:
+          UV_HTTP_TIMEOUT: "120"
+          UV_LOCK_TIMEOUT: "120"
+        run: python3 scripts/ci_aliyun_lock.py
+
+      - name: Install (Python from .python-version, packages from uv.lock)
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+
+      - name: Execute the deterministic cases
+        # The runner refuses any pairing but fake + fake + `--max-calls 0`, and the stripped
+        # credentials are the second half of the same rule: no provider key reaches the process.
+        run: |
+          set -euo pipefail
+          env -u PYTHONPATH -u PYTHONSAFEPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
+            -u PPMA_LLM_BASE_URL -u OPENAI_BASE_URL -u ANTHROPIC_API_KEY \
+            -u GEMINI_API_KEY -u AZURE_OPENAI_API_KEY -u HF_TOKEN \
+            -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+            -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
+            uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
+              --tier biweekly --agent fake --agent-model fake --backend fake \
+              --platform linux --max-calls 0 --out "$RUNNER_TEMP/scenarios"
+
+      - name: Upload the receipt
+        # A red step still publishes what it observed; the artifact service must never be the
+        # reason this job is red.
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-scenarios-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scenarios/scenario-execution.json
+          if-no-files-found: warn
+          retention-days: 30
