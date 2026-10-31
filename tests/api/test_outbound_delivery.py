@@ -11,7 +11,14 @@ import pytest
 from ppma.api.app import create_app
 from ppma.api.auth import DevTokenAuth
 from ppma.api.local import LOCAL_SPACE, LocalState
-from ppma.common.delivery import DeliveryReceipt, DeliveryRequest
+from ppma.common.delivery import (
+    DeliveryReceipt,
+    DeliveryRequest,
+    PromotionPolicy,
+    PromotionReceipt,
+    PromotionRequest,
+    Withheld,
+)
 from ppma.core import records
 from ppma.core.commit import MissionCommitted
 from ppma.core.mission_control.plan import MissionCommit
@@ -63,15 +70,23 @@ class _Target:
 
     name = "github"
 
-    def __init__(self) -> None:
+    def __init__(self, *, withheld: Withheld | None = None) -> None:
         self.requests: list[DeliveryRequest] = []
+        self.withheld = withheld
+        self.promotions: list[PromotionRequest] = []
 
     def repository(self, target: str) -> str | None:
         return "owner/repo"
 
     async def deliver(self, request: DeliveryRequest) -> DeliveryReceipt:
         self.requests.append(request)
-        return DeliveryReceipt(ok=True, url="https://github.com/owner/repo/pull/7")
+        return DeliveryReceipt(
+            ok=True, url="https://github.com/owner/repo/pull/7", withheld=self.withheld
+        )
+
+    async def promote(self, request: PromotionRequest) -> PromotionReceipt:
+        self.promotions.append(request)
+        return PromotionReceipt(ok=True, url=request.url)
 
 
 @dataclass
@@ -123,12 +138,22 @@ async def _post(app: Any, body: dict[str, Any]) -> Any:
     )
 
 
-def _wire(built: _App) -> tuple[InMemoryFileStore, _Target]:
+def _wire(
+    built: _App,
+    *,
+    target: _Target | None = None,
+    promotions: dict[str, PromotionPolicy] | None = None,
+) -> tuple[InMemoryFileStore, _Target]:
     """Attach an outbound service over a fresh file store and a fake target, as bootstrap does."""
     files = InMemoryFileStore()
-    target = _Target()
+    target = target if target is not None else _Target()
     built.runtime.outbound = OutboundDelivery(
-        built.state, files, _Committer(built.state), {"github": target}, clock=lambda: _NOW
+        built.state,
+        files,
+        _Committer(built.state),
+        {"github": target},
+        promotions=promotions,
+        clock=lambda: _NOW,
     )
     return files, target
 
@@ -182,3 +207,84 @@ async def test_the_routes_do_nothing_when_delivery_is_not_wired(tmp_path: Path) 
     listed = await helpers.request(built.app, "GET", "/_local/deliveries", headers=helpers.AUTH)
     assert listed.status == 200
     assert listed.json() == []
+
+
+_DRAFT = Withheld(kind="draft", url="https://github.com/owner/repo/pull/7")
+
+
+async def _promote(app: Any, delivery: str) -> Any:
+    return await helpers.request(
+        app, "POST", f"/_local/deliveries/{delivery}/promote", headers=helpers.AUTH
+    )
+
+
+@pytest.mark.anyio
+async def test_the_owner_promotes_a_pending_delivery_once(tmp_path: Path) -> None:
+    built = _app(tmp_path)
+    files, target = _wire(built, target=_Target(withheld=_DRAFT))
+    await _completed_dispatch(built.state, files)
+    response = await _post(
+        built.app, {"dispatch_id": _DISPATCH, "target": "github://owner/repo", "title": "Fix"}
+    )
+    record = response.json()
+    assert record["state"] == "succeeded"
+    assert record["promotion"] == "pending"
+    assert record["promotion_kind"] == "draft"
+    assert target.promotions == []
+
+    promoted = await _promote(built.app, record["delivery_id"])
+    assert promoted.status == 200, promoted.body
+    assert promoted.json()["promotion"] == "promoted"
+    assert promoted.json()["promotion_url"] == record["url"]
+    assert len(target.promotions) == 1
+
+    again = await _promote(built.app, record["delivery_id"])
+    assert again.status == 200
+    assert again.json()["promotion"] == "promoted"
+    assert len(target.promotions) == 1, "promotion is idempotent per delivery"
+
+
+@pytest.mark.anyio
+async def test_a_never_policy_delivery_is_not_promotable(tmp_path: Path) -> None:
+    built = _app(tmp_path)
+    files, target = _wire(
+        built, target=_Target(withheld=_DRAFT), promotions={"github": PromotionPolicy.NEVER}
+    )
+    await _completed_dispatch(built.state, files)
+    response = await _post(
+        built.app, {"dispatch_id": _DISPATCH, "target": "github://owner/repo", "title": "Fix"}
+    )
+    record = response.json()
+    assert record["promotion"] == "skipped"
+
+    refused = await _promote(built.app, record["delivery_id"])
+    assert refused.status == 409
+    assert "never promote" in refused.json()["detail"]
+    assert target.promotions == []
+
+
+@pytest.mark.anyio
+async def test_a_delivery_that_published_active_has_nothing_to_promote(tmp_path: Path) -> None:
+    built = _app(tmp_path)
+    files, _ = _wire(built)
+    await _completed_dispatch(built.state, files)
+    response = await _post(
+        built.app, {"dispatch_id": _DISPATCH, "target": "github://owner/repo", "title": "Fix"}
+    )
+    record = response.json()
+    assert record["promotion"] == "none"
+    refused = await _promote(built.app, record["delivery_id"])
+    assert refused.status == 409
+    assert "nothing withheld" in refused.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_promoting_an_unknown_delivery_or_without_wiring_is_refused(tmp_path: Path) -> None:
+    built = _app(tmp_path)
+    assert built.runtime.outbound is None
+    assert (await _promote(built.app, "0" * 26)).status == 503
+
+    _wire(built)
+    refused = await _promote(built.app, "0" * 26)
+    assert refused.status == 409
+    assert "no delivery" in refused.json()["detail"]

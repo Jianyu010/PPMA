@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,7 @@ from typing import Any, cast
 
 from ppma.api.auth import OWNER_TOKEN_PATH
 from ppma.bootstrap.trust import engine_trust
+from ppma.common.delivery import PromotionPolicy
 from ppma.common.profiling import NO_PROFILING, ProfilingWiring
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
@@ -626,6 +628,38 @@ def cache_price_ratio(environ: Mapping[str, str]) -> float:
     except ValueError:
         return PRICE_RATIO
     return value if math.isfinite(value) and value >= 1.0 else PRICE_RATIO
+
+
+DELIVERY_PROMOTION_ENV = "PPMA_DELIVERY_PROMOTION"
+"""Which withheld publications PPMA activates by itself, per target scheme (#2211).
+
+A comma-separated list of ``<scheme>=<auto|ask|never>``, e.g. ``github=auto``. A scheme the owner
+does not name asks: the delivery is recorded as pending and the owner promotes it explicitly.
+Unset is empty, so nothing is ever activated on its own until the owner says so.
+"""
+
+
+def delivery_promotion(environ: Mapping[str, str]) -> dict[str, PromotionPolicy]:
+    """The owner's promotion policy per target scheme, from ``PPMA_DELIVERY_PROMOTION``.
+
+    A mistyped entry fails before serving starts, as ``PPMA_SURFACE_MENU`` does: an operator who
+    wrote ``github=alway`` must not believe activation is automatic.
+    """
+    entries = [
+        item for item in re.split(r"[,\s]+", environ.get(DELIVERY_PROMOTION_ENV, "")) if item
+    ]
+    policies: dict[str, PromotionPolicy] = {}
+    for entry in entries:
+        scheme, separator, value = entry.partition("=")
+        if not separator or not scheme.strip() or not value.strip():
+            raise ValueError(f"{DELIVERY_PROMOTION_ENV} entries are <scheme>=<auto|ask|never>")
+        try:
+            policies[scheme.strip().lower()] = PromotionPolicy(value.strip().lower())
+        except ValueError as exc:
+            raise ValueError(
+                f"{DELIVERY_PROMOTION_ENV} policy for {scheme.strip()} must be auto, ask or never"
+            ) from exc
+    return policies
 
 
 ROTATION_GRACE_ENV = "PPMA_ROTATION_GRACE_SECONDS"

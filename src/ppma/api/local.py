@@ -40,6 +40,9 @@ routes read only; the explicitly requested event re-read below commits recovery 
   the target adapter, and commits the delivery record (ADR-0049, #1826). The route is owner-only
   and does nothing on its own; ``409`` names the refusal and ``503`` means delivery is not wired.
 - ``GET /_local/deliveries`` — the committed deliveries in the space, newest first.
+- ``POST /_local/deliveries/{delivery}/promote`` — the owner activates a publication the target
+  withheld (a draft PR ready for review), when the target's policy left it pending (#2211);
+  ``409`` names the refusal and ``503`` means delivery is not wired.
 - ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
   declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
@@ -361,6 +364,20 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
         if outbound is None:
             return []
         return [record.model_dump(mode="json") for record in await outbound.list(space)]
+
+    @router.post("/_local/deliveries/{delivery}/promote")
+    async def promote_delivery(
+        delivery: str, request: Request, space: str = LOCAL_SPACE
+    ) -> dict[str, Any]:
+        """The owner activates a withheld publication the target's policy left pending (#2211)."""
+        outbound = _runtime(request).outbound
+        if outbound is None:
+            raise HTTPException(status_code=503, detail="outbound delivery is not wired")
+        try:
+            record = await outbound.promote(space, delivery)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return record.model_dump(mode="json")
 
     @router.post("/_local/missions/{task_id}/control/{operation}")
     async def mission_control(

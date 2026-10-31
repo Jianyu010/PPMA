@@ -23,6 +23,7 @@ __all__ = [
     "DELIVERY_PREFIX",
     "DeliveryRecord",
     "DeliveryState",
+    "PromotionState",
     "delivery_id",
     "delivery_key",
     "parse_delivery_record",
@@ -50,6 +51,25 @@ class DeliveryState(StrEnum):
     """The target established the delivery; the record names its URL and commit."""
     FAILED = "failed"
     """The target refused or failed; the owner may request it again."""
+
+
+class PromotionState(StrEnum):
+    """Where the activation of a withheld publication stands (#2211).
+
+    A delivery and its promotion are separate facts: a failed promotion leaves the delivery
+    succeeded, because the artifact is published either way and the owner can retry activation.
+    """
+
+    NONE = "none"
+    """The target published something active; there is nothing to activate."""
+    PENDING = "pending"
+    """The owner's policy asks, so the record waits for the owner's explicit promotion."""
+    PROMOTED = "promoted"
+    """The target verified the publication is active."""
+    FAILED = "failed"
+    """The target refused the promotion, or could not verify it; the owner may retry."""
+    SKIPPED = "skipped"
+    """The owner's policy is never: the publication stays withheld."""
 
 
 class DeliveryRecord(BaseModel):
@@ -81,6 +101,15 @@ class DeliveryRecord(BaseModel):
     update_of: str | None = None
     expected_head: str | None = Field(default=None, pattern=r"^[0-9a-f]{40,64}$")
     update_url: str | None = None
+    promotion: PromotionState = PromotionState.NONE
+    """Whether a withheld publication was activated, and how far that got (#2211)."""
+    promotion_kind: str | None = Field(default=None, max_length=64)
+    """The target's word for the inactive state (``draft``), as its receipt reported it."""
+    promotion_head: str | None = Field(default=None, pattern=r"^[0-9a-f]{7,64}$")
+    """The published revision a promotion must verify; never a later one."""
+    promotion_url: str | None = Field(default=None, max_length=2_000)
+    promotion_error: str | None = Field(default=None, max_length=MAX_ERROR_CHARS)
+    promotion_at: AwareUtc | None = None
 
     @model_validator(mode="after")
     def _outcome_is_consistent(self) -> "DeliveryRecord":
@@ -91,6 +120,14 @@ class DeliveryRecord(BaseModel):
             raise ValueError("a failed delivery needs its reason")
         if self.state is not DeliveryState.SUCCEEDED and (self.url or self.commit):
             raise ValueError("only a succeeded delivery carries a URL or commit")
+        if self.promotion is not PromotionState.NONE and self.state is not DeliveryState.SUCCEEDED:
+            raise ValueError("only a succeeded delivery can carry a promotion")
+        if self.promotion is PromotionState.PROMOTED and self.promotion_at is None:
+            raise ValueError("a promoted delivery needs the time it was promoted")
+        if self.promotion is PromotionState.FAILED and not self.promotion_error:
+            raise ValueError("a failed promotion needs its reason")
+        if self.promotion is not PromotionState.FAILED and self.promotion_error:
+            raise ValueError("only a failed promotion carries an error")
         return self
 
 

@@ -5,6 +5,12 @@ to the commit the mission started from, pushes a branch PPMA names, and opens a 
 request. It never merges, never force-pushes and never writes to a branch outside its own
 ``ppma/mission/`` namespace.
 
+A draft is a withheld publication, so the receipt says so and this target is also the first
+:class:`~ppma.common.delivery.PromotableDelivery`: ``promote`` marks the PR ready for review,
+which is what starts CI on repositories that skip draft PRs (#2211). It re-verifies the open
+PR, the same repository and the exact head before and after the mutation, and reports success
+only from that read-back — GitHub's mutation takes no expected SHA (ADR-0051).
+
 The token comes from ``PPMA_GITHUB_TOKEN`` at call time. It is passed to Git through
 ``GIT_CONFIG_COUNT``/``GIT_CONFIG_KEY_n`` environment variables (never argv, never the remote
 URL, never ``.git/config``), and GitHub's API receives it as a bearer header. Git's own HTTP
@@ -31,13 +37,25 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ppma.common.delivery import DeliveryReceipt, DeliveryRequest
+from ppma.common.delivery import (
+    DeliveryReceipt,
+    DeliveryRequest,
+    PromotionReceipt,
+    PromotionRequest,
+    Withheld,
+)
 from ppma.missions.checkout import repository_key
 
 __all__ = ["TOKEN_ENV", "GitHubPullRequestTarget"]
 
 TOKEN_ENV = "PPMA_GITHUB_TOKEN"
 API = "https://api.github.com"
+GRAPHQL = f"{API}/graphql"
+# GitHub's only promotion mutation; it takes a node id and no expected SHA (ADR-0051).
+_PROMOTE = (
+    "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+    "{ pullRequest { isDraft } } }"
+)
 GIT_TIMEOUT = 180.0
 API_TIMEOUT = 30.0
 MAX_MESSAGE_CHARS = 500
@@ -83,6 +101,10 @@ class GitHubPullRequestTarget:
     async def deliver(self, request: DeliveryRequest) -> DeliveryReceipt:
         """Open the draft pull request away from the event loop; expected refusals are values."""
         return await asyncio.to_thread(self._deliver, request)
+
+    async def promote(self, request: PromotionRequest) -> PromotionReceipt:
+        """Mark a draft PR ready for review, away from the event loop; refusals are values."""
+        return await asyncio.to_thread(self._promote, request)
 
     def _deliver(self, request: DeliveryRequest) -> DeliveryReceipt:
         token = self._token()
@@ -144,18 +166,28 @@ class GitHubPullRequestTarget:
             message_file.write_text(_commit_message(request), encoding="utf-8")
             self._run_git(workspace, ["commit", "-q", "-F", str(message_file)], env)
             commit = self._run_git(workspace, ["rev-parse", "HEAD"], env).strip()
+            draft = False
             if request.update_url:
-                self._require_update(request, repository, commit, workspace, env, token)
+                draft = self._require_update(request, repository, commit, workspace, env, token)
             self._push(workspace, request.branch, commit, env, token)
-            url = request.update_url or self._open_pull_request(
-                repository,
-                owner,
-                base_branch or "",
-                request.branch,
-                request,
-                token,
-            )
-        return DeliveryReceipt(ok=True, url=url, commit=commit, message="draft pull request opened")
+            if request.update_url:
+                url = request.update_url
+            else:
+                url, draft = self._open_pull_request(
+                    repository,
+                    owner,
+                    base_branch or "",
+                    request.branch,
+                    request,
+                    token,
+                )
+        return DeliveryReceipt(
+            ok=True,
+            url=url,
+            commit=commit,
+            message="draft pull request opened" if draft else "pull request published ready",
+            withheld=Withheld(kind="draft", url=url, expected_head=commit) if draft else None,
+        )
 
     def _require_update(
         self,
@@ -165,16 +197,18 @@ class GitHubPullRequestTarget:
         workspace: Path,
         env: Mapping[str, str],
         token: str,
-    ) -> None:
-        """Bind an append to the recorded open PR and its exact head, including a lost receipt."""
-        match = re.fullmatch(
-            r"https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]*)", request.update_url or ""
-        )
-        if match is None or match[1].casefold() != repository:
+    ) -> bool:
+        """Bind an append to the recorded open PR and its exact head, including a lost receipt.
+
+        Returns whether the PR is still a draft, so a repair reports a withheld publication the
+        way a fresh one does.
+        """
+        parsed = _pull_request_url(request.update_url or "")
+        if parsed is None or parsed[0].casefold() != repository:
             raise _Refusal(
                 "the update URL names another repository or is not a GitHub PR", retryable=False
             )
-        status, pr = self._api("GET", f"{API}/repos/{repository}/pulls/{match[2]}", token, None)
+        status, pr = self._pull_request(repository, parsed[1], token)
         if status != 200 or not isinstance(pr, Mapping):
             raise _Refusal("could not verify the PR to update", retryable=status >= 500)
         head = pr.get("head") or {}
@@ -190,6 +224,7 @@ class GitHubPullRequestTarget:
         remote = self._remote_branch(workspace, request.branch, env)
         if remote not in (request.expected_head, commit):
             raise _Refusal("remote PR head changed; no branch was updated", retryable=False)
+        return pr.get("draft") is True
 
     def _apply(self, workspace: Path, patch: Path, env: Mapping[str, str], token: str) -> None:
         """Apply the patch to the fetched base; a conflict is the owner's, not a retry."""
@@ -246,6 +281,89 @@ class GitHubPullRequestTarget:
         first = listed.split()
         return first[0] if first else None
 
+    def _promote(self, request: PromotionRequest) -> PromotionReceipt:
+        token = self._token()
+        if not token:
+            return PromotionReceipt(
+                ok=False,
+                message=f"{TOKEN_ENV} is not set, so PPMA cannot promote to GitHub",
+                retryable=False,
+            )
+        try:
+            return self._promote_with_token(request, token)
+        except _Refusal as refusal:
+            return PromotionReceipt(
+                ok=False,
+                message=_safe(str(refusal), token),
+                retryable=refusal.retryable,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            return PromotionReceipt(ok=False, message=_safe(str(exc), token), retryable=True)
+
+    def _promote_with_token(self, request: PromotionRequest, token: str) -> PromotionReceipt:
+        """Mark the recorded draft ready, then read the PR back on the published head.
+
+        GitHub's mutation has no expected-SHA parameter (ADR-0051), so success is only ever what
+        the read-back establishes: same open PR, same head, not a draft. A concurrent head change
+        is a refusal, never a verified promotion.
+        """
+        if request.kind != "draft":
+            raise _Refusal(
+                f"this target cannot activate a {request.kind!r} publication",
+                retryable=False,
+            )
+        repository, _ = _parse_target(request.target)
+        match = _pull_request_url(request.url)
+        if match is None or match[0].casefold() != repository:
+            raise _Refusal(
+                "the promotion URL names another repository or is not a GitHub PR", retryable=False
+            )
+        if not request.expected_head:
+            raise _Refusal("a promotion needs the published head", retryable=False)
+        number = match[1]
+        status, pr = self._pull_request(repository, number, token)
+        if status != 200 or not isinstance(pr, Mapping):
+            raise _Refusal("could not verify the pull request to promote", retryable=status >= 500)
+        self._require_promotable(pr, repository, request.expected_head)
+        if pr.get("draft") is not True:
+            return PromotionReceipt(ok=True, url=request.url, message="already ready for review")
+        node = pr.get("node_id")
+        if not isinstance(node, str) or not node:
+            raise _Refusal("GitHub did not name the pull request node", retryable=True)
+        status, body = self._api(
+            "POST", GRAPHQL, token, {"query": _PROMOTE, "variables": {"id": node}}
+        )
+        if status >= 500:
+            raise _Refusal(
+                f"GitHub could not promote the pull request (HTTP {status})", retryable=True
+            )
+        if status != 200 or not isinstance(body, Mapping) or body.get("errors"):
+            raise _Refusal(
+                f"GitHub refused the promotion: {_graphql_reason(body)}", retryable=False
+            )
+        status, pr = self._pull_request(repository, number, token)
+        if status != 200 or not isinstance(pr, Mapping):
+            raise _Refusal("could not read the promotion back", retryable=True)
+        self._require_promotable(pr, repository, request.expected_head)
+        if pr.get("draft") is True:
+            raise _Refusal("GitHub reported no completed promotion", retryable=True)
+        return PromotionReceipt(ok=True, url=request.url, message="ready for review")
+
+    def _pull_request(self, repository: str, number: str, token: str) -> tuple[int, Any]:
+        return self._api("GET", f"{API}/repos/{repository}/pulls/{number}", token, None)
+
+    def _require_promotable(self, pr: Mapping[str, Any], repository: str, head: str) -> None:
+        """The PR is still the open, same-repository publication at the recorded head."""
+        current = pr.get("head") or {}
+        if (
+            pr.get("state") != "open"
+            or str((current.get("repo") or {}).get("full_name", "")).casefold() != repository
+            or current.get("sha") != head
+        ):
+            raise _Refusal(
+                "the pull request's head changed; review a new promotion", retryable=False
+            )
+
     def _default_branch(self, repository: str, token: str) -> str:
         """The repository's default branch, read from GitHub rather than guessed."""
         status, body = self._api("GET", f"{API}/repos/{repository}", token, None)
@@ -285,8 +403,12 @@ class GitHubPullRequestTarget:
         branch: str,
         request: DeliveryRequest,
         token: str,
-    ) -> str:
-        """Create the draft PR, or adopt it when a previous attempt already did."""
+    ) -> tuple[str, bool]:
+        """Create the draft PR, or adopt it when a previous attempt already did.
+
+        Returns its URL and whether it is withheld (a draft). The adoption path asks GitHub for
+        the PR's own ``draft`` flag instead of assuming the one PPMA asked for.
+        """
         payload = {
             "title": request.title,
             "body": _pull_request_body(request),
@@ -297,7 +419,8 @@ class GitHubPullRequestTarget:
         status, body = self._api("POST", f"{API}/repos/{repository}/pulls", token, payload)
         url = body.get("html_url") if isinstance(body, Mapping) else None
         if status in (200, 201) and isinstance(url, str) and url:
-            return url
+            created = body.get("draft", True) if isinstance(body, Mapping) else True
+            return url, created is True
         if status == 422:
             existing = self._existing_pull_request(repository, owner, branch, token)
             if existing is not None:
@@ -311,8 +434,8 @@ class GitHubPullRequestTarget:
 
     def _existing_pull_request(
         self, repository: str, owner: str, branch: str, token: str
-    ) -> str | None:
-        """An open PR whose head is ``branch``, if one already exists."""
+    ) -> tuple[str, bool] | None:
+        """An open PR whose head is ``branch``, if one already exists, and whether it is a draft."""
         head = urllib.parse.quote(f"{owner}:{branch}", safe=":")
         status, body = self._api(
             "GET", f"{API}/repos/{repository}/pulls?state=open&head={head}", token, None
@@ -322,8 +445,27 @@ class GitHubPullRequestTarget:
         found = body if isinstance(body, list) else []
         for item in found:
             if isinstance(item, dict) and isinstance(item.get("html_url"), str):
-                return str(item["html_url"])
+                return str(item["html_url"]), item.get("draft") is not False
         return None
+
+
+_PULL_REQUEST = re.compile(r"https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]*)")
+
+
+def _pull_request_url(url: str) -> tuple[str, str] | None:
+    """``https://github.com/owner/name/pull/9`` -> ``("owner/name", "9")``, else ``None``."""
+    match = _PULL_REQUEST.fullmatch(url)
+    return (match.group(1), match.group(2)) if match else None
+
+
+def _graphql_reason(body: Any) -> str:
+    """The first message in a GraphQL error body, or a neutral phrase; data is never executed."""
+    errors = body.get("errors") if isinstance(body, Mapping) else None
+    if isinstance(errors, list) and errors and isinstance(errors[0], Mapping):
+        message = errors[0].get("message")
+        if isinstance(message, str) and message:
+            return message
+    return "no reason given"
 
 
 def _parse_target(target: str) -> tuple[str, str | None]:

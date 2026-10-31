@@ -15,6 +15,10 @@ Three properties are deliberate:
 * The record is the idempotency key. The delivery id is derived from the dispatch and target,
   so a repeated request returns the succeeded record instead of opening a second pull request,
   and a crash between the external write and the state commit retries into the same branch.
+* Activation is the owner's. A target may publish an artifact without activating it — a draft
+  pull request starts no CI — by reporting it as withheld; this service records that and applies
+  the owner's policy for the scheme, ``ask`` unless the owner named another. Activation is a
+  separate committed fact, so a failed promotion never rewrites a succeeded delivery.
 """
 
 from __future__ import annotations
@@ -29,7 +33,15 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Protocol
 
-from ppma.common.delivery import DeliveryRequest, DeliveryTarget
+from ppma.common.delivery import (
+    DeliveryRequest,
+    DeliveryTarget,
+    PromotableDelivery,
+    PromotionPolicy,
+    PromotionReceipt,
+    PromotionRequest,
+    Withheld,
+)
 from ppma.core import records
 from ppma.core.artifacts import MissionArtifacts
 from ppma.core.commit import MissionCommitted
@@ -40,6 +52,7 @@ from ppma.core.delivery import (
     MAX_TITLE_CHARS,
     DeliveryRecord,
     DeliveryState,
+    PromotionState,
     delivery_key,
     parse_delivery_record,
 )
@@ -90,11 +103,16 @@ class OutboundDelivery:
         committer: DeliveryCommitter,
         targets: Mapping[str, DeliveryTarget],
         *,
+        promotions: Mapping[str, PromotionPolicy] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._state = state
         self._committer = committer
         self._targets = dict(targets)
+        # Every scheme the owner did not name asks; activation is outward-facing by default.
+        self._promotions = {
+            scheme: PromotionPolicy(policy) for scheme, policy in (promotions or {}).items()
+        }
         self._artifacts = MissionArtifacts(state, files)
         self._clock = clock
         self._locks: dict[str, asyncio.Lock] = {}
@@ -134,6 +152,13 @@ class OutboundDelivery:
             if existing is not None and existing.state is DeliveryState.SUCCEEDED:
                 if existing.update_of != update_of:
                     raise ValueError("this dispatch was already delivered to another publication")
+                if (
+                    existing.promotion is PromotionState.PENDING
+                    and self._promotion_policy(existing.target) is PromotionPolicy.AUTO
+                ):
+                    # An auto promotion that never committed (a crash between the delivery and
+                    # its activation) is finished by the next confirmed request.
+                    return await self._promote(existing)
                 return existing
             if existing is not None and existing.update_of != update_of:
                 raise ValueError("a retry cannot change the publication being updated")
@@ -215,6 +240,8 @@ class OutboundDelivery:
                     return await self._failed(
                         record, "the target reported success without a URL", retryable=False
                     )
+                policy = self._promotion_policy(target)
+                withheld = receipt.withheld
                 updated = record.model_copy(
                     update={
                         "state": DeliveryState.SUCCEEDED,
@@ -223,13 +250,97 @@ class OutboundDelivery:
                         "error": None,
                         "retryable": False,
                         "updated_at": self._clock(),
+                        "promotion": _withheld_promotion(withheld, policy),
+                        "promotion_kind": withheld.kind if withheld is not None else None,
+                        "promotion_head": withheld.expected_head if withheld is not None else None,
+                        "promotion_url": None,
+                        "promotion_error": None,
+                        "promotion_at": None,
                     }
                 )
                 await self._commit(updated, trigger="delivery.result")
+                if withheld is not None and policy is PromotionPolicy.AUTO:
+                    # Activation runs after the delivery commit: a crash in between leaves a
+                    # recorded pending promotion the owner route can finish, never an
+                    # unrecorded external write.
+                    return await self._promote(updated)
                 return updated
             return await self._failed(
                 record, receipt.message or "the target refused the delivery", receipt.retryable
             )
+
+    async def promote(self, space: str, delivery_id: str) -> DeliveryRecord:
+        """Activate one withheld publication the owner's policy left pending (#2211).
+
+        ``ValueError`` names a refusal before any external write: an unknown delivery, one that
+        has not succeeded, one that published nothing withheld, one the owner's policy keeps
+        withheld, or a target that cannot activate what it published.
+        """
+        key = delivery_key(delivery_id)
+        stored = await self._state.get(space, key)
+        if stored is None:
+            raise ValueError(f"no delivery {delivery_id!r} in this space")
+        record = parse_delivery_record(key, stored.value)
+        async with self._lock(record.delivery_id):
+            # Read again under the lock: a delivery or another promotion may have committed.
+            stored = await self._state.get(space, key)
+            if stored is None:
+                raise ValueError(f"no delivery {delivery_id!r} in this space")
+            return await self._promote(parse_delivery_record(key, stored.value))
+
+    async def _promote(self, record: DeliveryRecord) -> DeliveryRecord:
+        """Perform one promotion and commit its outcome; the delivery itself never changes."""
+        if record.state is not DeliveryState.SUCCEEDED:
+            raise ValueError("only a succeeded delivery can be promoted")
+        if record.promotion is PromotionState.PROMOTED:
+            return record
+        if record.promotion is PromotionState.SKIPPED:
+            raise ValueError("this delivery's target is set to never promote")
+        if record.promotion_kind is None or not record.url:
+            raise ValueError("this delivery published nothing withheld to promote")
+        adapter = self._adapter(record.target)
+        if not isinstance(adapter, PromotableDelivery):
+            raise ValueError(f"the {adapter.name} target cannot activate what it published")
+        request = PromotionRequest(
+            delivery_id=record.delivery_id,
+            space=record.space,
+            dispatch_id=record.dispatch_id,
+            target=record.target,
+            kind=record.promotion_kind,
+            url=record.url,
+            expected_head=record.promotion_head or record.commit,
+        )
+        try:
+            receipt = await adapter.promote(request)
+        except Exception as exc:  # a target must not leave a promotion unrecorded
+            logger.warning("promotion of %s raised", record.delivery_id, exc_info=exc)
+            receipt = PromotionReceipt(
+                ok=False, message=f"{type(exc).__name__}: {exc}", retryable=True
+            )
+        now = self._clock()
+        if receipt.ok:
+            updated = record.model_copy(
+                update={
+                    "promotion": PromotionState.PROMOTED,
+                    "promotion_error": None,
+                    "promotion_url": receipt.url or record.url,
+                    "promotion_at": now,
+                    "updated_at": now,
+                }
+            )
+        else:
+            updated = record.model_copy(
+                update={
+                    "promotion": PromotionState.FAILED,
+                    "promotion_error": (receipt.message or "the target refused the promotion")[
+                        :MAX_ERROR_CHARS
+                    ],
+                    "promotion_at": now,
+                    "updated_at": now,
+                }
+            )
+        await self._commit(updated, trigger="delivery.promotion")
+        return updated
 
     async def preview(
         self,
@@ -446,6 +557,10 @@ class OutboundDelivery:
             raise ValueError(f"unsupported delivery target {target!r}; supported: {supported}")
         return adapter
 
+    def _promotion_policy(self, target: str) -> PromotionPolicy:
+        """The owner's policy for the target's scheme; an unnamed scheme asks."""
+        return self._promotions.get(target.partition("://")[0], PromotionPolicy.ASK)
+
     async def _dispatch_repository(
         self, space: str, dispatch_id: str, adapter: DeliveryTarget, target: str
     ) -> str | None:
@@ -535,6 +650,13 @@ def delivery_branch(dispatch_id: str) -> str:
     """The remote branch one dispatch owns: stable, valid, and namespaced under PPMA."""
     safe = re.sub(r"[^A-Za-z0-9_-]", "-", dispatch_id).strip("-")[:64]
     return f"{BRANCH_PREFIX}{safe or 'workspace'}"
+
+
+def _withheld_promotion(withheld: Withheld | None, policy: PromotionPolicy) -> PromotionState:
+    """The state recorded for a fresh success: nothing to activate, asked, or skipped."""
+    if withheld is None:
+        return PromotionState.NONE
+    return PromotionState.SKIPPED if policy is PromotionPolicy.NEVER else PromotionState.PENDING
 
 
 def _canonical_target(target: str) -> str:
