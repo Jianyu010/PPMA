@@ -1464,3 +1464,177 @@ def test_listener_fd_unverifiable_is_not_classified_as_foreign(
     with monkeypatch.context() as patch:
         patch.setattr(os, "readlink", readlink)
         assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path) is None
+
+
+def _zone(source: str = "pinned", zone: str = "Asia/Shanghai") -> dict[str, Any]:
+    return {
+        "zone": zone,
+        "source": source,
+        "detected": "UTC",
+        "detected_at": None,
+        "pinned": zone if source == "pinned" else None,
+        "pinned_at": None,
+    }
+
+
+def test_a_saved_state_predicate_reads_the_owner_route_back(monkeypatch: Any) -> None:
+    """#1293: the panel's "saved" message is not proof; the route's value is."""
+    from tests.scenarios import gui_browser
+
+    seen: list[str] = []
+
+    def fake_read(origin: str, path: str) -> dict[str, Any]:
+        assert origin == "http://127.0.0.1:8765"
+        seen.append(path)
+        return _zone()
+
+    monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    gui_browser._check_local(
+        "http://127.0.0.1:8765", {"route": "timezone", "path": "source", "value": "pinned"}
+    )
+    assert seen == ["/_local/timezone"]
+
+
+def test_a_saved_state_predicate_names_the_value_it_found(monkeypatch: Any) -> None:
+    from tests.scenarios import gui_browser
+
+    monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: _zone(source="detected"))
+    spec = {"route": "timezone", "path": "source", "value": "pinned"}
+    with pytest.raises(
+        gui_browser.GuiLocalError, match="expected 'pinned', found 'detected'"
+    ) as up:
+        gui_browser._check_local("http://127.0.0.1:8765", spec)
+    assert up.value.predicate == spec
+    assert up.value.found == "detected"
+
+
+def test_a_saved_state_predicate_waits_for_the_put_it_follows(monkeypatch: Any) -> None:
+    """The click's PUT is still in flight when the step returns; the read polls for it."""
+    from tests.scenarios import gui_browser
+
+    documents = iter([_zone(source="detected"), _zone(source="detected"), _zone()])
+    monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: next(documents))
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    gui_browser._check_local(
+        "http://127.0.0.1:8765",
+        {"route": "timezone", "path": "source", "value": "pinned"},
+        wait=1.0,
+    )
+    assert next(documents, None) is None  # the poll stopped at the first matching read
+
+
+def test_a_boolean_saved_state_is_never_met_by_a_number() -> None:
+    """`True == 1` in Python: `pinned: true` must not be satisfied by the count 1."""
+    from tests.scenarios import gui_browser
+
+    assert gui_browser._matches(True, True)
+    assert not gui_browser._matches(True, 1)
+    assert not gui_browser._matches(1, True)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"route": "ledger", "path": "head", "value": 0},
+        {"route": "timezone", "path": "../status", "value": "pinned"},
+        {"route": "timezone", "path": "source", "value": ["pinned"]},
+        {"route": "timezone", "path": "source"},
+        {"route": "timezone", "path": "source", "value": "~("},
+    ],
+)
+def test_a_saved_state_predicate_refuses_anything_but_the_allowlist(spec: dict[str, Any]) -> None:
+    from tests.scenarios import gui_browser
+
+    with pytest.raises(GuiCaseError):
+        gui_browser._validate_local_spec(spec)
+
+
+def _fake_browser(monkeypatch: Any) -> None:
+    class Browser:
+        def __enter__(self) -> Browser:
+            return self
+
+        def __exit__(self, *_args: Any) -> None:
+            return None
+
+        @property
+        def chromium(self) -> Browser:
+            return self
+
+        def launch(self, **_kwargs: Any) -> Browser:
+            return self
+
+        def new_context(self, **_kwargs: Any) -> Browser:
+            return self
+
+        def add_init_script(self, *_args: Any) -> None:
+            return None
+
+        def route(self, *_args: Any) -> None:
+            return None
+
+        def route_web_socket(self, *_args: Any) -> None:
+            return None
+
+        def new_page(self) -> Browser:
+            return self
+
+        def goto(self, *_args: Any, **_kwargs: Any) -> Any:
+            return type("Response", (), {"ok": True})()
+
+        def get_by_role(self, *_args: Any, **_kwargs: Any) -> Browser:
+            return self
+
+        def click(self, **_kwargs: Any) -> None:
+            return None
+
+        def screenshot(self, *, path: str, full_page: bool) -> None:
+            Path(path).write_bytes(b"png")
+
+        def close(self) -> None:
+            return None
+
+    from tests.scenarios import gui_browser
+
+    monkeypatch.setattr(
+        gui_browser, "import_module", lambda _: SimpleNamespace(sync_playwright=Browser)
+    )
+
+
+def test_a_case_records_and_meets_its_saved_state_predicates(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    from tests.scenarios import gui_browser
+
+    _fake_browser(monkeypatch)
+    monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0, **_zone()})
+    spec = {"route": "timezone", "path": "source", "value": "pinned"}
+    case = {
+        "steps": [{"gui": {"action": "click", "role": "button", "name": "Save timezone"}}],
+        "predicates": [{"local": spec}],
+    }
+    result = gui_browser.run("http://127.0.0.1:8765", case, tmp_path)
+    assert result["status"] == "PASS"
+    assert result["case_ledger"] == []
+    assert result["case_local"] == [spec]
+    assert "failure" not in result
+
+
+def test_an_unmet_saved_state_predicate_is_its_own_failure(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    from tests.scenarios import gui_browser
+
+    _fake_browser(monkeypatch)
+    # A single read proves the failure; the real driver waits for a PUT that will never land.
+    monkeypatch.setattr(gui_browser, "_LOCAL_WAIT", 0.0)
+    monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0, **_zone("detected")})
+    spec = {"route": "timezone", "path": "source", "value": "pinned"}
+    case = {
+        "steps": [{"gui": {"action": "click", "role": "button", "name": "Save timezone"}}],
+        "predicates": [{"local": spec}],
+    }
+    result = gui_browser.run("http://127.0.0.1:8765", case, tmp_path)
+    assert result["status"] == "FAIL"
+    assert result["failure"] == {"kind": "local", "predicate": spec, "found": "detected"}
+    assert "local timezone/source" in result["error"]

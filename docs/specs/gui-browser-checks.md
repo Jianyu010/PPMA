@@ -121,6 +121,15 @@ than the pre-action baseline and no greater than the server head; an ignored
 `after` parameter or a restarted server therefore fails closed. Failed cases save `result.json`
 and, when a page exists, `failure.png` under the case results directory.
 
+The settings walk also reads saved state back (#1293). A `local` predicate names one key of
+`shapes.LOCAL_ROUTES` — `timezone` (`/_local/timezone`) or `proactivity`
+(`/_local/proactivity`) — plus a dotted path into that one document, so a case can read those
+two owner routes and nothing else. The driver polls the route to a deadline, because a preset
+click's `PUT` is still in flight when the step returns, and an unmet read is its own structured
+`failure` (`{"kind": "local", "predicate": …, "found": …}`), never a banner's word. Ledger
+predicates stay separate and are declared first: the broken-route negative still proves its
+`>=N` shortfall.
+
 The standalone CLI uses the canonical strict YAML loader and `Case` schema
 validator. Duplicate YAML keys, unknown fields, malformed steps and missing
 required predicates fail before the fake backend launches. Valid click/expect
