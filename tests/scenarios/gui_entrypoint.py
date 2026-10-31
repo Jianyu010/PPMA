@@ -31,13 +31,15 @@ def _digest(case: dict[str, Any]) -> str:
 
 def _verified(result: dict[str, Any], case: dict[str, Any], language: str) -> bool:
     """A bare PASS label without the executed case/ledger identity is not proof."""
-    predicates = [item["ledger"] for item in case["predicates"]]
+    predicates = [item["ledger"] for item in case["predicates"] if "ledger" in item]
+    saved = [item["local"] for item in case["predicates"] if "local" in item]
     cursor = result.get("ledger_after")
     return (
         result.get("status") == "PASS"
         and result.get("language") == language
         and result.get("case_sha256") == _digest(case)
         and result.get("case_ledger") == predicates
+        and result.get("case_local") == saved
         and type(cursor) is int
         and cursor >= 0
         and "error" not in result
@@ -59,7 +61,7 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         checked.backends != ["fake"]
         or checked.setup != {"profile": "fake", "ui": "web", "languages": ["en", "zh"]}
         or any(set(step) != {"gui"} and step != {"wait": "settled"} for step in checked.steps)
-        or any(set(predicate) != {"ledger"} for predicate in checked.predicates)
+        or any(set(predicate) not in ({"ledger"}, {"local"}) for predicate in checked.predicates)
     ):
         raise ValueError("unsupported GUI case contract")
     artifact_dir = context.get("artifact_dir")

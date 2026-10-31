@@ -352,6 +352,23 @@ class ReservoirTests(unittest.TestCase):
                 with pytest.raises(ValidationProblem, match="unknown keys"):
                     load_reservoir(self.root)
 
+    def test_a_saved_state_predicate_is_a_closed_shape(self) -> None:
+        """#1293: a `local` read names one allowlisted route and a dotted path into it."""
+        self._broken_case(
+            predicates=[{"local": {"route": "timezone", "path": "source", "value": "pinned"}}]
+        )
+        assert load_reservoir(self.root)
+        for predicate in (
+            {"local": {"route": "/_local/timezone", "path": "source", "value": "pinned"}},
+            {"local": {"route": "timezone", "path": "source", "value": ["pinned"]}},
+            {"local": {"route": "timezone", "path": "source"}},
+            {"local": {"route": "status", "path": "source", "value": "pinned"}},
+        ):
+            with self.subTest(predicate=predicate):
+                self._broken_case(predicates=[predicate])
+                with pytest.raises(ValidationProblem):
+                    load_reservoir(self.root)
+
     def test_a_manual_floor_is_not_met_by_an_automated_case(self) -> None:
         """§11.1 item 4: only a manual case meets a manual floor (#1506 F4)."""
         self._broken_scenario(floor="manual", floor_reason="Needs a real Windows desktop")

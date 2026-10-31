@@ -32,7 +32,8 @@ def _result(case: dict[str, Any], language: str) -> dict[str, Any]:
                 "utf-8"
             )
         ).hexdigest(),
-        "case_ledger": [item["ledger"] for item in case["predicates"]],
+        "case_ledger": [item["ledger"] for item in case["predicates"] if "ledger" in item],
+        "case_local": [item["local"] for item in case["predicates"] if "local" in item],
     }
 
 
@@ -82,7 +83,7 @@ def test_two_real_case_reports_required_for_observed_pass(
     assert all(receipt["steps"] + receipt["predicates"])
 
 
-@pytest.mark.parametrize("mutation", ["language", "digest", "ledger", "cursor", "failed"])
+@pytest.mark.parametrize("mutation", ["language", "digest", "ledger", "local", "cursor", "failed"])
 def test_corrupt_or_failed_second_locale_never_passes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mutation: str
 ) -> None:
@@ -94,6 +95,8 @@ def test_corrupt_or_failed_second_locale_never_passes(
         bad["case_sha256"] = "0" * 64
     elif mutation == "ledger":
         bad["case_ledger"] = []
+    elif mutation == "local":
+        bad["case_local"] = [{"route": "timezone", "path": "source", "value": "pinned"}]
     elif mutation == "cursor":
         bad["ledger_after"] = True
     else:
@@ -101,6 +104,26 @@ def test_corrupt_or_failed_second_locale_never_passes(
     visited = _fake(monkeypatch, [_result(case, "en"), bad])
     receipt = gui_entrypoint.run_case(case, _context(tmp_path))
     assert visited == ["en", "zh"]
+    assert receipt["hard_invariants"] is False
+    assert not any(receipt["steps"] + receipt["predicates"])
+
+
+def test_the_saved_settings_case_must_report_the_routes_it_read_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1293: the settings walk's `local` reads are part of the receipt, not decoration."""
+    path = Path(__file__).parent / "gui-controls/cases/settings-controls/case.yaml"
+    case = Case.model_validate(_read_yaml(path)).model_dump(mode="json", exclude_none=True)
+    assert _result(case, "en")["case_local"]
+    _fake(monkeypatch, [_result(case, "en"), _result(case, "zh")])
+    receipt = gui_entrypoint.run_case(case, _context(tmp_path))
+    assert receipt["hard_invariants"] is True
+
+    # A driver that ran the case but never read the routes back cannot report PASS.
+    dropped = _result(case, "zh")
+    dropped["case_local"] = []
+    _fake(monkeypatch, [_result(case, "en"), dropped])
+    receipt = gui_entrypoint.run_case(case, _context(tmp_path))
     assert receipt["hard_invariants"] is False
     assert not any(receipt["steps"] + receipt["predicates"])
 

@@ -24,6 +24,7 @@ UPSTREAM_METHODS = frozenset({"GET", "POST", "PATCH", "PUT", "DELETE"})
 PREDICATE_KINDS = frozenset(
     {
         "ledger",
+        "local",
         "feed",
         "app_received",
         "surface",
@@ -36,6 +37,10 @@ PREDICATE_KINDS = frozenset(
         "upstream",
     }
 )
+# The only owner-local routes a GUI case may read back as saved state (#1293): the zone PPMA
+# writes times in, and how readily it acts on its own. A case names one of these keys, never a
+# path, so it cannot read any other owner route.
+LOCAL_ROUTES = {"timezone": "/_local/timezone", "proactivity": "/_local/proactivity"}
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
 COUNT_RE = re.compile(r"^(?:>=|<=|>|<|==)?\d+$")
 
@@ -125,14 +130,30 @@ def validate_step(kind: str, value: Any) -> None:
 def validate_predicate(kind: str, value: Any) -> None:
     """Raise ``ShapeError`` when a predicate is malformed.
 
-    Only the two wrappers and ``status``/``artifact`` carry a closed structure here; the other
-    kinds are checked for their name. Predicates nested in ``absent`` or ``order`` go through
-    this same function, so an unknown kind or a malformed ``status`` cannot hide inside a
-    wrapper (#1506 F3).
+    Only the two wrappers and ``status``/``local``/``artifact`` carry a closed structure here;
+    the other kinds are checked for their name. Predicates nested in ``absent`` or ``order`` go
+    through this same function, so an unknown kind or a malformed ``status`` cannot hide inside
+    a wrapper (#1506 F3).
     """
     if kind not in PREDICATE_KINDS:
         raise ShapeError(f"predicate kind must be one of {sorted(PREDICATE_KINDS)}")
-    if kind in {"status", "missions"}:
+    if kind == "local":
+        # A saved-state read (#1293): a GUI control's click has to survive as the owner route's
+        # new value, not merely as a label that happened to render. The route is a key of
+        # ``LOCAL_ROUTES`` and the path a dotted walk into its JSON, so the predicate can only
+        # ever read those two documents.
+        predicate = _mapping("local", value, {"route", "path", "value"}, set())
+        _choice("local", "route", predicate["route"], frozenset(LOCAL_ROUTES))
+        if not isinstance(predicate["path"], str) or not DOTTED_PATH_RE.fullmatch(
+            predicate["path"]
+        ):
+            raise ShapeError("local path must be a dotted path into the saved-state route")
+        expected = predicate["value"]
+        if isinstance(expected, str) and expected.startswith("~"):
+            _regex("local", expected[1:])
+        elif expected is not None and not isinstance(expected, (str, int, float, bool)):
+            raise ShapeError("local value must be a scalar, null or a ~regex")
+    elif kind in {"status", "missions"}:
         predicate = _mapping("status", value, {"path", "value"}, set())
         if not isinstance(predicate["path"], str) or not DOTTED_PATH_RE.match(predicate["path"]):
             raise ShapeError("status path must be a dotted path into /_local/status")

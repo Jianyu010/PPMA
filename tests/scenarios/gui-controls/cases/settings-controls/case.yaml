@@ -32,6 +32,10 @@ steps:
   - gui: {action: expect, role: radio, name: {en: "Always use one timezone PPMA keeps it, wherever this computer is.", zh: "固定使用一个时区 无论电脑在哪里，PPMA 都用这个时区。"}}
   - gui: {action: check, role: radio, name: {en: "Always use one timezone PPMA keeps it, wherever this computer is.", zh: "固定使用一个时区 无论电脑在哪里，PPMA 都用这个时区。"}}
   - gui: {action: expect, role: combobox, name: {en: "Timezone to use", zh: "要使用的时区"}}
+  # Choosing a zone and saving it must reach the owner route, not only redraw the message: the
+  # `local` predicate below reads /_local/timezone back and requires source=pinned (#1293).
+  - gui: {action: select, role: combobox, name: {en: "Timezone to use", zh: "要使用的时区"}, value: "Asia/Shanghai"}
+  - gui: {action: click, role: button, name: {en: "Save timezone", zh: "保存时区"}}
   - gui: {action: click, role: button, name: {en: "Back to General", zh: "返回通用"}}
   - gui: {action: expect, role: dialog, name: {en: General, zh: 通用}}
   # Language page: choosing a language reloads the app, so the radios are asserted but not
@@ -65,6 +69,8 @@ steps:
   - gui: {action: expect, role: button, name: {en: Balanced, zh: 适中}}
   - gui: {action: expect, role: textbox, name: {en: "Quiet hours start", zh: "安静时段开始"}}
   - gui: {action: expect, role: spinbutton, name: {en: "Daily interruption limit", zh: "每日打扰上限"}}
+  # A preset commits at once (the dial's own PUT); the route must then report the stop it named.
+  - gui: {action: click, role: button, name: {en: Eager, zh: 全力}}
   - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
   # Backup and export: the export control and its unencrypted-copy warning live here.
   - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
@@ -96,6 +102,13 @@ steps:
   - gui: {action: click, role: button, name: {en: Ask, zh: 提交}}
   - wait: settled
 predicates:
+  # The ledger leads deliberately: the broken-route negative must name this count shortfall,
+  # and it is the only predicate that can prove a request never reached PPMA (#1293).
   - ledger: {kind: event, type: user.request, count: ">=1"}
+  # Saved state, read back from the owner routes after the walk (#1293): the page said the zone
+  # was saved and the dial moved, so the routes must now hold exactly that.
+  - local: {route: timezone, path: source, value: pinned}
+  - local: {route: timezone, path: zone, value: "Asia/Shanghai"}
+  - local: {route: proactivity, path: level, value: eager}
 source_tests: [tests/api/test_gui.py, tests/api/test_gui_auth.py, tests/scenarios/test_gui_entrypoint.py]
 entrypoint: tests/scenarios/gui_entrypoint.py::run_case

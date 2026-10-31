@@ -27,6 +27,11 @@ from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 _MAX_OWNER_RESPONSE = 16 * 1024 * 1024  # A bounded ledger read, never a proxy or redirect.
+# A saved-state read follows a click whose PUT is still in flight, so it polls: the panel
+# redraws and commits asynchronously, and a single read would race the request it just sent.
+_LOCAL_WAIT = 10.0
+_LOCAL_POLL = 0.25
+_MISSING = object()
 
 _ALLOWED_ROLES = frozenset(
     {
@@ -65,6 +70,24 @@ class GuiLedgerError(GuiCaseError):
         )
         self.predicate = {key: spec[key] for key in ("kind", "type", "count")}
         self.found = found
+
+
+class GuiLocalError(GuiCaseError):
+    """An owner route does not hold the value the case's interaction should have saved.
+
+    The structured spec travels with the exception for the same reason a ledger failure does:
+    the artifact must prove *which* saved-state read failed and what it held instead (#1293).
+    """
+
+    def __init__(self, spec: dict[str, Any], found: Any) -> None:
+        # Render the missing sentinel as text: an object repr would put a memory address in
+        # the artifact's error and disagree with the structured `found` field.
+        shown = _scalar(found)
+        super().__init__(
+            f"local {spec['route']}/{spec['path']}: expected {spec['value']!r}, found {shown!r}"
+        )
+        self.predicate = {key: spec[key] for key in ("route", "path", "value")}
+        self.found = shown
 
 
 def _origin(base_url: str) -> str:
@@ -248,20 +271,105 @@ def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
         raise GuiLedgerError(spec, found)
 
 
-def _first_unmet(origin: str, predicates: Any, cursor: Any) -> GuiLedgerError | None:
+def _validate_local_spec(spec: Any) -> tuple[str, str, Any]:
+    """Accept only a fully specified ``{route, path, value}`` saved-state predicate.
+
+    ``route`` is a key of :data:`shapes.LOCAL_ROUTES`, never a path: the driver can read the
+    timezone and proactivity documents and nothing else. ``path`` is a dotted walk into the
+    returned JSON, and ``value`` a scalar, ``null`` or a ``~regex`` on the text found there.
+    """
+    # Imported here, not at module scope: this file is also run directly as a script, and only
+    # ``main`` knows where the checked-out repository root is at that point.
+    from tests.scenarios.shapes import DOTTED_PATH_RE, LOCAL_ROUTES
+
+    if not isinstance(spec, dict) or set(spec) != {"route", "path", "value"}:
+        raise GuiCaseError("local predicate must declare route, path and value")
+    route, path = spec["route"], spec["path"]
+    if not isinstance(route, str) or route not in LOCAL_ROUTES:
+        raise GuiCaseError(f"local route must be one of {sorted(LOCAL_ROUTES)}")
+    if not isinstance(path, str) or not DOTTED_PATH_RE.fullmatch(path):
+        raise GuiCaseError("local path must be a dotted path into the saved-state route")
+    expected = spec["value"]
+    if isinstance(expected, str) and expected.startswith("~"):
+        # Same rule as `shapes._regex`: an empty pattern is refused, not compiled.
+        if len(expected) == 1:
+            raise GuiCaseError("local pattern must be a nonempty string")
+        try:
+            re.compile(expected[1:])
+        except re.error as exc:
+            raise GuiCaseError(f"local pattern does not compile: {exc}") from exc
+    elif expected is not None and not isinstance(expected, str | int | float):
+        # A boolean is a scalar here; `_matches` still refuses `True == 1`.
+        raise GuiCaseError("local value must be a scalar, null or a ~regex")
+    return LOCAL_ROUTES[route], path, expected
+
+
+def _scalar(value: Any) -> Any:
+    """A JSON-safe rendering of what a route held: the value itself, or its type's name."""
+    if value is _MISSING:
+        return "<missing>"
+    if value is None or isinstance(value, str | int | float):
+        return value
+    return type(value).__name__
+
+
+def _at(document: Any, path: str) -> Any:
+    """The value at a dotted ``path`` in ``document``, or ``_MISSING`` when it is absent."""
+    current = document
+    for key in path.split("."):
+        if not isinstance(current, dict) or key not in current:
+            return _MISSING
+        current = current[key]
+    return current
+
+
+def _matches(expected: Any, actual: Any) -> bool:
+    """Whether the route's value is what the case asked for (a ``~regex`` matches text)."""
+    if isinstance(expected, str) and expected.startswith("~"):
+        return isinstance(actual, str) and re.search(expected[1:], actual) is not None
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        # `True == 1` in Python: a boolean predicate must never be met by a number.
+        return isinstance(expected, bool) and isinstance(actual, bool) and expected is actual
+    return bool(actual == expected)
+
+
+def _check_local(origin: str, spec: Any, *, wait: float = 0.0) -> None:
+    """Read the owner route back and require the saved value; poll briefly when it is in flight."""
+    route, path, expected = _validate_local_spec(spec)
+    deadline = time.monotonic() + wait
+    while True:
+        found = _at(_read_json(origin, route), path)
+        if found is not _MISSING and _matches(expected, found):
+            return
+        if time.monotonic() >= deadline:
+            raise GuiLocalError(spec, found)
+        time.sleep(_LOCAL_POLL)
+
+
+def _first_unmet(
+    origin: str, predicates: Any, cursor: Any
+) -> GuiLedgerError | GuiLocalError | None:
     """The first declared predicate a failed run left unmet, or ``None`` when all are met.
 
     A step can fail *because* an earlier request never reached PPMA — the broken-route
     negative denies it — so the missing control cannot name the proof while the ledger
     predicate can (#1293). Diagnosing must never replace the original failure, so any
-    other error in the ledger read answers ``None``.
+    other error in an evidence read answers ``None``. The saved-state reads are single-shot
+    here: a failed facade is not retried, it is reported.
     """
     if not isinstance(cursor, int) or isinstance(cursor, bool) or not isinstance(predicates, list):
         return None
     for predicate in predicates:
+        if not isinstance(predicate, dict):
+            return None
         try:
-            _check_ledger(origin, predicate["ledger"], after=cursor)
-        except GuiLedgerError as missed:
+            if "ledger" in predicate:
+                _check_ledger(origin, predicate["ledger"], after=cursor)
+            elif "local" in predicate:
+                _check_local(origin, predicate["local"])
+            else:
+                return None
+        except (GuiLedgerError, GuiLocalError) as missed:
             return missed
         except Exception:
             return None
@@ -286,14 +394,14 @@ def _denied_route_unmet(
     error: BaseException,
     predicates: Any,
     cursor: Any,
-) -> GuiLedgerError | None:
+) -> GuiLedgerError | GuiLocalError | None:
     """The unmet predicate that a *denied* request route left behind, or ``None``.
 
     Only the case's own control step timing out after the route was actually intercepted
     counts: the denial starves the page of the request that produces the next control, and
-    the ledger predicate is then the proof. A browser crash, a settle failure, a ledger read
-    error or an unseeded step is a different failure — labeling any of those "ledger" would
-    turn a flaky run into verified negative evidence (#1293 F1).
+    the ledger predicate is then the proof. A browser crash, a settle failure, an evidence
+    read error or an unseeded step is a different failure — labeling any of those "ledger"
+    would turn a flaky run into verified negative evidence (#1293 F1).
     """
     if not deny_request_route or denied_hits <= 0:
         return None
@@ -419,12 +527,20 @@ def run(
                 if not isinstance(predicates, list) or not predicates:
                     raise GuiCaseError("case must declare nonempty predicates")
                 for predicate in predicates:
-                    if not isinstance(predicate, dict) or set(predicate) != {"ledger"}:
-                        raise GuiCaseError("GUI runner currently supports ledger predicates only")
-                    _validate_ledger_spec(predicate["ledger"])
+                    if not isinstance(predicate, dict) or len(predicate) != 1:
+                        raise GuiCaseError("each predicate must name exactly one kind")
+                    if "ledger" in predicate:
+                        _validate_ledger_spec(predicate["ledger"])
+                    elif "local" in predicate:
+                        _validate_local_spec(predicate["local"])
+                    else:
+                        raise GuiCaseError("a GUI case may declare ledger or local predicates")
                 # The artifact names the predicates this run selected, so a failure can be
                 # checked against the case that actually ran rather than free text (#1461 F5).
-                outcome["case_ledger"] = [predicate["ledger"] for predicate in predicates]
+                # Ledger and saved-state reads stay in separate lists: the broken-route report
+                # proves a ledger shortfall, and a local spec has no count to be short of.
+                outcome["case_ledger"] = [item["ledger"] for item in predicates if "ledger" in item]
+                outcome["case_local"] = [item["local"] for item in predicates if "local" in item]
                 for step in steps:
                     if not isinstance(step, dict) or len(step) != 1:
                         raise GuiCaseError("each scenario step must contain one operation")
@@ -444,14 +560,17 @@ def run(
                 # Past the steps: a predicate failure is its own evidence, never a step's.
                 current_step = None
                 for predicate in predicates:
-                    _check_ledger(origin, predicate["ledger"], after=cursor)
+                    if "ledger" in predicate:
+                        _check_ledger(origin, predicate["ledger"], after=cursor)
+                    else:
+                        _check_local(origin, predicate["local"], wait=_LOCAL_WAIT)
                 outcome["status"] = "PASS"
             except Exception as original_error:
                 # Preserve the first failure if cleanup raises a second exception.
                 outcome["error"] = f"{type(original_error).__name__}: {original_error}"
                 unmet = (
                     original_error
-                    if isinstance(original_error, GuiLedgerError)
+                    if isinstance(original_error, (GuiLedgerError, GuiLocalError))
                     else _denied_route_unmet(
                         origin,
                         deny_request_route=deny_request_route,
@@ -463,8 +582,9 @@ def run(
                     )
                 )
                 if unmet is not None:
+                    kind = "local" if isinstance(unmet, GuiLocalError) else "ledger"
                     outcome["failure"] = {
-                        "kind": "ledger",
+                        "kind": kind,
                         "predicate": unmet.predicate,
                         "found": unmet.found,
                     }
