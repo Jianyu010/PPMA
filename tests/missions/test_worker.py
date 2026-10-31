@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import suppress
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -162,6 +163,33 @@ async def test_failure_after_progress_keeps_the_diagnostic(tmp_path: Path) -> No
     assert "RuntimeError: provider timeout" in result.log
     assert "engine=claude-code:test-model; phase=tool" in result.log
     assert "tool_calls=2; tool_results=1" in result.log
+
+
+@pytest.mark.anyio
+async def test_in_band_failure_keeps_the_diagnostic(tmp_path: Path) -> None:
+    """A harness may report failure as a result instead of raising (review F8).
+
+    ``MissionHarness`` turns typed inference failures into a FAILED ``DispatchResult``, so
+    neither ``except`` branch in the worker runs and the evidence would otherwise be lost.
+    """
+
+    class InBandFailingHarness:
+        name = "claude-code"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            assert envelope.progress is not None
+            envelope.progress.engine = "claude-code:test-model"
+            envelope.progress.phase = "assistant"
+            envelope.progress.tool_calls = 1
+            envelope.progress.tool_results = 0
+            return replace(_result(), outcome=DispatchOutcome.FAILED, log="provider error")
+
+    result = await run_dispatch(InBandFailingHarness(), _envelope(tmp_path))
+    assert result.outcome is DispatchOutcome.FAILED
+    assert result.log.startswith("provider error")
+    assert "engine=claude-code:test-model; phase=assistant" in result.log
+    assert "tool_calls=1; tool_results=0" in result.log
+    assert "not proof of completion or tool availability" in result.log
 
 
 def test_run_dispatch_harness_sleeping_past_budget_is_timed_out(tmp_path: Path) -> None:

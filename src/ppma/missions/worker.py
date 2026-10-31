@@ -301,6 +301,16 @@ async def run_dispatch(
             f"{type(exc).__name__}: {exc}; " + progress.diagnostic(),
             clock(),
         )
+    if result.outcome in (DispatchOutcome.FAILED, DispatchOutcome.TIMED_OUT):
+        # A harness may report failure in-band instead of raising (MissionHarness turns typed
+        # inference failures into a FAILED result), so the branches above never see it: retain
+        # the same content-free evidence here rather than discarding what the attempt observed.
+        diagnostic = progress.diagnostic()
+        if diagnostic not in result.log:
+            result = replace(
+                result,
+                log=f"{result.log}; {diagnostic}" if result.log else diagnostic,
+            )
     if result.dispatch_id != envelope.dispatch_id:
         return _failure(
             harness.name,
