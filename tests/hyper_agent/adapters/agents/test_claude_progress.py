@@ -6,6 +6,12 @@ from ppma.hyper_agent.adapters.agents.claude_code import _Transcript
 from ppma.hyper_agent.ports.types import ExecutionProgress
 
 
+def test_an_engine_that_reports_no_counts_says_so() -> None:
+    progress = ExecutionProgress()
+    assert "tool_calls=not reported by this engine" in progress.diagnostic()
+    assert "tool_results=not reported by this engine" in progress.diagnostic()
+
+
 def test_progress_distinguishes_model_waiting_from_tool_execution() -> None:
     progress = ExecutionProgress()
     transcript = _Transcript(progress)

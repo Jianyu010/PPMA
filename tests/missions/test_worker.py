@@ -121,6 +121,9 @@ async def test_outer_timeout_retains_attempt_progress_after_cancellation(tmp_pat
             assert envelope.progress is not None
             envelope.progress.engine = "claude-code:test-model"
             envelope.progress.phase = "thinking"
+            # An instrumented engine: zero is observed, not unknown (review F1).
+            envelope.progress.tool_calls = 0
+            envelope.progress.tool_results = 0
             observed.set()
             try:
                 await asyncio.Event().wait()
@@ -139,6 +142,26 @@ async def test_outer_timeout_retains_attempt_progress_after_cancellation(tmp_pat
     assert "not proof of completion or tool availability" in result.log
     assert not result.artifacts
     assert result.proposed_delta is None
+
+
+@pytest.mark.anyio
+async def test_failure_after_progress_keeps_the_diagnostic(tmp_path: Path) -> None:
+    class FailingHarness:
+        name = "claude-code"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            assert envelope.progress is not None
+            envelope.progress.engine = "claude-code:test-model"
+            envelope.progress.phase = "tool"
+            envelope.progress.tool_calls = 2
+            envelope.progress.tool_results = 1
+            raise RuntimeError("provider timeout")
+
+    result = await run_dispatch(FailingHarness(), _envelope(tmp_path))
+    assert result.outcome is DispatchOutcome.FAILED
+    assert "RuntimeError: provider timeout" in result.log
+    assert "engine=claude-code:test-model; phase=tool" in result.log
+    assert "tool_calls=2; tool_results=1" in result.log
 
 
 def test_run_dispatch_harness_sleeping_past_budget_is_timed_out(tmp_path: Path) -> None:

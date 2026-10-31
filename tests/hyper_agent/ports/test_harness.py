@@ -1,6 +1,7 @@
 """The ``Harness`` port: a structural Protocol any mission runner satisfies."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from ppma.hyper_agent.ports import (
     Usage,
 )
 from ppma.hyper_agent.ports.harness import live_input_of
+from ppma.hyper_agent.ports.types import ExecutionProgress
 
 
 class _StubHarness:
@@ -55,6 +57,23 @@ def test_harness_protocol_runs(tmp_path: Path) -> None:
     result = asyncio.run(use_harness(_StubHarness(), envelope))
     assert result.dispatch_id == "j1"
     assert result.outcome is DispatchOutcome.COMPLETED
+
+
+def test_progress_is_diagnostics_not_envelope_identity(tmp_path: Path) -> None:
+    envelope = DispatchEnvelope(
+        dispatch_id="j1",
+        goal="goal",
+        completion_criteria=("c",),
+        context=(),
+        tool_scope=(),
+        budget=Budget(max_wall_seconds=60),
+        deadline=None,
+        stop_conditions=(),
+        workspace=tmp_path,
+    )
+    running = replace(envelope, progress=ExecutionProgress())
+    assert running == envelope
+    assert hash(running) == hash(envelope)
 
 
 def test_the_cores_framing_and_answer_shape_ride_on_the_envelope(tmp_path: Path) -> None:

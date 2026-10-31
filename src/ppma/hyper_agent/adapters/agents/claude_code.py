@@ -597,6 +597,10 @@ class _Transcript:
 
     def __init__(self, progress: ExecutionProgress | None = None) -> None:
         self._progress = progress
+        if progress is not None:
+            # This engine reports counts: from here a zero means observed none, not unknown.
+            progress.tool_calls = 0
+            progress.tool_results = 0
         self.result: Mapping[str, Any] | None = None
         self.reads: dict[str, str] = {}
         self.failed: set[str] = set()
@@ -632,10 +636,10 @@ class _Transcript:
                 progress.phase = "assistant"
             for block in _content_blocks(event):
                 if block.get("type") == "tool_use":
-                    progress.tool_calls += 1
+                    progress.tool_calls = (progress.tool_calls or 0) + 1
                     progress.phase = "tool"
                 elif block.get("type") == "tool_result":
-                    progress.tool_results += 1
+                    progress.tool_results = (progress.tool_results or 0) + 1
         if _is_result(event):
             if self._progress is not None:
                 self._progress.phase = "result"

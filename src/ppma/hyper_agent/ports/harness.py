@@ -7,7 +7,7 @@ the Epistemic Core reviews it (AGENTS.md invariant 4: agents propose, never comm
 
 import inspect
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -93,8 +93,12 @@ class DispatchEnvelope:
     ask's instructions and adds no task or domain text of its own; a harness may append a
     statement of its own sandbox or tools (``WorkspaceHarness`` adds the workspace rule). Empty:
     the Core supplied no framing, and a harness fails the dispatch closed rather than invent one."""
-    progress: ExecutionProgress | None = None
-    """Worker-owned transport observations, shared with the harness for timeout diagnostics."""
+    progress: ExecutionProgress | None = field(default=None, compare=False, repr=False)
+    """Worker-owned transport observations, shared with the harness for timeout diagnostics.
+
+    Excluded from equality, ``repr`` and the frozen dataclass's hash: the value is mutable
+    diagnostics, not part of the envelope's identity, and hashing it would make every
+    ``DispatchEnvelope`` unhashable once a run attaches it (review F3)."""
     answer_schema: Mapping[str, Any] | None = None
     """The Core's JSON-schema answer contract for this mission (ADR-0028 decision 4, #763): the
     ``ports.mission.MissionAnswer`` shape, advertised to the engine so it answers in that shape.

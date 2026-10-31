@@ -24,16 +24,24 @@ class ExecutionProgress:
 
     engine: str | None = None
     phase: Literal["starting", "connected", "thinking", "assistant", "tool", "result"] = "starting"
-    tool_calls: int = 0
-    tool_results: int = 0
+    tool_calls: int | None = None
+    """Calls the engine reported. ``None``: this engine reports no counts, so a zero is unknown."""
+    tool_results: int | None = None
+    """Results the engine reported. ``None``: no instrument, so a zero is unknown."""
 
     def diagnostic(self) -> str:
         """Render content-free observations from the attempt that actually ran."""
         return (
             f"execution progress: engine={self.engine or 'unknown'}; phase={self.phase}; "
-            f"tool_calls={self.tool_calls}; tool_results={self.tool_results}; "
+            f"tool_calls={_reported(self.tool_calls)}; "
+            f"tool_results={_reported(self.tool_results)}; "
             "observations only, not proof of completion or tool availability"
         )
+
+
+def _reported(count: int | None) -> str:
+    """An observed count, or that this engine reports none — never a borrowed zero."""
+    return "not reported by this engine" if count is None else str(count)
 
 
 @dataclass(frozen=True, slots=True)

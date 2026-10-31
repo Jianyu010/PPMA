@@ -296,7 +296,9 @@ async def run_dispatch(
             harness.name,
             envelope.dispatch_id,
             DispatchOutcome.FAILED,
-            f"{type(exc).__name__}: {exc}",
+            # Content-free, so it is safe on every failure: an engine's own bound firing
+            # (TransientInferenceError) otherwise drops the progress the worker retained.
+            f"{type(exc).__name__}: {exc}; " + progress.diagnostic(),
             clock(),
         )
     if result.dispatch_id != envelope.dispatch_id:
