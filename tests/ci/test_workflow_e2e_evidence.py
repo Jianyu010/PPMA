@@ -220,6 +220,7 @@ def test_preinstalled_oasdiff_requires_pinned_version(tmp_path: Path) -> None:
         assert (result.returncode == 0) is accepted, (reported, result.stderr)
         assert marker.exists() is (not accepted), reported
 
+
 def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
     root = WORKFLOW.parents[2]
     nightly = (root / ".github/workflows/nightly.yml").read_text(encoding="utf-8")
