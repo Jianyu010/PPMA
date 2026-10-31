@@ -965,7 +965,7 @@ class CadenceLaneTests(unittest.TestCase):
 
     def _run_guard(self, report: Any, sha: str = SHA) -> subprocess.CompletedProcess[str]:
         # Exercise the exact embedded workflow guard, not a reimplementation.
-        embedded = self.job.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+        embedded = self.job.split("python3 -I - <<'GUARD'\n", 1)[1].split("\n          GUARD", 1)[0]
         lane = self.root / "release-matrix"
         lane.mkdir(exist_ok=True)
         (lane / "report.json").write_text(json.dumps(report), encoding="utf-8")
@@ -986,7 +986,10 @@ class CadenceLaneTests(unittest.TestCase):
 
     def test_the_lane_publishes_the_candidate_report_without_gating(self) -> None:
         assert "continue-on-error: true" in self.job
-        assert '--candidate "$CANDIDATE_SHA"' in self.job
+        # The candidate SHA reaches the reader through the isolated runner, and the runner
+        # adds back only the directory the fetched files were written to.
+        assert "\"$CANDIDATE_SHA\" <<'RUN'" in self.job
+        assert '"--candidate", sys.argv[2]' in self.job
         assert "needs: [audit, candidate-inputs]" in self.job
         # The run identity keeps a re-run of the same candidate from colliding, and a
         # refused report is never published: the upload follows the guard's own outcome.

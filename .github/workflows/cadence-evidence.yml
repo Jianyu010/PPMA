@@ -1127,6 +1127,11 @@ jobs:
           printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
             curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
               -H "Accept: application/vnd.github.raw" \
+              -o "$out/ci_capability_probe.py" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_capability_probe.py?ref=$MAIN_SCRIPT_REF"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+              -H "Accept: application/vnd.github.raw" \
               -o "$out/manifest.json" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/docs/specs/release-matrix-v1.json?ref=$CANDIDATE_SHA"
       - name: Record the candidate's matrix verdict without promoting it
@@ -1134,10 +1139,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/release-matrix"
-          env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I ci_release_matrix.py \
-            --manifest manifest.json --candidate "$CANDIDATE_SHA" --out report.json
-          python3 -I - <<'PY'
+          # `-I` drops the script's own directory from sys.path, so the runner adds back only
+          # the directory these two fetched files were written to and nothing else.
+          env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I - "$RUNNER_TEMP/release-matrix" "$CANDIDATE_SHA" <<'RUN'
+          import sys
+          sys.path.insert(0, sys.argv[1])
+          import ci_release_matrix
+          raise SystemExit(
+              ci_release_matrix.main(
+                  [
+                      "--manifest", sys.argv[1] + "/manifest.json",
+                      "--candidate", sys.argv[2],
+                      "--out", sys.argv[1] + "/report.json",
+                  ]
+              )
+          )
+          RUN
+          python3 -I - <<'GUARD'
           import json
           import os
           from pathlib import Path
@@ -1154,7 +1172,7 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("### Release matrix: %s (report-only)\n" % state)
               summary.write("%s\nNo release is authorized.\n" % reason)
-          PY
+          GUARD
       - name: Publish the candidate matrix evidence (never a gate)
         id: upload
         # A report the guard refused is never published: an invalid or unbound verdict
