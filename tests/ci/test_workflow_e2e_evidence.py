@@ -84,9 +84,9 @@ def test_workflow_survives_a_flaky_package_download() -> None:
     assert steps["install"]["continue-on-error"] is True
     # Run 41182332315: attempt 1 spent nineteen minutes on a cold runner's cache, and the step's
     # own cap killed the retry before it could use what that attempt had already downloaded. Each
-    # attempt is bounded, and the step is sized for two of them plus the pause between.
+    # attempt is bounded, so the retry always gets its turn (the budget itself is asserted by
+    # `test_uv_fetch_has_bounded_per_request_headroom`).
     assert "timeout --kill-after=30 1200" in steps["install"]["run"]
-    assert steps["install"]["timeout-minutes"] == 45
     # A failed last attempt must not spend the pause before the block receipt is written.
     assert 'if [ "$attempt" -lt 2 ]; then sleep 15; fi' in steps["install"]["run"]
 
