@@ -128,6 +128,36 @@ def test_uv_bootstrap_prefers_the_executor_and_pins_the_fallback() -> None:
     assert "steps.uv_fetch.outcome" in block["run"]
 
 
+def test_offline_route_supplies_what_make_check_needs_without_git() -> None:
+    """#1284: run 41197391658 installed fine, then died in contracts-breaking."""
+    root = WORKFLOW.parents[2]
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
+    steps = {step.get("id"): step for step in job["steps"]}
+    # `make check` ends in contracts-breaking, which needs `git tag --merged`; a tarball tree has
+    # no git, so the executor writes the same file-based baseline tier 1 uses (#518).
+    tags = steps["contract_tags"]
+    assert 'scripts/ci_api.py" contract-tags' in tags["run"]
+    assert '--out "$RUN_ROOT/contract-tags"' in tags["run"]
+    assert "BREAKING_ARGS=--tags-dir $RUN_ROOT/contract-tags" in tags["run"]
+    assert tags["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert "steps.contract_tags.outcome == 'success'" in steps["evidence"]["if"]
+    # The gate also needs oasdiff; a runner that carries it skips the download, a cold one gets
+    # the release tier 1 pins, checksum included, and never the wrong architecture.
+    oasdiff = steps["oasdiff"]
+    assert "command -v oasdiff" in oasdiff["run"]
+    assert oasdiff["continue-on-error"] is True
+    assert "RUNNER_ARCH_INPUT" in oasdiff["run"]
+    ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert oasdiff["env"]["OASDIFF_VERSION"] in ci
+    assert oasdiff["env"]["OASDIFF_SHA256"] in ci
+    block = next(
+        step
+        for step in job["steps"]
+        if step["name"] == "Record a bootstrap, source or install block"
+    )
+    assert "steps.contract_tags.outcome" in block["run"]
+
+
 def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
     root = WORKFLOW.parents[2]
     nightly = (root / ".github/workflows/nightly.yml").read_text(encoding="utf-8")

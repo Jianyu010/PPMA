@@ -41,9 +41,9 @@ jobs:
     # Advisory until Issue/route receipts are validated by Stage C, never a release gate.
     continue-on-error: true
     runs-on: [self-hosted, ppma-gate]
-    # Every step is bounded; their sum is 247m. The extra 8m is transition slack between steps,
+    # Every step is bounded; their sum is 257m. The extra 8m is transition slack between steps,
     # and a cap under that sum would truncate the always() failure receipt (#1284).
-    timeout-minutes: 255
+    timeout-minutes: 265
     env:
       # The hp-laptop executor can take more than uv's 30s default per wheel (#988).
       # Remain bounded by the install step's 50-minute timeout.
@@ -195,9 +195,56 @@ jobs:
           cd "$SOURCE"
           python3 scripts/ci_capability_probe.py --out "$ARTIFACT/capabilities.json"
 
+      # `make check` ends in contracts-breaking, which picks its baseline with
+      # `git tag --merged` — impossible in a tree fetched as a tarball, so run 41197391658
+      # installed fine and died here with "could not list merged contracts-v* tags". Tier 1
+      # passes the same file-based baseline (#518) through this API; the executor does too.
+      - name: Resolve the contract baseline without git
+        id: contract_tags
+        if: ${{ steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I "$SOURCE/scripts/ci_api.py" contract-tags \
+            --head "$TESTED_SHA" --out "$RUN_ROOT/contract-tags"
+          echo "BREAKING_ARGS=--tags-dir $RUN_ROOT/contract-tags" >> "$GITHUB_ENV"
+
+      # The contract gate also needs the oasdiff binary: the pool runners that carry it skip the
+      # download, and a cold executor gets the release tier 1 pins, checksum included.
+      - name: Provide oasdiff for the contract gate
+        id: oasdiff
+        if: ${{ steps.install.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          OASDIFF_VERSION: 1.33.0
+          OASDIFF_SHA256: 43a4e328e2d13ba1552d760aa68d2485c75c5621f309f6ff64ae895188345247
+        run: |
+          set -euo pipefail
+          if command -v oasdiff >/dev/null 2>&1; then
+            oasdiff --version
+            exit 0
+          fi
+          # The pinned archive is the linux/amd64 build tier 1 checks out; elsewhere the step
+          # leaves the toolchain alone rather than installing the wrong binary.
+          if [ "$RUNNER_OS_INPUT" != Linux ] || [ "$RUNNER_ARCH_INPUT" != X64 ]; then
+            echo "::warning::no pinned oasdiff for $RUNNER_OS_INPUT/$RUNNER_ARCH_INPUT"
+            exit 0
+          fi
+          curl -sSfL --connect-timeout 10 --max-time 180 --retry 5 --retry-all-errors \
+            -o "$RUN_ROOT/oasdiff.tar.gz" \
+            "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
+          echo "${OASDIFF_SHA256}  $RUN_ROOT/oasdiff.tar.gz" | sha256sum -c -
+          mkdir -p "$RUN_ROOT/oasdiff"
+          tar -xzf "$RUN_ROOT/oasdiff.tar.gz" -C "$RUN_ROOT/oasdiff"
+          chmod +x "$RUN_ROOT/oasdiff/oasdiff"
+          echo "$RUN_ROOT/oasdiff" >> "$GITHUB_PATH"
+
       - name: Route the bounded evidence run
         id: evidence
-        if: ${{ steps.install.outcome == 'success' }}
+        if: ${{ steps.install.outcome == 'success' && steps.contract_tags.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 155
         env:
@@ -239,6 +286,8 @@ jobs:
             reason='uv bootstrap failed on the executor'
           elif [ '${{ steps.install.outcome }}' != success ]; then
             reason='locked isolated installation failed on the executor'
+          elif [ '${{ steps.contract_tags.outcome }}' != success ]; then
+            reason='the contract baseline tags could not be resolved without git'
           else
             reason='evidence coordinator stopped before writing a receipt'
           fi
