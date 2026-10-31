@@ -177,7 +177,6 @@ def test_offline_route_supplies_what_make_check_needs_without_git() -> None:
     assert "steps.oasdiff.outcome" in block["run"]
 
 
-
 def test_preinstalled_oasdiff_requires_pinned_version(tmp_path: Path) -> None:
     """#1284 / OpenCode F4: a stale pool binary must not bypass pinned provisioning."""
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
