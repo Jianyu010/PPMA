@@ -5,7 +5,7 @@ import unittest
 import zipfile
 from types import SimpleNamespace
 
-from gsb.ppma_e2e import build, read_real_app_report
+from gsb.ppma_e2e import GUI_PROOF_STEPS, build, read_gui_report, read_real_app_report
 
 
 SHA = "a" * 40
@@ -30,6 +30,29 @@ def fixture_zip(doc):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("report.json", json.dumps(doc))
+    return buffer.getvalue()
+
+
+
+def gui_zip(*, sha=SHA, incomplete=False):
+    checks = [{"language": language, "mode": mode,
+               "expect": expected, "observed": expected, "verified": True}
+              for language in ("en", "zh")
+              for mode, expected in (("normal", "PASS"), ("broken-route", "FAIL"))]
+    case_report = {"head_sha": sha, "status": "PASS", "report_only": True,
+                   "release_evidence": False, "checks": checks}
+    canonical = {"candidate_sha": sha, "backend": "fake", "selected_cases": 2,
+                 "observed_calls_used": 0, "observed_calls_complete": True,
+                 "cases": [{"scenario_id": "gui-controls", "case_id": name,
+                            "state": "OBSERVED_PASS", "calls_used": 0}
+                           for name in ("web-request-box", "settings-controls")]}
+    if incomplete:
+        canonical["observed_calls_complete"] = False
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name in ("web-request-box", "settings-controls"):
+            archive.writestr(f"{name}/report.json", json.dumps(case_report))
+        archive.writestr("scenario-runner/scenario-execution.json", json.dumps(canonical))
     return buffer.getvalue()
 
 
@@ -106,6 +129,61 @@ class PPMAE2ETests(unittest.TestCase):
             def download_artifact(self, *args, **kwargs):
                 raise AssertionError("expired evidence must not be downloaded")
         self.assertIsNone(read_real_app_report(NoNetwork(), SimpleNamespace(repo="o/r"), row))
+
+
+    def test_real_app_classifier_accepts_optional_preflight_not_a_fake_pass(self):
+        row = night(jobs=[job("Live app E2E (external connector; report-only)")],
+                    artifacts=[{"id": 2, "name": "live-app-e2e-1-1",
+                                "size": 1000, "url": "https://example.test/app"}])
+        doc = {"lane": "live-app-e2e", "source": "external-app-evidence-required",
+               "runner": "r1", "status": "NOT_RUN", "tested_sha": SHA,
+               "run_id": "1", "attempt": "1", "executed": 0, "passed": 0,
+               "failed": 0, "pass_rate_pct": None, "reason": "owner disabled"}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("report.json", json.dumps(doc))
+            archive.writestr("preflight.json", '{"state":"disabled"}')
+        class GitHub:
+            def download_artifact(self, *args, **kwargs):
+                return buf.getvalue()
+        report = read_real_app_report(GitHub(), SimpleNamespace(repo="o/r"), row)
+        self.assertEqual(report["status"], "NOT_RUN")
+        self.assertEqual(build([row], RULES, "main", app_report=report)["latest"]["stages"][3]["status"],
+                         "NOT_RUN")
+
+    def test_gui_fake_exact_sha_and_step_bound_receipt(self):
+        gui_job = job("GUI controls (fake, report-only) / report",
+                      steps=[(name, "success") for name in GUI_PROOF_STEPS])
+        row = night(jobs=[gui_job], artifacts=[
+            {"id": 5, "name": f"gui-report-{SHA}-1-1",
+             "size": 5000, "url": "https://example.test/gui"}])
+        class GitHub:
+            def __init__(self):
+                self.blob = gui_zip()
+                self.calls = 0
+            def download_artifact(self, *args, **kwargs):
+                self.calls += 1
+                return self.blob
+        gh = GitHub()
+        report = read_gui_report(gh, SimpleNamespace(repo="o/r"), row)
+        self.assertEqual(report["status"], "PASS")
+        stages = {stage["key"]: stage for stage in
+                  build([row], RULES, "main", gui_report=report)["latest"]["stages"]}
+        self.assertEqual(stages["gui_fake"]["counts"]["passed"], 8)
+        self.assertEqual(stages["gui_fake"]["artifact_url"], "https://example.test/gui")
+        self.assertEqual(gh.calls, 1)
+
+        # A job that only succeeded is not evidence, even if the archive exists.
+        row["jobs"][0]["steps"] = []
+        self.assertIsNone(read_gui_report(gh, SimpleNamespace(repo="o/r"), row))
+        self.assertEqual(gh.calls, 1)
+        row["jobs"][0]["steps"] = [{"name": name, "conclusion": "success"}
+                                  for name in GUI_PROOF_STEPS]
+        gh.blob = gui_zip(incomplete=True)
+        self.assertIsNone(read_gui_report(gh, SimpleNamespace(repo="o/r"), row))
+        gh.blob = gui_zip(sha="b" * 40)
+        self.assertIsNone(read_gui_report(gh, SimpleNamespace(repo="o/r"), row))
+
 
 
 if __name__ == "__main__":

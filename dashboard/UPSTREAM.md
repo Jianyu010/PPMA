@@ -105,6 +105,14 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
     builds the panel from `GET /api/run`, so a copy without that endpoint (the local static preview,
     any published site) shows no button at all.
 
+19. `gsb/project.py`, `gsb/ppma_e2e.py`, `tests/test_ppma_e2e.py`: #1293's
+    Nightly fake GUI artifact has a SHA-first `gui-report-<sha>-<attempt>-<run>`
+    name, rather than the model lane's run-first convention. Keep its bounded
+    artifact metadata, check the executed/validated/uploaded job steps and both
+    bilingual positive/negative reports plus canonical zero-call cases before
+    projecting synthetic PASS. Read the real-app classifier's optional
+    `preflight.json` without ever treating a disabled/unprovisioned App as PASS.
+
 ## Added, not patched
 
 - `board-config.ppma.json`: PPMA's workflows, branch line and self-deployment mapping. The

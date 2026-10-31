@@ -89,7 +89,7 @@ default-branch `Nightly` attempts into five distinct, linked execution classes:
 | --- | --- | --- |
 | Soak (real-model load) | `Soak night (make soak)` **step** success | External App integration |
 | Live model (synthetic inputs) | `Live tests (make live)` **step** success | External App-origin input or ACK |
-| GUI Fake | Job status and link; a green job stays `UNVERIFIED` pending per-case report | Physical GUI or real App E2E |
+| GUI Fake | Exact-SHA Nightly `gui-report-<sha>-<attempt>-<run>` ZIP, both bilingual case reports, canonical zero-call cases and verified job steps | Real-model configure/Test/request/feed, Electron or real App E2E |
 | Live app E2E | Exact-run `live-app-e2e-<run>-<attempt>` classifier report, with nonempty authenticated receipt data for PASS | Release readiness; unprovisioned job is `NOT_RUN`/`BLOCKED` |
 | Bounded scenario E2E | The trusted Nightly's `e2e-evidence` job and link; green job alone remains `UNVERIFIED` | A verified real-app pass without external event + readback |
 
@@ -98,8 +98,12 @@ history. It shows `UNKNOWN` when the job detail is unreadable, `NOT_RUN` for an 
 job, `BLOCKED` for a green model job without its execution step, and `UNVERIFIED` for a green
 advisory job without receipt. A real-app count/pass rate is displayed **only** for a validated
 exact-SHA/run/attempt classifier; `0/0` is **N/A**, never 100%. An expired, oversized, malformed or
-stale report cannot make a cell green. Only the newest Nightly classifier ZIP (up to 1 MiB) is
-read, and only the bounded aggregate enters the snapshot; raw app events and logs stay in Actions.
+stale report cannot make a cell green. Only the newest Nightly real-app classifier ZIP (up to 1 MiB) and fake GUI report ZIP
+(up to 2 MiB) are read. The real-app classifier accepts its optional read-only
+`preflight.json` next to `report.json`, but that alone cannot attest an App PASS.
+The GUI matrix is green only when the checked Nightly report job, EN/ZH normal and
+broken-route observations, and canonical zero-model-call evidence all agree.
+Only bounded aggregates enter the snapshot; raw app events and logs stay in Actions.
 
 The repo-tree test-file distribution is still accessible inside the collapsed **辅助信息** section;
 its file counts are *not* executed E2E cases. Future #1708/#988 work must provision a trusted
