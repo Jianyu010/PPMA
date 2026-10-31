@@ -191,7 +191,10 @@ def assess_complete_cadence(
             if not isinstance(price_revision, str) or not price_revision:
                 raise ValueError("missing_price_provenance")
             _physical_attempts(observed, pins)
-            if authenticate_ledger is None or authenticate_ledger(case_id, observed, measurement) is not True:
+            if (
+                authenticate_ledger is None
+                or authenticate_ledger(case_id, observed, measurement) is not True
+            ):
                 raise ValueError("unverified_physical_ledger")
             metrics, baselines, required_metrics = (
                 observed.get("metrics"),
