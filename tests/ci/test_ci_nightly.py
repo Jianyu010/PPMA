@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml  # type: ignore[import-untyped]  # dev toolchain provides PyYAML.
 
+import scripts.ci_nightly as nightly
 from scripts.ci_nightly import (
     REPORT_LABELS,
+    STATE_LABELS,
     TITLE_PREFIX,
+    VERIFIED,
     GitHub,
     collect_summaries,
     failed_jobs,
     run,
+    update_state,
 )
 
 ENV = {"GITHUB_SERVER_URL": "https://gh", "GITHUB_RUN_ID": "9", "GITHUB_SHA": "f00dbeef1234"}
@@ -27,15 +33,29 @@ RED = {"check": {"result": "success"}, "scenarios": {"result": "failure"}}
 class FakeGitHub(GitHub):
     """Records calls; ``issue`` is the open nightly-failure issue, ``green`` the last green sha."""
 
-    def __init__(self, issue: dict[str, Any] | None = None, green: str | None = None) -> None:
+    def __init__(
+        self,
+        issue: dict[str, Any] | None = None,
+        green: str | None = None,
+        *,
+        state: dict[str, Any] | None = None,
+        comments: dict[int, list[str]] | None = None,
+    ) -> None:
         super().__init__("o/r", "t")
         self.issue, self.green = issue, green
+        self.state = state  # the open `nightly/red` state issue (#2067)
+        self.comments = comments or {}
         self.calls: list[tuple[str, str, Any]] = []
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         self.calls.append((method, path, body))
-        if method == "GET" and path.startswith("/issues"):
+        if method == "GET" and path.startswith("/issues?state=open"):
+            if "labels=nightly" in path:
+                return [self.state] if self.state else []
             return [self.issue] if self.issue else []
+        if method == "GET" and "/comments" in path:
+            number = int(path.split("/")[2])
+            return [{"body": text} for text in self.comments.get(number, [])]
         if method == "GET" and "/runs" in path:
             return {"workflow_runs": [{"head_sha": self.green}] if self.green else []}
         if method == "POST" and path == "/issues":
@@ -59,6 +79,8 @@ def test_a_failed_night_opens_one_issue_with_the_commit_range() -> None:
     assert body["labels"] == REPORT_LABELS
     assert "`scenarios`" in body["body"]
     assert "https://gh/o/r/compare/abc...f00dbeef1234" in body["body"]
+    # #2063: the marker names the red SHA and the run, so the bisect can find this issue.
+    assert "<!-- nightly-red: sha=f00dbeef1234 run=9 -->" in body["body"]
 
 
 def test_a_second_failed_night_comments_instead_of_opening() -> None:
@@ -210,10 +232,174 @@ def test_the_nightly_fetches_no_git() -> None:
     report = source.split("\n  report:\n", 1)[1].split("\n  tag:\n", 1)[0]
     tag = source.split("\n  tag:\n", 1)[1]
     assert tag.count("/contents/scripts/") == 1  # the tag job's scripts, one bounded loop (#1303)
-    # The report and findings scripts are fetched from the contents API, each with its own step
-    # and timeout, so one slow fetch cannot redden or starve the other (#594 reviews F1, F11).
-    assert report.count("/contents/scripts/") == 2
+    # The report, findings and bisect scripts are fetched from the contents API, each with its
+    # own step and timeout, so one slow fetch cannot redden or starve another (#594 F1/F11, #2063).
+    assert report.count("/contents/scripts/") == 3
     # A report that cannot run still says so on the run (#892), but the findings step's own
     # failure must not redden the night (#594).
     assert "failure() || cancelled()" in report
     assert "steps.report.outcome != 'success'" in report
+
+
+# #2067: the red-streak state issue. A red scheduled night raises the streak; only a green full
+# night (check, soak and live ran and passed) closes it, or a hand-run green with the marker.
+NIGHT_ENV = {**ENV, "GITHUB_EVENT_NAME": "workflow_dispatch", "NIGHT": "true"}
+HAND_ENV = {**ENV, "GITHUB_EVENT_NAME": "workflow_dispatch", "NIGHT": "false"}
+FULL = {
+    "check": {"result": "success"},
+    "soak": {"result": "success"},
+    "live": {"result": "success"},
+}
+
+
+def _full_dir(tmp_path: Path) -> Path:
+    for name in ("soak", "live"):
+        (tmp_path / name).mkdir(exist_ok=True)
+        (tmp_path / name / "summary.md").write_text("ok")
+    return tmp_path
+
+
+def _off_dir(tmp_path: Path) -> Path:
+    """A night where soak and live were switched off: their jobs are `success` but ran nothing."""
+    (tmp_path / "soak").mkdir(exist_ok=True)
+    (tmp_path / "live").mkdir(exist_ok=True)
+    return tmp_path
+
+
+def _state(streak: int, hard: bool = False, run: str = "1") -> dict[str, Any]:
+    return {
+        "number": 99,
+        "title": f"Nightly red streak ({streak})",
+        "body": f"<!-- ppma-nightly-state: run={run} streak={streak} hard={1 if hard else 0} -->",
+    }
+
+
+def test_a_red_scheduled_night_opens_the_state_issue(tmp_path: Path) -> None:
+    gh = FakeGitHub()
+    assert update_state(gh, RED, tmp_path, NIGHT_ENV) == "red; streak 1; state #42"
+    ((method, path, body),) = gh.writes()
+    assert (method, path) == ("POST", "/issues")
+    assert body["title"] == "Nightly red streak (1)"
+    assert body["labels"] == STATE_LABELS
+    assert "ppma-nightly-state: run=9 streak=1 hard=0" in body["body"]
+
+
+def test_a_second_red_night_raises_the_streak_on_the_same_issue(tmp_path: Path) -> None:
+    gh = FakeGitHub(state=_state(1))
+    assert update_state(gh, RED, tmp_path, NIGHT_ENV) == "red; streak 2; state #99"
+    writes = {(m, p): b for m, p, b in gh.writes()}
+    assert writes[("PATCH", "/issues/99")]["title"] == "Nightly red streak (2)"
+    assert ("POST", "/issues/99/comments") in writes
+
+
+def test_the_same_run_is_counted_once(tmp_path: Path) -> None:
+    gh = FakeGitHub(state=_state(2, run="9"))
+    assert update_state(gh, RED, tmp_path, NIGHT_ENV).startswith("state unchanged")
+    assert gh.writes() == []
+
+
+def test_timed_out_and_startup_failures_are_red(tmp_path: Path) -> None:
+    for conclusion in ("timed_out", "startup_failure"):
+        gh = FakeGitHub(state=_state(1))
+        needs = {**GREEN, "soak": {"result": conclusion}}
+        assert "streak 2" in update_state(gh, needs, tmp_path, NIGHT_ENV)
+
+
+def test_a_cancelled_duplicate_is_not_a_red_night(tmp_path: Path) -> None:
+    gh = FakeGitHub(state=_state(1))
+    needs = {"check": {"result": "cancelled"}, "soak": {"result": "cancelled"}}
+    assert update_state(gh, needs, tmp_path, NIGHT_ENV).startswith("state unchanged")
+    assert gh.writes() == []
+
+
+def test_a_skipped_night_is_not_red(tmp_path: Path) -> None:
+    gh = FakeGitHub(state=_state(1))
+    needs = {"check": {"result": "skipped"}, "soak": {"result": "skipped"}}
+    assert update_state(gh, needs, tmp_path, NIGHT_ENV).startswith("state unchanged")
+
+
+def test_a_hard_red_night_is_marked_for_an_immediate_throttle(tmp_path: Path) -> None:
+    gh = FakeGitHub(state=_state(1))
+    needs = {**GREEN, "soak": {"result": "failure"}}
+    assert "streak 2" in update_state(gh, needs, tmp_path, NIGHT_ENV)
+    body = next(b for m, p, b in gh.writes() if p == "/issues/99")["body"]
+    assert "hard=1" in body
+
+
+def test_a_green_full_night_closes_the_state(tmp_path: Path) -> None:
+    gh = FakeGitHub(state=_state(3, hard=True))
+    assert update_state(gh, FULL, _full_dir(tmp_path), NIGHT_ENV) == "green; state #99 closed"
+    assert [(m, p) for m, p, _ in gh.writes()] == [
+        ("POST", "/issues/99/comments"),
+        ("PATCH", "/issues/99"),
+    ]
+
+
+def test_a_green_night_that_did_not_run_soak_and_live_keeps_it_open(tmp_path: Path) -> None:
+    gh = FakeGitHub(state=_state(2))
+    assert update_state(gh, {**FULL}, _off_dir(tmp_path), NIGHT_ENV).startswith("state unchanged")
+    assert gh.writes() == []
+
+
+def test_a_hand_run_never_changes_the_streak(tmp_path: Path) -> None:
+    gh = FakeGitHub(state=_state(2))
+    needs = {**GREEN, "soak": {"result": "failure"}}
+    assert "hand run" in update_state(gh, needs, tmp_path, HAND_ENV)
+    assert gh.writes() == []
+
+
+def test_a_hand_run_green_needs_the_verified_marker(tmp_path: Path) -> None:
+    gh = FakeGitHub(state=_state(2))
+    assert "verified marker" in update_state(gh, FULL, _full_dir(tmp_path), HAND_ENV)
+    gh = FakeGitHub(state=_state(2), comments={99: [VERIFIED]})
+    assert update_state(gh, FULL, _full_dir(tmp_path), HAND_ENV) == (
+        "green (hand run, verified); state #99 closed"
+    )
+
+
+def test_the_marker_on_the_red_night_issue_also_lifts(tmp_path: Path) -> None:
+    gh = FakeGitHub(issue={"number": 5, "title": TITLE_PREFIX + "2026-10-17): soak"})
+    gh.state = _state(2)
+    gh.comments = {5: [VERIFIED]}
+    assert update_state(gh, FULL, _full_dir(tmp_path), HAND_ENV, night_issue=gh.issue) == (
+        "green (hand run, verified); state #99 closed"
+    )
+
+
+def test_a_green_hand_run_reads_the_marker_before_it_closes_the_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review F1: `run()` closes the report issue, so `main` reads it first."""
+    directory = _full_dir(tmp_path)
+
+    class ClosesOnGreen(FakeGitHub):
+        """The green night closes the report issue through `run`, as the real script does."""
+
+        def open_issue(self) -> dict[str, Any] | None:
+            issue, self.issue = self.issue, None
+            return issue
+
+    gh = ClosesOnGreen(
+        issue={"number": 5, "title": TITLE_PREFIX + "2026-10-17): soak"},
+        state=_state(2),
+        comments={5: [VERIFIED]},
+    )
+    monkeypatch.setattr(nightly, "GitHub", lambda *args, **kwargs: gh)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    for key, value in HAND_ENV.items():
+        monkeypatch.setenv(key, value)
+    argv = ["--needs", json.dumps(FULL), "--summaries", str(directory)]
+    assert nightly.main(argv) == 0
+    closed = [
+        body for method, path, body in gh.writes() if (method, path) == ("PATCH", "/issues/99")
+    ]
+    assert closed
+    assert closed[0]["state"] == "closed"
+
+
+def test_a_malformed_state_is_healed_by_the_next_red_night(tmp_path: Path) -> None:
+    gh = FakeGitHub(state={"number": 99, "title": "Nightly red streak (?)", "body": "x"})
+    assert update_state(gh, RED, tmp_path, NIGHT_ENV) == "red; streak 1; state #99"
+    body = next(b for m, p, b in gh.writes() if p == "/issues/99")["body"]
+    assert "streak=1" in body

@@ -8,6 +8,36 @@ from ppma.core.records import dispatch_key
 from ppma.storage.ports.read import FileReader, StateReader
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
+# Characters that make up a name; anything else around it is the sentence, in any script.
+_NAME_LEFT = "A-Za-z0-9._-"
+_NAME_RIGHT = "A-Za-z0-9_-"
+# A workspace path also owns its separators, so a nested path never answers for a stored one.
+_PATH_LEFT = "A-Za-z0-9._/-"
+_PATH_RIGHT = "A-Za-z0-9_/-"
+
+
+def _named_in(turn: str, name: str, *, path: bool = False) -> bool:
+    """The turn names this exact name, however the sentence wraps it.
+
+    A name is bounded by characters it cannot contain, so `date.md` is not named by `update.md`
+    nor `reports/brief.md` by `archive/reports/brief.md`, while `meeting-brief.md的链接`,
+    `brief.md's` and a sentence-final `brief.md.` all name the file.
+    """
+    if not turn or not name:
+        return False
+    left, right = (_PATH_LEFT, _PATH_RIGHT) if path else (_NAME_LEFT, _NAME_RIGHT)
+    pattern = rf"(?<![{left}]){re.escape(name.casefold())}(?![{right}])(?!\.[{right}])"
+    return re.search(pattern, turn) is not None
+
+
+def _asked_by(name: object) -> tuple[str | None, str | None]:
+    """An artifact's stored workspace path, when it has one, and its file name."""
+    if not isinstance(name, str):
+        return None, None
+    parts = [part.strip() for part in name.replace("\\", "/").split("/") if part.strip()]
+    if not parts:
+        return None, None
+    return ("/".join(parts) if len(parts) > 1 else None), parts[-1]
 
 
 class MissionArtifacts:
@@ -56,20 +86,22 @@ class MissionArtifacts:
         )
         rows = []
         # Explicit filenames may refer to an older result; do not hide it behind a recent window.
-        named = (
-            [
-                r
-                for r in records
-                if any(
-                    isinstance(a, dict)
-                    and str(a.get("name", ""))
-                    and str(a["name"]).casefold() in query.casefold()
-                    for a in r.value.get("artifacts", [])
-                )
+        # The whole named path outranks a shared file name, and a name matches only as a whole
+        # name, so `date.md` is not named by `update.md`.
+        turn = query.casefold().replace("\\", "/") if isinstance(query, str) else ""
+        by_path: list[Any] = []
+        by_leaf: list[Any] = []
+        for record in records if turn else []:
+            asked = [
+                _asked_by(item.get("name"))
+                for item in record.value.get("artifacts", [])
+                if isinstance(item, dict)
             ]
-            if query
-            else []
-        )
+            if any(path and _named_in(turn, path, path=True) for path, _ in asked):
+                by_path.append(record)
+            elif any(leaf and _named_in(turn, leaf) for _, leaf in asked):
+                by_leaf.append(record)
+        named = [*by_path, *by_leaf]
         seen: set[str] = set()
         for record in [*named, *records[:50]]:
             dispatch_id = record.key.removeprefix("dispatches/")

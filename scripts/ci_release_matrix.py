@@ -22,8 +22,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeGuard
 
-import yaml  # type: ignore[import-untyped]  # The dev toolchain provides PyYAML (§6 sign-offs).
-
 try:  # imported by the tests as ``scripts.ci_release_matrix``
     from scripts.ci_capability_probe import session_problem
 except ImportError:  # ``python3 scripts/ci_release_matrix.py``: scripts/ is then sys.path[0]
@@ -119,6 +117,7 @@ class Row:
     route: str | None = None
     case: str | None = None
     case_hash: str | None = None
+    required_checks: int | None = None
     agent: str | None = None
     model: str | None = None
 
@@ -255,6 +254,7 @@ def _parse_row(raw: Any, seen: set[str]) -> tuple[Row | None, str]:
     if not isinstance(kind, str) or kind not in EVIDENCE_KINDS:
         return None, f"{row_id}: unknown evidence kind"
     route = case = case_hash = None
+    required_checks = None
     if kind == "e2e-receipt":
         if set(evidence) != {"kind", "route"}:
             return None, f"{row_id}: an E2E row names exactly one route"
@@ -266,7 +266,10 @@ def _parse_row(raw: Any, seen: set[str]) -> tuple[Row | None, str]:
         if ROUTE_SESSION[route] != session:
             return None, f"{row_id}: route {route} cannot prove a {session} row"
     else:
-        if set(evidence) != {"kind", "case", "case_hash"}:
+        if set(evidence) not in (
+            {"kind", "case", "case_hash"},
+            {"kind", "case", "case_hash", "required_checks"},
+        ):
             return None, f"{row_id}: a manual row names exactly one case and its hash"
         if session != "interactive-desktop":
             return None, f"{row_id}: a manual checklist is driven at a desktop"
@@ -276,6 +279,10 @@ def _parse_row(raw: Any, seen: set[str]) -> tuple[Row | None, str]:
         case_hash = evidence.get("case_hash")
         if not _digest_text(case_hash):
             return None, f"{row_id}: manual case hash is not a SHA-256"
+        if "required_checks" in evidence:
+            required_checks = evidence["required_checks"]
+            if not _is_int(required_checks) or not 1 <= required_checks <= 1000:
+                return None, f"{row_id}: required_checks is out of bounds"
     seen.add(row_id)
     return (
         Row(
@@ -291,6 +298,7 @@ def _parse_row(raw: Any, seen: set[str]) -> tuple[Row | None, str]:
             route=route,
             case=None if case is None else str(case),
             case_hash=None if case_hash is None else str(case_hash),
+            required_checks=required_checks,
             agent=None if agent is None else str(agent),
             model=None if model is None else str(model),
         ),
@@ -325,6 +333,12 @@ def parse_manifest(document: Any) -> tuple[tuple[Row, ...], str]:
         row, reason = _parse_row(raw, seen)
         if row is None:
             return (), reason
+        if (
+            revision != "v1"
+            and row.evidence_kind == "manual-signoff"
+            and row.required_checks is None
+        ):
+            return (), f"{row.id}: manual row requires a checklist count"
         rows.append(row)
     if not any(row.required and row.platform == "windows" for row in rows):
         # §13 D10: Windows is the desktop platform this release must prove by hand.
@@ -432,6 +446,13 @@ def _signoff_status(
         return result("BLOCKED", "the sign-off omits checked boxes or its recording")
     verdict = signoff.get("verdict")
     if verdict == "PASS":
+        checked = signoff.get("checked")
+        if row.required_checks is not None and (
+            not isinstance(checked, list)
+            or any(not _is_int(item) for item in checked)
+            or sorted(checked) != list(range(1, row.required_checks + 1))
+        ):
+            return result("BLOCKED", "the sign-off does not cover the complete checklist")
         return result("PASS", "the manual sign-off proves the row")
     if verdict == "FAIL":
         return result("FAIL", "the manual sign-off failed the row")
@@ -561,6 +582,12 @@ def _load_json(path: Path) -> Any:
 
 
 def _load_yaml(path: Path) -> Any:
+    # The CLI accepts authored YAML when PyYAML is installed; the trusted release
+    # reader imports this module on a stdlib-only runner and consumes JSON artifacts.
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        return None
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, yaml.YAMLError):

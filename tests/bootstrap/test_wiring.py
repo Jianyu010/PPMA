@@ -261,7 +261,7 @@ def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path
     assert inner._cwd == workspace
     assert inner._tools == MISSION_TOOLS
     assert inner._model == "sonnet", "the roster picks the model by difficulty"
-    assert "Bash" not in MISSION_TOOLS
+    assert MISSION_TOOLS == ("default",)
 
     # Record and replay keep the one-ask harness, so the cassette sees the mission's ask.
     recorded = build("fake", agent="claude-code", inference="record", cassette=tmp_path / "c.json")
@@ -830,18 +830,19 @@ async def test_a_short_rotation_grace_reaches_the_core(
         assert issued.previous_valid_until - issued.issued_at == timedelta(seconds=2)
 
 
-def test_only_a_code_checkout_gets_bash(tmp_path: Path) -> None:
-    """#1466: Bash follows the staged clone, not the mission flag alone."""
-    from ppma.bootstrap.wiring import MISSION_TOOLS, mission_tools
+def test_native_mission_tools_do_not_depend_on_a_code_checkout(tmp_path: Path) -> None:
+    """#1466: artifact and repository work use the same native CLI capabilities."""
+    from ppma.bootstrap.wiring import mission_agent_for
 
+    factory = mission_agent_for(clock=lambda: datetime.now(UTC), hidden=(), reads=())
     plain = tmp_path / "plain"
     plain.mkdir()
-    assert mission_tools(plain) == MISSION_TOOLS
-    assert "Bash" not in MISSION_TOOLS
-
     code = tmp_path / "code"
     (code / "repo" / ".git").mkdir(parents=True)
-    assert mission_tools(code) == (*MISSION_TOOLS, "Bash")
+    for workspace in (plain, code):
+        agent: Any = factory(workspace, "sonnet")
+        assert agent._tools == ("default",)
+        assert agent._cwd == workspace
 
 
 @pytest.mark.parametrize(("setting", "expected"), [(None, False), ("off", False), ("on", True)])

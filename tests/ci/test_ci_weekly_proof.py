@@ -22,6 +22,7 @@ from unittest.mock import patch
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+from scripts import ci_weekly_proof
 from scripts.ci_weekly_proof import (
     ARTIFACTS,
     JOBS,
@@ -711,7 +712,128 @@ class WeeklyReceiptTests(unittest.TestCase):
                     "artifact_sha256": {},
                     "weekly_verdict": None,
                 }
-                assert self.fallback(json.dumps(report), outcome="failure") == report
+                assert self.fallback(json.dumps(report), outcome="success") == report
+                crashed = self.fallback(json.dumps(report), outcome="failure")
+                assert crashed["state"] == "BLOCKED"
+                assert crashed["reason"] == "verifier incomplete or invalid; no trusted evidence"
+
+    def test_a_negative_verdict_keeps_the_observer_green(self) -> None:
+        """A validly observed FAIL/BLOCKED is evidence, not a workflow failure (#2155)."""
+        workflow = yaml.safe_load(
+            (
+                Path(__file__).resolve().parents[2] / ".github" / "workflows" / "weekly-proof.yml"
+            ).read_text(encoding="utf-8")
+        )
+        steps = workflow["jobs"]["inspect"]["steps"]
+        verify = next(step for step in steps if step.get("id") == "verify")
+        assert "continue-on-error" not in verify
+        # Valid negative verdicts exit zero; unexpected exceptions remain red.
+        fallback = next(step for step in steps if step.get("id") == "fallback")
+        assert fallback["env"]["VERIFY_OUTCOME"] == "${{ steps.verify.outcome }}"
+
+    def test_verifier_exit_code_distinguishes_negative_verdict_from_crash(self) -> None:
+        """A completed FAIL/BLOCKED observation is green; an exception is red."""
+        argv = [
+            "ci_weekly_proof",
+            "--run-id",
+            str(RUN_ID),
+            "--attempt",
+            str(ATTEMPT),
+            "--sha",
+            A,
+            "--out",
+            "unused-proof.json",
+        ]
+        env = {
+            "GITHUB_TOKEN": "synthetic-test-token",
+            "GITHUB_REPOSITORY": REPO,
+            "GITHUB_STEP_SUMMARY": "",
+        }
+        for state in ("FAIL", "BLOCKED"):
+            with (
+                patch.dict(os.environ, env),
+                patch.object(sys, "argv", argv),
+                patch("scripts.ci_weekly_proof.GitHub"),
+                patch("scripts.ci_weekly_proof.inspect", return_value={"state": state}),
+                patch("scripts.ci_weekly_proof.write_proof_atomic") as writer,
+            ):
+                assert ci_weekly_proof.main() == 0
+                writer.assert_called_once()
+
+        with (
+            patch.dict(os.environ, env),
+            patch.object(sys, "argv", argv),
+            patch("scripts.ci_weekly_proof.GitHub"),
+            patch("scripts.ci_weekly_proof.inspect", side_effect=RuntimeError("broken")),
+            patch("scripts.ci_weekly_proof.write_proof_atomic") as writer,
+        ):
+            with pytest.raises(RuntimeError, match="broken"):
+                ci_weekly_proof.main()
+            writer.assert_not_called()
+
+    def test_caught_api_failure_stays_red_with_a_sanitized_blocked_receipt(self) -> None:
+        """F2: inspect() catches API errors, but Workflow Health must see red."""
+        gh = MockGH()
+        argv = [
+            "ci_weekly_proof",
+            "--run-id",
+            str(RUN_ID),
+            "--attempt",
+            str(ATTEMPT),
+            "--sha",
+            A,
+            "--out",
+            "unused-proof.json",
+        ]
+        env = {
+            "GITHUB_TOKEN": "synthetic-test-token",
+            "GITHUB_REPOSITORY": REPO,
+            "GITHUB_STEP_SUMMARY": "",
+        }
+        with (
+            patch.dict(os.environ, env),
+            patch.object(sys, "argv", argv),
+            patch("scripts.ci_weekly_proof.GitHub", return_value=gh),
+            patch.object(gh, "call", side_effect=OSError("private API detail")),
+            patch("scripts.ci_weekly_proof.write_proof_atomic") as writer,
+        ):
+            assert ci_weekly_proof.main() == 1
+            writer.assert_called_once()
+            proof = writer.call_args.args[1]
+            assert proof["state"] == "BLOCKED"
+            assert proof["reason"] == "authenticated evidence unavailable (OSError)"
+            assert "_observer_error" not in proof
+            assert "private API detail" not in json.dumps(proof)
+
+    def test_unavailable_lists_and_invalid_zip_are_observer_failures(self) -> None:
+        """Missing source evidence is BLOCKED; broken API/ZIP parsing is red."""
+        for failure in ("jobs", "artifacts", "zip"):
+            gh = MockGH()
+            if failure == "zip":
+                gh.archives[2] = b"not a ZIP"
+                gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+                report = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
+            else:
+                original_pages = gh.pages
+
+                def unavailable(
+                    path: str,
+                    *,
+                    key: str,
+                    limit: int,
+                    _failure: str = failure,
+                    _original_pages: Any = original_pages,
+                ) -> Any:
+                    return None if key == _failure else _original_pages(path, key=key, limit=limit)
+
+                with patch.object(gh, "pages", side_effect=unavailable):
+                    report = inspect(
+                        gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A
+                    )
+            with self.subTest(failure=failure):
+                assert report["state"] == "BLOCKED"
+                assert report["_observer_error"] is True
+                assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
 
     def test_invalid_receipt_removed_if_fallback_publication_fails(self) -> None:
         """An ENOSPC/rename failure cannot upload an invalid old proof (F2)."""

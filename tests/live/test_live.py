@@ -487,11 +487,20 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
     or after it."""
     started = time.monotonic()
     async with live_backend(tmp_path) as (app, agent):
+        # Resolve PPMA's own timezone before the conversation, not after the settle loops.
+        response = await helpers.request(app, "GET", "/_local/timezone", headers=AUTH)
+        assert response.status == 200, response.body
+        tz = ZoneInfo(str(response.json()["zone"]))
+        today = datetime.now(tz).date()
         # The way the owner asks: the PPMA inbox's request box, in space ``me`` (#653).
         for text in (
             "Remind me to call my mother tomorrow evening.",
             "Move that reminder to Friday instead.",
         ):
+            # Capture the speaking day immediately before the second request. Waiting for
+            # inference/settle may cross local midnight, but must not move the expectation.
+            if text == "Move that reminder to Friday instead.":
+                today = datetime.now(tz).date()
             response = await helpers.request(
                 app,
                 "POST",
@@ -507,12 +516,10 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
                 await asyncio.sleep(2.0)
 
         state = app.state.views._state
-        # The zone PPMA itself writes the user's times in (#668): pinned, detected or the host's.
-        response = await helpers.request(app, "GET", "/_local/timezone", headers=AUTH)
-        assert response.status == 200, response.body
-        tz = ZoneInfo(str(response.json()["zone"]))
-        tomorrow = (datetime.now(tz) + timedelta(days=1)).date()
-        friday = tomorrow + timedelta(days=(4 - tomorrow.weekday()) % 7)
+        tomorrow = today + timedelta(days=1)
+        # "Friday" is the coming Friday from the day the user speaks; on a Friday run that is
+        # today, not next week — anchoring on tomorrow would demand a Friday the user never said.
+        friday = today + timedelta(days=(4 - today.weekday()) % 7)
         print(f"\n[live] moved reminder: tomorrow={tomorrow} friday={friday} zone={tz}")
 
         pending = [
@@ -527,7 +534,12 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
             datetime.fromisoformat(str(timer["due_at"])).astimezone(tz).date() for timer in pending
         ]
         print("[live] pending plan_step timers:", sorted(dates))
-        assert min(dates) == friday, sorted(dates)
+        # On Friday, "Friday" may mean today or next Friday. Saturday is the
+        # original "tomorrow" and must not count as a successful move.
+        allowed_fridays = {friday}
+        if today.weekday() == 4:
+            allowed_fridays.add(friday + timedelta(days=7))
+        assert min(dates) in allowed_fridays, sorted(dates)
 
         commitments = [
             record.value

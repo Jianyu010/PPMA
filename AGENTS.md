@@ -30,6 +30,20 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-30 — **Since the last nightly** (26 changes, in `docs/status-log.md`): New offline
+  scenarios now exist: core-event-integrity (#2047) and connector_entrypoint.py with
+  gcal-add-block-verified-upstream and gcal-revoked-grant-add-refused (#2050), plus
+  install-clean/cases/linux-upgrade and linux-rollback rehearsed through
+  install_entrypoint.py::run_upgrade_case (#2049), whose physical receipt remains BLOCKED.
+  scripts.ci_checkpoint.py records manifest-sha256 evidence; python -m scripts.ci_checkpoint verify
+  <tag> returns VERIFIED/STALE/BLOCKED (#2100). Nightly runs preflight before soak/live (#2096),
+  bisects red nights to the first bad commit (#2063), and holds feature merges after red streaks
+  (#2067); model drift files Model drift (<name>) issues (#2097). dashboard/server.py adds GET/POST
+  /api/run for nightly.yml or cadence-evidence.yml (#2112). Release evidence is authenticated for
+  #988 and manual-signoff-<sha>-<platform> (#1288); Claude Code missions use native default tools
+  with sensitivity-gated WebFetch/WebSearch (#1466); cadence promotion.json stays read-only
+  RECORDED_UNVERIFIED, CAS disconnected (#1284).
+
 - 2026-10-30 — **Since the last nightly** (139 changes, in `docs/status-log.md`): Optional local
   models (#773) now have an install/attach/delete/restart flow behind POST
   /_local/routing/local/install, POST /_local/routing/local/install/{job_id}/attach, PUT
@@ -140,37 +154,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   pins survive backend changes (#789, #769); #951 gives Core asks one stable working dir; #739/#954
   give immediate UI feedback. DispatchResult handoff fields and ppma:engines-changed roster refresh
   also landed (#914, #934).
-
-- 2026-10-20 — **Since the last nightly** (58 changes, in `docs/status-log.md`): Privacy questions
-  say which way data flows (#812); No dangling claims; held work keeps one entry (#792); Calendar
-  events are labelled (#813); Windows gets a native PPMA desktop executable (#336); Desktop has a
-  skippable startup screen (#680); Extract answers without deliberating (#688); A hand-over reaches
-  the model (#718 live check); Copied-content provenance (#448, #578); Experimental early Commander
-  wake (#405; `PPMA_FAST_EVENTS=on`, default off); Rule 13 lets PPMA give work back (#791, part of
-  #718); ADR-0038 Amendment 1 accepted (owner, #738); Prompt-cache tokens are measured (#776, part
-  of #677); Shorter reasoning for jurisdiction and decide (#688); The soak answers the PPMA inbox
-  (#758); Actionable requests advance work (#685); HyperAgent hardening (#754); HyperAgent hardening
-  (#755); Feed Why reasons and reply lifecycle (#683, #686); The About you panel is four cards that
-  open (#778); A request is answered once (#810); owner action; The connection light reaches
-  Connected (#531); Dispatch picks a checked-in agent (#855); A rate limit no longer disconnects the
-  configured engine (#852); JiuwenSwarm A2A offline groundwork (#807); Emitted confidence is learned
-  from outcomes (#821); Linked-app orbit sits to the right of the Feed (#675); Model outages keep
-  observations pending (#679); Configure your model reads back saved settings (#780); A bogus link
-  id no longer sinks an observation (#764); The Commander's plans reach Work at hand (#781); A
-  proactivity dial (#820); Raw command confidence helps during calibration cold start (#865);
-  Resuming a session pays only for the same work (#784); Offline session-routing comparison (#785);
-  A shown notice no longer makes the Commander ask again (#834); A user's own words take one intake
-  call (#858); SQLite shutdown drains completed work (#825); Status entries are files (#809); Token
-  usage shows session vs total with a dismissible warning (#779); Usage warnings live by the
-  counters (#870); Git & GitHub connector runs on Windows (#851); Windows installation handles
-  Unicode profile paths (#823); ADR-0041 proposed: Workers are checkpoints, not live sessions
-  (#786); ADR-0041's defaults are measured (#786); An ask can replay an ordered history (#913, part
-  of #910); Claude-compatible gateways keep PPMA's CLI isolation (#888); Switching the model backend
-  and back keeps its settings (#904); OpenAI-compatible HTTP responses are bounded (#759, #760); The
-  nightly fetches no git (#892); Concurrent OpenCode reviews queue instead of failing (#927); An SDK
-  app can reset sensing state when linked to another PPMA (#554); Plain shown notices no longer
-  trigger an empty decision (#721); The nightly status fold keeps §2's text (#731); Surface
-  overwrites retain intent (#697).
 
 ## 3. Read before working
 
@@ -397,15 +380,17 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
      cannot grant an unattended merge (#670). Closed only to drafts and the `pr/hold` label:
      CI files, ADRs, AGENTS.md §4 and the release PR take it too
      (Amendment 6, #545).
-     Re-evaluated when tier 1 or the review finishes, on `pr/hold` and draft changes, on PR
-     conversation comment changes — which include the answer to a finding that has an inline
-     thread (#943, ADR-0021 Amendment 9) — and every 15 minutes for the PRs it posted (inline
-     review replies and thread resolutions do not run trusted main code): hp-laptop's own systemd
-     timer dispatches that sweep (`tools/ci/gate-sweep.timer`; install it with the script at
-     `~/ppma-ci/gate-sweep`, #943, ADR-0021 Amendment 8). Until that timer is installed, GitHub's
-     `schedule` is the only sweep and it runs best-effort, not every 15 minutes. Re-run by hand
-     with the Gate queue workflow's dispatch from `main`
-     (`gh workflow run gate-queue.yml -f pr=<n>`). A base change needs a new push.
+     Re-evaluated when tier 1 or the review finishes, on `pr/hold` and draft changes, on a PR
+     conversation comment posted with `<!-- ppma-gate:evaluate -->` — the end-of-round summary,
+     which may also hold every `F<n>: <fix or reason>` answer (#943, #2150, ADR-0021
+     Amendment 21) — and
+     every 15 minutes for the PRs it posted (plain answers, inline review replies and thread
+     resolutions do not run trusted main code): hp-laptop's own systemd timer dispatches that
+     sweep (`tools/ci/gate-sweep.timer`; install it with the script at `~/ppma-ci/gate-sweep`,
+     #943, ADR-0021 Amendment 8). Until that timer is installed, GitHub's `schedule` is the only
+     sweep and it runs best-effort, not every 15 minutes. Re-run by hand with the Gate queue
+     workflow's dispatch from `main` (`gh workflow run gate-queue.yml -f pr=<n>`). A base change
+     needs a new push.
    - **human** (optional, never required): a maintainer adds `ready`. Only admins/maintainers;
      only on a green, non-draft, conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
@@ -467,7 +452,7 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | nothing to do: the automatic route judges the PR; fix what it names and push |
-| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking or unanswered OpenCode findings, an open Codex P0/P1, or `pr/hold` | fix must-fix findings and push; answer every finding in a PR conversation comment starting `F2: <fix or reason>`, which wakes the gate directly, or reply in its inline thread or resolve the thread, which hp-laptop's 15-minute sweep picks up. For Codex, fix or resolve the blocking thread. |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking or unanswered OpenCode findings, an open Codex P0/P1, or `pr/hold` | fix must-fix findings and push; answer every finding in a PR conversation comment starting `F2: <fix or reason>`, reply in its inline thread or resolve the thread, then close the round with one summary comment carrying `<!-- ppma-gate:evaluate -->`, which wakes the gate once (#2150); without the marker the answers wait for hp-laptop's 15-minute sweep. For Codex, fix or resolve the blocking thread. |
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -520,11 +505,15 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
   3. Answers every OpenCode review finding **before automatic merge** (#670): fixes each must-fix
      finding and pushes (the new head is reviewed again); for every suggestion posts a PR
      conversation comment starting with its ID, e.g. `F2: not applicable because …`, with the fix
-     or reason. That comment is what wakes the automatic route directly (ADR-0021 Amendment 9).
-     An inline reply in the finding's thread and a resolved thread are accepted too, but they
-     wait for the next sweep (hp-laptop's 15-minute timer, or a Gate queue dispatch). The
-     author/owner's response is recorded, even for suggestions that the reviewer considers
-     non-blocking. An unanswered finding keeps the automatic `merge-gate` pending.
+     or reason. Answers are evidence, not wakes (#2150, ADR-0021 Amendment 21): reply in inline
+     threads, resolve threads and post the `F<n>:` answers without starting a run, then close the
+     round with **one** summary comment carrying `<!-- ppma-gate:evaluate -->` (it may hold every
+     answer, one per list item or paragraph, e.g. `- F1: fixed`). That comment wakes the
+     automatic route and the merger once, so an answer round
+     costs one evaluation, not one per reply. Without the marker the answers are still counted,
+     at the next sweep (hp-laptop's 15-minute timer, or a Gate queue dispatch). The author/owner's
+     response is recorded, even for suggestions that the reviewer considers non-blocking. An
+     unanswered finding keeps the automatic `merge-gate` pending.
   4. Never merges by hand: no `gh pr merge`, no web merge button, no `--admin`, no merging on a
      red or missing `merge-gate`. The merger merges a green PR on its own. When it is stuck, the
      agent reads the Gate queue run's `merge` job and tells the owner; only a person merges by

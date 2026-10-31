@@ -39,11 +39,13 @@ only when ``github-actions[bot]`` posted it with the head's marker while a succe
 ``pull_request_target`` run of main's ``opencode-review.yml`` for that head was running. Anything
 missing keeps the gate pending (fail closed); ``ready`` stays the route a person can always take.
 It runs when a tier-1 run or the review finishes (``workflow_run``), when ``pr/hold`` changes or the
-PR becomes or stops being a draft, when a PR conversation comment changes, on a manual dispatch
-from ``main``, and periodically over the PRs it posted (``--all``). A finding is answered by a
-conversation comment beginning ``F2: <fix or reason>``, which wakes this route at once (ADR-0021
-Amendment 9); an inline review reply or a resolved thread is accepted too, but only the sweep
-catches those, because their Actions events do not run trusted main code.
+PR becomes or stops being a draft, when a PR conversation comment is posted carrying
+``EVALUATE_MARKER``, on a manual dispatch from ``main``, and periodically over the PRs it posted
+(``--all``). A finding is answered by a conversation comment line beginning ``F2: <fix or reason>``
+— at the start of a markdown list item too — or by its resolved/replied thread, but answers are
+evidence, not wakes: the author closes an answer round with one summary comment carrying the
+marker, and that comment alone re-evaluates at once (ADR-0021 Amendment 21, #2150). Plain answers,
+inline replies, edits and deletions do not run trusted main code; the sweep reads them.
 A base change makes the earlier tier 1 and review stale until a new push, so ``guard`` sets the
 gate of a retargeted PR the automatic route made green to pending at once, and ``auto`` posts
 success only when a fresh read shows the head and base it judged. The sweep does not wait for
@@ -82,6 +84,14 @@ LABEL = "ready"
 HOLD = "pr/hold"
 # The pre-#598 name still holds for a transition, so a PR held before the rename stays held.
 HOLD_NAMES = frozenset({HOLD, "hold"})
+# #2067: a soft tree closure while the nightly has a red streak. The state is one open issue
+# titled ``Nightly red streak (<n>)`` with ``THROTTLE_LABEL``, maintained by ci_nightly.py and read
+# by the merger; ``OVERRIDE`` lets the owner release one feature PR at a time.
+THROTTLE_LABEL = "nightly/red"
+THROTTLE_TITLE = "Nightly red streak ("
+THROTTLE_AFTER = 2  # consecutive red *scheduled* nights
+THROTTLED_LABELS = frozenset({"type/feature", "type/enhancement", "new feature", "type/perf"})
+OVERRIDE = "pr/hold-override"
 CONTEXT = "merge-gate"
 # The merger's own pending note on a green head (#1670); not a gate verdict, so the gate never
 # reads it as one — see ``gate_description``.
@@ -93,7 +103,12 @@ REVIEW_AUTHOR = "github-actions[bot]"
 REVIEW_MARKER = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
 REVIEW_STATE = re.compile(r"<!--\s*opencode-review:state=([A-Za-z0-9+/=_-]+)\s*-->")
 REVIEW_FINDING = re.compile(r"<!--\s*opencode-review:finding=(F[1-9][0-9]*)\s*-->")
-FINDING_REPLY = re.compile(r"(?m)^\s*(?:Re:\s*)?(F[1-9][0-9]*)\s*[:-]\s*\S", re.I)
+# `F2: <fix or reason>`, also at the start of a markdown list item or in bold, so one summary
+# comment can carry every answer as a list (#2150).
+FINDING_REPLY = re.compile(
+    r"(?m)^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:Re:\s*)?(F[1-9][0-9]*)\s*(?:\*\*|__)?\s*[:-]\s*\S",
+    re.I,
+)
 REVIEW_HEADING = "### OpenCode review"
 REVIEW_CLEAN = "**Verdict: ✅ no blocking findings.**"
 RELEVANCE_REQUEST = re.compile(
@@ -106,6 +121,10 @@ RELEVANCE_EXHAUSTED = (
     "the OpenCode relevance re-check gave no verdict for this head; push to have it reviewed again"
 )
 RELEVANCE_FAILED = "<!-- ppma-gate:relevance-failed sha={sha} -->"
+# The end-of-round summary comment that wakes the automatic route and the merger (#2150). Gate
+# queue's `issue_comment` clauses match this literal; `tests/ci/test_workflow_gate_split.py`
+# keeps the two in step.
+EVALUATE_MARKER = "<!-- ppma-gate:evaluate -->"
 TIER1_CONCLUDED = re.compile(r"`[^`]+` concluded ")  # tier1_problems' failed-run wording
 CODEX = "chatgpt-codex-connector"
 CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
@@ -835,10 +854,12 @@ def review_finding_problems(
     The review is authenticated separately by review_problems. The reviewer's own ledger
     identifies F1/F2 across rounds; random PR text or a verdict line cannot erase findings.
     Any finding, with or without an inline thread, is answered by a resolved thread, an
-    author/owner reply in its thread, or a conversation comment beginning with
-    'F2: <reason or fix>' posted after the review (ADR-0021 Amendment 9). Only the conversation
-    comment runs trusted main code and wakes the gate at once; a reply or resolution waits for
-    the 15-minute sweep.
+    author/owner reply in its thread, or a line of a conversation comment beginning
+    'F2: <reason or fix>' — with or without a markdown list marker — posted after the review
+    (ADR-0021 Amendment 9). Answers are evidence, not wakes: the author closes the round with one
+    conversation comment carrying ``EVALUATE_MARKER``, which wakes Gate queue once and may hold
+    every answer as a list (ADR-0021 Amendment 21, #2150). Plain answers, replies, edits and
+    deletions are read by the 15-minute sweep.
     """
     sha, number = pull["head"]["sha"], int(pull["number"])
     own = [
@@ -893,7 +914,7 @@ def review_finding_problems(
         return []
     # Show as many IDs as fit with the instruction, which names the one route that re-evaluates
     # at once: a status description keeps STATUS_LIMIT characters, and longer IDs take more of it.
-    instruction = "answer in a PR comment 'F<n>: <fix or reason>' or resolve its thread"
+    instruction = f"answer 'F<n>: …' or resolve, then post {EVALUATE_MARKER}"
     count = len(missing)
     while True:
         shown = ", ".join(missing[:count]) + (", …" if count < len(missing) else "")
@@ -1213,8 +1234,8 @@ SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one e
 def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP_BUDGET_S) -> None:
     """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
 
-    PR conversation comment changes wake the trusted main workflow directly, and that includes the
-    answer to a finding that has an inline thread (ADR-0021 Amendment 9). Inline review replies
+    A PR conversation comment posted with ``EVALUATE_MARKER`` wakes the trusted main workflow
+    directly (#2150, ADR-0021 Amendment 21). Plain answers, edits, deletions, inline review replies
     and thread resolution do not run trusted main code, so the scheduled sweep catches them. The
     sweep never waits for ``mergeable``, starts no PR after
     ``budget_s`` seconds and makes no API

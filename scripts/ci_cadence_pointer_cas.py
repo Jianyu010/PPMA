@@ -107,24 +107,32 @@ def attempt_cas(
             # A competing CAS writer can advance the pointer between these
             # reads. Re-read once; never claim a stale alias as confirmed.
             final_repo, final_observed = read_pointer()
+            # A newer checkpoint can appear between the pointer samples.
+            # Bracket confirmation with a second full namespace observation.
+            final_refs_repo, final_refs, final_complete = read_checkpoints()
         except (OSError, HTTPException, TransportError):
             return Decision("BLOCKED", "post-CAS transport evidence unavailable", decision.sha)
         if (
             pointer_repo != repository_node_id
             or refs_repo != repository_node_id
             or final_repo != repository_node_id
+            or final_refs_repo != repository_node_id
         ):
             return Decision("BLOCKED", "post-CAS repository identity mismatch", decision.sha)
         if final_observed != observed:
             return Decision("BLOCKED", "pointer changed during post-CAS confirmation", decision.sha)
+        if final_refs != refs_after or final_complete != complete_after:
+            return Decision(
+                "BLOCKED", "checkpoint namespace changed during post-CAS confirmation", decision.sha
+            )
         if observed != decision.sha:
             return Decision("BLOCKED", "pointer differs from planned SHA", decision.sha)
         verified = plan_latest_weekly_pass(
             proof=proof,
-            checkpoint_refs=refs_after,
+            checkpoint_refs=final_refs,
             current_pointer_sha=observed,
             current_is_ancestor=None,
-            refs_complete=complete_after,
+            refs_complete=final_complete,
             policy_approved=policy_approved,
         )
         if verified.state != "PASS":
