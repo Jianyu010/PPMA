@@ -832,11 +832,12 @@ class MissionMessages:
             )
             # Two different questions: whether the task may still deliver, and whether the dead
             # execution's lock may go. Revocation ends authorization, so a ``revoked`` task owns
-            # no delivering route whatever its evidence; the lock record stays until the step
-            # says the execution ended (#1519).
-            if step.lifecycle is TaskLifecycle.REVOKED and not unreconciled:
+            # no delivering route whatever its evidence — an execution that may still be live is
+            # the last one that may deliver. The lock record stays until the step says the
+            # execution ended and nothing is left unreconciled (#1519).
+            if step.lifecycle is TaskLifecycle.REVOKED:
                 records.extend(await self._retired_routes(space, task, now=now, cause="revoked"))
-                if step.release_locks:
+                if step.release_locks and not unreconciled:
                     releases = await self._held_locks(space, task)
         elif (
             control.operation is ControlOperation.PAUSE

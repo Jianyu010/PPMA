@@ -407,6 +407,48 @@ async def test_a_revoke_result_retires_routes_even_when_the_lock_must_stay() -> 
 
 
 @pytest.mark.anyio
+async def test_a_revoke_result_retires_routes_while_a_live_attempt_is_unreconciled() -> None:
+    """F3 (#1519): an execution that may still be live is the last one that may deliver.
+
+    A result that revokes the task but leaves a live attempt unanswered keeps the lock — nothing
+    proves that process ended — but it must not keep the route either: revocation ended the
+    authorization, and a route would feed input to work that is being revoked.
+    """
+    harness = Harness()
+    await harness.seed(
+        await harness.task(
+            lifecycle=TaskLifecycle.RUNNING,
+            execution=ExecutionCondition.UNKNOWN,
+            binding=_binding(status=ExecutionCondition.UNKNOWN),
+        ),
+        # The bound attempt is live and this result does not answer it, so nothing about it is
+        # proven; the settled attempt it does answer is an older execution of the same task.
+        await harness.attempt(condition=ExecutionCondition.RUNNING),
+        await harness.attempt(attempt_id=SECOND_ATTEMPT_ID, condition=ExecutionCondition.RUNNING),
+        _control(operation=ControlOperation.REVOKE, target_attempts=(SECOND_ATTEMPT_ID,)),
+        _lock(TASK_ID),
+        _route(),
+    )
+
+    await harness.handle(
+        _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(SECOND_ATTEMPT_ID),),
+            )
+        )
+    )
+
+    route = await harness.stored(keys.route_key("route-1"))
+    assert route["state"] == "retired", "a revoked task owns no delivering route"
+    assert not await harness.absent(LOCK_KEY), "an unreconciled execution keeps the lock record"
+    task = await harness.stored(keys.task_key(TASK_ID))
+    assert task["lifecycle"] == TaskLifecycle.REVOKED.value
+    assert task["execution"] == ExecutionCondition.UNKNOWN.value
+
+
+@pytest.mark.anyio
 async def test_a_status_proving_the_end_settles_a_terminal_tasks_execution() -> None:
     """F2 (#1519): a terminal task still records evidence that its execution ended.
 
