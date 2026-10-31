@@ -407,9 +407,13 @@ def test_atomic_report_cleanup_retries_transient_unlink(tmp_path: Path, capsys: 
             raise PermissionError("synthetic transient cleanup failure")
         real_unlink(path)
 
-    with patch("scripts.ci_regression_evidence.os.unlink", side_effect=transient_unlink):
+    with (
+        patch("scripts.ci_regression_evidence.os.unlink", side_effect=transient_unlink),
+        patch("scripts.ci_regression_evidence.time.sleep") as wait,
+    ):
         _write_new(out, b"complete")
     assert attempts == 2
+    wait.assert_called_once_with(0.05)
     assert out.read_bytes() == b"complete"
     assert not list(tmp_path.glob(".authenticated-metrics-*"))
     assert capsys.readouterr().err == ""
@@ -435,6 +439,34 @@ def test_atomic_report_collision_preserves_original_error_after_cleanup_failure(
     assert "WARNING: private metric staging cleanup failed" in warning
     assert str(tmp_path) not in warning
     assert "synthetic staging cleanup failure" not in warning
+
+
+@pytest.mark.parametrize(
+    "warning_error", [BrokenPipeError("closed stderr"), ValueError("closed stream")]
+)
+@pytest.mark.parametrize("destination_exists", [False, True])
+def test_cleanup_warning_failure_never_masks_publication(
+    tmp_path: Path, warning_error: Exception, destination_exists: bool
+) -> None:
+    """Even a broken warning stream cannot change publication or collision outcomes."""
+    out = tmp_path / "report.json"
+    if destination_exists:
+        out.write_bytes(b"original")
+    with (
+        patch(
+            "scripts.ci_regression_evidence.os.unlink",
+            side_effect=PermissionError("private staging failure"),
+        ),
+        patch("scripts.ci_regression_evidence.time.sleep"),
+        patch("builtins.print", side_effect=warning_error) as warning,
+    ):
+        if destination_exists:
+            with pytest.raises(FileExistsError):
+                _write_new(out, b"replacement")
+        else:
+            _write_new(out, b"complete")
+    warning.assert_called_once()
+    assert out.read_bytes() == (b"original" if destination_exists else b"complete")
 
 
 def test_cli_broken_stdout_preserves_complete_reports(

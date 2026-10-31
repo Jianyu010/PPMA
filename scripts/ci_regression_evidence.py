@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -309,18 +310,22 @@ def _write_new(path: Path, content: bytes) -> None:
         # must not mask either that success or the original publication error.
         # Retry a transient unlink failure, then warn without printing the
         # private path or report contents. Only named outputs may be uploaded.
-        for _ in range(2):
+        for attempt in range(2):
             try:
                 os.unlink(temporary)
                 break
             except OSError:
-                continue
+                if attempt == 0:
+                    time.sleep(0.05)
         else:
-            print(
-                "WARNING: private metric staging cleanup failed; "
-                "check for orphaned staging files before artifact upload",
-                file=sys.stderr,
-            )
+            # A broken/closed stderr must not turn a published report into
+            # BLOCKED or replace the original os.link() failure.
+            with suppress(OSError, ValueError):
+                print(
+                    "WARNING: private metric staging cleanup failed; "
+                    "check for orphaned staging files before artifact upload",
+                    file=sys.stderr,
+                )
 
 
 def main(argv: list[str] | None = None) -> int:
