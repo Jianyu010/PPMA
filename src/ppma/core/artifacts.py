@@ -8,37 +8,30 @@ from ppma.core.records import dispatch_key
 from ppma.storage.ports.read import FileReader, StateReader
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
+# Characters that make up a name; anything else around it is the sentence, in any script.
+_NAME_CHARS = "A-Za-z0-9._-"
 
 
-def _cut(word: str) -> str:
-    """The word without the punctuation a sentence puts around a name, in any script."""
-    start, end = 0, len(word)
-    while start < end and not (word[start].isalnum() or word[start] in "._-"):
-        start += 1
-    while end > start and not (word[end - 1].isalnum() or word[end - 1] in "_-"):
-        end -= 1
-    return word[start:end]
+def _named_in(turn: str, name: str) -> bool:
+    """The turn names this exact name, however the sentence wraps it.
+
+    A name is bounded by characters it cannot contain, so `date.md` is not named by `update.md`,
+    while `meeting-brief.md的链接` and `brief.md's` both name the file.
+    """
+    if not turn or not name:
+        return False
+    pattern = rf"(?<![{_NAME_CHARS}]){re.escape(name.casefold())}(?![{_NAME_CHARS}])"
+    return re.search(pattern, turn) is not None
 
 
-def _words(text: str) -> tuple[str, ...]:
-    """The text as whole talking-points: whitespace- and path-separated, case-folded."""
-    words = [_cut(word) for chunk in text.replace("\\", "/").split() for word in chunk.split("/")]
-    return tuple(word.casefold() for word in words if word)
-
-
-def _asked_by(name: object) -> tuple[tuple[str, ...], str | None]:
-    """The names an artifact answers to: its workspace path words and its file-name word."""
+def _asked_by(name: object) -> tuple[str | None, str | None]:
+    """An artifact's stored workspace path, when it has one, and its file name."""
     if not isinstance(name, str):
-        return (), None
-    words = _words(name)
-    return (words, words[-1]) if words else ((), None)
-
-
-def _names_path(turn: tuple[str, ...], path: tuple[str, ...]) -> bool:
-    """The turn names the whole stored path, as consecutive words."""
-    return len(turn) >= len(path) and any(
-        turn[start : start + len(path)] == path for start in range(len(turn) - len(path) + 1)
-    )
+        return None, None
+    parts = [part.strip() for part in name.replace("\\", "/").split("/") if part.strip()]
+    if not parts:
+        return None, None
+    return ("/".join(parts) if len(parts) > 1 else None), parts[-1]
 
 
 class MissionArtifacts:
@@ -87,9 +80,9 @@ class MissionArtifacts:
         )
         rows = []
         # Explicit filenames may refer to an older result; do not hide it behind a recent window.
-        # The whole named path outranks a shared file name, and whole words never match a lookalike
-        # such as `date.md` inside `update.md`.
-        turn = _words(query)
+        # The whole named path outranks a shared file name, and a name matches only as a whole
+        # name, so `date.md` is not named by `update.md`.
+        turn = query.casefold().replace("\\", "/") if isinstance(query, str) else ""
         by_path: list[Any] = []
         by_leaf: list[Any] = []
         for record in records if turn else []:
@@ -98,9 +91,9 @@ class MissionArtifacts:
                 for item in record.value.get("artifacts", [])
                 if isinstance(item, dict)
             ]
-            if any(_names_path(turn, path) for path, _ in asked if path):
+            if any(path and _named_in(turn, path) for path, _ in asked):
                 by_path.append(record)
-            elif any(leaf is not None and leaf in turn for _, leaf in asked):
+            elif any(leaf and _named_in(turn, leaf) for _, leaf in asked):
                 by_leaf.append(record)
         named = [*by_path, *by_leaf]
         seen: set[str] = set()

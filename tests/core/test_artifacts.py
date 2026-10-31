@@ -1,6 +1,7 @@
 """Committed artifacts remain discoverable without a live mission workspace (#1388)."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -167,3 +168,61 @@ async def test_recent_ignores_an_artifact_named_only_by_a_separator() -> None:
     """A stored name ending in a separator has no file name to ask for."""
     reader = await _old_artifacts(("dispatches/01OLD", "reports/"))
     assert await reader.recent("me", "Where is the plan?") == []
+
+
+@pytest.mark.anyio
+async def test_recent_finds_a_file_name_written_without_separating_spaces() -> None:
+    """A Chinese turn or an English possessive wraps the name without whitespace."""
+    reader = await _old_artifacts(("dispatches/01OLD", "reports/meeting-brief.md"))
+    assert [row["name"] for row in await reader.recent("me", "给我meeting-brief.md的链接")] == [
+        "reports/meeting-brief.md"
+    ]
+    assert [row["name"] for row in await reader.recent("me", "reports/meeting-brief.md的链接")] == [
+        "reports/meeting-brief.md"
+    ]
+
+
+@pytest.mark.anyio
+async def test_recent_finds_a_file_name_followed_by_a_possessive() -> None:
+    """`brief.md's` still names `brief.md`."""
+    reader = await _old_artifacts(("dispatches/01OLD", "notes/brief.md"))
+    assert [row["name"] for row in await reader.recent("me", "brief.md's contents")] == [
+        "notes/brief.md"
+    ]
+
+
+@pytest.mark.anyio
+async def test_recent_ranks_the_named_path_ahead_of_a_flat_file_name() -> None:
+    """A bare file name is not a workspace path, so it never outranks the path the turn names."""
+    reader = await _old_artifacts(
+        ("dispatches/01OLD", "reports/brief.md"),
+        ("dispatches/01NEWER", "brief.md"),
+    )
+    found = await reader.recent("me", "Please open reports/brief.md")
+    assert next(row["name"] for row in found) == "reports/brief.md"
+
+
+@pytest.mark.anyio
+async def test_recent_falls_back_to_recency_when_the_turn_is_not_text() -> None:
+    """A caller may hand over an absent turn; that is no query, not a crash."""
+    state, files = InMemoryStateStore(), InMemoryFileStore()
+    ref = await files.put("me", b"brief", mime_type="text/markdown")
+    provenance = CommitProvenance(
+        actor="test", trigger="test", decision_id=None, basis=(), at=datetime.now(UTC)
+    )
+    await state.commit(
+        "me",
+        [
+            StateChange(
+                "dispatches/01ONE",
+                {
+                    "status": "completed",
+                    "artifacts": [{"name": "brief.md", "file_id": ref.file_id}],
+                },
+            )
+        ],
+        provenance,
+    )
+    reader = MissionArtifacts(state, files)
+    absent: Any = None
+    assert [row["name"] for row in await reader.recent("me", absent)] == ["brief.md"]
