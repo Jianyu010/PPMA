@@ -187,10 +187,17 @@ class Hold(_Frozen):
     handover_kind: HandoverKind | None = None
     handover_at: AwareUtc | None = None
     claim: str | None = None
-    """PPMA's claim in force: the claim command's id, or ``internal:<decision>``."""
+    """PPMA's claim in force: the claim command's id, or ``internal:<decision>``. With a ``None``
+    ``claim_state`` it is the attempt that may still be in force (its outcome never came back)."""
     claim_state: ClaimState | None = None
     claimed_as: tuple[str, str | None, str] | None = None
     """The ``(holder, who, strength)`` the app reported for PPMA's claim: its refresh is PPMA's."""
+    claims: tuple[str, ...] = ()
+    """Claim commands PPMA issued that may still be in force, oldest first: the app settles a race
+    by the earliest claim, so a report caused by any of them is PPMA's (ADR-0039 point 6)."""
+    claimed_at: AwareUtc | None = None
+    """When the claim in force was issued: a claim the app never confirmed is not tried again
+    before rule 15's ``CLAIM_RETRY``, so a failing app is never hammered."""
     released: tuple[str, ...] = ()
     """Claim ids PPMA released: a report they caused no longer reads as ``ppma``."""
     asked: str | None = None

@@ -180,7 +180,11 @@ AppManifest {
   command left with none is held whole, as one is when a required property would go.
 - `holding` (optional) marks a tool that claims a piece of work for PPMA or releases it
   (ADR-0039). Its args name the work's URI; the app settles a race and answers `rejected` when
-  the claim lost. A holding tool's `effect` is never `none`.
+  the claim lost. An app that cannot say whether its claim was written answers `failed`, which
+  the Core reads as an unknown result rather than a loss: the attempt may still be in force, so
+  the work is held until `CLAIM_RETRY` has passed and rule 15 claims again, and a later
+  `app.holder` caused by that command names the claim that actually won (ADR-0039 Amendment 2).
+  A holding tool's `effect` is never `none`.
 - `acts_as` (default `user`) says how PPMA's writes appear in the app: with the user's
   credential (`user`), or as PPMA's own account (`own_account`).
 - `ui_commands` (optional) lists the standard `ui.*` commands the app shows its user. Absent, the
