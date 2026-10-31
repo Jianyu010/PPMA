@@ -30,6 +30,20 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-31 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Nightly impact
+  selection now exists in `tests/scenarios/impact.yaml`, validated by `python -m tests.scenarios
+  check`; `scripts/ci_scenario_select.py` and `python -m tests.scenarios run --impact
+  --changed-paths-file ...` select the protected core plus changed-path cases and a reproducible 25%
+  sample, recording `scenario-execution.json` (#2095). The weekly bug-fix audit
+  (`scripts/ci_case_audit.py`, `case-audit` in `cadence-evidence.yml`) now carries missing cases
+  across reports, escalates after 14 days, and ignores retired coverage (#2104, #2149 F6). Claims
+  now settle app-side, keeping in-flight commands on `Hold.claims` and retrying failed claims after
+  `CLAIM_RETRY` (#2109). `gui_browser` `local` predicates read `/_local/timezone` and
+  `/_local/proactivity`; the weekly `settings-controls` case pins `Asia/Shanghai`/`Eager` (#1293).
+  The Weekly `release-matrix` publishes report-only `BLOCKED` evidence (#1288), release scripts
+  fetch import closures (#2168), and #1284 repairs nightly guards and adds a read-only GraphQL
+  preflight.
+
 - 2026-10-31 — **Since the last nightly** (5 changes, in `docs/status-log.md`): Weekly
   runtime-recovery cases now cover runtime-engine-outage and runtime-delivery-recovery via
   runtime_entrypoint.py::run_case, including gateway-429-retries-connected,
@@ -142,18 +156,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   (#1149); read-only EventKit items are not moved (#1092). make test uses -n 2 on Linux (#814).
   Rolling devN builds count first-parent merges (#1337), nightly restarted (#1325), JiuwenSwarm A2A
   engine (#807), dashboard (#1299), ADR-0046 per-app handles (#1319).
-
-- 2026-10-22 — **Since the last nightly** (52 changes, in `docs/status-log.md`): The PR relevance
-  gate (#924, #1027) now waits twenty merges or linked Issue changes and lets main's OpenCode review
-  re-judge; `pr/still-relevant` is an optional override. `PPMA_WORKERS` defaults on and
-  `/_local/status` has a `workers` block (#918). The default model moved to
-  `DeepSeek-V4.1-Flash-1017` via `DEFAULT_LLM_MODEL`/`PPMA_LLM_MODEL` (#1036), and full-surface asks
-  render append-only to hit prompt cache (#677). The GUI and desktop shell speak 简体中文 via Settings →
-  Language and `gui_assets/js/i18n.js`/`desktop/i18n.js` (#946, #1042). Connectors run on the App
-  SDK's plain `ContractClient` (#630); inbox `ui.*` only works in space `me` (#646). Budget and
-  attachment bounds fail closed (#157, #1085). Desktop question windows close after 3 minutes
-  (`PPMA_ASK_IDLE_MS`), similar asks offer up to three past answers (#1043, #1045), and Gmail
-  reports `app.holder` per thread (#1007).
 
 ## 3. Read before working
 

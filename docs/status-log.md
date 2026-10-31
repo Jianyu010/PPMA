@@ -2409,6 +2409,17 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   and report their original epochs. Recovery preserves attempt ownership; missing targets remain
   unknown and block replacement. ADR-0044 and the protocol document the matching Core/Host
   commit/ACK obligations; their production wiring is still pending.
+- 2026-10-22 — **Since the last nightly** (52 changes, in `docs/status-log.md`): The PR relevance
+  gate (#924, #1027) now waits twenty merges or linked Issue changes and lets main's OpenCode review
+  re-judge; `pr/still-relevant` is an optional override. `PPMA_WORKERS` defaults on and
+  `/_local/status` has a `workers` block (#918). The default model moved to
+  `DeepSeek-V4.1-Flash-1017` via `DEFAULT_LLM_MODEL`/`PPMA_LLM_MODEL` (#1036), and full-surface asks
+  render append-only to hit prompt cache (#677). The GUI and desktop shell speak 简体中文 via Settings →
+  Language and `gui_assets/js/i18n.js`/`desktop/i18n.js` (#946, #1042). Connectors run on the App
+  SDK's plain `ContractClient` (#630); inbox `ui.*` only works in space `me` (#646). Budget and
+  attachment bounds fail closed (#157, #1085). Desktop question windows close after 3 minutes
+  (`PPMA_ASK_IDLE_MS`), similar asks offer up to three past answers (#1043, #1045), and Gmail
+  reports `app.holder` per thread (#1007).
 - 2026-10-23 — **About PPMA reports more accurately (#1324)**: the copied bug report is in English whatever the page's language. Install shows the release tag or branch with the channel (`stable (ppma-v0.2.0) @ 4f2c9e1`), and a record naming nothing reads as no record. Windows 11 reads as 11. An engine slot reads *Not configured* only when PPMA listed it with no kind, and *unknown* otherwise. `GET /_local/about` runs off the event loop, so its first git call from a checkout blocks no other request.
 - 2026-10-23 — **ADR-0032 Amendment 3 accepted (owner, #1278)**: rule 12 drops `unplaced`
   items that name nothing, marks nothing for an event type declared `responds_to_ppma: false`,
@@ -7315,6 +7326,37 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   manual dispatch remain the fallbacks, what counts as an answer is unchanged, and a marker with
   findings still unanswered leaves `merge-gate` pending. ADR-0021 Amendment 21 records why the
   per-comment wake was narrowed.
+- 2026-10-30 — **A night can now run the reservoir's protected core plus the cases its changed
+  paths touch, and sample the rest instead of spending the whole call cap on every case (#2095)**:
+  `tests/scenarios/impact.yaml` maps repository path globs to scenario and case IDs, and
+  `python -m tests.scenarios check` validates it against the reservoir — an unknown ID, or a
+  non-retired scenario no entry names, fails offline. A case may carry `anchor: true`; the field
+  is selection metadata, so it never changes that case's `case_hash`. `scripts/ci_scenario_select.py`
+  is the pure selector: the protected core is every anchor, every case of a nightly-floor scenario
+  and every deterministic `fake`-only case, the changed paths (from the last green Nightly's SHA to
+  the candidate) add their mapped scenarios and cases, and 25% of what remains is drawn from the
+  candidate SHA, so a plan is reproducible from its JSON. A missing, invalid or stale mapping, and
+  any changed path no entry matches, select every applicable case rather than a smaller set; weekly
+  and biweekly ignore selection and still run everything. `python -m tests.scenarios run --impact
+  --changed-paths-file ...` records the selection and its reserved calls in `scenario-execution.json`;
+  a 10% shadow sample of the live cases left out runs once, never enters the verdicts or the
+  cadence bar, and a failure files — or, when one is already open, comments on — a single
+  `source/nightly` `Selection missed (<scenario>/<case>)` issue. Nothing here spends a model call:
+  the nightly lane itself stays unwired until the #1286 migration lands, so this PR activates no
+  cadence gate and no paid run.
+- 2026-10-30 — **A weekly audit now checks that each merged bug fix actually produced a regression
+  case, reading the merged record instead of the merge-time declaration (#2104)**:
+  `scripts/ci_case_audit.py` (the `case-audit` job of `cadence-evidence.yml`) lists every
+  `type/bug` issue from `source/user` or `source/nightly` that closed in the last seven days and
+  the merged PR that fixed it, parses that PR's `Use cases:` line with the gate's own
+  `ci_hygiene` grammar, and compares it with the PR's scenario-tree diff. Each bug is classified
+  `added`, `updated`, `waiver`, `missing` or `not-yet-merged`; docs-only fixes, dependency bumps and
+  reverts are recorded exclusions. A `missing` entry older than 14 days files one `source/weekly`
+  issue with `status/needs-info`, and the week's report is one idempotent comment on the pinned
+  index (#1370), which the audit reopens if closed and never closes. It changes no labels, blocks
+  no merge and spends no model call; an API failure reports `BLOCKED` rather than an empty week.
+  The nightly lane stays unwired until the #1286 migration lands, so this PR activates no cadence
+  gate and no paid run.
 - 2026-10-31 — **The live moved-reminder Friday assertion is anchored before the second request and accepts both Friday readings (#2154)**: `test_a_moved_reminder_follows_the_commitment` formerly computed the expected date after inference and settle loops, which could cross local midnight. It now reads PPMA's timezone before the conversation, captures the speaking day immediately before the move request, and accepts today or next Friday only when that request is made on a Friday. The original Saturday reminder is not accepted as a move. The previous 2026-10-30 Weekly run (41021263989) failed on the old Friday assertion. This change has not yet been validated by a fresh physical `make live` run; remote PR CI and latest-HEAD OpenCode must re-evaluate it before normal Gate Queue merge.
 - 2026-10-31 — **What is now true (#2155)**: The read-only Weekly proof observer no longer fails red when it validly observes a FAIL/BLOCKED source lane: `ci_weekly_proof.main()` returns zero after publishing a valid FAIL/BLOCKED observation, so the verdict lives in `proof.json` rather than duplicating the source failure into a `Workflow failed outside a PR` issue. The verify step has no `continue-on-error`: unexpected verifier crashes and caught API, listing or ZIP-parse failures still fail the job, while the fallback replaces any untrusted receipt with BLOCKED for audit without masking the red verifier job. The private observer-error marker is removed before publishing the receipt; a valid negative source verdict remains a completed observation.
 - 2026-10-31 — **A mission artifact is found by its file name, not only its workspace path
@@ -7326,3 +7368,111 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   via #1477): bounded committed-artifact context in request-box replies, the authenticated loopback
   download route, and the Feed's download buttons. Offline regression:
   `tests/core/test_artifacts.py`.
+- 2026-10-31 — **The case audit's 14-day escalation now survives the weekly window (#2149 F6)**:
+  a bug is audited in exactly one report — the week its fix closed — so an entry whose fix merged
+  inside a seven-day window can never be 14 days old, and no `source/weekly` issue was ever filed.
+  Each report now carries its still-missing set forward in a hidden
+  `<!-- ppma-case-audit-open: … -->` marker, the age counts from the week a report first recorded
+  the case missing, and the escalation is filed *before* the report is published so a failed write
+  never drops the entry (F14); only the newest report's set is read, so an escalated or remediated
+  entry is not resurrected by an older one (F9). A second run in the same week recomputes the whole
+  week from that week's window start instead of republishing only the gap (F7). Only comments
+  written by `github-actions[bot]` are trusted — for the window, the carried set and the week's own
+  comment (F8, F11, F12) — a window that is inverted or ends in the future is ignored, and
+  PR-controlled text is escaped into its table cell so a waiver reason cannot forge the marker
+  (F13). A retired `case.yaml` no longer counts as coverage, nor does a fixture it declares,
+  matching the gate (F10), and a missing-declaration row names the fix PR rather than the bug
+  (F5).
+- 2026-10-31 — **What is now true (#2109)**: the app settles a claim's race, not the order PPMA's
+  commands went out, so every claim command still in flight for the work is kept on the holder
+  record (`Hold.claims`) and a report caused by any of them reads as PPMA's — the claim the app
+  names is the one in force, and a later command no longer erases an earlier one's win or lets the
+  app's report of it read as the user's hold. And a claim whose outcome came back `failed` (the
+  handler could not run or could not say what it wrote) is no longer recorded as lost: it keeps
+  the attempt as possibly in force, blocks nothing, and rule 15 claims again once
+  `CLAIM_RETRY` (15 minutes) has passed, holding the work and refusing a repeat claim proposal
+  meanwhile so a failing app is neither hammered nor believed, with the app's next `app.holder`
+  settling it; `rejected`, `expired` and
+  `dismissed` still lose. `executed` or `modified` still wins. ADR-0039 Amendment 2,
+  `core/surface/holding.py`, `core/ingestor/holding.py`, `core/commander/holding.py`.
+- 2026-10-31 — **The prompt-cache card's arithmetic is pinned offline (#1959)**: the dashboard's
+  artifact parser test recomputes the issue's card from its raw counters — 16 asks, 67,280 input
+  tokens and 20,096 provider-reported cache reads give 47,184 misses and a 0.2987 hit ratio (shown
+  as 29.9%) — so the figure cannot drift with a report's own labels.
+- 2026-10-31 — **A flaky wheel no longer blocks the Stage-B night (#1284)**: run `41157767266`'s `e2e-evidence` lane lost `fastapi==0.143.0` to uv's 30-second request default after five minutes of healthy downloads, and `Record a bootstrap, source or install block` wrote a `BLOCKED` receipt that failed the job. The isolated install now allows 120 seconds per request (as the GUI lane already does for the same CN link) and retries the locked sync once before the block receipt states the reason. Nothing about admission, bounds or the receipt schema changed; a genuinely unavailable executor still reports `BLOCKED`.
+- 2026-10-31 — **The GUI settings walk proves what its clicks saved (#1293)**:
+  `tests/scenarios/shapes.py` gains a `local` predicate kind — `route` must be a key of
+  `LOCAL_ROUTES` (`timezone` → `/_local/timezone`, `proactivity` → `/_local/proactivity`) and
+  `path` a dotted walk into that one document, so a case can read those two owner routes and
+  nothing else. `gui_browser` evaluates it after the steps, polling to a deadline because a
+  preset click's `PUT` is still in flight when the step returns, records the specs in
+  `case_local`, and reports an unmet read as `{"kind": "local", "predicate": …, "found": …}`.
+  The weekly `settings-controls` case now pins `Asia/Shanghai` on the timezone page and picks
+  the `Eager` preset, then requires `source=pinned`, `zone=Asia/Shanghai` and `level=eager` —
+  state the page's own banner cannot fake. `gui_entrypoint` treats `case_local` like
+  `case_ledger`: a driver that ran the case but never read the routes back is a FAIL, and the
+  broken-route negative still proves its ledger shortfall because ledger predicates are
+  declared and checked first. Both cases' hashes change, so the next weekly run is the current
+  receipt and the case stays `probation`; language, import category and the engine choice still
+  have no readable saved state, so the issue stays open.
+- 2026-10-31 — **The local router's slice test survives its own clock (#2124)**: the router stamps
+  `budget.max_seconds` from a re-read clock (`local_deadline - now`), so the stamped slice is the
+  window less the wall time since it was computed; the test's `pytest.approx` now allows 1 s of
+  wall clock (the sibling re-stamp test's bound) instead of 25 µs, which is what had made
+  `make check` red on `main`.
+- 2026-10-31 — **Metric evidence can name the trusted lane it came from (#1287)**:
+  `ci_regression_actions.collect`, `ci_regression_evidence.discover_prior_run_ids` and
+  `authenticated_report` take an explicit `workflow` that must be in a closed allowlist —
+  `.github/workflows/nightly.yml` (default) or `.github/workflows/cadence-evidence.yml`, the
+  Weekly observation lane. Discovery now builds
+  `/actions/workflows/<lane>/runs?branch=main&status=success` from the requested lane instead of
+  a hard-coded Nightly URL, so a Weekly artifact can be retrieved on a different runner; every
+  byte is still re-authenticated by `collect()` (run row, path, SHA, main ancestry, artifact
+  digest, ZIP members). A row from one lane is never accepted as a candidate for another, an
+  unlisted path fails before any API call, and the CLI exposes the same choice with
+  `--workflow`. The authenticated JSON report, discovery metadata and Markdown source table
+  record the selected lane, so downstream readers cannot confuse Weekly advisory sources
+  with Nightly sources after retrieval. Nothing here publishes a sample, writes history into
+  the tree, or gates a PR.
+  The issue stays open: the Weekly lane still has to emit a producer-compatible
+  `records/<sha256>.json` artifact, which is the remaining wiring.
+- 2026-10-31 — **Nightly fetch guard review repairs (#1284)**: PR #2175 now checks E2E loop membership as a subset of each job's fetched scripts, recognizes `for ...;` followed by a newline and `do`, and handles commented `jobs:` headers and four-space job indentation without silently skipping script-fetching workflows. These are offline regression protections only; exact-HEAD CI/OpenCode/Gate Queue and real Nightly remain to be verified. The step-order/conditional-fetch F4 suggestion is tracked for follow-up; no tag, pointer, or release policy changes.
+- 2026-10-31 — **Nightly script fetches now have a job-scoped import-closure guard (#1284)**: The offline CI test recognizes multiline shell loops and single-file contents-API downloads (including watchdog, preflight, report, findings and bisect), and rejects missing load-time sibling imports before a trusted Nightly/Release job fails. This closes OpenCode F4 from #2169 without enabling a release gate or writing tags.
+- 2026-10-31 — **Fetched scripts come as their import closure (#2168)**: `ci_release` grew a
+  comma-separated `from scripts import ci_cadence, ci_release_evidence, ci_upgrade`, and the
+  evidence reader pulls in the release-matrix reader, whose module-level `try` imports the
+  capability probe. The Nightly's `tag` job named six files, so every night since died on
+  `ImportError: cannot import name 'ci_release_evidence'` before tagging; `release-ppma.yml` had
+  the same gap. Both now fetch nine files, and their fetch steps and job timeouts follow the
+  count. `tests/ci/test_workflow_script_fetches.py` reads every workflow's `for <variable> in …` list and
+  requires each fetched script's load-time closure (`tests/ci/script_imports.py`, `ast`-based:
+  every name of a multi-name import, module-level `if`/`try` blocks) to be in that same list.
+  OpenCode F1–F3 follow-up: curl's retry worst case is ~66 s/file, so nine-file fetch
+  steps now have 12 minutes and their jobs reserve setup/upgrade headroom; class-body
+  imports are traversed at import time, and the guard covers both `.yml`/`.yaml` and
+  arbitrary shell loop variables (including Nightly's E2E `for file` loops). Added
+  isolated offline regression tests; remote latest-HEAD CI/review still required.
+- 2026-10-31 — **Actions metric histories reject mixed lanes (#1287)**: authenticated Nightly and
+  Weekly imports bind a portable history to one workflow; cross-lane reuse, unmarked legacy
+  adoption, tampered lane markers and offline run.json injection are refused. This is offline
+  refusal logic only; no real regression artifact producer or release gate is activated.
+- 2026-10-31 — **The Weekly lane publishes a report-only release-matrix verdict (#1288)**:
+  `cadence-evidence.yml` gains a `release-matrix` job that needs `audit` and `candidate-inputs`,
+  runs only on `main`, and is `continue-on-error` with no other job needing it, so the aggregate
+  verdict is candidate evidence and never a gate. It fetches `scripts/ci_release_matrix.py` from
+  the trusted main ref and `docs/specs/release-matrix-v1.json` at the candidate SHA, runs the
+  reader with no receipts and no sign-offs, and uploads `report.json` as
+  `release-matrix-<sha>-<run id>-<attempt>` for a year. An embedded guard refuses any report that
+  is not `report_only: true`, `release_allowed: false` and bound to the candidate SHA, and the
+  upload is conditioned on that guard passing, so a refused report is never published;
+  `CadenceLaneTests` runs the guard's exact text against the real v1 payload and against a
+  promoting, an unbound and a non-boolean report. With no evidence the two Linux rows are
+  `NOT_RUN` but the required Windows sign-off is `BLOCKED`, so the published aggregate verdict is
+  `BLOCKED` — absence of evidence, never a PASS. Feeding the verdict into the #527 release PR,
+  the Tuesday–Thursday schedule and any release gate still need #1283, so #1288 stays open.
+- 2026-10-31 — **The impact map names the runtime seam scenarios (#2095)**: `impact.yaml` lists
+  `runtime-delivery-recovery` and `runtime-engine-outage` under the reservoir entry, so
+  `python -m tests.scenarios check` (part of `make check`) accepts the map again after those
+  scenarios landed for #2048 without one; the anchor guard now asks for an anchor of every case the
+  night actually reaches, read from the same slice as `applicable_rows(tier="nightly")`.
+- 2026-10-31 — **Read-only Weekly pointer GraphQL preflight (#1284)**: A main-only, manual workflow observes the authenticated repository and GraphQL updateRefs schema using a read-only token, uploads a redacted artifact and never mutates refs or release policy. The upload action is pinned to an immutable commit; the probe uses the runner's GitHub GraphQL endpoint, closes HTTP error responses and has strict offline negatives. SCHEMA_OBSERVED is not write authorization, production CAS proof, or release PASS; the existing Weekly, candidate, release, merge-gate and Gate Queue remain unchanged.
