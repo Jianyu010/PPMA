@@ -203,6 +203,30 @@ async def test_recent_ranks_the_named_path_ahead_of_a_flat_file_name() -> None:
 
 
 @pytest.mark.anyio
+async def test_recent_finds_a_file_name_that_ends_the_sentence() -> None:
+    """A sentence-final full stop is the sentence's, not part of the file name."""
+    reader = await _old_artifacts(("dispatches/01OLD", "reports/brief.md"))
+    assert [row["name"] for row in await reader.recent("me", "I saved it in brief.md.")] == [
+        "reports/brief.md"
+    ]
+    assert [
+        row["name"] for row in await reader.recent("me", "Please open reports/brief.md. Thanks.")
+    ] == ["reports/brief.md"]
+    assert await reader.recent("me", "Open brief.md.bak instead") == []
+
+
+@pytest.mark.anyio
+async def test_recent_does_not_treat_a_named_parent_path_as_the_stored_one() -> None:
+    """`archive/reports/brief.md` names another file than `reports/brief.md`."""
+    reader = await _old_artifacts(
+        ("dispatches/01OLD", "archive/reports/brief.md"),
+        ("dispatches/01NEWER", "reports/brief.md"),
+    )
+    found = await reader.recent("me", "Please open archive/reports/brief.md")
+    assert next(row["name"] for row in found) == "archive/reports/brief.md"
+
+
+@pytest.mark.anyio
 async def test_recent_falls_back_to_recency_when_the_turn_is_not_text() -> None:
     """A caller may hand over an absent turn; that is no query, not a crash."""
     state, files = InMemoryStateStore(), InMemoryFileStore()

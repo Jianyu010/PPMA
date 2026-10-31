@@ -9,18 +9,24 @@ from ppma.storage.ports.read import FileReader, StateReader
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 # Characters that make up a name; anything else around it is the sentence, in any script.
-_NAME_CHARS = "A-Za-z0-9._-"
+_NAME_LEFT = "A-Za-z0-9._-"
+_NAME_RIGHT = "A-Za-z0-9_-"
+# A workspace path also owns its separators, so a nested path never answers for a stored one.
+_PATH_LEFT = "A-Za-z0-9._/-"
+_PATH_RIGHT = "A-Za-z0-9_/-"
 
 
-def _named_in(turn: str, name: str) -> bool:
+def _named_in(turn: str, name: str, *, path: bool = False) -> bool:
     """The turn names this exact name, however the sentence wraps it.
 
-    A name is bounded by characters it cannot contain, so `date.md` is not named by `update.md`,
-    while `meeting-brief.md的链接` and `brief.md's` both name the file.
+    A name is bounded by characters it cannot contain, so `date.md` is not named by `update.md`
+    nor `reports/brief.md` by `archive/reports/brief.md`, while `meeting-brief.md的链接`,
+    `brief.md's` and a sentence-final `brief.md.` all name the file.
     """
     if not turn or not name:
         return False
-    pattern = rf"(?<![{_NAME_CHARS}]){re.escape(name.casefold())}(?![{_NAME_CHARS}])"
+    left, right = (_PATH_LEFT, _PATH_RIGHT) if path else (_NAME_LEFT, _NAME_RIGHT)
+    pattern = rf"(?<![{left}]){re.escape(name.casefold())}(?![{right}])(?!\.[{right}])"
     return re.search(pattern, turn) is not None
 
 
@@ -91,7 +97,7 @@ class MissionArtifacts:
                 for item in record.value.get("artifacts", [])
                 if isinstance(item, dict)
             ]
-            if any(path and _named_in(turn, path) for path, _ in asked):
+            if any(path and _named_in(turn, path, path=True) for path, _ in asked):
                 by_path.append(record)
             elif any(leaf and _named_in(turn, leaf) for _, leaf in asked):
                 by_leaf.append(record)
