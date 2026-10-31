@@ -71,6 +71,19 @@ def test_workflow_publishes_only_redacted_evidence_not_the_cassette() -> None:
     assert "issue_acceptance_verified" not in source  # coordinator fixes it false in code
 
 
+def test_workflow_survives_a_flaky_package_download() -> None:
+    """#1284: run 41157767266 lost `fastapi` to uv's 30-second default and blocked the night."""
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
+    steps = {step.get("id"): step for step in job["steps"]}
+    # A slow CN link needs more than uv's 30-second default per request, as the GUI lane knows.
+    assert steps["install"]["env"]["UV_HTTP_TIMEOUT"] == "120"
+    assert steps["evidence"]["env"]["UV_HTTP_TIMEOUT"] == "120"
+    # One retry, inside the step: a second failure still ends the step, so the block receipt is
+    # written with its reason instead of the run dying on `set -e`.
+    assert "for attempt in 1 2; do" in steps["install"]["run"]
+    assert steps["install"]["continue-on-error"] is True
+
+
 def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
     root = WORKFLOW.parents[2]
     nightly = (root / ".github/workflows/nightly.yml").read_text(encoding="utf-8")

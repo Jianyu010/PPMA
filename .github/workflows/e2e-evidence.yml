@@ -114,14 +114,27 @@ jobs:
         if: ${{ steps.source.outcome == 'success' && steps.uv.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 20
+        env:
+          # uv's 30-second default aborted a 2 MB wheel after five minutes of healthy downloads
+          # on this runner (#1284); the GUI lane keeps the same 120 for the same CN link.
+          UV_HTTP_TIMEOUT: "120"
         run: |
           set -euo pipefail
           cd "$SOURCE"
           python_version=$(tr -d '\r\n ' < .python-version)
           uv python install "$python_version"
-          # Unset on a clean executor, so this still defaults to --locked; the package-mirror
-          # runners set --frozen, where a hardcoded --locked cannot match the lock (#342).
-          UV_PROJECT_ENVIRONMENT="$RUN_ROOT/.venv" uv sync ${PPMA_UV_LOCK:---locked}
+          # A transfer that dies mid-extraction leaves no reusable archive, and one flaky wheel
+          # is not worth a whole blocked night: try twice, then let the block receipt say so.
+          for attempt in 1 2; do
+            # Unset on a clean executor, so this still defaults to --locked; the package-mirror
+            # runners set --frozen, where a hardcoded --locked cannot match the lock (#342).
+            if UV_PROJECT_ENVIRONMENT="$RUN_ROOT/.venv" uv sync ${PPMA_UV_LOCK:---locked}; then
+              exit 0
+            fi
+            echo "::warning::uv sync attempt $attempt failed on the executor"
+            sleep 15
+          done
+          exit 1
 
       # #1288: the route and its session name a required capability, so the executor that will
       # carry the receipt records what it can actually prove. A probe that cannot be written
@@ -143,6 +156,7 @@ jobs:
         timeout-minutes: 155
         env:
           UV_PROJECT_ENVIRONMENT: ${{ env.RUN_ROOT }}/.venv
+          UV_HTTP_TIMEOUT: "120"
           PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
           PPMA_LLM_MODEL: ${{ vars.SOAK_MODEL }}
           SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
