@@ -374,10 +374,12 @@ def test_cli_second_output_failure_rolls_back_first(
     assert not (tmp_path / "report.md").exists()
 
 
-def test_atomic_report_cleanup_failure_keeps_complete_published_output(tmp_path: Path) -> None:
+def test_atomic_report_cleanup_failure_keeps_complete_published_output(
+    tmp_path: Path,
+) -> None:
     """A linked report remains READY even when its private temp cannot be removed."""
     out = tmp_path / "report.json"
-    payload = b'{"state":"ADVISORY"}\\n'
+    payload = b'{"state":"ADVISORY"}\n'
     with patch(
         "scripts.ci_regression_evidence.os.unlink",
         side_effect=PermissionError("synthetic staging cleanup failure"),
