@@ -22,7 +22,7 @@ without calling it lost, so rule 15 may try again and the app's next report sett
 from datetime import datetime
 from typing import Literal
 
-from ppma.core.surface.entry import HOLDERS, HandoverKind, Hold
+from ppma.core.surface.entry import HOLDERS, ClaimState, HandoverKind, Hold
 
 INTERNAL_PREFIX = "internal:"
 """Prefix of the claim id of an internal claim (an app with no ``claim`` tool)."""
@@ -48,6 +48,15 @@ def _held_since(
     if since is not None and since < now:
         return since
     return now
+
+
+def in_flight(claim: str | None, claim_state: ClaimState | None) -> bool:
+    """Whether a claim command is still unresolved: pending, or an outcome that never came back.
+
+    An ``unsettled`` attempt may be in force, so the invitation it was issued under stays
+    meaningful until the app settles it (#2165).
+    """
+    return claim is not None and claim_state in ("pending", None)
 
 
 def attribute(
@@ -143,9 +152,11 @@ def apply_report(
         previous.claim_failure if previous is not None and claim_state == "lost" else None
     )
     claim_handover = None
-    if previous is not None and claim_state == "pending":
-        # A hold written before ``claim_handover`` existed carries ``None``: backfill it from the
-        # hand-over in force, so one new invitation still authorizes one retry (#2165 F11).
+    if previous is not None and in_flight(claim, claim_state):
+        # An attempt the app never settled is still possibly in force, so its hand-over has to
+        # survive an ordinary refresh as a pending one does (#2165 F12). A hold written before
+        # ``claim_handover`` existed carries ``None``: backfill it from the hand-over in force, so
+        # one new invitation still authorizes one retry (#2165 F11).
         claim_handover = (
             previous.claim_handover
             if previous.claim_handover is not None
@@ -349,9 +360,15 @@ def released(hold: Hold, *, trigger: str, now: datetime) -> Hold:
 
 def handed_over(hold: Hold, kind: HandoverKind, ref: str, *, now: datetime) -> Hold:
     """The user handed the work to PPMA (a ``user.request`` naming it, a yes to rule 15's ask)."""
-    if kind in ("request", "answer") and hold.claim_state == "pending" and hold.handover != ref:
+    if (
+        kind in ("request", "answer")
+        and in_flight(hold.claim, hold.claim_state)
+        and hold.handover != ref
+    ):
         # Remember a later owner instruction without replacing the in-flight command. Its
-        # outcome may permit one new claim, never execution before successful ownership.
+        # outcome may permit one new claim, never execution before successful ownership. An
+        # attempt whose outcome never came back is still in flight (``in_flight``), so the
+        # instruction is not dropped while the app has yet to settle it (#2165 F12).
         return hold.model_copy(
             update={
                 "claim_handover": hold.claim_handover
@@ -412,5 +429,6 @@ __all__ = [
     "claimed",
     "claimed_internally",
     "handed_over",
+    "in_flight",
     "released",
 ]

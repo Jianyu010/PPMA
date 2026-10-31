@@ -524,3 +524,22 @@ def test_an_offer_during_a_legacy_pending_claim_still_authorizes_the_replacement
     refused = holding.claim_answered(offered, "c1", result="lost", event_id="o1", now=T0)
     assert refused.claim is None
     assert refused.claim_state is None
+
+
+def test_an_unsettled_claim_keeps_its_handover_and_takes_a_newer_one() -> None:
+    # An attempt the app never settled is still possibly in force (#2165 F12): a plain refresh
+    # must not wipe the hand-over it was issued with, and an owner instruction that arrives
+    # while it is unresolved is one more invitation, exactly as during a pending claim.
+    unsettled = holding.claim_answered(
+        holding.claimed(report(None), "c1", now=T0), "c1", result="unsettled", event_id="o1", now=T0
+    )
+    assert unsettled.claim_state is None
+    assert unsettled.claim_handover == ""
+    refreshed = report(unsettled, "ppma", event_id="e2")
+    assert refreshed.claim_handover == ""
+    renewed = holding.handed_over(refreshed, "request", "r2", now=T0)
+    assert renewed.claim == "c1"
+    assert renewed.handover == "r2"
+    refused = holding.claim_answered(renewed, "c1", result="lost", event_id="o2", now=T0)
+    assert refused.claim is None
+    assert refused.claim_state is None
