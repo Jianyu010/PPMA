@@ -135,18 +135,15 @@ def compare(
     if not isinstance(old, Mapping) or not isinstance(new, Mapping):
         return report
     for snap, refs in ((before, old), (after, new)):
-        if (
-            any(
-                not isinstance(k, str)
-                or (m := _TAG.fullmatch(k.removeprefix("refs/tags/"))) is None
-                or not k.startswith("refs/tags/")
-                or m.group(3) != "0"
-                or not isinstance(v, str)
-                or _SHA.fullmatch(v) is None
-                for k, v in refs.items()
-            )
-            or snap.get("inventory_sha256") != _digest(refs)
-        ):
+        if any(
+            not isinstance(k, str)
+            or (m := _TAG.fullmatch(k.removeprefix("refs/tags/"))) is None
+            or not k.startswith("refs/tags/")
+            or m.group(3) != "0"
+            or not isinstance(v, str)
+            or _SHA.fullmatch(v) is None
+            for k, v in refs.items()
+        ) or snap.get("inventory_sha256") != _digest(refs):
             return report
     added = sorted(
         ({"ref": k, "sha": v} for k, v in new.items() if k not in old),
@@ -212,7 +209,9 @@ def main() -> int:
         except (OSError, ValueError, UnicodeError):
             prior = None
         result = compare(
-            prior, snapshot, publish_outcome=args.publish_outcome,
+            prior,
+            snapshot,
+            publish_outcome=args.publish_outcome,
             prepare_outcome=args.prepare_outcome,
         )
     args.out.parent.mkdir(parents=True, exist_ok=True)
