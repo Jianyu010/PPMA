@@ -394,9 +394,7 @@ def test_atomic_report_cleanup_failure_keeps_complete_published_output(
     assert "synthetic staging cleanup failure" not in warning
 
 
-def test_atomic_report_cleanup_retries_transient_unlink(
-    tmp_path: Path, capsys: Any
-) -> None:
+def test_atomic_report_cleanup_retries_transient_unlink(tmp_path: Path, capsys: Any) -> None:
     """A transient staging cleanup failure is retried without leaking a temp file."""
     out = tmp_path / "report.json"
     real_unlink = os.unlink
