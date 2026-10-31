@@ -21,8 +21,10 @@ from ppma.core.surface.entry import AwareUtc
 
 __all__ = [
     "DELIVERY_PREFIX",
+    "MAX_COMMIT_CHARS",
     "MAX_PROMOTION_HEAD_CHARS",
     "MAX_PROMOTION_KIND_CHARS",
+    "MAX_URL_CHARS",
     "DeliveryRecord",
     "DeliveryState",
     "PromotionState",
@@ -44,6 +46,10 @@ MAX_PROMOTION_KIND_CHARS = 64
 """The most characters of a target's word for its withheld state."""
 MAX_PROMOTION_HEAD_CHARS = 128
 """The most characters of the published revision a promotion binds."""
+MAX_URL_CHARS = 2_000
+"""The most characters of a target URL the record holds."""
+MAX_COMMIT_CHARS = 64
+"""The most characters of the revision a delivery published."""
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -95,8 +101,8 @@ class DeliveryRecord(BaseModel):
     state: DeliveryState
     attempts: int = Field(default=0, ge=0)
     retryable: bool = False
-    url: str | None = Field(default=None, max_length=2_000)
-    commit: str | None = Field(default=None, max_length=64)
+    url: str | None = Field(default=None, max_length=MAX_URL_CHARS)
+    commit: str | None = Field(default=None, max_length=MAX_COMMIT_CHARS)
     error: str | None = Field(default=None, max_length=MAX_ERROR_CHARS)
     created_at: AwareUtc
     updated_at: AwareUtc
@@ -123,7 +129,7 @@ class DeliveryRecord(BaseModel):
 
     One opaque token, not a commit: a target without git binds a version or a document revision.
     """
-    promotion_url: str | None = Field(default=None, max_length=2_000)
+    promotion_url: str | None = Field(default=None, max_length=MAX_URL_CHARS)
     """Where the withheld publication lives, when the receipt's URL does not name it."""
     promotion_error: str | None = Field(default=None, max_length=MAX_ERROR_CHARS)
     promotion_at: AwareUtc | None = None

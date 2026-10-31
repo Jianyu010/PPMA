@@ -20,7 +20,9 @@ from ppma.core import records
 from ppma.core.artifacts import MissionArtifacts
 from ppma.core.commit import MissionCommitted
 from ppma.core.delivery import (
+    MAX_COMMIT_CHARS,
     MAX_PROMOTION_HEAD_CHARS,
+    MAX_URL_CHARS,
     DeliveryRecord,
     DeliveryState,
     PromotionState,
@@ -692,3 +694,40 @@ async def test_a_withholding_target_that_cannot_activate_is_recorded_not_raised(
     assert record.promotion is PromotionState.FAILED
     assert "cannot activate" in (record.promotion_error or "")
     assert (await wired.request()).promotion is PromotionState.FAILED
+
+
+@pytest.mark.anyio
+async def test_a_url_the_record_cannot_hold_is_recorded_instead_of_raised() -> None:
+    """An over-long URL never escapes as a refusal after the target published (#2211 F6)."""
+    wired = _Wired()
+    wired.target.receipt = DeliveryReceipt(
+        ok=True, url="https://example.invalid/" + "x" * MAX_URL_CHARS, commit="b" * 40
+    )
+    record = await wired.request()
+
+    assert record.state is DeliveryState.FAILED
+    assert record.retryable is False
+    assert str(MAX_URL_CHARS) in (record.error or "")
+
+
+@pytest.mark.anyio
+async def test_a_commit_the_record_cannot_hold_is_left_off_the_record() -> None:
+    wired = _Wired()
+    wired.target.receipt = DeliveryReceipt(
+        ok=True, url="https://github.com/owner/repo/pull/7", commit="c" * (MAX_COMMIT_CHARS + 1)
+    )
+    record = await wired.request()
+
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.commit is None
+
+
+@pytest.mark.anyio
+async def test_a_policy_matches_the_target_scheme_whatever_its_case() -> None:
+    """The owner's `github=auto` is not ignored for a target written `GitHub://` (#2211 F7)."""
+    target = _Target(withheld=_WITHHELD)
+    wired = _Wired(target=target, promotions={"github": PromotionPolicy.AUTO})
+    record = await wired.request(target="GitHub://owner/repo")
+
+    assert record.promotion is PromotionState.PROMOTED
+    assert len(target.promotions) == 1

@@ -39,7 +39,9 @@ policy and record).
 2. **The owner sets one policy per target scheme.** `PromotionPolicy` is `auto | ask | never`;
    `PPMA_DELIVERY_PROMOTION` carries `<scheme>=<policy>` pairs (e.g. `github=auto`) and is read
    in `bootstrap`. A scheme the owner did not name asks. A mistyped entry fails before serving
-   starts. The policy is never chosen by a model, a mission, or a connector.
+   starts. The scheme is matched case-insensitively on both sides, so `github=auto` is not
+   silently ignored for a target written `GitHub://`. The policy is never chosen by a model, a
+   mission, or a connector.
 
 3. **Activation is committed state, separate from the delivery.**
    `DeliveryRecord` gains `promotion` (`none | pending | promoted | failed | skipped`),
@@ -50,9 +52,11 @@ policy and record).
    falling back to the receipt's URL, and it is what the promotion addresses. Values a target
    reports are bounded to what the record holds — the whole value is checked before it is
    bounded, so nothing is truncated into a different revision — and every commit re-validates the
-   record: a target's own revision must never write a record `list()` then skips. A promotion
-   failure leaves the delivery `succeeded`: the artifact is published either way, and a retry is
-   a promotion, not a second delivery.
+   record: a target's own revision must never write a record `list()` then skips. A success
+   receipt whose URL the record cannot hold is recorded as a failed delivery with that reason,
+   never raised from a delivery that has already been published, and a revision too long for the
+   record is simply left off it. A promotion failure leaves the delivery `succeeded`: the
+   artifact is published either way, and a retry is a promotion, not a second delivery.
 
 4. **The order is delivery commit → activation.** The Runtime commits the succeeded delivery
    (and its pending or skipped promotion) first, then, under `auto`, calls the target. A crash

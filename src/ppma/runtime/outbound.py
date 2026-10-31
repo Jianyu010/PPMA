@@ -48,10 +48,12 @@ from ppma.core.commit import MissionCommitted
 from ppma.core.delivery import (
     DELIVERY_PREFIX,
     MAX_BODY_CHARS,
+    MAX_COMMIT_CHARS,
     MAX_ERROR_CHARS,
     MAX_PROMOTION_HEAD_CHARS,
     MAX_PROMOTION_KIND_CHARS,
     MAX_TITLE_CHARS,
+    MAX_URL_CHARS,
     DeliveryRecord,
     DeliveryState,
     PromotionState,
@@ -235,16 +237,16 @@ class OutboundDelivery:
                 receipt_error = f"{type(exc).__name__}: {exc}"
                 return await self._failed(record, receipt_error, retryable=True)
             if receipt.ok:
-                if not receipt.url:
-                    return await self._failed(
-                        record, "the target reported success without a URL", retryable=False
-                    )
+                url = _recorded_url(receipt.url)
+                if url is None:
+                    return await self._failed(record, _unusable_url(receipt.url), retryable=False)
                 policy = self._promotion_policy(target)
                 withheld = receipt.withheld
                 # What the target reported is bounded to what the record can hold, so a target
                 # with an unusual revision writes a record that still parses (#2211 review F3).
                 kind = _recorded_kind(withheld)
-                withheld_url = (withheld.url or receipt.url) if withheld is not None else None
+                withheld_url = _recorded_url(withheld.url) if withheld is not None else None
+                withheld_url = withheld_url or url
                 promotion = _withheld_promotion(withheld if kind else None, policy)
                 promotion_error = None
                 if promotion is PromotionState.PENDING and not isinstance(
@@ -257,8 +259,8 @@ class OutboundDelivery:
                 updated = record.model_copy(
                     update={
                         "state": DeliveryState.SUCCEEDED,
-                        "url": receipt.url,
-                        "commit": receipt.commit,
+                        "url": url,
+                        "commit": _recorded_commit(receipt.commit),
                         "error": None,
                         "retryable": False,
                         "updated_at": self._clock(),
@@ -337,7 +339,9 @@ class OutboundDelivery:
                 update={
                     "promotion": PromotionState.PROMOTED,
                     "promotion_error": None,
-                    "promotion_url": record.promotion_url or receipt.url or record.url,
+                    "promotion_url": (
+                        record.promotion_url or _recorded_url(receipt.url) or record.url
+                    ),
                     "promotion_at": now,
                     "updated_at": now,
                 }
@@ -565,15 +569,19 @@ class OutboundDelivery:
     def _adapter(self, target: str) -> DeliveryTarget:
         """The adapter for ``target``'s scheme, or a refusal naming the supported schemes."""
         scheme, separator, location = target.partition("://")
-        adapter = self._targets.get(scheme)
+        adapter = self._targets.get(scheme.casefold())
         if not separator or not location or adapter is None:
             supported = ", ".join(sorted(self._targets)) or "none"
             raise ValueError(f"unsupported delivery target {target!r}; supported: {supported}")
         return adapter
 
     def _promotion_policy(self, target: str) -> PromotionPolicy:
-        """The owner's policy for the target's scheme; an unnamed scheme asks."""
-        return self._promotions.get(target.partition("://")[0], PromotionPolicy.ASK)
+        """The owner's policy for the target's scheme; an unnamed scheme asks.
+
+        The scheme is case-folded the way ``bootstrap.delivery_promotion`` folds the owner's
+        entries, so ``github=auto`` is not silently ignored (#2211 review F7).
+        """
+        return self._promotions.get(target.partition("://")[0].casefold(), PromotionPolicy.ASK)
 
     async def _dispatch_repository(
         self, space: str, dispatch_id: str, adapter: DeliveryTarget, target: str
@@ -676,6 +684,25 @@ def _withheld_promotion(withheld: Withheld | None, policy: PromotionPolicy) -> P
     if withheld is None:
         return PromotionState.NONE
     return PromotionState.SKIPPED if policy is PromotionPolicy.NEVER else PromotionState.PENDING
+
+
+def _unusable_url(value: str | None) -> str:
+    """Why a success receipt's URL cannot be recorded, for the failed record's reason."""
+    if not (value or "").strip():
+        return "the target reported success without a URL"
+    return f"the target reported a URL longer than {MAX_URL_CHARS} characters"
+
+
+def _recorded_url(value: str | None) -> str | None:
+    """A target's URL as the record holds it, or nothing the record can name."""
+    url = (value or "").strip()
+    return url if url and len(url) <= MAX_URL_CHARS else None
+
+
+def _recorded_commit(value: str | None) -> str | None:
+    """The revision a target published, if the record can hold it whole."""
+    commit = (value or "").strip()
+    return commit if commit and len(commit) <= MAX_COMMIT_CHARS else None
 
 
 def _recorded_kind(withheld: Withheld | None) -> str | None:
