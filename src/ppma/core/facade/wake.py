@@ -1493,7 +1493,7 @@ def held_after(
 ) -> Hold:
     """The holder record after one of rule 15's changes."""
     if kind == "claim" and command is not None:
-        return holding.claimed(hold, command)
+        return holding.claimed(hold, command, now=now)
     if kind == "ask" and command is not None:
         return holding.ask_issued(hold, command)
     if kind == "internal":

@@ -419,8 +419,10 @@ async def test_an_unconfirmed_claim_is_not_recorded_as_a_lost_one(tmp_path: Path
     """#2109: a claim whose outcome the app could not report has not been lost by anybody.
 
     The handler failed (an unreachable app, a timeout): the claim may or may not have landed, so
-    rule 15 may try again and the app's next report — caused by the claim, if it did land —
-    settles it. Recording it as lost instead blocked the work until the app's state changed.
+    the work is not recorded as lost, and the app's next report — caused by the claim, if it did
+    land — settles it. Recording it as lost instead blocked the work until the app's state
+    changed. Rule 15 waits out ``CLAIM_RETRY`` before it claims again, so a failing app is not
+    hammered.
     """
     agent = _agent(act)
     async with v0.v0_backend(tmp_path, agent) as app:
@@ -430,8 +432,10 @@ async def test_an_unconfirmed_claim_is_not_recorded_as_a_lost_one(tmp_path: Path
         await post(app, v0.outcome(claim, status="failed", app="code"))
         hold = (await _commitment(app))["hold"]
         assert not await _lost_noted(app), "nobody proved the claim was lost"
-        assert hold["claim_state"] == "pending", "the work is claimable again, not blocked"
-        assert claim.id in hold["claims"], "the attempt may still be the claim in force"
+        assert hold["claim"] == claim.id, "the attempt may still be the claim in force"
+        assert hold["claim_state"] is None, "not lost, and not retried the moment it failed"
+        assert claim.id in hold["claims"]
+        assert FIX not in await _types(app), "an unconfirmed claim is not acted on"
 
         # the app's report shows the first claim did land: ownership is PPMA's, not overwritten
         await post(app, holder("user", causation_id=claim.id))

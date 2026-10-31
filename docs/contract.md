@@ -182,8 +182,9 @@ AppManifest {
   (ADR-0039). Its args name the work's URI; the app settles a race and answers `rejected` when
   the claim lost. An app that cannot say whether its claim was written answers `failed`, which
   the Core reads as an unknown result rather than a loss: the attempt may still be in force, so
-  rule 15 may claim again, and a later `app.holder` caused by that command names the claim that
-  actually won (ADR-0039 Amendment 2). A holding tool's `effect` is never `none`.
+  the work is held until `CLAIM_RETRY` has passed and rule 15 claims again, and a later
+  `app.holder` caused by that command names the claim that actually won (ADR-0039 Amendment 2).
+  A holding tool's `effect` is never `none`.
 - `acts_as` (default `user`) says how PPMA's writes appear in the app: with the user's
   credential (`user`), or as PPMA's own account (`own_account`).
 - `ui_commands` (optional) lists the standard `ui.*` commands the app shows its user. Absent, the

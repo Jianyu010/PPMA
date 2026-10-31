@@ -511,8 +511,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   this includes duplicate proposals within one decision (#2109). The app, not PPMA, settles a
   claim's race: a report caused by any claim command still in flight for the work reads as PPMA's
   and the claim the app names is the one in force, and an outcome the app never reported (a failed
-  handler) is not a lost claim — rule 15 may claim again and the app's next report settles it
-  (#2109, ADR-0039 Amendment 2).
+  handler) is not a lost claim — the work is held until `CLAIM_RETRY` (15 minutes) passes, then
+  rule 15 claims again, and the app's next report settles it (#2109, ADR-0039 Amendment 2).
   PPMA's own checks and lookups bind no held work and are not checked. The owner pins `take_open`
   per app on
   `/v0/spaces/{space}/holding` (`core/facade/holding_policy.py`).

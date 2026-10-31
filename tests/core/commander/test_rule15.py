@@ -1,10 +1,11 @@
 """Rule 15's edge paths (ADR-0039): releases, URI binding, telling the user, a firing step."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from ppma.core.commander.holding import (
+    CLAIM_RETRY,
     Rule15,
     Wanted,
     ask_question,
@@ -91,6 +92,53 @@ def test_a_release_command_never_erases_someone_elses_hold() -> None:
     assert _rule(_entry("user")).released_by("code", "code.release_claim", ["c1"]) == []
     mine = _rule(_entry("ppma", claim="k1", state="won"))
     assert mine.released_by("code", "code.release_claim", ["c1"]) == ["c1"]
+
+
+def test_an_unconfirmed_claim_waits_before_it_is_tried_again() -> None:
+    """#2109: a failed claim is not believed, and a failing app is not hammered either."""
+
+    def check(at: datetime) -> tuple[Rule15, str | None]:
+        unconfirmed = Hold(
+            work=WORK, holder="none", event_id="o1", held_since=T0, claim="k1", claimed_at=T0
+        )
+        rule = Rule15(
+            space="s1",
+            entries={"c1": _entry("none").model_copy(update={"hold": unconfirmed})},
+            manifests={"code": MANIFEST},
+            take_open={},
+            now=at,
+        )
+        return rule, rule.check(["c1"], confidence=0.9)
+
+    _, waiting = check(T0 + timedelta(minutes=1))
+    assert waiting is not None
+    assert "unconfirmed claim" in waiting
+    made, again = check(T0 + CLAIM_RETRY + timedelta(seconds=1))
+    assert again is not None, "well after the failure, the work is claimed again"
+    assert "is claimed first" in again
+    assert made.wanted["c1"].type == "code.claim_issue"
+
+
+def test_a_repeat_claim_waits_while_ppmas_claim_is_unconfirmed() -> None:
+    """#2109: while the app has not settled PPMA's claim, a second claim is needless too."""
+    unconfirmed = Hold(
+        work=WORK, holder="none", event_id="o1", held_since=T0, claim="k1", claimed_at=T0
+    )
+
+    def repeat(at: datetime) -> str | None:
+        rule = Rule15(
+            space="s1",
+            entries={"c1": _entry("none").model_copy(update={"hold": unconfirmed})},
+            manifests={"code": MANIFEST},
+            take_open={},
+            now=at,
+        )
+        return rule.repeat_claim("code", "code.claim_issue", ["c1"])
+
+    waiting = repeat(T0 + timedelta(minutes=1))
+    assert waiting is not None
+    assert "wait" in waiting
+    assert repeat(T0 + CLAIM_RETRY + timedelta(seconds=1)) is None
 
 
 def test_a_work_uri_binds_only_itself_not_a_longer_uri() -> None:

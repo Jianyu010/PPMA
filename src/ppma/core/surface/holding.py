@@ -32,8 +32,9 @@ type ClaimResult = Literal["won", "lost", "unsettled"]
 said (a failed or unreported handler) — the last may still be in force."""
 
 MAX_CLAIMS = 4
-"""How many in-flight claim commands a hold keeps: a report older than the last few attempts
-cannot describe the claim in force, since a new attempt follows each earlier attempt's outcome."""
+"""How many claim commands a hold keeps: the earliest, which the app settles a race with (point 6),
+and the newest ``MAX_CLAIMS - 1``. An attempt whose outcome never arrived is never settled, so the
+set has to be bounded, and the id a report is most likely to name is kept."""
 
 
 def _held_since(
@@ -94,14 +95,16 @@ def apply_report(
     claim_state = previous.claim_state if previous is not None else None
     claimed_as = previous.claimed_as if previous is not None else None
     claims = previous.claims if previous is not None else ()
+    claimed_at = previous.claimed_at if previous is not None else None
     if causation_id is not None and (causation_id == claim or causation_id in claims):
-        # The app names the claim it settled: the earliest one it knows is the one in force.
+        # The app names the claim it settled: that one is in force, whatever PPMA issued last.
+        # The other attempts stay: their own reports may still arrive (point 3).
         claim, claim_state = causation_id, "won"
         claimed_as = (holder if holder in HOLDERS else "unknown", who, kind)
-        claims = (causation_id,)
+        claims = _attempts(claims, causation_id)
     elif claim_state == "lost" and (previous is None or previous.triple != triple):
         # The app said what became of the work after PPMA lost its claim: decide afresh.
-        claim, claim_state, claimed_as, claims = None, None, None, ()
+        claim, claim_state, claimed_as, claims, claimed_at = None, None, None, (), None
     elif (
         claim is not None
         and claim_state is None
@@ -109,11 +112,12 @@ def apply_report(
         and (previous is None or previous.triple != triple)
     ):
         # The app reported a hold PPMA's unconfirmed claim did not cause: nothing of PPMA's is
-        # there, so the attempt is over and the work is free to claim again.
-        claim, claim_state, claimed_as, claims = None, None, None, ()
+        # there, so the attempt is over and the work is free to claim again. Its id stays among
+        # the claims in flight: a report of it arriving late is still PPMA's (it did land).
+        claim, claim_state, claimed_as, claimed_at = None, None, None, None
     if attributed != "ppma" and claim_state == "won":
         # Someone else holds it now: PPMA's claim is over, though not released by PPMA.
-        claim, claim_state, claimed_as, claims = None, None, None, ()
+        claim, claim_state, claimed_as, claims, claimed_at = None, None, None, (), None
     handover = previous.handover if previous is not None else None
     handover_kind = previous.handover_kind if previous is not None else None
     handover_at = previous.handover_at if previous is not None else None
@@ -137,6 +141,7 @@ def apply_report(
         or previous.claim != claim
         or previous.claim_state != claim_state
         or previous.claims != claims
+        or previous.claimed_at != claimed_at
     )
     return Hold(
         work=work,
@@ -154,6 +159,7 @@ def apply_report(
         claim_state=claim_state,
         claimed_as=claimed_as,
         claims=claims,
+        claimed_at=claimed_at,
         released=previous.released if previous is not None else (),
         asked=previous.asked if previous is not None else None,
         asked_for=previous.asked_for if previous is not None else None,
@@ -173,11 +179,17 @@ def _as_ppma(hold: Hold, *, event_id: str, now: datetime) -> dict[str, object]:
 
 
 def _attempts(previous: tuple[str, ...], command_id: str) -> tuple[str, ...]:
-    """The claim commands that may still be in force, newest last (see ``MAX_CLAIMS``)."""
-    return (*[claim for claim in previous if claim != command_id], command_id)[-MAX_CLAIMS:]
+    """The claim commands that may still be in force, oldest first (see ``MAX_CLAIMS``).
+
+    A command already known keeps its place, so the earliest stays the earliest; only an unknown
+    one is appended. The earliest is never truncated away: the app settles a race with the claim
+    it made first (point 6).
+    """
+    ids = previous if command_id in previous else (*previous, command_id)
+    return ids if len(ids) <= MAX_CLAIMS else (ids[0], *ids[1 - MAX_CLAIMS :])
 
 
-def claimed(hold: Hold, command_id: str) -> Hold:
+def claimed(hold: Hold, command_id: str, *, now: datetime) -> Hold:
     """PPMA issued its claim command: pending until the outcome.
 
     The command joins the claims in flight rather than replacing them (point 6): the app
@@ -188,6 +200,7 @@ def claimed(hold: Hold, command_id: str) -> Hold:
             "claim": command_id,
             "claim_state": "pending",
             "claims": _attempts(hold.claims, command_id),
+            "claimed_at": now,
         }
     )
 
@@ -206,7 +219,13 @@ def claim_answered(
     if result == "unsettled":
         if hold.claim != command_id:
             return hold
-        return hold.model_copy(update={"claim_state": None, "event_id": event_id})
+        return hold.model_copy(
+            update={
+                "claim_state": None,
+                "claims": _attempts(hold.claims, command_id),
+                "event_id": event_id,
+            }
+        )
     gone = tuple(claim for claim in hold.claims if claim != command_id)
     if result == "lost":
         if hold.claim != command_id:
@@ -216,7 +235,7 @@ def claim_answered(
         update={
             "claim": command_id,
             "claim_state": "won",
-            "claims": (command_id,),
+            "claims": _attempts(hold.claims, command_id),
             **_as_ppma(hold, event_id=event_id, now=now),
         }
     )
@@ -231,6 +250,7 @@ def claimed_internally(hold: Hold, decision_id: str, *, now: datetime) -> Hold:
             "claim_state": "won",
             "claimed_as": None,
             "claims": (claim,),
+            "claimed_at": now,
             **_as_ppma(hold, event_id=f"decision:{decision_id}", now=now),
         }
     )
@@ -251,6 +271,7 @@ def released(hold: Hold, *, trigger: str, now: datetime) -> Hold:
             "claim_state": None,
             "claimed_as": None,
             "claims": (),
+            "claimed_at": None,
             "released": tuple(dict.fromkeys((*hold.released, *gone))),
             "handover": None,
             "handover_kind": None,

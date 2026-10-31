@@ -18,7 +18,10 @@ Each bound entry that carries a holder record is checked against the point 5 tab
 "Through a claim" (point 6): when the app declares a ``holding: claim`` tool, the Core issues
 it and holds the effect as unmet until its outcome, which wakes the Commander (the #252
 mechanism); a pending or lost claim keeps it held. An app with no claim tool gets an internal
-claim: the Core commits PPMA as the holder and tells the user it took the work.
+claim: the Core commits PPMA as the holder and tells the user it took the work. A claim whose
+outcome the app could not report (``failed``) is not lost: it keeps its effect held, but only
+until ``CLAIM_RETRY`` has passed, so a failing app is tried again rather than hammered or
+believed (#2109).
 
 A won claim no work uses is dropped work (point 6, #792): on the wake its outcome caused, when
 the decision binds no command (a ``ui.*`` or a query included, but not a claim or release),
@@ -35,13 +38,13 @@ that binds no held commitment is not touched: it runs exactly as before this rul
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from ppma.core.commander.tools import holding_tool, holding_tool_of, is_query
 from ppma.core.decisions import BasisRef
 from ppma.core.records import INBOX_APP, OWNER_SPACE
-from ppma.core.surface.entry import Entry
+from ppma.core.surface.entry import Entry, Hold
 from ppma.core.surface.holding import INTERNAL_PREFIX
 from ppma_contracts.manifest import AppManifest, ToolHolding
 
@@ -53,6 +56,10 @@ TAKE_OPEN_DEFAULT = True
 
 HOLD_REF = "holder_hold"
 RULE_15_RATIONALE = "core rule 15: PPMA claims work before it acts on it"
+CLAIM_RETRY = timedelta(minutes=15)
+"""How long a claim the app never confirmed keeps its work held before PPMA tries again: long
+enough that a failing app is not hammered on every wake, short enough that a transient failure
+does not park the work (#2109)."""
 RELEASE_RATIONALE = "core rule 15: PPMA lets go of work it no longer does"
 ASK_OPTIONS = ("Yes, PPMA takes it", "No, leave it to me")
 """Rule 15's ask lists yes first (``ingestor.holding.YES_OPTION``)."""
@@ -241,6 +248,11 @@ class Rule15:
             return self._hold(
                 entry_id, f"was not won by PPMA's claim {hold.claim}; wait for the app's report"
             )
+        if self._unsettled(hold):
+            return self._hold(
+                entry_id,
+                f"waits for the app to settle PPMA's unconfirmed claim {hold.claim}",
+            )
         tool = holding_tool_of(self.manifests.get(app), ToolHolding.CLAIM)
         if tool is None:
             if entry_id not in self.internal:
@@ -257,6 +269,15 @@ class Rule15:
                 "claim",
             )
         return self._hold(entry_id, f"is claimed first ({app}.{tool}); act on the claim's outcome")
+
+    def _unsettled(self, hold: Hold) -> bool:
+        """A claim whose outcome the app never reported, still waiting out ``CLAIM_RETRY``."""
+        return (
+            hold.claim is not None
+            and hold.claim_state is None
+            and hold.claimed_at is not None
+            and self.now - hold.claimed_at < CLAIM_RETRY
+        )
 
     def _want_ask(self, entry_id: str, app: str) -> None:
         entry = self.entries[entry_id]
@@ -409,6 +430,11 @@ class Rule15:
                 )
             if entry_id in self.claiming or hold.claim_state == "pending":
                 return f"claim already pending for {hold.work}; wait for its outcome"
+            if self._unsettled(hold):
+                return (
+                    f"PPMA's claim on {hold.work} is unsettled; wait for the app's answer "
+                    "without claiming again"
+                )
         return None
 
 

@@ -4,6 +4,9 @@
   names is the one in force, and a later command no longer erases an earlier one's win or lets the
   app's report of it read as the user's hold. And a claim whose outcome came back `failed` (the
   handler could not run or could not say what it wrote) is no longer recorded as lost: it keeps
-  the attempt as possibly in force, blocks nothing, and rule 15 may claim again, with the app's
-  next `app.holder` settling it; `rejected`, `expired` and `dismissed` still lose. `executed` or
-  `modified` still wins. ADR-0039 Amendment 2, `core/surface/holding.py`, `core/ingestor/holding.py`.
+  the attempt as possibly in force, blocks nothing, and rule 15 claims again once
+  `CLAIM_RETRY` (15 minutes) has passed, holding the work and refusing a repeat claim proposal
+  meanwhile so a failing app is neither hammered nor believed, with the app's next `app.holder`
+  settling it; `rejected`, `expired` and
+  `dismissed` still lose. `executed` or `modified` still wins. ADR-0039 Amendment 2,
+  `core/surface/holding.py`, `core/ingestor/holding.py`, `core/commander/holding.py`.
