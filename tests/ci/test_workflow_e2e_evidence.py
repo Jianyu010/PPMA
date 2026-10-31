@@ -187,7 +187,10 @@ def test_preinstalled_oasdiff_requires_pinned_version(tmp_path: Path) -> None:
     binary = bin_dir / "oasdiff"
     curl = bin_dir / "curl"
     # A network-free stub proves the fallback was attempted without fetching releases.
-    curl.write_text('#!/bin/sh\nprintf called > "$RUN_ROOT/curl-called"\nexit 23\n', encoding="utf-8")
+    curl.write_text(
+        '#!/bin/sh\nprintf called > "$RUN_ROOT/curl-called"\nexit 23\n',
+        encoding="utf-8",
+    )
     curl.chmod(0o755)
     env = dict(
         os.environ,
