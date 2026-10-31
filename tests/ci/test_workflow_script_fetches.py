@@ -24,9 +24,7 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
     lists = []
     for workflow in sorted((*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml"))):
         # Normalize explicit CRLF and lone CR for checkouts on different platforms.
-        text = (
-            workflow.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
-        )
+        text = workflow.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
         # The workflows are job-scoped: a file fetched by another job is not available here.
         # A valid YAML jobs header may have a comment/spacing and job keys may use
         # more than two spaces. Never silently skip a workflow that fetches scripts.
@@ -60,9 +58,7 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
                     # An unresolved array/glob/variable in a script-fetch loop must not
                     # silently make its imports appear complete (OpenCode F7).
                     if any(char in entry for char in "$*([{"):
-                        if (
-                            "contents/scripts/" in shell and "curl" in shell[loop.end() :]
-                        ):
+                        if "contents/scripts/" in shell and "curl" in shell[loop.end() :]:
                             raise AssertionError(
                                 f"{workflow.name}:{job.group(1)}: dynamic script-fetch loop"
                             )
@@ -77,9 +73,7 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
                     if re.search(r"\bcurl(?:\s|$)", line):
                         listed.update(
                             Path(match.group(1)).stem
-                            for match in re.finditer(
-                                r"(?<![\w/])([A-Za-z_]\w*\.py)\?ref=", line
-                            )
+                            for match in re.finditer(r"(?<![\w/])([A-Za-z_]\w*\.py)\?ref=", line)
                         )
             if listed:
                 lists.append((f"{workflow.name}:{job.group(1)}", listed))
@@ -274,9 +268,7 @@ def test_unexpanded_script_loop_fails_closed(
         fetch_lists()
 
 
-def test_crlf_workflow_fetches_are_parsed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_crlf_workflow_fetches_are_parsed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workflows = tmp_path / "workflows"
     workflows.mkdir()
     (workflows / "example.yml").write_bytes(
