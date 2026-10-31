@@ -30,6 +30,7 @@ from scripts.ci_regression_metrics import (
     _write_once,
     compare,
     extract,
+    ingest,
 )
 
 SHA = "a" * 40
@@ -686,3 +687,17 @@ class TestTrustedMetricLanes(unittest.TestCase):
             )
         assert not (self.history / ".actions-workflow.json").exists()
         assert not list((self.history / "records").glob("*.json"))
+
+    def test_offline_ingest_cannot_poison_an_authenticated_lane(self) -> None:
+        collect(
+            FakeGitHub(1, self.archive),
+            lambda artifact_id: self.archive,
+            run_id=1,
+            expected_sha=SHA,
+            history=self.history,
+        )
+        run_file = self.history.parent / "offline-run.json"
+        run_file.write_text(json.dumps(synthetic_run(2)))
+        with pytest.raises(MetricsError, match="offline ingest cannot modify"):
+            ingest(self.history, run_file, SHA)
+        assert len(list((self.history / "records").glob("*.json"))) == 1
