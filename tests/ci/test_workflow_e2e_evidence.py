@@ -104,10 +104,16 @@ def test_uv_bootstrap_prefers_the_executor_and_pins_the_fallback() -> None:
     on_path = steps["uv"]
     assert "uses" not in on_path
     assert "command -v uv" in on_path["run"]
+    # One pin, two paths: a pool copy older than it is refused so the fallback takes over,
+    # instead of the install failing on a lockfile that uv cannot read (review F1).
+    pin = job["env"]["UV_VERSION"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pin)
+    assert "sort -V" in on_path["run"]
+    assert on_path["env"]["UV_PIN"] == "${{ env.UV_VERSION }}"
     # A cold executor still gets one, but from a pinned release rather than the version index.
     fallback = steps["uv_fetch"]
     assert fallback["uses"].startswith("astral-sh/setup-uv@v")
-    assert re.fullmatch(r"\d+\.\d+\.\d+", str(fallback["with"]["version"]))
+    assert fallback["with"]["version"] == "${{ env.UV_VERSION }}"
     assert fallback["if"] == (
         "${{ steps.source.outcome == 'success' && steps.uv.outcome != 'success' }}"
     )
@@ -173,10 +179,10 @@ def test_uv_fetch_has_bounded_per_request_headroom() -> None:
     pause = int(pause_match.group(1))
     worst = 2 * (attempt + grace) + pause + bootstrap + grace
     assert install["timeout-minutes"] * 60 >= worst
-    # The job must fit every step before the install, the install, and the bounded evidence run.
-    route = next(step for step in steps if step.get("id") == "evidence")
-    before = sum(step.get("timeout-minutes") or 0 for step in steps[: steps.index(install)])
-    assert evidence["timeout-minutes"] >= (
-        before + install["timeout-minutes"] + route["timeout-minutes"]
-    )
+    # The job must fit every step it can run, the always() receipt and the upload included, with
+    # slack for the transitions between them — a cap under this sum truncates the failure receipt
+    # on a night where each step spends its own bound (review F2).
+    assert all(step.get("timeout-minutes") for step in steps if step.get("run") or step.get("uses"))
+    bounded = sum(step.get("timeout-minutes") or 0 for step in steps)
+    assert evidence["timeout-minutes"] >= bounded + 5
     assert install["continue-on-error"] is True  # receipt remains BLOCKED on exhaustion
