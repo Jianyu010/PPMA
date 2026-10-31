@@ -357,16 +357,21 @@ def test_checked_in_mapping_covers_every_scenario_and_most_anchors() -> None:
     mapping, digest = load_impact(SCENARIO_ROOT, entries)
     assert len(mapping.entries) >= len(entries)
     assert len(digest) == 64
-    anchored = {scenario.id for scenario, cases in entries if any(case.anchor for case, _ in cases)}
     # An anchor protects a scenario's place in the night, so every scenario the nightly can
-    # reach has one. A weekly-only scenario (#2048's runtime edges) never enters the night,
-    # so it carries no anchor and its protection is the weekly floor.
-    nightly = {
-        scenario.id
+    # reach has one. Reachability here mirrors `applicable_rows(tier="nightly")`: the scenario
+    # is active, and it still has a case that is neither retired nor quarantined and is due at
+    # nightly. A weekly-only scenario (#2048's runtime edges) is never reached, so it carries
+    # no anchor; its protection is the weekly floor. Both sets are read from that same slice,
+    # so an anchor on a case the night never runs cannot stand in for a missing one.
+    reachable = [
+        (scenario, case)
         for scenario, cases in entries
-        if scenario.status != "retired" and any(case.tier == "nightly" for case, _ in cases)
-    }
-    assert nightly <= anchored
+        if scenario.status == "active"
+        for case, _ in cases
+        if case.tier == "nightly" and case.status not in ("retired", "quarantined")
+    ]
+    anchored = {scenario.id for scenario, case in reachable if case.anchor}
+    assert {scenario.id for scenario, _ in reachable} <= anchored
 
 
 def test_anchor_is_selection_metadata_and_never_changes_case_hash() -> None:
