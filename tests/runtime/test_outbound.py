@@ -149,6 +149,18 @@ class _PlainTarget:
         )
 
 
+class _MailTarget(_Target):
+    """A target bound to no repository, so one dispatch can reach several of its paths."""
+
+    name = "mail"
+
+    def __init__(self) -> None:
+        super().__init__(repository=None)
+
+    def repository(self, target: str) -> str | None:
+        return None
+
+
 class _Wired:
     """A service over fresh stores, one dispatch record, and one fake target."""
 
@@ -162,6 +174,7 @@ class _Wired:
         target: _Target | None = None,
         promotions: dict[str, PromotionPolicy] | None = None,
         delivery_target: DeliveryTarget | None = None,
+        adapters: dict[str, DeliveryTarget] | None = None,
     ) -> None:
         self.state = InMemoryStateStore()
         self.files = InMemoryFileStore()
@@ -171,7 +184,10 @@ class _Wired:
             self.state,
             self.files,
             self.committer,
-            {"github": delivery_target if delivery_target is not None else self.target},
+            {
+                "github": delivery_target if delivery_target is not None else self.target,
+                **(adapters or {}),
+            },
             promotions=promotions,
             clock=lambda: _NOW,
         )
@@ -731,3 +747,30 @@ async def test_a_policy_matches_the_target_scheme_whatever_its_case() -> None:
 
     assert record.promotion is PromotionState.PROMOTED
     assert len(target.promotions) == 1
+
+
+@pytest.mark.anyio
+async def test_two_spellings_of_one_scheme_are_one_publication() -> None:
+    """A mixed-case target and its lowercase spelling share one record and one lock (#2211 F8)."""
+    wired = _Wired()
+    first = await wired.request(target="GitHub://owner/repo")
+    second = await wired.request(target="github://owner/repo")
+
+    assert second.delivery_id == first.delivery_id
+    assert second.target == first.target
+    assert len(wired.target.requests) == 1, "one publication, however the scheme was written"
+
+
+@pytest.mark.anyio
+async def test_a_scheme_never_names_a_publication_but_a_path_keeps_its_case() -> None:
+    """Every scheme folds; below it only GitHub folds, so a mail path stays two publications."""
+    mail = _MailTarget()
+    wired = _Wired(adapters={"mail": mail})
+    first = await wired.request(target="Mail://Owner/Inbox")
+    second = await wired.request(target="mail://Owner/Inbox")
+    other = await wired.request(target="mail://owner/inbox")
+
+    assert second.delivery_id == first.delivery_id
+    assert second.target == "mail://Owner/Inbox", "a path keeps the case the owner wrote"
+    assert len(mail.requests) == 2, "one call per publication, and two paths are two"
+    assert other.delivery_id != first.delivery_id

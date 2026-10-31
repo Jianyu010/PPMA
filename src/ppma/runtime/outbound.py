@@ -142,6 +142,9 @@ class OutboundDelivery:
         ``ValueError`` names a refusal before any external write: an unknown target, a dispatch
         that did not complete, a repository mismatch, or a missing patch/base artifact.
         """
+        # One spelling per publication: the scheme and a GitHub repository's case are the
+        # adapter's business, not the record's (#2211 review F8).
+        target = _canonical_target(target)
         adapter = self._adapter(target)
         delivery = make_delivery_id(dispatch_id, target)
         async with self._lock(make_delivery_id(dispatch_id, _lock_target(target))):
@@ -730,17 +733,32 @@ def _recorded_head(withheld: Withheld | None) -> str | None:
 def _lock_target(target: str) -> str:
     """The target spelling ``request`` and ``promote`` serialize one delivery on.
 
-    An unqualified GitHub target can adopt a base-qualified receipt, so the base query and the
-    repository's case are dropped before the lock key is derived (#2211 review F1).
+    An unqualified GitHub target can adopt a base-qualified receipt, so the base query, the
+    scheme's case and the repository's case are dropped before the lock key is derived
+    (#2211 review F1, F8).
     """
     canonical = _canonical_target(target)
-    return canonical.partition("?")[0] if target.startswith("github://") else canonical
+    return canonical.partition("?")[0] if canonical.startswith("github://") else canonical
 
 
 def _canonical_target(target: str) -> str:
-    """GitHub repository names ignore case; an optional base-branch query does not."""
+    """The one spelling ``request``, the lock and ``_matches_target`` compare.
+
+    A scheme is case-insensitive for every target (RFC 3986), so ``Mail://me`` and ``mail://me``
+    name one publication, exactly as the adapter lookup and the owner's policy already read it.
+    Below the scheme, case is folded only where the scheme says it carries no meaning: GitHub
+    repository names ignore case (#2211 review F8); a base query never is.
+    """
     location, separator, query = target.partition("?")
-    return location.casefold() + separator + query if location.startswith("github://") else target
+    scheme, mark, rest = location.partition("://")
+    if not mark:
+        return target
+    folded = scheme.casefold()
+    if folded == "github":
+        return f"github://{rest.casefold()}{separator}{query}"
+    if scheme != folded:
+        return f"{folded}://{rest}{separator}{query}"
+    return target
 
 
 def _matches_target(recorded: str, requested: str) -> bool:

@@ -14,5 +14,7 @@
   named (falling back to the receipt's), binds one opaque revision token rather than a SHA, and
   the owner route and a repeated confirmation share one per-delivery lock key, so one
   publication is activated once and a target's own revision still commits a record that parses.
+  A target's identity folds its scheme (case-insensitive for every scheme) and, below it, only a
+  GitHub repository name, so one publication is one record and one lock however it is written.
   Offline fake-target and fake-HTTP tests cover
   auto/ask/never, idempotency, failure and head mismatch; no real model or network call.

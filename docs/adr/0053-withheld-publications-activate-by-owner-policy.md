@@ -64,7 +64,10 @@ policy and record).
    repeated confirmed request finishes it too under `auto`. Nothing is ever an unrecorded
    external write. Both entry points take the same per-delivery lock key, derived from the
    record rather than from whichever spelling the caller used, so one delivery is activated
-   once.
+   once. A target's identity folds its scheme for every scheme, and below that only where the
+   scheme says case carries no meaning — a GitHub repository name; a mail or document path keeps
+   the case the owner wrote. `GitHub://owner/repo` and `github://owner/repo` are therefore one
+   publication, one record and one lock.
 
 5. **The only execution paths are the policy and the owner route.**
    `POST /_local/deliveries/{id}/promote` (loopback, owner-authenticated) activates a `pending`
