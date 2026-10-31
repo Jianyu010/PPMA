@@ -304,7 +304,11 @@ def _write_new(path: Path, content: bytes) -> None:
             os.fsync(stream.fileno())
         os.link(temporary, path)
     finally:
-        os.unlink(temporary)
+        # os.link has already published a complete report. A private staging
+        # cleanup failure must neither turn it into false BLOCKED nor mask an
+        # original publication error; staging names are not report artifacts.
+        with suppress(OSError):
+            os.unlink(temporary)
 
 
 def main(argv: list[str] | None = None) -> int:

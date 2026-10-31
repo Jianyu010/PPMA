@@ -374,6 +374,35 @@ def test_cli_second_output_failure_rolls_back_first(
     assert not (tmp_path / "report.md").exists()
 
 
+def test_atomic_report_cleanup_failure_keeps_complete_published_output(tmp_path: Path) -> None:
+    """A linked report remains READY even when its private temp cannot be removed."""
+    out = tmp_path / "report.json"
+    payload = b'{"state":"ADVISORY"}\\n'
+    with patch(
+        "scripts.ci_regression_evidence.os.unlink",
+        side_effect=PermissionError("synthetic staging cleanup failure"),
+    ):
+        _write_new(out, payload)
+    assert out.read_bytes() == payload
+
+
+def test_atomic_report_collision_preserves_original_error_after_cleanup_failure(
+    tmp_path: Path,
+) -> None:
+    """An existing report must not be overwritten or hidden by a cleanup error."""
+    out = tmp_path / "report.json"
+    out.write_bytes(b"original")
+    with (
+        patch(
+            "scripts.ci_regression_evidence.os.unlink",
+            side_effect=PermissionError("synthetic staging cleanup failure"),
+        ),
+        pytest.raises(FileExistsError),
+    ):
+        _write_new(out, b"replacement")
+    assert out.read_bytes() == b"original"
+
+
 def test_cli_broken_stdout_preserves_complete_reports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
