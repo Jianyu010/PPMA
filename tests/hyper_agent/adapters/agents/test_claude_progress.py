@@ -11,6 +11,46 @@ def test_an_engine_that_reports_no_observations_says_so() -> None:
     assert "phase=not reported by this engine" in progress.diagnostic()
     assert "tool_calls=not reported by this engine" in progress.diagnostic()
     assert "tool_results=not reported by this engine" in progress.diagnostic()
+    assert "tool_failures=not reported by this engine" in progress.diagnostic()
+
+
+def test_a_failed_tool_result_is_counted_without_its_output() -> None:
+    """#1466: an observed command failure is evidence; its output stays out of the record."""
+    progress = ExecutionProgress()
+    transcript = _Transcript(progress)
+    transcript.feed(
+        json.dumps(
+            {
+                "type": "user",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "t1",
+                            "content": "PRIVATE",
+                            "is_error": True,
+                        },
+                    ]
+                },
+            }
+        ).encode()
+    )
+    transcript.feed(
+        json.dumps(
+            {
+                "type": "user",
+                "message": {
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "t2", "content": "ok"},
+                    ]
+                },
+            }
+        ).encode()
+    )
+    assert progress.tool_results == 2
+    assert progress.tool_failures == 1
+    assert "tool_failures=1" in progress.diagnostic()
+    assert "PRIVATE" not in progress.diagnostic()
 
 
 def test_counts_accumulate_across_the_calls_of_one_dispatch() -> None:

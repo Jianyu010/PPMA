@@ -192,6 +192,72 @@ async def test_in_band_failure_keeps_the_diagnostic(tmp_path: Path) -> None:
     assert "not proof of completion or tool availability" in result.log
 
 
+@pytest.mark.anyio
+async def test_a_completed_dispatch_keeps_what_the_engine_executed(tmp_path: Path) -> None:
+    """#1466: a completed report carries the attempt's observed execution, not just its text.
+
+    The Core reviews a proposal from what the engine actually did; without this line a
+    narrated success and an executed one look the same.
+    """
+
+    class InstrumentedHarness:
+        name = "roster"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            assert envelope.progress is not None
+            envelope.progress.engine = "claude-code:test-model"
+            envelope.progress.phase = "result"
+            envelope.progress.tool_calls = 2
+            envelope.progress.tool_results = 2
+            envelope.progress.tool_failures = 1
+            return _result()
+
+    result = await run_dispatch(InstrumentedHarness(), _envelope(tmp_path))
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert result.evidence[:-1] == ("e1",), "the mission's own evidence is kept verbatim"
+    observed = result.evidence[-1]
+    assert observed.startswith("PPMA observed: ")
+    assert "engine=claude-code:test-model" in observed
+    assert "tool_calls=2; tool_results=2; tool_failures=1" in observed
+
+
+@pytest.mark.anyio
+async def test_a_completed_dispatch_with_no_tool_execution_says_so(tmp_path: Path) -> None:
+    """#1466: an instrumented engine that reported no tool call is narration, and says so.
+
+    The line reports the zero the engine sent (review F1); it never claims that no tool ran,
+    because a stream nobody parsed would report the same zero.
+    """
+
+    class NarrationHarness:
+        name = "roster"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            assert envelope.progress is not None
+            envelope.progress.engine = "claude-code:test-model"
+            envelope.progress.tool_calls = 0
+            envelope.progress.tool_results = 0
+            return _result()
+
+    result = await run_dispatch(NarrationHarness(), _envelope(tmp_path))
+    assert "tool_calls=0; tool_results=0" in result.evidence[-1]
+    assert "reported no tool call" in result.evidence[-1]
+
+
+@pytest.mark.anyio
+async def test_an_uninstrumented_engine_adds_no_evidence(tmp_path: Path) -> None:
+    """A harness that reports no observation says nothing rather than claiming a zero."""
+
+    class SilentHarness:
+        name = "fake"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            return _result()
+
+    result = await run_dispatch(SilentHarness(), _envelope(tmp_path))
+    assert result.evidence == ("e1",)
+
+
 def test_run_dispatch_harness_sleeping_past_budget_is_timed_out(tmp_path: Path) -> None:
     harness: Harness = StubHarness(_result(), delay=10.0)
     envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=1))

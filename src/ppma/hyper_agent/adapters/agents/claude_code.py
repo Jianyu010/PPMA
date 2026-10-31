@@ -608,6 +608,8 @@ class _Transcript:
                 progress.tool_calls = 0
             if progress.tool_results is None:
                 progress.tool_results = 0
+            if progress.tool_failures is None:
+                progress.tool_failures = 0
             if progress.phase is None:
                 # Direct construction outside ask(): still this engine, still no event yet.
                 progress.phase = "starting"
@@ -650,6 +652,8 @@ class _Transcript:
                     progress.phase = "tool"
                 elif block.get("type") == "tool_result":
                     progress.tool_results = (progress.tool_results or 0) + 1
+                    if block.get("is_error"):
+                        progress.tool_failures = (progress.tool_failures or 0) + 1
         if _is_result(event):
             if self._progress is not None:
                 self._progress.phase = "result"
