@@ -14,6 +14,7 @@ repeats it on fresh entries with no model call:
 Nothing here reads a model's answer: the extractor can never set or change a holder.
 """
 
+import re
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 
@@ -159,9 +160,25 @@ def _request(entries: Entries, message: Message, core: Actor, *, now: datetime) 
     text = str(message.payload.get("text", ""))
     resources = [ref.uri for ref in message.resources]
     lines: list[str] = []
-    for entry in list(held(entries)):
+    candidates = list(held(entries))
+    # A short item reference is usable only when it identifies one reported work URI in the
+    # space. Never guess between the same item number in two repositories/apps.
+    mentioned = set(re.findall(r"#([0-9]+)(?![0-9])", text))
+    numbered: dict[str, set[str]] = {}
+    for entry in candidates:
         assert entry.hold is not None
-        if not names_work(text, resources, entry.hold, entry.claim.text):
+        if match := re.search(r"/([0-9]+)$", entry.hold.work):
+            numbered.setdefault(match[1], set()).add(entry.hold.work)
+    short = {
+        next(iter(works))
+        for number, works in numbered.items()
+        if number in mentioned and len(works) == 1
+    }
+    for entry in candidates:
+        assert entry.hold is not None
+        if entry.hold.work not in short and not names_work(
+            text, resources, entry.hold, entry.claim.text
+        ):
             continue
         hold = holding.handed_over(entry.hold, "request", message.id, now=now)
         if hold != entry.hold:
@@ -183,7 +200,12 @@ def _outcome(entries: Entries, message: Message, core: Actor, *, now: datetime) 
         if hold.claim == command_id or command_id in hold.claims:
             result = _claim_result(payload.status)
             changed = holding.claim_answered(
-                hold, command_id, result=result, event_id=message.id, now=now
+                hold,
+                command_id,
+                result=result,
+                event_id=message.id,
+                now=now,
+                failure=payload.detail,
             )
             lines.append(f"holder: claim {command_id} {result}")
         elif hold.asked == command_id:

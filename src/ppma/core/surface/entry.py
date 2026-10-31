@@ -190,6 +190,8 @@ class Hold(_Frozen):
     """PPMA's claim in force: the claim command's id, or ``internal:<decision>``. With a ``None``
     ``claim_state`` it is the attempt that may still be in force (its outcome never came back)."""
     claim_state: ClaimState | None = None
+    claim_failure: str | None = None
+    """The last unsuccessful claim's reported cause; not evidence of a competing holder."""
     claimed_as: tuple[str, str | None, str] | None = None
     """The ``(holder, who, strength)`` the app reported for PPMA's claim: its refresh is PPMA's."""
     claims: tuple[str, ...] = ()

@@ -1,0 +1,6 @@
+- 2026-10-31 — **Failed claims and independent mission retries can progress (#2165)**:
+  A fresh owner handover reopens a failed claim without granting ownership; the reported cause
+  is retained. Only `about` links select a Worker without an exact work key, so a document retry
+  cannot inherit an unrelated task through a contradiction or evidence link. Queued mission
+  notifications say execution has not started and name the prior dispatch. Unknown executions
+  remain fenced; this does not assert that a model timeout or provider outage has been repaired.

@@ -203,6 +203,76 @@ def test_a_release_records_every_attempt_still_in_flight() -> None:
     assert {"c1", "c2"} <= set(gone.released)
     assert report(gone, "user", causation_id="c1").holder == "user", "no longer PPMA's"
 
+def test_a_new_owner_handover_reopens_a_lost_claim_without_granting_ownership() -> None:
+    handed = holding.handed_over(report(None), "request", "r1", now=T0)
+    lost = holding.claim_answered(
+        holding.claimed(handed, "c1", now=T0), "c1", result="lost", event_id="o1", now=T0
+    )
+    assert lost.claim_state == "lost"
+    assert holding.handed_over(lost, "request", "r1", now=T0) == lost
+    renewed = holding.handed_over(lost, "request", "r2", now=T0 + timedelta(minutes=1))
+    assert renewed.claim is None
+    assert renewed.claim_state is None
+    assert renewed.holder == "none"
+    assert renewed.handover == "r2"
+    assert renewed.handover_at == T0 + timedelta(minutes=1)
+    # An old outcome cannot win the replacement claim.
+    assert (
+        holding.claim_answered(renewed, "c1", result="won", event_id="late", now=T0) == renewed
+    )
+
+
+def test_reopening_a_lost_claim_does_not_erase_a_competing_hard_holder() -> None:
+    other = report(None, "other", who="Lin")
+    lost = holding.claim_answered(
+        holding.claimed(other, "c1", now=T0), "c1", result="lost", event_id="o1", now=T0
+    )
+    renewed = holding.handed_over(lost, "request", "r2", now=T0)
+    assert renewed.holder == "other"
+    assert renewed.who == "Lin"
+    assert renewed.strength == "hard"
+
+
+def test_a_lost_claim_keeps_the_reported_cause_without_inventing_a_competing_holder() -> None:
+    lost = holding.claim_answered(
+        holding.claimed(report(None), "c1", now=T0),
+        "c1",
+        result="lost",
+        event_id="o1",
+        now=T0,
+        failure="GitHub refused the claim (PoolTimeout).",
+    )
+    assert lost.holder == "none"
+    assert lost.claim_failure == "GitHub refused the claim (PoolTimeout)."
+    item = report(None)
+    assert item.claim_failure is None
+    assert report(lost, "none", event_id="refresh").claim_failure == lost.claim_failure
+    assert report(lost, "other", who="Lin", event_id="conflict").claim_failure is None
+    assert holding.claimed(lost, "c2", now=T0).claim_failure is None
+
+
+def test_an_unsettled_attempt_keeps_no_cause() -> None:
+    """#2109: a failed handler proved nothing, so there is no refusal to report."""
+    unsettled = holding.claim_answered(
+        holding.claimed(report(None), "c1", now=T0),
+        "c1",
+        result="unsettled",
+        event_id="o1",
+        now=T0,
+        failure="GitHub is unreachable (PoolTimeout).",
+    )
+    assert unsettled.claim_failure is None
+    assert unsettled.claim_state is None
+
+
+@pytest.mark.parametrize("state", ["pending", "won"])
+def test_a_new_owner_request_does_not_replace_an_inflight_or_won_claim(state: str) -> None:
+    handed = holding.handed_over(report(None), "request", "r1", now=T0)
+    claimed = holding.claimed(handed, "c1", now=T0)
+    if state == "won":
+        claimed = holding.claim_answered(claimed, "c1", result="won", event_id="o1", now=T0)
+    assert holding.handed_over(claimed, "request", "r2", now=T0) == claimed
+
 
 def test_only_the_core_or_the_entrys_own_app_sets_a_holder() -> None:
     entries: Entries = {}

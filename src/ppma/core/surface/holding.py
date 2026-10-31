@@ -157,6 +157,9 @@ def apply_report(
         handover_at=handover_at,
         claim=claim,
         claim_state=claim_state,
+        claim_failure=previous.claim_failure
+        if previous is not None and claim_state == "lost"
+        else None,
         claimed_as=claimed_as,
         claims=claims,
         claimed_at=claimed_at,
@@ -194,11 +197,13 @@ def claimed(hold: Hold, command_id: str, *, now: datetime) -> Hold:
 
     The command joins the claims in flight rather than replacing them (point 6): the app
     settles the race with the claim it made, and that may be an earlier command than this one.
+    A new attempt also clears the reported cause of the one before it.
     """
     return hold.model_copy(
         update={
             "claim": command_id,
             "claim_state": "pending",
+            "claim_failure": None,
             "claims": _attempts(hold.claims, command_id),
             "claimed_at": now,
         }
@@ -206,7 +211,13 @@ def claimed(hold: Hold, command_id: str, *, now: datetime) -> Hold:
 
 
 def claim_answered(
-    hold: Hold, command_id: str, *, result: ClaimResult, event_id: str, now: datetime
+    hold: Hold,
+    command_id: str,
+    *,
+    result: ClaimResult,
+    event_id: str,
+    now: datetime,
+    failure: str | None = None,
 ) -> Hold:
     """The claim's outcome: ``won`` makes PPMA the holder, ``lost`` is the app's refusal.
 
@@ -214,6 +225,9 @@ def claim_answered(
     force under a ``None`` state and starts its quiet period (``claimed_at``) over: it neither
     holds the work nor blocks claiming again, and the app's next report settles it. It never
     takes back a win the app already reported as caused by that command.
+
+    A ``lost`` outcome keeps the app's reported cause (``failure``, bounded) so the user is told
+    why PPMA could not take the work (#2165); it is never evidence of a competing holder.
     """
     if hold.claim != command_id and command_id not in hold.claims:
         return hold
@@ -234,11 +248,19 @@ def claim_answered(
     if result == "lost":
         if hold.claim != command_id:
             return hold.model_copy(update={"claims": gone})
-        return hold.model_copy(update={"claim_state": "lost", "claims": gone, "event_id": event_id})
+        return hold.model_copy(
+            update={
+                "claim_state": "lost",
+                "claim_failure": failure[:1000] if failure else None,
+                "claims": gone,
+                "event_id": event_id,
+            }
+        )
     return hold.model_copy(
         update={
             "claim": command_id,
             "claim_state": "won",
+            "claim_failure": None,
             "claims": _attempts(hold.claims, command_id),
             **_as_ppma(hold, event_id=event_id, now=now),
         }
@@ -252,6 +274,7 @@ def claimed_internally(hold: Hold, decision_id: str, *, now: datetime) -> Hold:
         update={
             "claim": claim,
             "claim_state": "won",
+            "claim_failure": None,
             "claimed_as": None,
             "claims": (claim,),
             "claimed_at": now,
@@ -273,6 +296,7 @@ def released(hold: Hold, *, trigger: str, now: datetime) -> Hold:
             "held_since": now,
             "claim": None,
             "claim_state": None,
+            "claim_failure": None,
             "claimed_as": None,
             "claims": (),
             "claimed_at": None,
@@ -286,6 +310,23 @@ def released(hold: Hold, *, trigger: str, now: datetime) -> Hold:
 
 def handed_over(hold: Hold, kind: HandoverKind, ref: str, *, now: datetime) -> Hold:
     """The user handed the work to PPMA (a ``user.request`` naming it, a yes to rule 15's ask)."""
+    if kind in ("request", "answer") and hold.claim_state == "lost" and hold.handover != ref:
+        # A new owner instruction permits another claim, never the work itself. Keeping a lost
+        # claim forever also keeps a transient refusal forever. Replaying the same handover must
+        # not reopen it, and pending/won attempts are never replaced here; the claims still in
+        # flight stay, since a late report of one of them is still PPMA's.
+        return hold.model_copy(
+            update={
+                "claim": None,
+                "claim_state": None,
+                "claim_failure": None,
+                "claimed_as": None,
+                "claimed_at": None,
+                "handover": ref,
+                "handover_kind": kind,
+                "handover_at": now,
+            }
+        )
     if hold.handover is not None and hold.handover_kind != "offered":
         return hold
     return hold.model_copy(update={"handover": ref, "handover_kind": kind, "handover_at": now})

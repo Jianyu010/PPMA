@@ -5,6 +5,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+
 from ppma.core.decisions import DispatchRequest
 from ppma.core.flow.labels import Labeller
 from ppma.core.surface.entry import Entries, EventSource, Link, LinkKind
@@ -147,6 +149,7 @@ def test_a_second_dispatch_waits_while_the_first_mission_runs() -> None:
         await _route(state, _request(), entries)
         second = await _route(state, _request(), entries, dispatch_id="d2")
         assert not second.run
+        assert second.waiting_for == "d1"
         record = await state.get(SPACE, worker_record_key(ISSUE))
         assert record is not None
         worker = parse_worker(record.value)
@@ -232,6 +235,30 @@ def test_no_work_and_no_link_is_a_one_shot_mission() -> None:
         stats = await state.get(SPACE, STATS_KEY)
         assert stats is not None
         assert stats.value["routing"] == {"fresh": 1}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "kind", [LinkKind.CONTRADICTS, LinkKind.EVIDENCE_FOR, LinkKind.DERIVED_FROM, LinkKind.PART_OF]
+)
+def test_a_failure_relation_does_not_queue_an_independent_retry_on_an_old_worker(
+    kind: LinkKind,
+) -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=lambda: NOW)
+        entries = _entries()
+        await _route(state, _request(), entries, "old-running")
+        entries["f1"] = entries["f1"].model_copy(update={"links": (Link(kind=kind, to="c1"),)})
+        retry = await _route(state, _request(work=None, about=("f1",)), entries, "ppt-retry")
+        assert retry.run
+        assert retry.rule == "fresh"
+        assert retry.key is None
+        record = await state.get(SPACE, worker_record_key(ISSUE))
+        assert record is not None
+        worker = parse_worker(record.value)
+        assert worker.running == "old-running"
+        assert worker.pending == ()
 
     asyncio.run(scenario())
 

@@ -177,6 +177,8 @@ def render_hold(entry: Entry) -> dict[str, JsonValue]:
         shown["handed_over"] = hold.handover_kind
     if hold.claim_state is not None:
         shown["claim"] = hold.claim_state
+    if hold.claim_failure is not None:
+        shown["claim_failure"] = hold.claim_failure
     shown["note"] = hold_note(hold.holder, hold.strength, hold.handover_kind is not None)
     return shown
 

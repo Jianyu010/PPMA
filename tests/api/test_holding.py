@@ -447,6 +447,42 @@ async def test_an_unconfirmed_claim_is_not_recorded_as_a_lost_one(tmp_path: Path
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("reference", [WORK, "#7"])
+async def test_a_new_owner_request_reopens_a_lost_claim_but_grants_no_ownership(
+    tmp_path: Path, reference: str
+) -> None:
+    """#2165: a refused claim keeps its cause; a fresh owner instruction claims again."""
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await open_work(app)
+        first = await _claim_of(app)
+        refused = v0.outcome(first, status="rejected", app="code")
+        refused = refused.model_copy(
+            update={"payload": {**refused.payload, "detail": "GitHub refused the claim."}}
+        )
+        await post(app, refused)
+        await v0.wait_for(lambda: _lost_noted(app))
+        hold = (await _commitment(app))["hold"]
+        assert hold["claim_failure"] == "GitHub refused the claim."
+        assert (await _types(app)).count(CLAIM) == 1
+        assert FIX not in await _types(app)
+        await post(
+            app,
+            v0.event(
+                "user.request", app="code", payload={"text": f"Please take {reference} again"}
+            ),
+        )
+        claims = [m for m in await _commands(app) if m.type == CLAIM]
+        assert len(claims) == 2
+        assert claims[-1].id != first.id
+        assert FIX not in await _types(app), "renewed handover is not successful ownership"
+        await post(app, v0.outcome(claims[-1], app="code"))
+        assert FIX in await _types(app)
+        assert (await _commitment(app))["hold"]["claim_failure"] is None
+
+
+@pytest.mark.anyio
 async def test_a_report_caused_by_ppmas_claim_reads_as_ppma(tmp_path: Path) -> None:
     agent = _agent(act)
     async with v0.v0_backend(tmp_path, agent) as app:

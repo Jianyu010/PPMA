@@ -245,8 +245,11 @@ class Rule15:
         if entry_id in self.claiming or hold.claim_state == "pending":
             return self._hold(entry_id, f"waits for the outcome of PPMA's claim {hold.claim}")
         if hold.claim_state == "lost":
+            failure = f"; reported cause: {hold.claim_failure}" if hold.claim_failure else ""
             return self._hold(
-                entry_id, f"was not won by PPMA's claim {hold.claim}; wait for the app's report"
+                entry_id,
+                f"was not won by PPMA's claim {hold.claim}{failure}; "
+                "wait for the app's report or a new owner handover before claiming again",
             )
         if self._unsettled(hold):
             return self._hold(
