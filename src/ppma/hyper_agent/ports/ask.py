@@ -12,12 +12,12 @@ typing, not a published schema. Implementations live in ``ppma.hyper_agent.adapt
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from ppma.hyper_agent.ports.money import MoneyTerms
-from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma.hyper_agent.ports.types import ExecutionProgress, ModelProvenance, Usage
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +249,11 @@ class AskRequest:
     Set only for a mission attempt whose harness declared live input; ``None`` everywhere else,
     and then no message reaches the engine mid-ask. An adapter that cannot stream ignores it and
     the ask is exactly what it was without it."""
+    progress: ExecutionProgress | None = field(default=None, compare=False, repr=False)
+    """In-memory diagnostics only; never rendered or used as evidence of successful work.
+
+    Excluded from equality, ``repr`` and the frozen dataclass's hash: it is mutable transport
+    state, not part of the ask's identity (review F3)."""
 
 
 @dataclass(frozen=True, slots=True)

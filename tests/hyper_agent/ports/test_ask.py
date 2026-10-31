@@ -1,6 +1,7 @@
 """Tests for the ``ask`` port value types and Protocol in ``ppma.hyper_agent.ports.ask``."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -22,6 +23,7 @@ from ppma.hyper_agent.ports import (
     Usage,
     is_transient,
 )
+from ppma.hyper_agent.ports.types import ExecutionProgress
 
 
 def _provenance() -> ModelProvenance:
@@ -72,6 +74,13 @@ def test_request_is_frozen() -> None:
     request = AskRequest(task="t", instructions="i", question="q", shape=TextShape())
     with pytest.raises(AttributeError):
         request.task = "other"  # type: ignore[misc]
+
+
+def test_progress_is_diagnostics_not_request_identity() -> None:
+    request = AskRequest(task="t", instructions="i", question="q", shape=TextShape())
+    running = replace(request, progress=ExecutionProgress())
+    assert running == request
+    assert hash(running) == hash(request)
 
 
 def test_context_block_defaults_to_json() -> None:

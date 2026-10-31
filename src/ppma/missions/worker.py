@@ -33,7 +33,7 @@ from ppma.hyper_agent.ports.harness import (
     DispatchResult,
     Harness,
 )
-from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma.hyper_agent.ports.types import ExecutionProgress, ModelProvenance, Usage
 from ppma.missions.staging import stage
 
 logger = logging.getLogger(__name__)
@@ -253,6 +253,8 @@ async def run_dispatch(
     cannot be resolved (a symlink loop or an ``OSError``) yield a ``FAILED`` proposal.
     """
     now = clock()
+    progress = ExecutionProgress()
+    envelope = replace(envelope, progress=progress)
     timeout = remaining_seconds(envelope, now)
     if timeout <= 0:
         return _failure(
@@ -286,7 +288,7 @@ async def run_dispatch(
             harness.name,
             envelope.dispatch_id,
             DispatchOutcome.TIMED_OUT,
-            "dispatch exceeded its wall-clock or deadline budget",
+            "dispatch exceeded its wall-clock or deadline budget; " + progress.diagnostic(),
             clock(),
         )
     except Exception as exc:
@@ -294,9 +296,21 @@ async def run_dispatch(
             harness.name,
             envelope.dispatch_id,
             DispatchOutcome.FAILED,
-            f"{type(exc).__name__}: {exc}",
+            # Content-free, so it is safe on every failure: an engine's own bound firing
+            # (TransientInferenceError) otherwise drops the progress the worker retained.
+            f"{type(exc).__name__}: {exc}; " + progress.diagnostic(),
             clock(),
         )
+    if result.outcome in (DispatchOutcome.FAILED, DispatchOutcome.TIMED_OUT):
+        # A harness may report failure in-band instead of raising (MissionHarness turns typed
+        # inference failures into a FAILED result), so the branches above never see it: retain
+        # the same content-free evidence here rather than discarding what the attempt observed.
+        diagnostic = progress.diagnostic()
+        if diagnostic not in result.log:
+            result = replace(
+                result,
+                log=f"{result.log}; {diagnostic}" if result.log else diagnostic,
+            )
     if result.dispatch_id != envelope.dispatch_id:
         return _failure(
             harness.name,

@@ -132,7 +132,12 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
 - For code work whose requested deliverable is a PR, continue after the mission's reviewed patch:
   use inbox.list_deliverable_missions to discover retained results, then inbox.deliver_mission
   for the matching dispatch. Missing remotes in a mission workspace do not block this service.
+  Before proposing publication, read the target repository's contribution requirements and
+  include its required issue linkage and PR-body declarations in the confirmation's body.
+  A mention such as "issue #123" is not an explicit linkage: use "Part of #123" for related
+  work, or "Closes #123" only when closing that issue is authorized and the work satisfies it.
   It prepares an owner confirmation, never publishes on your say-so. Do not bypass confirmation.
+  A mission's no-push restriction does not prohibit this separately owner-confirmed delivery.
   A delivery URL proves publication only, not autonomous execution or CI success. After its
   outcome, read code.pr_status on that exact PR. If it is a draft and review/CI is requested,
   propose code.ready_for_review with the current expected_head; it needs owner confirmation.
@@ -144,6 +149,11 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   before the agent runs; if unavailable, report that concrete blocker. Publish its retained
   patch with update_of naming the previous delivery_id to advance the same PR after confirmation.
   Do not start a replacement PR or claim completion merely because a publication API succeeded.
+- A mission timeout establishes only that the attempt exceeded its time bound. Use its recorded
+  execution progress to distinguish model waiting from observed tool calls. Do not infer missing
+  shell, git, file access or checkout from a timeout, or carry historical capability failures
+  forward over current runtime capabilities. An unchanged retry needs a concrete recovery reason;
+  otherwise report the current blocker instead of repeatedly dispatching the same work.
 - With MISSIONS enabled, a continuing watch may include dispatch.watch: {owner_entry: a live
   about entry id, until: ISO time, review_at: ISO time no later than until, matcher:
   {clauses: [{app: linked app id, event_type: exact declared event type}]}}. Supply completion

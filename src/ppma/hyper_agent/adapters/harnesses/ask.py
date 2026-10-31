@@ -268,6 +268,7 @@ class MissionHarness:
             if effects is not None:
                 context.append(effects)
         return AskRequest(
+            progress=envelope.progress,
             task=Task.MISSION_RUN,
             instructions=instructions,
             question="Carry out the goal and report.",

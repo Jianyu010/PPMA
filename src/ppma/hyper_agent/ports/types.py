@@ -11,6 +11,43 @@ what says which engine a latency and a window check describe.
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
+
+
+@dataclass(slots=True)
+class ExecutionProgress:
+    """Attempt-local observations, never prompts, reasoning, arguments, paths or output.
+
+    Shared only in memory so an outer deadline retains progress after cancelling a CLI.
+    These observations are diagnostics, never proof of capability or success.
+    """
+
+    engine: str | None = None
+    phase: Literal["starting", "connected", "thinking", "assistant", "tool", "result"] | None = None
+    """The last phase the engine reported. ``None``: this engine reports no phase.
+
+    ``starting`` is an observation too: an instrumented engine whose invocation began but
+    whose transcript emitted no event yet. It is distinct from ``None``, which says this
+    engine reports no phase at all (review F6)."""
+    tool_calls: int | None = None
+    """Calls the engine reported. ``None``: this engine reports no counts, so a zero is unknown."""
+    tool_results: int | None = None
+    """Results the engine reported. ``None``: no instrument, so a zero is unknown."""
+
+    def diagnostic(self) -> str:
+        """Render content-free observations from the attempt that actually ran."""
+        return (
+            f"execution progress: engine={self.engine or 'unknown'}; "
+            f"phase={_reported(self.phase)}; "
+            f"tool_calls={_reported(self.tool_calls)}; "
+            f"tool_results={_reported(self.tool_results)}; "
+            "observations only, not proof of completion or tool availability"
+        )
+
+
+def _reported(value: int | str | None) -> str:
+    """An observed value, or that this engine reports none — never a borrowed default."""
+    return "not reported by this engine" if value is None else str(value)
 
 
 @dataclass(frozen=True, slots=True)

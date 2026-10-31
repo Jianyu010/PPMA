@@ -746,6 +746,8 @@ class RosterHarness:
         candidate = next((item for item in servable if item.id == choice.id), None)
         if candidate is None:
             return await self._fallback_run(envelope)
+        if envelope.progress is not None:
+            envelope.progress.engine = engine_of(choice)
         result = await self._ran(self._harness_for(choice, candidate, envelope), envelope)
         return replace(
             result,
@@ -772,6 +774,8 @@ class RosterHarness:
         # Read before the run, not after: a live settings change landing during a minutes-long
         # mission must not rename the engine that actually answered (#1054 F3).
         named = self._fallback_engine()
+        if envelope.progress is not None:
+            envelope.progress.engine = named.engine
         result = await self._ran(self._fallback, envelope)
         if result.engine is not None:
             return result

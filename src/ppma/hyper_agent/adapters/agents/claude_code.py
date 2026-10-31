@@ -103,6 +103,7 @@ from ppma.hyper_agent.ports import (
     Usage,
 )
 from ppma.hyper_agent.ports.errors import ProviderUnavailableError
+from ppma.hyper_agent.ports.types import ExecutionProgress
 
 if TYPE_CHECKING:
     from ppma.hyper_agent.ports import Agent
@@ -336,6 +337,10 @@ class ClaudeCodeAgent:
         # is made for an answer that can no longer arrive. Each call below then takes its own
         # bound from that same deadline, so a shape repair is never handed a fresh one (§20 B11).
         self._limit(request)
+        if request.progress is not None and request.progress.phase is None:
+            # The ask passed this engine's preflight: it is starting even while attachments,
+            # settings and argv are still being prepared, before any transcript exists (F7).
+            request.progress.phase = "starting"
         workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))
         try:
             # File writes are blocking I/O; they run in a worker thread (AGENTS.md §7).
@@ -369,7 +374,7 @@ class ClaudeCodeAgent:
                     text = f"{prompt}\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
                 if request.live is not None:
                     return await live_call(text, replay=reask is None)
-                transcript = _Transcript()
+                transcript = _Transcript(request.progress)
                 invocation = Invocation(
                     argv=argv,
                     stdin=text.encode("utf-8"),
@@ -392,7 +397,7 @@ class ClaudeCodeAgent:
                 it would answer the wrong turn.
                 """
                 assert request.live is not None
-                session = _LiveSession()
+                session = _LiveSession(request.progress)
                 invocation = LiveInvocation(
                     argv=argv,
                     message=session.message(text),
@@ -594,7 +599,18 @@ def _whole_document(stdout: bytes) -> Mapping[str, Any] | None:
 class _Transcript:
     """Consume events immediately; retain only the final answer and Read metadata."""
 
-    def __init__(self) -> None:
+    def __init__(self, progress: ExecutionProgress | None = None) -> None:
+        self._progress = progress
+        if progress is not None:
+            # Seed only an unknown: a re-ask or retry is a later physical call of the same
+            # dispatch, so its transcript must not erase what the earlier call observed (#F4).
+            if progress.tool_calls is None:
+                progress.tool_calls = 0
+            if progress.tool_results is None:
+                progress.tool_results = 0
+            if progress.phase is None:
+                # Direct construction outside ask(): still this engine, still no event yet.
+                progress.phase = "starting"
         self.result: Mapping[str, Any] | None = None
         self.reads: dict[str, str] = {}
         self.failed: set[str] = set()
@@ -619,7 +635,24 @@ class _Transcript:
             return None
         if not isinstance(event, Mapping):
             return None
+        if self._progress is not None:
+            progress = self._progress
+            kind = event.get("type")
+            if kind == "system" and event.get("subtype") == "init":
+                progress.phase = "connected"
+            elif kind == "system" and event.get("subtype") == "thinking_tokens":
+                progress.phase = "thinking"
+            elif kind == "assistant":
+                progress.phase = "assistant"
+            for block in _content_blocks(event):
+                if block.get("type") == "tool_use":
+                    progress.tool_calls = (progress.tool_calls or 0) + 1
+                    progress.phase = "tool"
+                elif block.get("type") == "tool_result":
+                    progress.tool_results = (progress.tool_results or 0) + 1
         if _is_result(event):
+            if self._progress is not None:
+                self._progress.phase = "result"
             self.result = event
             return event
         for block in _content_blocks(event):
@@ -648,8 +681,8 @@ class _LiveSession:
     mid-turn leaves the session open, and the answer the mission keeps is the turn it ended.
     """
 
-    def __init__(self) -> None:
-        self.transcript = _Transcript()
+    def __init__(self, progress: ExecutionProgress | None = None) -> None:
+        self.transcript = _Transcript(progress)
         self._sent: list[str] = []
 
     def message(self, text: str) -> bytes:
