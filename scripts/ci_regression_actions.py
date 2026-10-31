@@ -256,7 +256,8 @@ def collect(
                     marker.unlink(missing_ok=True)
                     raise
                 marker.unlink(missing_ok=True)
-                inserted = len(inserted_paths)
+                # The lane marker is metadata, not an imported metric record.
+                inserted = sum(path.parent == history / "records" for path in inserted_paths)
         return {
             "state": "PASS",
             "sha": expected_sha,
