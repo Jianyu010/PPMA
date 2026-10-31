@@ -20,6 +20,7 @@ import yaml  # type: ignore[import-untyped]
 from scripts import ci_nightly_tag
 from scripts.ci_gate import GitHub
 from scripts.ci_nightly_tag import Decision, decide, next_tag, run
+from tests.ci.script_imports import script_closure
 
 SHA = "c" * 40
 MAIN = "refs/heads/main"
@@ -300,18 +301,6 @@ def test_main_writes_the_line_to_the_run_summary(
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly.yml"
-SCRIPTS = WORKFLOW.parents[2] / "scripts"
-
-
-def _imports(name: str, seen: set[str]) -> set[str]:
-    """``name`` and every ``scripts`` module it imports at load time, transitively."""
-    if name in seen:
-        return seen
-    seen.add(name)
-    text = (SCRIPTS / f"{name}.py").read_text(encoding="utf-8")
-    for match in re.finditer(r"^from scripts(?:\.(\w+))? import (\w+)", text, re.MULTILINE):
-        _imports(match.group(1) or match.group(2), seen)
-    return seen
 
 
 def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
@@ -325,6 +314,14 @@ def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     assert tag["continue-on-error"] is True  # a failed tag never turns the night red
     assert "tag" not in jobs["report"]["needs"]
     fetch = tag["steps"][0]["run"]
-    listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).split())  # type: ignore[union-attr]
-    assert {f"{name}.py" for name in _imports("ci_nightly_tag", set())} <= listed
+    listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).replace("\\", " ").split())  # type: ignore[union-attr]
+    assert {f"{name}.py" for name in script_closure("ci_nightly_tag")} <= listed
     assert "scripts.ci_nightly_tag" in tag["steps"][1]["run"]
+
+
+def test_the_closure_reads_every_name_of_a_multi_name_import() -> None:
+    """`from scripts import a, b, c` and a module-level `try:` both count (#2168)."""
+    closure = script_closure("ci_nightly_tag")
+    # ci_release's `from scripts import ci_cadence, ci_release_evidence, ci_upgrade`, then the
+    # evidence reader's matrix reader, whose module-level `try:` imports the capability probe.
+    assert {"ci_release_evidence", "ci_release_matrix", "ci_capability_probe"} <= closure

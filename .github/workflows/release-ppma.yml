@@ -49,7 +49,7 @@ jobs:
   release:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 40 # the upgrade test installs two PPMA versions
+    timeout-minutes: 46 # includes twelve-minute fetch and two-version upgrade
     permissions:
       actions: read # the Nightly runs that prove a candidate
       contents: write # the tag and the GitHub Release
@@ -58,14 +58,17 @@ jobs:
     steps:
       - name: Fetch main's release scripts (contents API, not git)
         id: fetch
-        timeout-minutes: 6 # six files of at most 55 s each
+        timeout-minutes: 12 # nine files; retries can take about 66 s each
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }} # main's commit this run belongs to: one tree for every file
         run: |
           mkdir -p "$RUNNER_TEMP/release/scripts"
+          # Every module ci_release loads at import time: the cadence reader, the evidence reader,
+          # the release matrix it uses and the capability probe that imports (#2168).
           for f in ci_gate.py ci_release.py ci_upgrade.py ci_connectors.py \
-            ci_cadence.py ci_cadence_refs.py; do
+            ci_cadence.py ci_cadence_refs.py ci_release_evidence.py ci_release_matrix.py \
+            ci_capability_probe.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/release/scripts/$f" \
