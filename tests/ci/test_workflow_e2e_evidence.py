@@ -101,3 +101,13 @@ def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> No
     assert "e2e-evidence" not in jobs["tag"]["needs"]
     assert "workflows: [Nightly]" in coordinator
     assert "workflows: [E2E evidence]" not in coordinator
+
+
+def test_uv_fetch_has_bounded_per_request_headroom() -> None:
+    """A slow trusted runner must not mistake a 30s wheel timeout for product E2E (#988)."""
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    evidence = jobs["evidence"]
+    assert evidence["env"]["UV_HTTP_TIMEOUT"] == "120"
+    install = next(step for step in evidence["steps"] if step["id"] == "install")
+    assert install["timeout-minutes"] == 20
+    assert install["continue-on-error"] is True  # receipt remains BLOCKED on exhaustion

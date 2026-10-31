@@ -43,7 +43,7 @@ jobs:
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 180
     env:
-      TESTED_SHA: ${{ github.workflow_sha }}
+      # The hp-laptop executor can take more than uv\'s 30s default per wheel (#988).\n      # Remain bounded by the install step\'s 20-minute timeout.\n      UV_HTTP_TIMEOUT: "120"\n      TESTED_SHA: ${{ github.workflow_sha }}
       ISSUE_INPUT: ${{ inputs.issue }}
       ROUTE_INPUT: ${{ inputs.route }}
       FINGERPRINT_INPUT: ${{ inputs.acceptance_fingerprint }}
