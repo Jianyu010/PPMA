@@ -194,6 +194,43 @@ def test_missing_stale_or_forged_proof_is_blocked(mutation: str, expected: str) 
     assert result["promotion_authorized"] is False
 
 
+@pytest.mark.parametrize("missing_pin", ["measurement_source", "model", "environment", "case_hash", "rubric_revision", "reference_revision"])
+def test_missing_pin_in_all_three_inputs_is_blocked(missing_pin: str) -> None:
+    required, measurement, reference = fixture()
+    for pins in (
+        required[CASE]["pins"],
+        measurement["cases"][CASE]["pins"],
+        reference["cases"][CASE]["pins"],
+    ):
+        pins.pop(missing_pin)
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "mismatched_pins"
+
+
+@pytest.mark.parametrize("invalid", ["", None, 42])
+def test_non_string_required_pin_is_blocked(invalid: object) -> None:
+    required, measurement, reference = fixture()
+    for pins in (
+        required[CASE]["pins"],
+        measurement["cases"][CASE]["pins"],
+        reference["cases"][CASE]["pins"],
+    ):
+        pins["measurement_source"] = invalid
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "mismatched_pins"
+
+
+@pytest.mark.parametrize("alias_field", ["run_id", "artifact_id"])
+def test_reference_must_not_alias_candidate_source(alias_field: str) -> None:
+    required, measurement, reference = fixture()
+    reference["source"][alias_field] = measurement["source"][alias_field]
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "self_referential_reference"
+
+
 def test_sustained_regression_fails_without_relaxing_reference() -> None:
     required, measurement, reference = fixture()
     measurement["cases"][CASE]["metrics"]["cost_usd"] = 3.5
