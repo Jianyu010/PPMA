@@ -194,6 +194,7 @@ def test_discovery_finds_the_weekly_observation_lane_when_named() -> None:
     assert gh.candidate not in ids
     assert ids == [8, 7, 5, 4, 3, 2, 1]
     assert details["selected_prior_runs"] == 7
+    assert details["workflow"] == weekly
 
 
 def test_a_lane_is_never_silently_substituted_for_another() -> None:
