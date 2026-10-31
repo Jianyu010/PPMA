@@ -360,7 +360,7 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
         assert report["reason"] == (
             "weekly: no counted (active) case passed"
-            " (apps-sender-receiver-roundtrip/receiver-only 2/3)"
+            " (apps-sender-receiver-roundtrip/receiver-only 2/3 hard)"
         )
 
     def test_weekly_failure_summary_includes_bounded_timing(self) -> None:
@@ -455,7 +455,7 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["state"] == "BLOCKED"
         assert report["reason"] == (
             "weekly: no counted (active) case passed"
-            " (missions-delegation/real-engine-request-to-review 2/3)"
+            " (missions-delegation/real-engine-request-to-review 2/3 hard)"
         )
 
     def test_a_probation_hard_failure_still_refuses_the_checkpoint(self) -> None:
@@ -473,7 +473,7 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["state"] == "BLOCKED"
         assert report["reason"] == (
             "weekly: a hard invariant failed; no checkpoint"
-            " (apps-sender-receiver-roundtrip/receiver-only 2/3)"
+            " (apps-sender-receiver-roundtrip/receiver-only 2/3 hard)"
         )
 
     def test_a_rate_below_two_thirds_is_reported_with_a_warning(self) -> None:
