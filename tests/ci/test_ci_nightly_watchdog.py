@@ -473,7 +473,8 @@ def test_the_schedule_stays_as_a_guarded_fallback() -> None:
     on_night = (
         "${{ ((github.event_name == 'schedule' || inputs.night) && vars.SOAK_NIGHTLY == 'true')"
     )
-    assert source.count(on_night) == 2
+    # soak, live and the impact-selected scenario lane (#2095) ride the same live switch
+    assert source.count(on_night) == 3
     # The guard: only on a schedule, on main's code, and allowed to cancel its own run.
     night = _job(source, "night")
     assert "if: ${{ github.event_name == 'schedule' }}" in night

@@ -228,7 +228,8 @@ def test_the_nightly_fetches_no_git() -> None:
     root = Path(__file__).resolve().parents[2]
     source = (root / ".github" / "workflows" / "nightly.yml").read_text()
     assert "uses: actions/checkout" not in source
-    assert source.count("/tarball/$GITHUB_SHA") == 3  # soak, live and fake Missions cadence
+    # soak, live, fake Missions cadence and the impact-selected scenario lane (#2095)
+    assert source.count("/tarball/$GITHUB_SHA") == 4
     report = source.split("\n  report:\n", 1)[1].split("\n  tag:\n", 1)[0]
     tag = source.split("\n  tag:\n", 1)[1]
     assert tag.count("/contents/scripts/") == 1  # the tag job's scripts, one bounded loop (#1303)
@@ -239,6 +240,21 @@ def test_the_nightly_fetches_no_git() -> None:
     # failure must not redden the night (#594).
     assert "failure() || cancelled()" in report
     assert "steps.report.outcome != 'success'" in report
+
+
+def test_the_scenario_lane_is_evidence_only() -> None:
+    """#2095: it earns a baseline first; only the follow-up lets it make a night red."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / ".github" / "workflows" / "nightly.yml").read_text())
+    lane = workflow["jobs"]["scenarios-live"]
+    assert "scenarios-live" not in workflow["jobs"]["report"]["needs"]
+    # The last green Nightly's SHA needs `actions: read`; without it the lookup is a 403 and the
+    # lane silently falls open to every applicable case, never using the diff it was built for.
+    assert lane["permissions"]["actions"] == "read"
+    execute = next(
+        s for s in lane["steps"] if s.get("name") == "Execute the selected scenario cases"
+    )
+    assert "--impact" in execute["run"]
 
 
 # #2067: the red-streak state issue. A red scheduled night raises the streak; only a green full

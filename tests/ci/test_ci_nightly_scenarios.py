@@ -1,0 +1,220 @@
+"""#2095: the inputs the night hands its impact selection never narrow it by accident."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts import ci_nightly_scenarios as preparer
+from scripts.ci_api import ApiError
+
+
+class FakeReader:
+    """Answers the two endpoints by path, and records every read."""
+
+    def __init__(
+        self,
+        *,
+        runs: list[dict[str, Any]] | None = None,
+        pages: dict[int, list[str]] | None = None,
+        fail: Exception | None = None,
+    ) -> None:
+        self.runs = runs if runs is not None else []
+        self.pages = pages or {}
+        self.fail = fail
+        self.paths: list[str] = []
+
+    def json(self, path: str) -> Any:
+        self.paths.append(path)
+        if self.fail is not None:
+            raise self.fail
+        if path.startswith("/actions/workflows/"):
+            return {"workflow_runs": self.runs}
+        page = int(path.rsplit("page=", 1)[-1]) if "page=" in path else 1
+        return {"files": [{"filename": name} for name in self.pages.get(page, [])]}
+
+
+def _run(sha: str) -> dict[str, Any]:
+    return {"head_sha": sha}
+
+
+def _stub(monkeypatch: pytest.MonkeyPatch, reader: FakeReader) -> None:
+    """Answer main's real ``ci_api.Api`` construction with the fake."""
+
+    class Stub:
+        def __init__(self, token: str, repo: str, base: str = "") -> None:
+            self.reader = reader
+
+        def json(self, path: str) -> Any:
+            return reader.json(path)
+
+    monkeypatch.setattr(preparer, "Api", Stub)
+
+
+def test_the_base_is_the_newest_green_night_before_the_candidate() -> None:
+    gh = FakeReader(runs=[_run("ccc"), _run("bbb"), _run("aaa")], pages={1: ["src/ppma/x.py"]})
+    result = preparer.prepare(gh, candidate="ccc", workflow="nightly.yml")
+    assert result["last_green_sha"] == "bbb"
+    assert result["changed_paths"] == ["src/ppma/x.py"]
+    assert result["state"] == "OK"
+
+
+def test_a_candidate_that_is_itself_green_never_compares_with_itself() -> None:
+    # A re-run of the night sees its own head as the newest green run; the base is the one before.
+    gh = FakeReader(runs=[_run("ccc"), _run("bbb")], pages={1: ["docs/a.md"]})
+    assert preparer.prepare(gh, candidate="ccc")["last_green_sha"] == "bbb"
+
+
+def test_no_green_night_before_the_candidate_keeps_the_protected_core() -> None:
+    gh = FakeReader(runs=[_run("ccc")])
+    result = preparer.prepare(gh, candidate="ccc")
+    assert result["state"] == "FAIL_OPEN"
+    assert result["last_green_sha"] is None
+    assert result["changed_paths"] == []
+    assert "no green Nightly" in result["reason"]
+    assert not any("/compare/" in path for path in gh.paths)
+
+
+def test_a_short_page_is_the_whole_diff_and_is_deduplicated() -> None:
+    gh = FakeReader(runs=[_run("bbb")], pages={1: ["a.py", "b.py", "a.py"]})
+    assert preparer.prepare(gh, candidate="ccc")["changed_paths"] == ["a.py", "b.py"]
+
+
+def test_a_full_last_page_is_a_truncated_diff_and_fails_open() -> None:
+    pages = {page: [f"f{page}-{i}.py" for i in range(preparer.PAGE)] for page in (1, 2, 3)}
+    gh = FakeReader(runs=[_run("bbb")], pages=pages)
+    result = preparer.prepare(gh, candidate="ccc")
+    assert result["state"] == "FAIL_OPEN"
+    assert result["changed_paths"] == []
+    assert result["last_green_sha"] == "bbb"
+    assert "cap" in result["reason"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [ApiError("reset"), ValueError("bad json"), TypeError("odd body")],
+)
+def test_a_failed_read_is_fail_open_not_a_red_night(failure: Exception) -> None:
+    result = preparer.prepare(FakeReader(fail=failure), candidate="ccc")
+    assert result["state"] == "FAIL_OPEN"
+    assert result["changed_paths"] == []
+    assert result["last_green_sha"] is None
+    assert "could not read the diff" in result["reason"]
+
+
+def test_main_writes_both_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = tmp_path / "changed.txt"
+    sha = tmp_path / "last-green.txt"
+    _stub(monkeypatch, FakeReader(runs=[_run("bbb")], pages={1: ["a.py", "b/c.py"]}))
+    code = preparer.main(
+        [
+            "--repo",
+            "o/r",
+            "--token",
+            "t",
+            "--candidate-sha",
+            "ccc",
+            "--changed-paths-out",
+            str(paths),
+            "--last-green-out",
+            str(sha),
+        ]
+    )
+    assert code == 0
+    assert paths.read_text(encoding="utf-8") == "a.py\nb/c.py\n"
+    assert sha.read_text(encoding="utf-8") == "bbb\n"
+
+
+def test_main_leaves_empty_inputs_so_no_stale_diff_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = tmp_path / "changed.txt"
+    sha = tmp_path / "last-green.txt"
+    paths.write_text("old.py\n", encoding="utf-8")
+    sha.write_text("aaa\n", encoding="utf-8")
+    _stub(monkeypatch, FakeReader(fail=ApiError("down")))
+    code = preparer.main(
+        [
+            "--repo",
+            "o/r",
+            "--token",
+            "t",
+            "--candidate-sha",
+            "ccc",
+            "--changed-paths-out",
+            str(paths),
+            "--last-green-out",
+            str(sha),
+        ]
+    )
+    assert code == 0
+    assert paths.read_text(encoding="utf-8") == ""
+    assert sha.read_text(encoding="utf-8") == "\n"
+
+
+def test_missing_identity_is_a_usage_error_not_a_silent_fail_open(tmp_path: Path) -> None:
+    code = preparer.main(["--changed-paths-out", str(tmp_path / "changed.txt")])
+    assert code == 2
+    assert not (tmp_path / "changed.txt").exists()
+
+
+def test_the_summary_names_the_base_and_the_count(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub(monkeypatch, FakeReader(runs=[_run("bbb")], pages={1: ["a.py"]}))
+    preparer.main(
+        [
+            "--repo",
+            "o/r",
+            "--token",
+            "t",
+            "--candidate-sha",
+            "ccc",
+            "--changed-paths-out",
+            str(tmp_path / "changed.txt"),
+        ]
+    )
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["state"] == "OK"
+    assert printed["reason"] == "1 changed paths since bbb"
+
+
+def test_the_report_summary_names_the_selection_and_each_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "scenario-execution.json"
+    report.write_text(
+        json.dumps(
+            {
+                "selection": {
+                    "mode": "impact",
+                    "reason": "1 selected, 0 shadow, 2 omitted",
+                    "selected": ["a/one"],
+                    "shadow": [],
+                },
+                "reserved_call_ceiling": 8,
+                "reason": "ran",
+                "cases": [{"scenario_id": "a", "case_id": "one", "state": "PASS"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert preparer.main(["--summarize-report", str(report)]) == 0
+    printed = capsys.readouterr().out
+    assert "selection: impact — 1 selected, 0 shadow, 2 omitted" in printed
+    assert "selected: a/one" in printed
+    assert "reserved calls: 8; reason: ran" in printed
+    assert "  a/one: PASS" in printed
+
+
+def test_an_unreadable_report_is_a_warning_line_not_a_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "scenario-execution.json"
+    report.write_text("[1, 2]", encoding="utf-8")
+    assert preparer.main(["--summarize-report", str(report)]) == 1
+    assert "report is not an object" in capsys.readouterr().err
+    assert preparer.main(["--summarize-report", str(tmp_path / "missing.json")]) == 1
