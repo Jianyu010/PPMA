@@ -37,7 +37,9 @@ def test_nightly_tags_are_not_stable() -> None:
     result = sample(FakeGH([FakeGH.tag(REF, A), FakeGH.tag("refs/tags/ppma-v0.1.21", B)]))
     assert result["state"] == "OBSERVED"
     assert result["stable_refs"] == {REF: A}
-    assert len(result["inventory_sha256"]) == 64
+    digest = result["inventory_sha256"]
+    assert isinstance(digest, str)
+    assert len(digest) == 64
 
 
 def test_failed_publish_with_no_new_stable_tags_is_only_an_observation() -> None:
