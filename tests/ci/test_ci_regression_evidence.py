@@ -160,6 +160,30 @@ def test_six_authenticated_artifacts_make_one_advisory_five_run_baseline() -> No
     assert "PRIVATE_NEVER_PUBLISH" not in json.dumps(report)
 
 
+def test_authenticated_report_preserves_the_verified_lane_in_json_and_markdown() -> None:
+    weekly = ".github/workflows/cadence-evidence.yml"
+    gh = FakeActions(range(1, 7))
+    for run in gh.runs.values():
+        run["path"] = weekly
+    with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
+        report = authenticated_report(
+            gh,
+            gh.download,
+            candidate_run_id=6,
+            candidate_sha=SHA,
+            prior_run_ids=[1, 2, 3, 4, 5],
+            case_id=CASE,
+            workflow=weekly,
+        )
+    assert report["state"] == "ADVISORY"
+    assert report["evidence"]["workflow"] == weekly
+    assert {source["workflow"] for source in report["evidence"]["sources"]} == {weekly}
+    assert _provenance_markdown(report).count(f"`{weekly}`") == 6
+    # Even a fully valid Weekly source cannot be silently presented as Nightly.
+    with pytest.raises(MetricsError, match="trusted main workflow"):
+        _compare(gh, [1, 2, 3, 4, 5])
+
+
 def test_four_or_duplicate_history_runs_cannot_create_a_baseline() -> None:
     gh = FakeActions(range(1, 7))
     for prior in ([1, 2, 3, 4], [1, 1, 2, 3, 4]):
