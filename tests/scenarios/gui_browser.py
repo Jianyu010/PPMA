@@ -80,11 +80,14 @@ class GuiLocalError(GuiCaseError):
     """
 
     def __init__(self, spec: dict[str, Any], found: Any) -> None:
+        # Render the missing sentinel as text: an object repr would put a memory address in
+        # the artifact's error and disagree with the structured `found` field.
+        shown = _scalar(found)
         super().__init__(
-            f"local {spec['route']}/{spec['path']}: expected {spec['value']!r}, found {found!r}"
+            f"local {spec['route']}/{spec['path']}: expected {spec['value']!r}, found {shown!r}"
         )
         self.predicate = {key: spec[key] for key in ("route", "path", "value")}
-        self.found = _scalar(found)
+        self.found = shown
 
 
 def _origin(base_url: str) -> str:
@@ -288,13 +291,15 @@ def _validate_local_spec(spec: Any) -> tuple[str, str, Any]:
         raise GuiCaseError("local path must be a dotted path into the saved-state route")
     expected = spec["value"]
     if isinstance(expected, str) and expected.startswith("~"):
+        # Same rule as `shapes._regex`: an empty pattern is refused, not compiled.
+        if len(expected) == 1:
+            raise GuiCaseError("local pattern must be a nonempty string")
         try:
             re.compile(expected[1:])
         except re.error as exc:
             raise GuiCaseError(f"local pattern does not compile: {exc}") from exc
-    elif expected is not None and (
-        isinstance(expected, bool) or not isinstance(expected, str | int | float)
-    ):
+    elif expected is not None and not isinstance(expected, str | int | float):
+        # A boolean is a scalar here; `_matches` still refuses `True == 1`.
         raise GuiCaseError("local value must be a scalar, null or a ~regex")
     return LOCAL_ROUTES[route], path, expected
 

@@ -1532,6 +1532,29 @@ def test_a_boolean_saved_state_is_never_met_by_a_number() -> None:
     assert not gui_browser._matches(1, True)
 
 
+def test_a_boolean_saved_state_is_accepted_by_the_driver(monkeypatch: Any) -> None:
+    """The reservoir schema accepts a boolean value, so the driver must not reject it."""
+    from tests.scenarios import gui_browser
+
+    monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"value": True})
+    gui_browser._check_local(
+        "http://127.0.0.1:8765", {"route": "proactivity", "path": "value", "value": True}
+    )
+
+
+def test_a_missing_saved_state_path_names_the_missing_value(monkeypatch: Any) -> None:
+    """The artifact's error must carry text, never an object address."""
+    from tests.scenarios import gui_browser
+
+    monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: _zone())
+    with pytest.raises(gui_browser.GuiLocalError, match="found '<missing>'") as up:
+        gui_browser._check_local(
+            "http://127.0.0.1:8765", {"route": "timezone", "path": "absent", "value": "pinned"}
+        )
+    assert "0x" not in str(up.value)
+    assert up.value.found == "<missing>"
+
+
 @pytest.mark.parametrize(
     "spec",
     [
@@ -1540,6 +1563,7 @@ def test_a_boolean_saved_state_is_never_met_by_a_number() -> None:
         {"route": "timezone", "path": "source", "value": ["pinned"]},
         {"route": "timezone", "path": "source"},
         {"route": "timezone", "path": "source", "value": "~("},
+        {"route": "timezone", "path": "source", "value": "~"},
     ],
 )
 def test_a_saved_state_predicate_refuses_anything_but_the_allowlist(spec: dict[str, Any]) -> None:
