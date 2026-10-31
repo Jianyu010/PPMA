@@ -77,6 +77,18 @@ class ParseArtifactTests(unittest.TestCase):
         self.assertEqual(observed["input_tokens"] + observed["output_tokens"], 110)
         self.assertEqual(parsed["status"], "STABLE", "cache breakdown is not a fourth release gate")
 
+    def test_the_1959_screenshot_aggregate_is_computed_from_its_counters(self):
+        # #1959's acceptance: the card in the issue shows 20,096 cached input of 67,280 total
+        # input over 16 asks (29.9%). Only the tallied integers are trusted; the ratio and the
+        # miss count are re-derived here, so the figure cannot drift with a report's own labels.
+        observed = self.with_metrics(asks=16, input_tokens=67280,
+                                     cache_read_tokens=20096, cache_read_unreported=0)["observed"]
+        self.assertEqual(observed["asks"], 16)
+        self.assertEqual(observed["input_tokens"], 67280)
+        self.assertEqual(observed["cache_read_tokens"], 20096)
+        self.assertEqual(observed["cache_miss_tokens"], 47184)
+        self.assertEqual(observed["cache_hit_ratio"], 0.2987)  # rendered as 29.9%
+
     def test_cache_unknown_partial_and_invalid_are_never_reported_as_misses(self):
         cases = [
             {},  # legacy report: no cache telemetry
