@@ -8,9 +8,10 @@
   write empty inputs, and the selector then never narrows below the protected core: today all three
   nightly-tier cases are anchors, so a diff-less night still runs exactly those three (72 calls with
   retry, inside the lane's `SCENARIO_MAX_CALLS` [120]). Its `timeout-minutes` is computed in the
-  `caps` job from `SOAK_LLM_TIMEOUT` and the 72 reserved calls, as the soak's and live lane's are: a
-  fixed cap would kill a slow night mid-case, and that reads as a case failure rather than a
-  timeout. The summary names the base, the backend it drove, the selection mode and the per-case
+  `caps` job from `SOAK_LLM_TIMEOUT` and the lane's own `SCENARIO_MAX_CALLS` — the ceiling the
+  selection may admit, not a number the formula assumes — and clamped at 350 minutes, because
+  GitHub refuses a job timeout above 360. A fixed cap would kill a slow night mid-case, and that
+  reads as a case failure rather than a timeout. The summary names the base, the backend it drove, the selection mode and the per-case
   states; the shadow sample's misses file their findings
   as before. The lane is **evidence only for now**: it is not in the `report` job's `needs`, so its
   first nights cannot raise the red-streak throttle. Counting it — and re-deriving the night's

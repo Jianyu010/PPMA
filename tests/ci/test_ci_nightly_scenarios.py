@@ -19,12 +19,12 @@ class FakeReader:
         self,
         *,
         runs: list[dict[str, Any]] | None = None,
-        pages: dict[int, list[str]] | None = None,
+        files: list[str] | None = None,
         fail: Exception | None = None,
         status: str = "ahead",
     ) -> None:
         self.runs = runs if runs is not None else []
-        self.pages = pages or {}
+        self.files = files if files is not None else []
         self.fail = fail
         self.status = status
         self.paths: list[str] = []
@@ -35,10 +35,9 @@ class FakeReader:
             raise self.fail
         if path.startswith("/actions/workflows/"):
             return {"workflow_runs": self.runs}
-        page = int(path.rsplit("page=", 1)[-1]) if "page=" in path else 1
         return {
             "status": self.status,
-            "files": [{"filename": name} for name in self.pages.get(page, [])],
+            "files": [{"filename": name} for name in self.files],
         }
 
 
@@ -60,7 +59,7 @@ def _stub(monkeypatch: pytest.MonkeyPatch, reader: FakeReader) -> None:
 
 
 def test_the_base_is_the_newest_green_night_before_the_candidate() -> None:
-    gh = FakeReader(runs=[_run("ccc"), _run("bbb"), _run("aaa")], pages={1: ["src/ppma/x.py"]})
+    gh = FakeReader(runs=[_run("ccc"), _run("bbb"), _run("aaa")], files=["src/ppma/x.py"])
     result = preparer.prepare(gh, candidate="ccc", workflow="nightly.yml")
     assert result["last_green_sha"] == "bbb"
     assert result["changed_paths"] == ["src/ppma/x.py"]
@@ -69,7 +68,7 @@ def test_the_base_is_the_newest_green_night_before_the_candidate() -> None:
 
 def test_a_candidate_that_is_itself_green_never_compares_with_itself() -> None:
     # A re-run of the night sees its own head as the newest green run; the base is the one before.
-    gh = FakeReader(runs=[_run("ccc"), _run("bbb")], pages={1: ["docs/a.md"]})
+    gh = FakeReader(runs=[_run("ccc"), _run("bbb")], files=["docs/a.md"])
     assert preparer.prepare(gh, candidate="ccc")["last_green_sha"] == "bbb"
 
 
@@ -83,26 +82,28 @@ def test_no_green_night_before_the_candidate_keeps_the_protected_core() -> None:
     assert not any("/compare/" in path for path in gh.paths)
 
 
-def test_a_short_page_is_the_whole_diff_and_is_deduplicated() -> None:
-    gh = FakeReader(runs=[_run("bbb")], pages={1: ["a.py", "b.py", "a.py"]})
+def test_a_short_list_is_the_whole_diff_and_is_deduplicated() -> None:
+    gh = FakeReader(runs=[_run("bbb")], files=["a.py", "b.py", "a.py"])
     assert preparer.prepare(gh, candidate="ccc")["changed_paths"] == ["a.py", "b.py"]
 
 
-def test_a_full_last_page_is_a_truncated_diff_and_fails_open() -> None:
-    pages = {page: [f"f{page}-{i}.py" for i in range(preparer.PAGE)] for page in (1, 2, 3)}
-    gh = FakeReader(runs=[_run("bbb")], pages=pages)
+def test_a_full_list_is_a_truncated_diff_and_fails_open() -> None:
+    # The compare's `files` is one list capped at 300, not a paginated one: a full list may be
+    # missing every file after it, so it is never read as the whole diff.
+    gh = FakeReader(runs=[_run("bbb")], files=[f"f{i}.py" for i in range(preparer.FILES_CAP)])
     result = preparer.prepare(gh, candidate="ccc")
     assert result["state"] == "FAIL_OPEN"
     assert result["changed_paths"] == []
     assert result["last_green_sha"] == "bbb"
     assert "cap" in result["reason"]
+    assert len([path for path in gh.paths if "/compare/" in path]) == 1
 
 
 @pytest.mark.parametrize("status", ["behind", "diverged", ""])
 def test_a_compare_the_candidate_is_not_ahead_of_fails_open(status: str) -> None:
     # `behind` means the base is newer than the candidate: its file list is the merge-base diff,
     # and an empty one would narrow the night to the protected core by accident.
-    gh = FakeReader(runs=[_run("bbb")], pages={1: []}, status=status)
+    gh = FakeReader(runs=[_run("bbb")], files=[], status=status)
     result = preparer.prepare(gh, candidate="ccc")
     assert result["state"] == "FAIL_OPEN"
     assert result["changed_paths"] == []
@@ -110,7 +111,7 @@ def test_a_compare_the_candidate_is_not_ahead_of_fails_open(status: str) -> None
 
 
 def test_an_identical_compare_is_no_change_and_stays_green() -> None:
-    gh = FakeReader(runs=[_run("bbb")], pages={1: []}, status="identical")
+    gh = FakeReader(runs=[_run("bbb")], files=[], status="identical")
     result = preparer.prepare(gh, candidate="ccc")
     assert result["state"] == "OK"
     assert result["changed_paths"] == []
@@ -131,7 +132,7 @@ def test_a_failed_read_is_fail_open_not_a_red_night(failure: Exception) -> None:
 def test_main_writes_both_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     paths = tmp_path / "changed.txt"
     sha = tmp_path / "last-green.txt"
-    _stub(monkeypatch, FakeReader(runs=[_run("bbb")], pages={1: ["a.py", "b/c.py"]}))
+    _stub(monkeypatch, FakeReader(runs=[_run("bbb")], files=["a.py", "b/c.py"]))
     code = preparer.main(
         [
             "--repo",
@@ -200,7 +201,7 @@ def test_missing_identity_is_a_usage_error_not_a_silent_fail_open(tmp_path: Path
 def test_the_summary_names_the_base_and_the_count(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _stub(monkeypatch, FakeReader(runs=[_run("bbb")], pages={1: ["a.py"]}))
+    _stub(monkeypatch, FakeReader(runs=[_run("bbb")], files=["a.py"]))
     preparer.main(
         [
             "--repo",

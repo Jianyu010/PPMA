@@ -175,11 +175,20 @@ jobs:
         shell: bash
         env:
           LIMIT: ${{ vars.SOAK_LLM_TIMEOUT || '120' }}
+          # The lane's own cap, the same value it hands `--max-calls`: its reserved ceiling is
+          # whatever the selection admits, never a number this formula assumes.
+          MAX_CALLS: ${{ vars.SCENARIO_MAX_CALLS || '120' }}
         run: |
           case "$LIMIT" in
             ''|*[!0-9]*)
               echo "::warning::SOAK_LLM_TIMEOUT is not a positive integer ($LIMIT); using 120"
               LIMIT=120
+              ;;
+          esac
+          case "$MAX_CALLS" in
+            ''|*[!0-9]*|0)
+              echo "::warning::SCENARIO_MAX_CALLS is not a positive integer ($MAX_CALLS); using 120"
+              MAX_CALLS=120
               ;;
           esac
           if [ "$LIMIT" -ge 180 ]; then
@@ -192,14 +201,15 @@ jobs:
           else
             live=156
           fi
-          # The scenario lane reserves at most 72 calls (the tier-nightly cases under the nightly
-          # retry) at the same per-ask wall, plus 1500 s of tree setup and entrypoint waits. A
-          # fixed 75-minute timeout would kill a slow night halfway through a case, which reads
-          # as a case failure rather than a timeout.
-          if [ "$LIMIT" -ge 84 ]; then
-            scenarios=$(( (72 * LIMIT + 1500 + 59) / 60 + 15 ))
-          else
-            scenarios=169
+          # The scenario lane's reserved ceiling is its own `--max-calls`, each call bounded by the
+          # per-ask wall, plus 1500 s of tree setup and entrypoint waits. A fixed 75-minute
+          # timeout would kill a slow night halfway through a case, which reads as a case failure
+          # rather than a timeout. GitHub refuses a job timeout above 360 minutes, so a budget
+          # that cannot fit is clamped and said out loud instead of never starting.
+          scenarios=$(( (MAX_CALLS * LIMIT + 1500 + 59) / 60 + 15 ))
+          if [ "$scenarios" -gt 350 ]; then
+            echo "::warning::the scenario lane's worst case ($MAX_CALLS calls at ${LIMIT}s) needs $scenarios minutes; GitHub's 360-minute job limit caps it at 350"
+            scenarios=350
           fi
           {
             echo "soak=$soak"
@@ -988,7 +998,7 @@ jobs:
     # Three live cases whose own outer waits are the long part (WAIT/SETTLE in tests/live), plus
     # a retry reserve each: the same shape as the live job, without the seven-test sum, and the
     # same rule for the cap — the per-ask wall times the reserved calls, computed in `caps`.
-    timeout-minutes: ${{ fromJSON(needs.caps.outputs.scenarios || '169') }}
+    timeout-minutes: ${{ fromJSON(needs.caps.outputs.scenarios || '350') }}
     permissions:
       contents: read
       actions: read # the last green Nightly's SHA and the compare that names the changed paths

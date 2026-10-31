@@ -8,11 +8,11 @@ candidate.
 
 This preparer writes both. It never fails the lane: a diff it cannot read is *less* knowledge of
 what changed, and the runner's own rule for that is fail open — every applicable case of the tier,
-which on a nightly-tier row is the protected core and nothing worse. A truncated diff is treated
-the same way as a missing one, because GitHub's compare endpoint stops at 300 files and a short
-list would silently narrow the night. A compare that says the candidate is not ahead of the base
-(``behind``, ``diverged``) is not a description of *changed since the base* either, so it fails
-open too.
+which on a nightly-tier row is the protected core and nothing worse. The compare's ``files`` array
+is one list capped at 300, so a full list is a truncated diff and is treated like a missing one: a
+short list would silently narrow the night. A compare that says the candidate is not ahead of the
+base (``behind``, ``diverged``) is not a description of *changed since the base* either, so it
+fails open too.
 """
 
 from __future__ import annotations
@@ -34,10 +34,7 @@ WORKFLOW = "nightly.yml"
 """The workflow whose last success is the night's base."""
 
 FILES_CAP = 300
-"""GitHub's compare endpoint returns at most this many files; a full page is a truncated diff."""
-
-PAGE = 100
-"""Files per compare page; three full pages are the endpoint's cap."""
+"""GitHub's compare endpoint caps its one ``files`` list here: a full list may be truncated."""
 
 
 class Reader(Protocol):
@@ -66,9 +63,10 @@ ANCESTRY = frozenset({"ahead", "identical"})
 would narrow the night by accident."""
 
 
-def _compare_page(reader: Reader, base: str, head: str, page: int) -> tuple[str, list[str]]:
+def _compare(reader: Reader, base: str, head: str) -> tuple[str, list[str]]:
+    """The compare's ancestry verdict and every file it names in its one ``files`` list."""
     both = f"{urllib.parse.quote(base, safe='')}...{urllib.parse.quote(head, safe='')}"
-    compare = reader.json(f"/compare/{both}?per_page={PAGE}&page={page}")
+    compare = reader.json(f"/compare/{both}?per_page={FILES_CAP}")
     files = (compare or {}).get("files") or []
     status = str((compare or {}).get("status") or "")
     return status, [str(item.get("filename") or "") for item in files if item.get("filename")]
@@ -76,20 +74,20 @@ def _compare_page(reader: Reader, base: str, head: str, page: int) -> tuple[str,
 
 def changed_paths(reader: Reader, *, base: str, head: str) -> tuple[list[str], str | None]:
     """Every path the compare names, or ``([], reason)`` when the diff cannot be trusted."""
-    paths: list[str] = []
-    for page in range(1, FILES_CAP // PAGE + 1):
-        status, chunk = _compare_page(reader, base, head, page)
-        if page == 1 and status not in ANCESTRY:
-            return [], (
-                f"{head[:7]} is {status or 'of unknown ancestry'} to {base[:7]}, so the compare "
-                "describes no change; selecting every applicable case"
-            )
-        paths.extend(chunk)
-        if len(chunk) < PAGE:
-            return sorted(set(paths)), None
-    # A full last page means more files exist than the endpoint reports: the list is short, and
-    # a short list is the one failure mode that would silently narrow the night (fail open wins).
-    return [], f"the diff reaches GitHub's {FILES_CAP}-file cap; selecting every applicable case"
+    status, paths = _compare(reader, base, head)
+    if status not in ANCESTRY:
+        return [], (
+            f"{head[:7]} is {status or 'of unknown ancestry'} to {base[:7]}, so the compare "
+            "describes no change; selecting every applicable case"
+        )
+    # A full list means more files exist than the endpoint reports: the list is short, and a
+    # short list is the one failure mode that would silently narrow the night (fail open wins).
+    if len(paths) >= FILES_CAP:
+        return (
+            [],
+            f"the diff reaches GitHub's {FILES_CAP}-file cap; selecting every applicable case",
+        )
+    return sorted(set(paths)), None
 
 
 def prepare(reader: Reader, *, candidate: str, workflow: str = WORKFLOW) -> dict[str, Any]:

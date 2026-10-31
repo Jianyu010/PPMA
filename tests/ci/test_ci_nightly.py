@@ -121,12 +121,17 @@ def test_summaries_are_collected_and_trimmed(tmp_path: Path) -> None:
     assert collect_summaries(None) == ""
 
 
-def _caps(script: str, limit: str, tmp_path: Path) -> tuple[int, int, int]:
-    """Run the caps step's script with ``LIMIT`` and read its three caps from ``GITHUB_OUTPUT``."""
-    output = tmp_path / f"github-output-{limit}"
+def _caps(script: str, limit: str, tmp_path: Path, max_calls: str = "120") -> tuple[int, int, int]:
+    """Run the caps step's script and read its three caps from ``GITHUB_OUTPUT``."""
+    output = tmp_path / f"github-output-{limit}-{max_calls}"
     subprocess.run(
         ["bash", "-c", script],
-        env={"LIMIT": limit, "GITHUB_OUTPUT": str(output), "PATH": os.environ["PATH"]},
+        env={
+            "LIMIT": limit,
+            "MAX_CALLS": max_calls,
+            "GITHUB_OUTPUT": str(output),
+            "PATH": os.environ["PATH"],
+        },
         check=True,
     )
     values: dict[str, str] = {}
@@ -151,15 +156,15 @@ def test_the_nightly_job_caps_outlast_the_guards_inside_them(tmp_path: Path) -> 
     script = jobs["caps"]["steps"][0]["run"]
     # The caps formulas (#564 F11, F15, F9, F12, F14): soak 300 min, or LIMIT + 120 from 180 s;
     # live (75 * LIMIT + 1860) / 60 + 20 min rounded up from 84 s, else the guards' 156 min floor;
-    # scenarios (72 * LIMIT + 1500) / 60 + 15 min from 84 s, else its 169 min floor (#2095).
+    # scenarios (MAX_CALLS * LIMIT + 1500) / 60 + 15 min, clamped at 350 (#2095 F1, F7).
     expected = {
-        "120": (300, 201, 184),
-        "600": (720, 801, 760),
-        "84": (300, 156, 141),  # (75 * 84 + 1860) / 60 is exactly 136, so ceil changes nothing
-        "83": (300, 156, 169),
-        "180": (300, 276, 256),
-        "179": (300, 275, 255),  # (75 * 179 + 1860) / 60 = 254.75: the shell's rounding up matters
-        "abc": (300, 201, 184),  # not a positive integer: a warning, then the 120 s default
+        "120": (300, 201, 280),
+        "600": (720, 801, 350),  # 1240 min of worst case: GitHub's own 360-minute ceiling
+        "84": (300, 156, 208),  # (75 * 84 + 1860) / 60 is exactly 136, so ceil changes nothing
+        "83": (300, 156, 206),
+        "180": (300, 276, 350),  # 400 min unclamped
+        "179": (300, 275, 350),  # (75 * 179 + 1860) / 60 = 254.75: the shell's rounding up matters
+        "abc": (300, 201, 280),  # not a positive integer: a warning, then the 120 s default
     }
     for limit, caps in expected.items():
         assert _caps(script, limit, tmp_path) == caps
@@ -169,10 +174,14 @@ def test_the_nightly_job_caps_outlast_the_guards_inside_them(tmp_path: Path) -> 
         wait = max(240, 5 * limit_s + 60)
         settle = max(600, 5 * limit_s + 180)
         assert expected[str(limit_s)][1] >= (7 * wait + 8 * settle) / 60 + 20
-    # The scenario lane reserves 72 calls under the nightly retry; each may burn the full per-ask
-    # wall, so the cap must outlast that plus its own setup (#2095 F1).
-    for limit_s in (120, 600, 84, 83):
-        assert expected[str(limit_s)][2] >= 72 * limit_s / 60
+    # The scenario lane's reserved ceiling is its own `--max-calls`, each call bounded by the
+    # per-ask wall: the cap must outlast that plus its setup, or the clamp must be what stops it.
+    for limit_s in (120, 84, 83):
+        assert expected[str(limit_s)][2] >= 120 * limit_s / 60 + 40  # 1500 s + 15 min
+    # A different lane cap moves the scenario timeout with it (F7): 72 calls, the nightly tier's
+    # three anchors under the nightly retry, is what today's selection reserves.
+    assert _caps(script, "120", tmp_path, max_calls="72")[2] == 184
+    assert _caps(script, "120", tmp_path, max_calls="abc")[2] == 280  # warned, then 120 calls
     # The three jobs read their caps from the caps job's outputs, not from an expression (#1325).
     assert "needs.caps.outputs" in jobs["soak"]["timeout-minutes"]
     assert "needs.caps.outputs" in jobs["live"]["timeout-minutes"]
