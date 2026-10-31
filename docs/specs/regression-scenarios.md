@@ -376,7 +376,10 @@ different tiers, and two different lanes can select the same tier — the GUI re
 `--tier weekly` cases on a night. A summary therefore names the lane as well as the tier, and a
 receipt from another lane is never read as the Weekly's evidence, even when its tier is `weekly`.
 The field is a label, not an authorization input: the run identity, the pins and the observer's
-pinned job names decide what a receipt proves. A run that names no lane records `local`.
+pinned job names decide what a receipt proves. A run that names no lane records `local`. The two
+cadence jobs execute a fetched proven tree, not this one, so they ask that tree's runner
+(`run --help`) before passing `--lane` and omit it when the candidate predates the flag — an older
+candidate must still write its receipt (§7.2's rollout rule for `--verify-runner`).
 
 ### 7.2 Execution
 

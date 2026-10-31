@@ -8,6 +8,9 @@
   The runner takes `--lane <workflow>/<job>`, each of the five invocations passes its own, a run
   that names none records `local`, and an unusable value is refused with the other identity
   checks. The Nightly summary line now reads `lane: … — tier …`, the Weekly summary names its
-  lane, and the GUI report says it rehearses weekly-tier cases rather than being the Weekly.
-  The field is a label, never an authorization input: the pins, the run identity and the
-  producer's pinned job names still decide what a receipt proves (§7.1).
+  lane, and the GUI report says it rehearses weekly-tier cases rather than being the Weekly. The
+  two cadence jobs execute a fetched proven tree, so they probe that tree's `run --help` and pass
+  `--lane` only when the candidate knows it; the Weekly summary prints the lane the receipt
+  actually named, never the one the job hoped for. The field is a label, never an authorization
+  input: the pins, the run identity and the producer's pinned job names still decide what a
+  receipt proves (§7.1).

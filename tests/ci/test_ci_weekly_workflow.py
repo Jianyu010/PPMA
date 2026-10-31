@@ -93,6 +93,9 @@ def test_weekly_executes_full_gate_and_fails_closed_without_scenario_runner() ->
     assert 'python -m tests.scenarios run --tier "$CADENCE_TIER"' in steps["scenarios"]["run"]
     # The lane is named too: the same tier also runs on the Nightly's GUI rehearsal (#2215).
     assert "--lane cadence-evidence.yml/weekly" in steps["scenarios"]["run"]
+    # Only when the proven tree knows the flag: this job runs a fetched candidate, not this tree.
+    assert "run --help" in steps["scenarios"]["run"]
+    assert '${lane_args[@]+"${lane_args[@]}"}' in steps["scenarios"]["run"]
     assert "make soak" in steps["soak"]["run"]
     assert "make live" in steps["live"]["run"]
     assert "steps.scenarios.outcome == 'success'" in steps["soak"]["if"]
@@ -401,6 +404,9 @@ def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
         step["run"] for step in fake["steps"] if "Execute zero-model-call" in step.get("name", "")
     )
     assert '--tier "$CADENCE_TIER"' in command
+    # The fake row names its own lane, but only when the candidate tree knows the flag (#2215).
+    assert "--lane cadence-evidence.yml/weekly_fake" in command
+    assert "run --help" in command
     assert "--agent fake --agent-model fake" in command
     assert "--backend fake --platform linux --max-calls 0" in command
     install = next(

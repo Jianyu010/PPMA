@@ -26,6 +26,8 @@ def _commands(source: str) -> Iterator[str]:
     for start, line in enumerate(lines):
         if "python -m tests.scenarios run" not in line or line.lstrip().startswith("#"):
             continue
+        if "--help" in line:
+            continue  # a capability probe, not a selection
         command = [line]
         while command[-1].rstrip().endswith("\\") and start + len(command) < len(lines):
             command.append(lines[start + len(command)])
