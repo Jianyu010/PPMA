@@ -1,0 +1,217 @@
+"""Read-only, fail-closed complete-cadence performance assessment (#2054).
+
+The legacy five-run comparator is advisory and cannot authorize a release.
+Callers must independently authenticate both inputs against GitHub Actions
+and a pinned best-verified reference before supplying an authenticator here.
+No output from this module grants tag, checkpoint, or release permission.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Mapping
+from typing import Any
+
+_SHA = re.compile(r"[0-9a-f]{40}\Z")
+_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_WORKFLOWS = frozenset({".github/workflows/nightly.yml", ".github/workflows/cadence-evidence.yml"})
+_COUNTERS = ("model_calls", "input_tokens", "output_tokens", "cost_usd")
+
+
+def _number(value: Any, *, nonnegative: bool = True) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("invalid_measurement")
+    if nonnegative and value < 0:
+        raise ValueError("invalid_measurement")
+    return float(value)
+
+
+def _source(source: Any) -> bool:
+    return (
+        isinstance(source, Mapping)
+        and type(source.get("artifact_id")) is int
+        and source["artifact_id"] > 0
+        and isinstance(source.get("artifact_sha256"), str)
+        and _DIGEST.fullmatch(source["artifact_sha256"]) is not None
+        and source.get("workflow") in _WORKFLOWS
+        and type(source.get("run_id")) is int
+        and source["run_id"] > 0
+        and type(source.get("attempt")) is int
+        and source["attempt"] > 0
+        and isinstance(source.get("sha"), str)
+        and _SHA.fullmatch(source["sha"]) is not None
+    )
+
+
+def _physical_attempts(case: Mapping[str, Any], price_revision: str) -> None:
+    attempts = case.get("physical_attempts")
+    if not isinstance(attempts, list) or not 3 <= len(attempts) <= 200:
+        raise ValueError("incomplete_physical_attempts")
+    first: set[int] = set()
+    identities: set[tuple[int, int]] = set()
+    totals = {name: 0.0 for name in _COUNTERS}
+    for attempt in attempts:
+        if not isinstance(attempt, Mapping):
+            raise ValueError("incomplete_physical_attempts")
+        repeat, retry = attempt.get("repeat"), attempt.get("retry")
+        if type(repeat) is not int or repeat not in (1, 2, 3):
+            raise ValueError("incomplete_physical_attempts")
+        if type(retry) is not int or retry < 0 or (repeat, retry) in identities:
+            raise ValueError("incomplete_physical_attempts")
+        identities.add((repeat, retry))
+        if retry == 0 and attempt.get("state") == "PASS":
+            first.add(repeat)
+        if attempt.get("state") not in ("PASS", "FAIL", "BLOCKED"):
+            raise ValueError("incomplete_physical_attempts")
+        if attempt.get("price_revision") != price_revision:
+            raise ValueError("missing_price_provenance")
+        if (
+            not isinstance(attempt.get("measurement_source"), str)
+            or not attempt["measurement_source"]
+        ):
+            raise ValueError("missing_measurement_source")
+        for name in _COUNTERS:
+            totals[name] += _number(attempt.get(name))
+    if first != {1, 2, 3} or case.get("physical_ledger_complete") is not True:
+        raise ValueError("incomplete_physical_attempts")
+    declared = case.get("totals")
+    if not isinstance(declared, Mapping):
+        raise ValueError("incomplete_physical_attempts")
+    for name in _COUNTERS:
+        if not math.isclose(_number(declared.get(name)), totals[name], rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError("retry_cost_omitted")
+
+
+def assess_complete_cadence(
+    *,
+    candidate_sha: str,
+    run_id: int,
+    attempt: int,
+    required: Mapping[str, Any],
+    measurement: Mapping[str, Any] | None,
+    reference: Mapping[str, Any] | None,
+    authenticate: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> dict[str, Any]:
+    """Assess a pinned manifest without touching existing promotion controls.
+
+    The authenticator must check independent Actions/API provenance and reference
+    integrity, not a JSON authenticated flag. No authenticator means BLOCKED.
+    Even a complete synthetic proof is only EVIDENCE_COMPLETE, never release PASS.
+    """
+    result: dict[str, Any] = {
+        "complete_cadence": "BLOCKED",
+        "legacy_checkpoint": "UNCHANGED",
+        "promotion_authorized": False,
+        "rollout": "REPORT_ONLY",
+        "reason": "missing_verified_evidence",
+        "critical_metrics": [],
+    }
+    try:
+        if (
+            not isinstance(candidate_sha, str)
+            or _SHA.fullmatch(candidate_sha) is None
+            or type(run_id) is not int
+            or run_id <= 0
+            or type(attempt) is not int
+            or attempt <= 0
+            or not isinstance(required, Mapping)
+            or not required
+            or not isinstance(measurement, Mapping)
+            or not isinstance(reference, Mapping)
+            or authenticate is None
+        ):
+            raise ValueError("missing_verified_evidence")
+        for payload in (measurement, reference):
+            source = payload.get("source")
+            if not _source(source) or authenticate(payload) is not True:
+                raise ValueError("unverified_provenance")
+        source = measurement["source"]
+        if (source["sha"], source["run_id"], source["attempt"]) != (
+            candidate_sha,
+            run_id,
+            attempt,
+        ):
+            raise ValueError("stale_candidate")
+        if measurement.get("state") != "PASS" or reference.get("state") != "CONFIRMED":
+            raise ValueError("no_confirmed_baseline")
+        if type(reference.get("cohort_count")) is not int or reference["cohort_count"] < 6:
+            raise ValueError("no_confirmed_baseline")
+        cases, best_cases = measurement.get("cases"), reference.get("cases")
+        if not isinstance(cases, Mapping) or not isinstance(best_cases, Mapping):
+            raise ValueError("missing_case")
+        if set(cases) != set(required) or not set(required).issubset(best_cases):
+            raise ValueError("missing_case")
+        critical: list[str] = []
+        breached = False
+        for case_id, specification in required.items():
+            if not isinstance(specification, Mapping):
+                raise ValueError("missing_case")
+            observed, best = cases[case_id], best_cases[case_id]
+            if not isinstance(observed, Mapping) or not isinstance(best, Mapping):
+                raise ValueError("missing_case")
+            pins = specification.get("pins")
+            if (
+                not isinstance(pins, Mapping)
+                or not pins
+                or observed.get("pins") != pins
+                or best.get("pins") != pins
+            ):
+                raise ValueError("mismatched_pins")
+            if observed.get("state") != "PASS" or observed.get("hard_invariants") != "PASS":
+                raise ValueError("hard_failure")
+            price_revision = pins.get("price_revision")
+            if not isinstance(price_revision, str) or not price_revision:
+                raise ValueError("missing_price_provenance")
+            _physical_attempts(observed, price_revision)
+            metrics, baselines, required_metrics = (
+                observed.get("metrics"), best.get("metrics"), specification.get("metrics")
+            )
+            if not all(
+                isinstance(item, Mapping) and item
+                for item in (metrics, baselines, required_metrics)
+            ):
+                raise ValueError("missing_metric")
+            for name in _COUNTERS:
+                if name in metrics and not math.isclose(
+                    _number(metrics[name]),
+                    _number(observed["totals"][name]),
+                    rel_tol=1e-9,
+                    abs_tol=1e-9,
+                ):
+                    raise ValueError("retry_cost_omitted")
+            for name, bar in required_metrics.items():
+                if not isinstance(bar, Mapping) or name not in metrics or name not in baselines:
+                    raise ValueError("missing_metric")
+                current, baseline = _number(metrics[name]), _number(baselines[name])
+                tolerance = _number(bar.get("tolerance"))
+                absolute = _number(bar.get("absolute_limit"))
+                direction = bar.get("direction")
+                # Zero and signed references require a separately approved absolute calibration.
+                if baseline <= 0 or tolerance > 0.05 or direction not in ("lower", "higher"):
+                    raise ValueError("uncalibrated_metric")
+                if direction == "lower":
+                    limit = min(baseline * (1 + tolerance), absolute)
+                    violation = current > limit
+                    critical_change = current > baseline * 1.2
+                else:
+                    floor = max(baseline * (1 - tolerance), absolute)
+                    violation = current < floor
+                    critical_change = current < baseline * 0.8
+                breached |= violation
+                if critical_change:
+                    critical.append(f"{case_id}:{name}")
+        result["critical_metrics"] = sorted(critical)
+        result["complete_cadence"] = "FAIL" if breached else "EVIDENCE_COMPLETE"
+        result["reason"] = "metric_breach" if breached else "awaiting_activation_and_e2e"
+    except Exception as exc:
+        # No untrusted evidence text, credentials, or filesystem paths in the report.
+        reason = str(exc)
+        result["reason"] = reason if reason in {
+            "missing_verified_evidence", "unverified_provenance", "stale_candidate",
+            "no_confirmed_baseline", "missing_case", "mismatched_pins",
+            "hard_failure", "missing_price_provenance", "incomplete_physical_attempts",
+            "missing_measurement_source", "invalid_measurement", "retry_cost_omitted",
+            "missing_metric", "uncalibrated_metric",
+        } else "invalid_evidence"
+    return result
