@@ -23,7 +23,8 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
     """Scripts fetched per job, including single-file downloads and split-line shell loops."""
     lists = []
     for workflow in sorted((*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml"))):
-        text = workflow.read_text(encoding="utf-8")
+        # Normalize explicit CRLF and lone CR for checkouts on different platforms.
+        text = workflow.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
         # The workflows are job-scoped: a file fetched by another job is not available here.
         # A valid YAML jobs header may have a comment/spacing and job keys may use
         # more than two spaces. Never silently skip a workflow that fetches scripts.
@@ -41,25 +42,41 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
         jobs = list(re.finditer(rf"(?m)^{indent}([\w-]+):[ \t]*(?:#.*)?$", body))
         for index, job in enumerate(jobs):
             section = body[job.end() : jobs[index + 1].start() if index + 1 < len(jobs) else None]
-            # Join shell backslash continuations, but keep real newlines before do.
-            shell = re.sub(r"\\\r?\n[ \t]*", " ", section)
+            # Join shell backslash continuations but keep real newlines before do.
+            # Comment-only YAML/shell lines are not executable downloads (OpenCode F5).
+            shell = re.sub(r"\\\n[ \t]*", " ", section)
+            shell = "\n".join(
+                line for line in shell.splitlines() if not line.lstrip().startswith("#")
+            )
             listed: set[str] = set()
             for loop in re.finditer(
                 r"\bfor\s+\w+\s+in[ \t]+([^;\n]+)(?:;[ \t]*\n?[ \t]*|\n[ \t]*;?[ \t]*)do\b",
                 shell,
             ):
-                listed.update(
-                    Path(entry).stem for entry in loop.group(1).split() if entry.endswith(".py")
-                )
-            # Single-file API downloads can use -o "$script" rather than a literal
-            # destination, so match the authenticated contents URL instead.
-            listed.update(
-                Path(match.group(1)).stem
-                for match in re.finditer(
-                    r"contents/scripts/([A-Za-z_]\w*\.py)\?ref=",
-                    shell,
-                )
-            )
+                for entry in loop.group(1).split():
+                    entry = entry.strip("'\"")
+                    # An unresolved array/glob/variable in a script-fetch loop must not
+                    # silently make its imports appear complete (OpenCode F7).
+                    if any(char in entry for char in "$*([{"):
+                        if "contents/scripts/" in shell and "curl" in shell[loop.end() :]:
+                            raise AssertionError(
+                                f"{workflow.name}:{job.group(1)}: dynamic script-fetch loop"
+                            )
+                        continue
+                    if entry.endswith(".py"):
+                        listed.add(Path(entry).stem)
+            # Match the module name in actual curl commands, including URLs built from
+            # a shell BASE variable, not only literal contents/scripts paths (F6).
+            # Ignore non-executable comments and non-curl prose (F5).
+            if "contents/scripts/" in shell:
+                for line in shell.splitlines():
+                    if re.search(r"\bcurl(?:\s|$)", line):
+                        listed.update(
+                            Path(match.group(1)).stem
+                            for match in re.finditer(
+                                r"(?<![\w/])([A-Za-z_]\w*\.py)\?ref=", line
+                            )
+                        )
             if listed:
                 lists.append((f"{workflow.name}:{job.group(1)}", listed))
     return lists
@@ -192,3 +209,77 @@ def test_unrecognized_jobs_header_with_script_download_fails_closed(
     monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
     with pytest.raises(AssertionError, match="no jobs parsed"):
         fetch_lists()
+
+
+def test_commented_out_fetch_does_not_satisfy_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "entry.py").write_text("from scripts import helper\n", encoding="utf-8")
+    (scripts / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "example.yml").write_text(
+        "jobs:\n  check:\n    steps:\n      - run: |\n"
+        "          curl https://api.github.com/contents/scripts/entry.py?ref=$REF\n"
+        "          # curl https://api.github.com/contents/scripts/helper.py?ref=$REF\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(script_imports, "SCRIPTS", scripts)
+    monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
+    with pytest.raises(AssertionError, match="helper"):
+        test_every_fetch_list_covers_the_imports_of_what_it_downloads()
+
+
+def test_quoted_loop_entries_and_variable_built_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "example.yml").write_text(
+        "jobs:\n"
+        "  quoted:\n    steps:\n      - run: |\n"
+        "          for f in \"alpha.py\" 'beta.py'; do\n"
+        "            curl https://api.github.com/contents/scripts/$f?ref=$REF\n"
+        "          done\n"
+        "  variable:\n    steps:\n      - run: |\n"
+        "          BASE=https://api.github.com/contents/scripts\n"
+        '          curl "$BASE/entry.py?ref=$REF" -o "$script"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
+    assert ("example.yml:quoted", {"alpha", "beta"}) in fetch_lists()
+    assert ("example.yml:variable", {"entry"}) in fetch_lists()
+
+
+def test_unexpanded_script_loop_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "example.yml").write_text(
+        "jobs:\n  check:\n    steps:\n      - run: |\n"
+        "          for f in $FILES; do\n"
+        "            curl https://api.github.com/contents/scripts/$f?ref=$REF\n"
+        "          done\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
+    with pytest.raises(AssertionError, match="dynamic script-fetch loop"):
+        fetch_lists()
+
+
+def test_crlf_workflow_fetches_are_parsed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "example.yml").write_bytes(
+        b"jobs:\r\n  check:\r\n    steps:\r\n      - run: |\r\n"
+        b"          for f in alpha.py beta.py;\r\n          do\r\n"
+        b"            curl https://api.github.com/contents/scripts/$f?ref=$REF\r\n"
+        b"          done\r\n"
+    )
+    monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
+    assert ("example.yml:check", {"alpha", "beta"}) in fetch_lists()
