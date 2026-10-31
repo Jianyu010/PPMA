@@ -363,6 +363,48 @@ class WeeklyProofTests(unittest.TestCase):
             " (apps-sender-receiver-roundtrip/receiver-only 2/3 hard)"
         )
 
+    def test_counted_failure_precedes_three_probation_failures_in_bounded_reason(self) -> None:
+        """F2: a three-name receipt must not hide the active failure behind probation."""
+        gh = MockGH()
+
+        def change(payload: dict[str, Any]) -> dict[str, Any]:
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            rows: list[dict[str, Any]] = []
+            for index in range(3):
+                probation = attempt_rows(
+                    "apps-sender-receiver-roundtrip",
+                    f"probation-{index}",
+                    3,
+                    counts=False,
+                )
+                for row in probation[:2]:
+                    row["state"] = "FAIL"
+                rows.extend(probation)
+            active = attempt_rows(*ACTIVE, 3, counts=True)
+            for row in active[:2]:
+                row["state"] = "FAIL"
+            # Source order puts three probation failures before the only active
+            # failure. The bounded diagnostic must name the active failure first.
+            live["cases"] = [*rows, *active]
+            live.update(
+                planned_attempts=12,
+                observed_calls_used=12,
+                counted_cases=1,
+                counted_passes=0,
+                pass_rate=0.0,
+                pass_rate_warning=True,
+            )
+            return payload
+
+        self.mutate(gh, "weekly", change)
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+        assert report["reason"].startswith(
+            "weekly: no counted (active) case passed"
+            " (missions-delegation/real-engine-request-to-review 1/3"
+        )
+
     def test_weekly_failure_summary_includes_bounded_timing(self) -> None:
         """The operator can distinguish a timeout from a quick assertion failure."""
         workflow_path = (
