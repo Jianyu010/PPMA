@@ -624,14 +624,17 @@ class TestTrustedMetricLanes(unittest.TestCase):
         assert len(list((self.history / "records").glob("*.json"))) == 1
         repeated_weekly = FakeGitHub(1, self.archive)
         repeated_weekly.run["path"] = ".github/workflows/cadence-evidence.yml"
-        assert collect(
-            repeated_weekly,
-            lambda artifact_id: self.archive,
-            run_id=1,
-            expected_sha=SHA,
-            history=self.history,
-            workflow=".github/workflows/cadence-evidence.yml",
-        )["duplicate"] == 1
+        assert (
+            collect(
+                repeated_weekly,
+                lambda artifact_id: self.archive,
+                run_id=1,
+                expected_sha=SHA,
+                history=self.history,
+                workflow=".github/workflows/cadence-evidence.yml",
+            )["duplicate"]
+            == 1
+        )
 
     def test_unmarked_legacy_history_cannot_be_silently_adopted(self) -> None:
         name, payload = record_member(1)
