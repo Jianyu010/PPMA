@@ -13,7 +13,7 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 def _ci() -> dict[str, Any]:
     return cast(
         dict[str, Any],
-        yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8")),
+        yaml.safe_load((WORKFLOWS / "scenarios.yml").read_text(encoding="utf-8")),
     )
 
 
@@ -28,12 +28,34 @@ def _steps() -> dict[str, dict[str, Any]]:
 def test_the_deterministic_cases_run_on_a_pull_request_only() -> None:
     # A push to main and the nightly's `workflow_call` reuse already run `check`, and the cadence
     # fake lanes run on main's own tree: this job is the PR's own evidence.
-    assert _job()["if"] == (
-        "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
-    )
+    parsed = _ci()
+    assert list(parsed[True]) == ["pull_request"]
+    assert set(parsed[True]["pull_request"]["types"]) == {
+        "opened",
+        "reopened",
+        "synchronize",
+        "ready_for_review",
+        "converted_to_draft",
+    }
     assert _job()["runs-on"] == ["self-hosted", "ppma-ci-cn-check"]
     # No git from github.com (#518, #892): the tree is the API tarball.
     assert not [step for step in _job()["steps"] if "checkout" in str(step.get("uses", ""))]
+
+
+def test_it_is_not_part_of_the_workflow_the_gate_watches() -> None:
+    """F1 of #2203: in `ci.yml` a red case would fail the run and revoke `merge-gate`.
+
+    gate-queue's revoke path fails the gate on any watched workflow that ends without success,
+    whatever `REQUIRED_CHECKS` says, so the advisory job needs a workflow of its own that the
+    `workflow_run` list below does not name.
+    """
+    queue = yaml.safe_load((WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8"))
+    watched = queue[True]["workflow_run"]["workflows"]
+    assert _ci()["name"] not in watched
+    # And no gate file names the job: it is not a required check either.
+    for name in ("gate.yml", "gate-queue.yml"):
+        source = (WORKFLOWS / name).read_text(encoding="utf-8")
+        assert "scenarios-fake" not in source
 
 
 def test_it_executes_every_case_of_the_deterministic_row() -> None:
@@ -69,12 +91,3 @@ def test_the_receipt_is_published_even_when_a_case_fails() -> None:
     assert upload["with"]["path"] == "${{ runner.temp }}/scenarios/scenario-execution.json"
     assert "github.run_id" in upload["with"]["name"]
     assert "github.run_attempt" in upload["with"]["name"]
-
-
-def test_the_job_is_advisory_and_never_a_required_check() -> None:
-    # It reports; the merge gate keeps reading `check` and `hygiene` only, until this job has run
-    # green on real PRs (the same rule every other new gate followed, §12.1).
-    for name in ("gate.yml", "gate-queue.yml"):
-        source = (WORKFLOWS / name).read_text(encoding="utf-8")
-        assert "REQUIRED_CHECKS: check,hygiene" in source
-        assert "scenarios-fake" not in source
