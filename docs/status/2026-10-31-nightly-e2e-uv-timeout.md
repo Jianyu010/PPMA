@@ -1,1 +1,0 @@
-- 2026-10-31 — **Nightly Stage-B install respects slower trusted runner downloads (#988)**: the isolated SHA-pinned E2E executor uses a bounded 120-second uv HTTP timeout instead of the 30-second per-wheel default that classified an incomplete `fastapi` download as BLOCKED in run 41157767266; it keeps the 20-minute install cap and fail-closed receipt.

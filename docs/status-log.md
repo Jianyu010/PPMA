@@ -3669,6 +3669,16 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   engine answers a truncated prompt confidently. The thresholds are fitted to the twenty shape
   measurements this branch has taken, so a shape with prose's statistics that the engine still
   charges more for would be missed; the real tokenizer remains open.
+- 2026-10-25 — **Since the last nightly** (138 changes, in `docs/status-log.md`): E2E evidence is
+  SHA-bound and budgeted, redacts secrets, and never closes Issues (#988). ADR-0045 sets
+  execution-policy defaults (#1031); send always asks (#1033); --agent-timeout sets per-ask limits
+  (#564). POST /_local/corrections gives Edit/That's wrong/Forget this (#1032); Settings→Privacy's
+  write-scope lets PPMA change chosen calendars (#1094). code coalesces a round into one report
+  (#1147); Codex Core asks resume per-task sessions, chunk over-limit prompts, and skip compaction
+  (#1199/#1261/#1238). Configure app lists and stops filters via POST /_local/filters/{id}/lift
+  (#1149); read-only EventKit items are not moved (#1092). make test uses -n 2 on Linux (#814).
+  Rolling devN builds count first-parent merges (#1337), nightly restarted (#1325), JiuwenSwarm A2A
+  engine (#807), dashboard (#1299), ADR-0046 per-app handles (#1319).
 - 2026-10-26 — **JiuwenSwarm connection tests respect cold-start readiness (#807)**: saved and draft Test connection now poll the same-origin, pinned Agent Card only for transient startup failures, then spend the remaining shared 180-second deadline on one synthetic ask. Permanent endpoint/auth/protocol refusals fail immediately; background health remains a bounded non-generating GET. New regressions use fake agents and no network.
 - 2026-10-26 — Report-only immutable Weekly checkpoint transaction (#1284)
 
@@ -7476,3 +7486,37 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   scenarios landed for #2048 without one; the anchor guard now asks for an anchor of every case the
   night actually reaches, read from the same slice as `applicable_rows(tier="nightly")`.
 - 2026-10-31 — **Read-only Weekly pointer GraphQL preflight (#1284)**: A main-only, manual workflow observes the authenticated repository and GraphQL updateRefs schema using a read-only token, uploads a redacted artifact and never mutates refs or release policy. The upload action is pinned to an immutable commit; the probe uses the runner's GitHub GraphQL endpoint, closes HTTP error responses and has strict offline negatives. SCHEMA_OBSERVED is not write authorization, production CAS proof, or release PASS; the existing Weekly, candidate, release, merge-gate and Gate Queue remain unchanged.
+- 2026-10-31 — **Nightly fetch guard now refuses commented and unresolved script inventories (#1284)**: Follow-up to merged #2175 OpenCode F5–F8. Offline tests reject commented-out sibling downloads and unresolved dynamic shell loops, recognize quoted loop entries and BASE-built script URLs, and exercise CRLF workflows. The change is test-only; it neither advances Weekly refs nor changes candidate/release authorization. Exact-HEAD CI and review are required before merging.
+- 2026-10-31 — **Authenticated metric report publication survives staging cleanup errors (#1287)**:
+  `ci_regression_evidence._write_new` keeps an already hard-linked, complete advisory report
+  available when private temporary-file removal fails, without masking an original link error.
+  Offline fault-injection tests cover both successful publication and destination collisions.
+  This does not certify physical metrics or activate a performance release gate.
+- 2026-10-31 — **The Stage-B install now fits two attempts (#1284)**: run `41182332315` landed on a cold runner (`hp-laptop-ppma-gate-5`), whose per-runner uv cache made the locked sync take nineteen minutes before one wheel's body failed; the step's twenty-minute cap then killed the retry that #2184 had just added, so the night still wrote a `BLOCKED` receipt. Each attempt is now bounded at twenty minutes with `timeout --kill-after=30 1200`, the Python bootstrap at five (the interpreter comes over the same link), and the step sized for both attempts plus the bootstrap (50 minutes), so the retry always runs on whatever the first attempt already cached, and the pause before a block receipt is skipped; the job cap rises to 225 minutes so that receipt is never truncated by it. Admission, the receipt schema and `Preserve non-passing evidence as a failed run` are unchanged.
+- 2026-10-31 — **Refused claims and independent mission retries can progress (#2165)**:
+  A fresh owner handover, or a renewed offer from the app, reopens a claim the app refused
+  without granting ownership; the reported cause is retained, and a later outcome that names no
+  cause cannot erase it. An outcome the app never reported stays unsettled rather than lost
+  (ADR-0039 Amendment 2, #2109), so a failed handler is not treated as a refusal. Only `about`
+  links select a Worker without an exact work key, so a document retry cannot inherit an
+  unrelated task through a contradiction or evidence link. Queued mission notifications say
+  execution has not started and name the prior dispatch: the Core composes their wording from
+  the committed queue state, rewriting only the dispatch's own bound companion, never the
+  model's goal after the clearance and health checks have read it. A lost claim is not re-claimed
+  by a model proposal either: only the Core's own path on a fresh owner handover claims it again.
+  Unknown executions remain fenced; this does not assert that a model timeout
+  or provider outage has been repaired.
+- 2026-10-31 — **Nightly E2E board reads actual GUI and real-app receipts (#1293, #1708)**: the dashboard now keeps SHA-first `gui-report` artifacts and validates bilingual normal/negative plus canonical zero-call Fake GUI evidence against trusted Nightly steps; the real-app reader accepts the classifier's optional Obsidian preflight so owner-disabled runs show NOT_RUN, never false PASS.
+- 2026-10-31 — **Nightly Stage-B install respects slower trusted runner downloads (#988)**: the isolated SHA-pinned E2E executor uses a bounded 120-second uv HTTP timeout instead of the 30-second per-wheel default that classified an incomplete `fastapi` download as BLOCKED in run 41157767266; it keeps the 20-minute install cap and fail-closed receipt.
+- 2026-10-31 — **The release run keeps its matrix verdict as report-only evidence (#1288)**:
+  a new report-only step (`scripts/ci_release_report.py`) evaluates the same authenticated
+  evidence seam `prepare`/`publish` use — the frozen candidate, the #988 receipts and the
+  owner's §6 sign-off — and uploads `release-matrix-<sha>-<run_id>-<attempt>` (retention 365
+  days). Every document carries `report_only: true` and `release_allowed: false`, no release
+  decision reads it, and a missing or unauthenticated candidate is written as `BLOCKED` rather
+  than invented. The job now fetches the writer too (`ci_release_report.py`), and
+  `tests/ci/test_ci_release_fetch.py` walks the import closure of every `python -m scripts.*`
+  command the workflow runs, so a new transitive import cannot silently break the next release
+  run (the six-file list that `#2168` fixed stays covered by the same test). The issue stays
+  open: the candidate still needs real receipts and the owner's sign-off, and #1283 owns any
+  matrix gate.
