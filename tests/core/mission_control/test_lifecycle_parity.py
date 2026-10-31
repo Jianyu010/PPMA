@@ -33,6 +33,7 @@ from tests.core.facade.test_mission_messages import (
     ATTEMPT_ID,
     CONTROL_MESSAGE_ID,
     DISPATCH_ID,
+    SECOND_ATTEMPT_ID,
     SPACE,
     TASK_ID,
     Harness,
@@ -40,6 +41,7 @@ from tests.core.facade.test_mission_messages import (
     _disposition,
     _lock,
     _message,
+    _route,
 )
 
 LOCK_KEY = keys.lock_key("thesis")
@@ -361,3 +363,79 @@ async def test_the_protocol_entry_refuses_a_stale_epoch_without_moving_the_pair(
     assert task["execution"] == ExecutionCondition.RUNNING.value
     assert not await harness.absent(LOCK_KEY), "a refused message releases nothing"
     assert await harness.state.version(SPACE) == before + 1, "only the refusal's receipt moved"
+
+
+@pytest.mark.anyio
+async def test_a_revoke_result_retires_routes_even_when_the_lock_must_stay() -> None:
+    """F1 (#1519): route retirement follows the lifecycle, the release follows the evidence.
+
+    Revocation ends authorization, so a task left ``revoked`` must own no delivering route even
+    when its stop is unproven and its lock record has to stay. Gating both effects on one flag
+    would leave the peer feeding input to a task that no longer accepts it.
+    """
+    harness = Harness()
+    await harness.seed(
+        await harness.task(
+            lifecycle=TaskLifecycle.REVOKED,
+            execution=ExecutionCondition.UNKNOWN,
+            binding=_binding(status=ExecutionCondition.UNKNOWN),
+        ),
+        # The bound attempt is already settled, so nothing is unreconciled; the revoke result
+        # answers an older attempt, so it proves nothing about the execution recorded on the task.
+        await harness.attempt(condition=ExecutionCondition.STOPPED),
+        await harness.attempt(attempt_id=SECOND_ATTEMPT_ID, condition=ExecutionCondition.STOPPED),
+        _control(operation=ControlOperation.REVOKE, target_attempts=(SECOND_ATTEMPT_ID,)),
+        _lock(TASK_ID),
+        _route(),
+    )
+
+    await harness.handle(
+        _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(SECOND_ATTEMPT_ID),),
+            )
+        )
+    )
+
+    route = await harness.stored(keys.route_key("route-1"))
+    assert route["state"] == "retired", "a revoked task owns no delivering route"
+    assert not await harness.absent(LOCK_KEY), "an unproven stop keeps the lock record"
+    task = await harness.stored(keys.task_key(TASK_ID))
+    assert task["execution"] == ExecutionCondition.UNKNOWN.value
+
+
+@pytest.mark.anyio
+async def test_a_status_proving_the_end_settles_a_terminal_tasks_execution() -> None:
+    """F2 (#1519): a terminal task still records evidence that its execution ended.
+
+    Only a status that would make a settled task live again is dropped. A ``stopped`` or
+    ``failed`` line is the proof the release rule and recovery's view of a revoked task consume,
+    so the pair keeps it, while no status ever releases a lock or moves a lifecycle.
+    """
+    harness = Harness()
+    await harness.seed(
+        await harness.task(
+            lifecycle=TaskLifecycle.REVOKED,
+            execution=ExecutionCondition.UNKNOWN,
+            binding=_binding(status=ExecutionCondition.UNKNOWN),
+        ),
+        await harness.attempt(condition=ExecutionCondition.RUNNING),
+        _lock(TASK_ID),
+    )
+    before = await harness.state.version(SPACE)
+
+    await harness.handle(
+        _message(
+            ExecutionStatusPayload(status=ExecutionCondition.STOPPED, status_sequence=2),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+        )
+    )
+
+    task = await harness.stored(keys.task_key(TASK_ID))
+    assert task["lifecycle"] == TaskLifecycle.REVOKED.value
+    assert task["execution"] == ExecutionCondition.STOPPED.value
+    assert not await harness.absent(LOCK_KEY), "a status never releases a lock"
+    assert await harness.state.version(SPACE) == before + 1

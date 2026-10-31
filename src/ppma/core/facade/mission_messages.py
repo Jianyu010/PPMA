@@ -572,10 +572,11 @@ class MissionMessages:
             )
         ]
         if task.binding is not None and task.binding.attempt_id == attempt.attempt_id:
-            if lifecycle.terminal(task.lifecycle):
+            if lifecycle.terminal(task.lifecycle) and payload.status not in _ENDED_EXECUTIONS:
                 # A status is evidence about an execution, never a transition (§13.2, #1519).
-                # A terminal task's pair has already been settled by the authority, so a late
-                # line may record itself on its attempt but must not move the task back.
+                # A line that would make a settled task live again is dropped; one that proves
+                # the execution ended still records itself, because that proof is what settles
+                # the task's lock record and recovery's view of a revoked task.
                 return _outcome(message, SubmitStatus.COMMITTED, records=records, task=task)
             records.append(
                 task.model_copy(
@@ -829,11 +830,14 @@ class MissionMessages:
                 and answered.get(item.attempt_id) is not ControlResultValue.STOPPED
                 for item in await self._records(space)
             )
-            # The step decides the release, and it only allows one for an ended execution
-            # (#1519): an unconfirmed stop leaves the lock record so the resource stays fenced.
-            if step.lifecycle is TaskLifecycle.REVOKED and step.release_locks and not unreconciled:
-                releases = await self._held_locks(space, task)
+            # Two different questions: whether the task may still deliver, and whether the dead
+            # execution's lock may go. Revocation ends authorization, so a ``revoked`` task owns
+            # no delivering route whatever its evidence; the lock record stays until the step
+            # says the execution ended (#1519).
+            if step.lifecycle is TaskLifecycle.REVOKED and not unreconciled:
                 records.extend(await self._retired_routes(space, task, now=now, cause="revoked"))
+                if step.release_locks:
+                    releases = await self._held_locks(space, task)
         elif (
             control.operation is ControlOperation.PAUSE
             and confirmed
