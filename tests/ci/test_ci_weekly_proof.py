@@ -824,11 +824,7 @@ class WeeklyReceiptTests(unittest.TestCase):
                     _failure: str = failure,
                     _original_pages: Any = original_pages,
                 ) -> Any:
-                    return (
-                        None
-                        if key == _failure
-                        else _original_pages(path, key=key, limit=limit)
-                    )
+                    return None if key == _failure else _original_pages(path, key=key, limit=limit)
 
                 with patch.object(gh, "pages", side_effect=unavailable):
                     report = inspect(
