@@ -343,6 +343,43 @@ class WeeklyProofTests(unittest.TestCase):
                 assert report["reason"] == reason
                 assert report["pass_rate"] is None
 
+    def test_probation_hard_failure_is_named_when_no_active_case_passes(self) -> None:
+        """#1922: an uncounted hard failure must not disappear behind the active-case veto."""
+        gh = MockGH()
+
+        def change(payload: dict[str, Any]) -> dict[str, Any]:
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            live["cases"] = [dict(row, counts=False) for row in live["cases"]]
+            live["cases"][4].update(state="FAIL", hard_invariant_failed=True)
+            live.update(counted_cases=0, counted_passes=0, pass_rate=None, pass_rate_warning=False)
+            return payload
+
+        self.mutate(gh, "weekly", change)
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+        assert report["reason"] == (
+            "weekly: no counted (active) case passed"
+            " (apps-sender-receiver-roundtrip/receiver-only 2/3)"
+        )
+
+    def test_weekly_failure_summary_includes_bounded_timing(self) -> None:
+        """The operator can distinguish a timeout from a quick assertion failure."""
+        workflow = yaml.safe_load(
+            (Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml")
+            .read_text(encoding="utf-8")
+        )
+        receipt = next(
+            step["run"]
+            for step in workflow["jobs"]["weekly"]["steps"]
+            if step.get("name")
+            == "Publish redacted Weekly receipt and bounded soak checks (no raw model transcripts)"
+        )
+        assert "def seconds(value):" in receipt
+        assert 'seconds(cause["wall_seconds"])' in receipt
+        assert 'seconds(cause["cpu_active_seconds"])' in receipt
+        assert '0 <= value < 10000000' in receipt
+
     def test_an_empty_or_truncated_lane_is_never_a_complete_observation(self) -> None:
         """F1: missing rows are missing evidence, not a vacuous ``all()`` pass."""
 
