@@ -58,22 +58,52 @@ jobs:
     steps:
       - name: Fetch main's release scripts (contents API, not git)
         id: fetch
-        timeout-minutes: 12 # nine files; retries can take about 66 s each
+        timeout-minutes: 12 # ten files; retries can take about 66 s each
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }} # main's commit this run belongs to: one tree for every file
         run: |
           mkdir -p "$RUNNER_TEMP/release/scripts"
-          # Every module ci_release loads at import time: the cadence reader, the evidence reader,
-          # the release matrix it uses and the capability probe that imports (#2168).
+          # Every module the commands load at import time: the cadence reader, the evidence
+          # reader, the release matrix it uses, the capability probe that imports (#2168), and
+          # the report-only verdict writer. The list and the imports move together:
+          # tests/ci/test_ci_release_fetch.py walks the closure.
           for f in ci_gate.py ci_release.py ci_upgrade.py ci_connectors.py \
             ci_cadence.py ci_cadence_refs.py ci_release_evidence.py ci_release_matrix.py \
-            ci_capability_probe.py; do
+            ci_capability_probe.py ci_release_report.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/release/scripts/$f" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"
           done
+
+      # Report-only (#1288): the checked-in matrix's verdict for the newest frozen candidate,
+      # kept as evidence beside the release run. It never feeds the gate below, and every
+      # document says `release_allowed: false` until #1283 approves a matrix gate.
+      - name: Report the release-matrix verdict (report only)
+        id: matrix-report
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: python3 -m scripts.ci_release_report --out "$RUNNER_TEMP/release/release-matrix-report.json"
+
+      - name: Keep the release-matrix verdict with this run
+        if: ${{ !cancelled() && steps.matrix-report.outcome != 'skipped' }}
+        # Missing evidence is visible on this step but never blocks a release: it is an
+        # observation, not the gate.
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-matrix-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/release-matrix-report.json
+          if-no-files-found: error
+          retention-days: 365
 
       - name: Publish a merged release
         working-directory: ${{ runner.temp }}/release

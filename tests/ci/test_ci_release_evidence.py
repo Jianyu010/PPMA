@@ -341,3 +341,37 @@ def test_an_invalid_candidate_reports_no_evidence() -> None:
         [],
         None,
     )
+
+
+def test_the_same_matrix_verdict_is_observable_for_report_only_publication() -> None:
+    """#1288: the release job keeps the verdict the gate used, without changing the gate."""
+    entry, payload = archive("e2e-evidence-1288-offline-check-1-1", receipt())
+    held: list[Any] = []
+    rows, signed = ci_release_evidence.collect(
+        frozen_sha=SHA,
+        frozen_digest=DIGEST,
+        frozen_day=FROZEN_DAY,
+        manifest=manifest(),
+        listed=[entry],
+        fetch=lambda _url: payload,
+        run_metadata=lambda run_id: trusted_run(42, signoff_run=False) if run_id == 42 else {},
+        report_sink=held.append,
+    )
+    assert rows
+    assert signed is None
+    assert [report.payload()["release_allowed"] for report in held] == [False]
+    assert held[0].payload()["candidate_sha"] == SHA
+
+
+def test_the_sink_is_not_called_when_no_document_authenticates() -> None:
+    held: list[Any] = []
+    assert ci_release_evidence.collect(
+        frozen_sha=SHA,
+        frozen_digest=DIGEST,
+        frozen_day=FROZEN_DAY,
+        manifest=manifest(),
+        listed=[],
+        fetch=lambda _url: b"",
+        report_sink=held.append,
+    ) == ([], None)
+    assert held == []

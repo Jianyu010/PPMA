@@ -172,8 +172,14 @@ def collect(
     listed: Sequence[Mapping[str, Any]],
     fetch: Download,
     run_metadata: RunMetadata | None = None,
+    report_sink: Callable[[matrix.Report], None] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """Judge a frozen candidate from authenticated artifacts and return the release rows."""
+    """Judge a frozen candidate from authenticated artifacts and return the release rows.
+
+    ``report_sink`` observes the same checked-in-matrix verdict the rows come from, so the
+    release job can publish it as report-only evidence (#1288). A candidate with no
+    authenticated document returns before the matrix runs, and the sink is not called.
+    """
     if (
         not matrix.SHA.fullmatch(frozen_sha)
         or not matrix.DIGEST.fullmatch(frozen_digest)
@@ -234,6 +240,8 @@ def collect(
         candidate_sha=frozen_sha,
         frozen_at=frozen_at,
     )
+    if report_sink is not None:
+        report_sink(report)
     rows, _ = matrix.parse_manifest(manifest)
     evidence_sha256 = hashlib.sha256(
         "\n".join(sorted(digests)).encode() + b"\0" + frozen_sha.encode()
