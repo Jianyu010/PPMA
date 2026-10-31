@@ -4321,6 +4321,17 @@ night they are folded into one summary in AGENTS.md §2 and moved here
 - 2026-10-26 — **Local model setup works, switches through a dropdown and shows API tokens avoided (#773)**: the duplicate `localInstall.start` key no longer replaces candidate installation with runtime restart; restart uses `startLocal`. A dropdown distinguishes the active model, verified downloads and install candidates, displays the saved model's status and offers manual switching or a non-generating refresh through existing endpoints. Selection is a draft; failed or stale-digest switches retain the saved engine. HyperAgent counts direct live local replies without an API attempt, excluding fallback, shadow and replay; unknown/multi-call usage remains unestimated. The compact home dock shows Session, Total and Local saved with `≈` and short unknown/stale indicators, preserving actual usage. Rendered controls exercise the real client, payload and owner header. No shared ask port, Accepted ADR or business-memory path changes.
 - 2026-10-26 — **Local model settings omit the ownership block when no delete action is available (#773)**: a model PPMA cannot prove it may remove no longer shows both “PPMA installed” and “PPMA did not download” descriptions. Current-model selection and status remain visible; owned-model deletion still uses the existing confirmation and ownership checks.
 - 2026-10-26 — **The home token dock shows live local-runtime CPU/RSS (#773)**: one read-only HyperAgent sampler observes the configured Ollama listener's process tree off the event loop; a loopback/owner-only cached endpoint feeds a compact two-second CPU/memory row. Missing, failed, switched or stale observations display unknown rather than zero. CPU 100% means one core, RSS covers the shared runtime rather than disk size or isolated GPU allocations, and no inference, shared-port change or Core/durable write is added. Fake OS/API/GUI regressions cover interval deltas, PID/config changes, lifecycle, auth and poll cleanup.
+- 2026-10-26 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Read-only cadence
+  evidence now exists in scripts/ci_cadence_actions.py, scripts/ci_cadence_refs.py and a scheduled
+  report-only workflow (#1284): they validate Actions provenance, exact SHA/attempt, ZIP
+  bytes/members, reject malformed evidence as BLOCKED; ci_cadence_refs.py is standalone/unconnected,
+  no tag created, and release gates remain pending #1283/#1288. Portable regression histories and
+  imported release metrics reject rewritten, non-finite or private-field evidence (#1287),
+  thresholds remain advisory. Feature-closing PR checks now inspect title, body and commit messages,
+  distinguish Closes from Part of, and remain report-only (#1292). OpenCode now gives binary-only
+  PRs a verdict (#1419); AI relevance verdicts are tied to what the run read (#1420); stochastic
+  evidence audits are fail-closed (#1286); a GUI browser driver prototype exists (#1293); and
+  JiuwenSwarm A2A re-asks share one time budget (#807).
 - 2026-10-27 — **What is now true (#1287)**: portable regression-metric readers and writers reject symlinked `records/` and `resets/` directories as well as linked history roots; deterministic zero-network tests exercise case/scenario comparison, history loading, ingestion and audited reset. This closes the path-consistency gap reported as OpenCode F1 on #1656, subject to remote CI and review; it does not supply real cross-run baselines or authorize performance release gates.
 - 2026-10-27 — **Removal-marker accounting counts each dead line once (#1393)**: a departed
   entry's line that lives in the changes log is no longer counted again as dead (only its old base
@@ -7520,3 +7531,62 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   run (the six-file list that `#2168` fixed stays covered by the same test). The issue stays
   open: the candidate still needs real receipts and the owner's sign-off, and #1283 owns any
   matrix gate.
+- 2026-10-31 — **A controlled cold/warm cache trial (#1959)**: `scripts/ci_cache_trial.py` sends
+  three shapes to one OpenAI-compatible model on one runner — `cold` (a prefix nonce of its own
+  per trial), `warm-identical` (the same request repeated) and `warm-append` (a conversation
+  grown one line at a time) — with three independent trials per shape, so the question a
+  Nightly's single cache-read ratio cannot answer is separated: nothing to reuse, or the
+  provider declined to. Prompts are synthetic and the report keeps counts and latencies only.
+  `--plan` prints the call plan and sends nothing; a live run needs
+  `--authorize RUN_BOUNDED_CACHE_TRIAL` and a `--max-calls` ceiling the plan fits under, or it
+  stops before the first call, and a provider that reports no cache field leaves its shape
+  `UNREPORTED` with the attribution `UNATTRIBUTED`, never a zero. Every prompt carries the
+  run's own id, because a provider's cache outlives the process: a rerun of the same text would
+  otherwise start warm and its `cold` shape would measure the previous run. A call that fails —
+  an HTTP error, a timeout, or a 200 carrying an error envelope — ends the run instead of being
+  retried or counted, and what it already bought is still written as a `PARTIAL` report.
+- 2026-10-31 — **Code connector SOCKS proxy support (#2185)**: The standalone Git & GitHub connector now installs HTTPX's SOCKS extra, so a login service that preserves `all_proxy=socks5://…` starts with its required transport dependency instead of crash-looping on the missing `socksio` package.
+- 2026-10-31 — **The Stage-B executor uses the pool's own `uv` (#1284)**: run `41192329529` blocked before the install ever started — `astral-sh/setup-uv` was the only lane on this self-hosted pool that bootstraps uv, and its `latest` lookup sat on `raw.githubusercontent.com` for five minutes before `fetch failed`. Every other self-hosted lane (check, soak, live) simply calls `uv` from `PATH`, so the executor now does the same, refusing a copy older than the job's single `UV_VERSION` pin (`0.13.6`) and falling back to `setup-uv` at exactly that pin when an executor has none or an older one; the pin also skips the version index and downloads the release archive from the mirror. Both bootstraps are bounded, the install accepts either, and only both failing writes `uv bootstrap failed on the executor`. Every step is now bounded too (their sum is 247 minutes), so the job cap rises to 255 with eight minutes of transition slack and the `always()` receipt and upload can never be truncated.
+- 2026-10-31 — **Authenticated metric report staging cleanup is observable (#1287)**: a
+  transient unlink failure is retried; a persistent failure emits one path-free warning
+  without masking a complete published report or an original destination collision.
+  Offline tests verify redaction, retry and unchanged output. Performance remains advisory.
+- 2026-10-31 — **The night runs its live scenario cases, selected by impact (#2095)**: a
+  `scenarios-live` job in `nightly.yml` executes `tests.scenarios run --tier nightly --impact
+  --backend openai-compat --platform linux` against the soak's agent and model, behind the same
+  `LIVE_ON` switch and `soak`/`preflight` needs as the `live` lane. `scripts/ci_nightly_scenarios.py`
+  supplies the two inputs the night cannot take from git (it fetches an API tarball, #892): the last
+  green Nightly's SHA and the paths changed since it. Neither is ever a reason to narrow by accident
+  — a missing green base, an unreadable diff or one that reaches GitHub's 300-file compare cap all
+  write empty inputs, and the selector then never narrows below the protected core: today all three
+  nightly-tier cases are anchors, so a diff-less night still runs exactly those three (72 calls with
+  retry, inside the lane's `SCENARIO_MAX_CALLS` [120]). Its `timeout-minutes` is computed in the
+  `caps` job from `SOAK_LLM_TIMEOUT` and the lane's own `SCENARIO_MAX_CALLS` — the ceiling the
+  selection may admit, not a number the formula assumes — and emitted unclamped: like the soak and
+  live lanes it runs on the self-hosted gate runner, which is not held to GitHub-hosted runners'
+  360-minute job ceiling, so a slow-model night is never cut below its own reserved calls. A fixed
+  cap would kill a slow night mid-case, and that reads as a case failure rather than a timeout. The
+  summary names the base, the backend it drove, the selection mode and the per-case
+  states; the shadow sample's misses file their findings
+  as before. The lane is **evidence only for now**: it is not in the `report` job's `needs`, so its
+  first nights cannot raise the red-streak throttle. Counting it — and re-deriving the night's
+  combined 300-call cap, which the soak already spends in full (§11.2) — is the follow-up.
+- 2026-10-31 — **A green Weekly now promotes the probation cases it proved (§11.1)**: the
+  standard's lifecycle table says a probation case enters `active` "after one green weekly … the
+  weekly job opens one PR promoting all of them", and nothing implemented that half, so every case
+  that landed stayed `probation` for ever (#1370). `cadence-evidence.yml` gains one `promote` job
+  that runs only when both Weekly lanes ended green, reads their `scenario-execution.json` files,
+  and opens **one** PR from the branch `scenario-promotion/weekly` onto `main`'s head. A case
+  promotes only when it is `probation` in the tree, its row matches the report (the `fake` row for
+  a deterministic case, the report's own backend otherwise, and the report's platform), its
+  verdict is `PASS` with at least one decided attempt and no hard-invariant failure (§13), and the
+  digest the run executed is still its `case_hash` — an edited case re-enters probation rather
+  than inheriting an old pass (§7.6). The plan is proven on the candidate tree, while the PR
+  rewrites `main`'s head, so the `pr` command fetches `main`'s tarball and re-verifies every case
+  against that tree: a case that is already `active`, has changed, or is gone there is skipped and
+  named, never flipped and never fatal to the others. The PR rewrites exactly one line per file (`status:
+  probation` → `active`) and lists each case with the backend that proved it; a later green
+  Weekly updates it, and a Weekly with nothing to promote closes it. **It is case lifecycle, not
+  authorization**: the two lanes stay report-only and their receipts stay `BLOCKED` — no release,
+  checkpoint or candidate claim follows from it (`scripts/ci_scenario_promote.py`, offline-tested
+  in `tests/ci/test_ci_scenario_promote.py`).

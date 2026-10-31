@@ -30,6 +30,16 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-31 — **Since the last nightly** (6 changes, in `docs/status-log.md`):
+  scripts/ci_cache_trial.py now separates cold from warm cache behavior for one OpenAI-compatible
+  model; --plan sends nothing, and live runs need --authorize RUN_BOUNDED_CACHE_TRIAL and
+  --max-calls, with failures ending in a PARTIAL report (#1959). The Git & GitHub connector installs
+  HTTPX's SOCKS extra for all_proxy=socks5://… logins (#2185). Stage-B now uses the pool's uv or
+  falls back to setup-uv at 0.13.6, with bounded steps and a 255-minute job cap (#1284).
+  Authenticated metric staging retries transient unlink failures and warns once without masking
+  reports (#1287). nightly.yml adds evidence-only scenarios-live (#2095), and cadence-evidence.yml
+  adds a promote job opening one scenario-promotion/weekly PR after green Weeklies (#1370).
+
 - 2026-10-31 — **Since the last nightly** (7 changes, in `docs/status-log.md`): The nightly fetch
   guard's offline tests reject commented or unresolved script inventories, and Stage-B is sized for
   two bounded attempts with timeout --kill-after=30 1200, a 50-minute step, and a 225-minute job
@@ -144,18 +154,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   codes and reject non-integer `Last-Event-ID` on `/v0/spaces/{space}/stream` as 422
   `validation_error`. #807 hardens JiuwenSwarm streamed replies/tool-denial evidence; #1521 makes
   Obsidian writes opt-in.
-
-- 2026-10-26 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Read-only cadence
-  evidence now exists in scripts/ci_cadence_actions.py, scripts/ci_cadence_refs.py and a scheduled
-  report-only workflow (#1284): they validate Actions provenance, exact SHA/attempt, ZIP
-  bytes/members, reject malformed evidence as BLOCKED; ci_cadence_refs.py is standalone/unconnected,
-  no tag created, and release gates remain pending #1283/#1288. Portable regression histories and
-  imported release metrics reject rewritten, non-finite or private-field evidence (#1287),
-  thresholds remain advisory. Feature-closing PR checks now inspect title, body and commit messages,
-  distinguish Closes from Part of, and remain report-only (#1292). OpenCode now gives binary-only
-  PRs a verdict (#1419); AI relevance verdicts are tied to what the run read (#1420); stochastic
-  evidence audits are fail-closed (#1286); a GUI browser driver prototype exists (#1293); and
-  JiuwenSwarm A2A re-asks share one time budget (#807).
 
 ## 3. Read before working
 

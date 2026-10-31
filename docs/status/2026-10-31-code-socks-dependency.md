@@ -1,1 +1,0 @@
-- 2026-10-31 — **Code connector SOCKS proxy support (#2185)**: The standalone Git & GitHub connector now installs HTTPX's SOCKS extra, so a login service that preserves `all_proxy=socks5://…` starts with its required transport dependency instead of crash-looping on the missing `socksio` package.
