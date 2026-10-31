@@ -9,8 +9,10 @@ commits whatever :class:`LifecycleStep` reports.
 The step's flags describe the effects a caller may commit. They are set exactly where the handoff
 document names them: a verified stop releases the dead execution's locks, a revoke or an accepted
 terminal disposition retires the task's routes and disposes unconsumed input, and a step that
-changes nothing carries no effects at all. A refused step carries the input pair unchanged and
-every flag cleared, so a caller can never read a refusal as progress.
+changes nothing carries no effects at all. Locks are never released on an unconfirmed stop
+(#1519): a terminal lifecycle whose execution is ``unknown`` keeps its lock record until a result
+proves the stop. A refused step carries the input pair unchanged and every flag cleared, so a
+caller can never read a refusal as progress.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from ppma.common.mission_protocol import ExecutionCondition, TaskLifecycle
+from ppma.core.mission_control.locks import execution_ended, release_allowed
 
 __all__ = [
     "LifecycleAction",
@@ -26,6 +29,7 @@ __all__ = [
     "next_step",
     "possibly_live",
     "startable",
+    "terminal",
 ]
 
 _TERMINAL: frozenset[TaskLifecycle] = frozenset(
@@ -73,6 +77,15 @@ class LifecycleStep:
 def _is_terminal(lifecycle: TaskLifecycle) -> bool:
     """Whether no further action may move this task."""
     return lifecycle in _TERMINAL
+
+
+def terminal(lifecycle: TaskLifecycle) -> bool:
+    """Whether the authority has settled this lifecycle (§13.1, #1519).
+
+    A caller that would otherwise re-declare the terminal set asks this instead, so one table
+    decides when a pair may still move.
+    """
+    return _is_terminal(lifecycle)
 
 
 def possibly_live(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> bool:
@@ -295,16 +308,26 @@ def _resume(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> L
 
 
 def _revoke(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> LifecycleStep:
-    """Revoke: terminal, disposes unconsumed input, releases locks and retires routes (L12)."""
+    """Revoke: terminal, disposes unconsumed input, retires routes and releases ended locks (L12).
+
+    An unconfirmed stop becomes ``unknown`` and keeps the locks: the process may still hold the
+    resource, and a later proven stop settles it through this same step (#1519).
+    """
     if _is_terminal(lifecycle):
-        return _step(lifecycle, execution, "already terminal", changed=False)
-    settled = execution if execution is ExecutionCondition.STOPPED else ExecutionCondition.UNKNOWN
+        return _step(
+            lifecycle,
+            execution,
+            "already terminal",
+            changed=False,
+            release_locks=release_allowed(execution),
+        )
+    settled = execution if execution_ended(execution) else ExecutionCondition.UNKNOWN
     return _step(
         TaskLifecycle.REVOKED,
         settled,
         "revoked",
         changed=True,
-        release_locks=True,
+        release_locks=release_allowed(settled),
         retire_routes=True,
     )
 
@@ -336,12 +359,20 @@ def _execution_completed(
 def _deliverable_accepted(
     lifecycle: TaskLifecycle, execution: ExecutionCondition | None
 ) -> LifecycleStep:
-    """The one way to ``completed``; idempotent once terminal (L13)."""
+    """The one way to ``completed``; idempotent once terminal (L13).
+
+    Acceptance respects physical evidence (#1519): only an execution that has ended may be
+    completed, and the condition is kept as recorded instead of being relabelled ``stopped``.
+    Accepting a deliverable while the process may still run would retire its routes and release
+    its locks on a guess.
+    """
     if _is_terminal(lifecycle):
         return _step(lifecycle, execution, "already terminal", changed=False)
+    if not execution_ended(execution):
+        return _refused(lifecycle, execution, "deliverable acceptance needs an ended execution")
     return _step(
         TaskLifecycle.COMPLETED,
-        ExecutionCondition.STOPPED,
+        execution,
         "deliverable accepted",
         changed=True,
         release_locks=True,

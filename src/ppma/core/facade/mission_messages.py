@@ -572,6 +572,11 @@ class MissionMessages:
             )
         ]
         if task.binding is not None and task.binding.attempt_id == attempt.attempt_id:
+            if lifecycle.terminal(task.lifecycle):
+                # A status is evidence about an execution, never a transition (§13.2, #1519).
+                # A terminal task's pair has already been settled by the authority, so a late
+                # line may record itself on its attempt but must not move the task back.
+                return _outcome(message, SubmitStatus.COMMITTED, records=records, task=task)
             records.append(
                 task.model_copy(
                     update={
@@ -824,7 +829,9 @@ class MissionMessages:
                 and answered.get(item.attempt_id) is not ControlResultValue.STOPPED
                 for item in await self._records(space)
             )
-            if step.lifecycle is TaskLifecycle.REVOKED and not unreconciled:
+            # The step decides the release, and it only allows one for an ended execution
+            # (#1519): an unconfirmed stop leaves the lock record so the resource stays fenced.
+            if step.lifecycle is TaskLifecycle.REVOKED and step.release_locks and not unreconciled:
                 releases = await self._held_locks(space, task)
                 records.extend(await self._retired_routes(space, task, now=now, cause="revoked"))
         elif (

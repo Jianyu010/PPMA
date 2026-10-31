@@ -1,9 +1,11 @@
-"""Resource-lock planning and takeover rules for handoff §13.3 (ADR-0044 §4).
+"""Resource-lock planning and release rules for handoff §13.3 (ADR-0044 §4).
 
 Locks are all-or-nothing and conflict on canonical keys; an unresolvable resource is treated
-conservatively; a lock is released only when the task can no longer be running; a new owner epoch
-may take over only after the previous termination is confirmed. Pure logic: no I/O, no clock, no
-randomness, so every rule here is decidable from its arguments alone.
+conservatively. A lock is released only once the execution that took it has ended: a terminal
+lifecycle whose stop was never confirmed is not evidence, because that process may still hold the
+resource (#1519). A later start takes such a lock over as a new owner, which is a separate rule in
+``operations._lock_block`` (#1994). Pure logic: no I/O, no clock, no randomness, so every rule
+here is decidable from its arguments alone.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ppma.common.mission_protocol import ObservedResource, TaskLifecycle
+from ppma.common.mission_protocol import ExecutionCondition, ObservedResource
 from ppma.core.mission_control import keys
 
 __all__ = [
@@ -19,7 +21,7 @@ __all__ = [
     "LockDecision",
     "LockHolder",
     "canonical_lock_keys",
-    "may_take_over",
+    "execution_ended",
     "plan_locks",
     "release_allowed",
 ]
@@ -131,35 +133,24 @@ def plan_locks(wanted: Sequence[str], held: Sequence[LockHolder], *, task_id: st
     )
 
 
-_TERMINAL_LIFECYCLES = frozenset(
-    {TaskLifecycle.REVOKED, TaskLifecycle.COMPLETED, TaskLifecycle.FAILED}
-)
-"""Lifecycles in which the task can no longer be running, so its locks may be released."""
+_ENDED_EXECUTIONS = frozenset({ExecutionCondition.STOPPED, ExecutionCondition.FAILED})
+"""Conditions that show the execution is over; every other one may still be running."""
 
 
-def release_allowed(lifecycle: TaskLifecycle, *, execution_confirmed_stopped: bool) -> bool:
-    """Whether a task's locks may be released.
+def execution_ended(execution: ExecutionCondition | None) -> bool:
+    """Whether the recorded condition is evidence that the execution ended (§13.2, #1519).
 
-    A pause only stops issuing new work: while the stop is unconfirmed the old process may still
-    hold the resource, so ``pausing``/``paused`` never release. A confirmed stop or a terminal
-    lifecycle does.
+    ``unknown`` is not evidence, and neither is a lifecycle: a revoked task whose peer never
+    confirmed its stop may still have a live process behind the record.
     """
-    if execution_confirmed_stopped:
-        return True
-    return lifecycle in _TERMINAL_LIFECYCLES
+    return execution in _ENDED_EXECUTIONS
 
 
-def may_take_over(
-    *,
-    previous_termination_confirmed: bool,
-    new_owner_epoch: int,
-    previous_owner_epoch: int,
-) -> bool:
-    """Whether a new owner epoch may take a lock over from the previous owner.
+def release_allowed(execution: ExecutionCondition | None) -> bool:
+    """Whether a task's locks may be released by the transition that recorded ``execution``.
 
-    Both conditions are required: the previous execution's termination is confirmed, and the new
-    epoch is strictly higher, so a stale or equal-epoch writer can never take a live lock.
+    Only an ended execution releases its locks (#1519). A terminal lifecycle alone never does,
+    so its lock record survives until a stop (or failure) is proven, keeping the resource fenced
+    for the process that may still hold it.
     """
-    if not previous_termination_confirmed:
-        return False
-    return new_owner_epoch > previous_owner_epoch
+    return execution_ended(execution)

@@ -640,16 +640,15 @@ class MissionOperations:
         operation = wire.ControlOperation(op.kind.removeprefix("mission."))
         if operation not in (wire.ControlOperation.PAUSE, wire.ControlOperation.REVOKE):
             raise ValueError("unsupported owner operation")
-        if task.lifecycle in (
-            wire.TaskLifecycle.COMPLETED,
-            wire.TaskLifecycle.FAILED,
-            wire.TaskLifecycle.REVOKED,
-        ):
-            return None
-        if operation is wire.ControlOperation.PAUSE and task.lifecycle in (
-            wire.TaskLifecycle.PAUSING,
-            wire.TaskLifecycle.PAUSED,
-        ):
+        # The lifecycle module is the one authority for what an owner control does to the pair
+        # (§13.2). A terminal task, or a pause that is already pausing/paused, produces no step
+        # that moves anything, so the operation is answered without a commit (#1519).
+        step = lifecycle.next_step(
+            task.lifecycle,
+            task.execution,
+            lifecycle.LifecycleAction(operation.value),
+        )
+        if not step.accepted or not step.changed:
             return None
         epoch = task.owner_epoch
         bound = task.binding
@@ -664,14 +663,20 @@ class MissionOperations:
         ) and not any(item.live for item in attempts)
         if bound is None and not idle and operation is wire.ControlOperation.PAUSE:
             raise ValueError("unbound task has an unreconciled execution to control")
+        execution = task.execution if step.execution is None else step.execution
         changed = task.model_copy(
             update={
                 "task_revision": task.task_revision + 1,
                 "owner_epoch": epoch + (operation is wire.ControlOperation.REVOKE),
                 "reasons": (*task.reasons[-15:], op.reason[:1000]) if op.reason else task.reasons,
-                "lifecycle": wire.TaskLifecycle.REVOKED
-                if operation is wire.ControlOperation.REVOKE
-                else wire.TaskLifecycle.PAUSING,
+                "lifecycle": step.lifecycle,
+                "execution": execution,
+                # The binding mirrors the execution this task runs now, exactly as the message
+                # path keeps it; a revoke that unknowns a live execution must not leave the
+                # binding reading ``running`` (§13.1, #1519).
+                "binding": bound.model_copy(update={"status": execution})
+                if bound is not None and bound.status is not execution
+                else bound,
                 "updated_at": now,
             }
         )
@@ -772,6 +777,14 @@ class MissionOperations:
         ):
             # Every launch first commits a claim in this CAS order. No claim is affirmative
             # evidence that this authorization never created an external execution.
+            settled = lifecycle.next_step(
+                task.lifecycle,
+                wire.ExecutionCondition.STOPPED,
+                lifecycle.LifecycleAction(operation.value),
+            )
+            if not settled.accepted:
+                raise ValueError(settled.reason)
+            execution = execution if settled.execution is None else settled.execution
             stopped = tuple(
                 item.model_copy(
                     update={"condition": wire.ExecutionCondition.STOPPED, "stop_confirmed_at": now}
@@ -781,11 +794,9 @@ class MissionOperations:
             )
             changed = changed.model_copy(
                 update={
-                    "lifecycle": wire.TaskLifecycle.PAUSED
-                    if operation is wire.ControlOperation.PAUSE
-                    else wire.TaskLifecycle.REVOKED,
-                    "execution": wire.ExecutionCondition.STOPPED,
-                    "binding": bound.model_copy(update={"status": wire.ExecutionCondition.STOPPED}),
+                    "lifecycle": settled.lifecycle,
+                    "execution": execution,
+                    "binding": bound.model_copy(update={"status": execution}),
                 }
             )
             control = control.model_copy(update={"state": ControlState.STOPPED})

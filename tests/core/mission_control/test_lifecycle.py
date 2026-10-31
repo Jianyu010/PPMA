@@ -2,8 +2,9 @@
 
 Every handoff acceptance row is covered by a named test: L01 (a start/resume needs a confirmed
 stop), L02 (nothing resurrects paused/pausing/terminal), L03 (pause → pausing, only a verified
-stop → paused), L04 (an unconfirmed stop never pauses), L12 (revoke is terminal, releases locks,
-retires routes and is idempotent), L13 (``completed`` only via DELIVERABLE_ACCEPTED).
+stop → paused), L04 (an unconfirmed stop never pauses), L12 (revoke is terminal, retires routes,
+releases only an ended execution's locks and is idempotent), L13 (``completed`` only via
+DELIVERABLE_ACCEPTED, and only for an execution that has ended, #1519).
 
 The full ``(lifecycle x action)`` matrix is asserted against an explicit table built here, and
 every refused step is checked to echo its input pair with all effect flags cleared.
@@ -22,6 +23,7 @@ from ppma.core.mission_control.lifecycle import (
     next_step,
     possibly_live,
     startable,
+    terminal,
 )
 
 _ACTIONS: tuple[LifecycleAction, ...] = tuple(LifecycleAction)
@@ -56,7 +58,7 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
         (True, True),  # resume behaves like start
         (True, True),  # revoke
         (False, False),  # execution completed: nothing completed
-        (True, True),  # deliverable accepted
+        (False, False),  # deliverable accepted: no execution ever ran
         (True, True),  # failure accepted
     ),
     TaskLifecycle.RUNNING: (
@@ -69,7 +71,7 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
         (True, False),  # resume: already there
         (True, True),  # revoke
         (True, True),  # execution completed: waits for acceptance
-        (True, True),  # deliverable accepted
+        (False, False),  # deliverable accepted: the execution has not ended
         (True, True),  # failure accepted
     ),
     TaskLifecycle.WAITING: (
@@ -82,7 +84,7 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
         (True, False),  # resume: already there
         (True, True),  # revoke
         (True, True),  # execution completed
-        (True, True),  # deliverable accepted
+        (False, False),  # deliverable accepted: the execution has not ended
         (True, True),  # failure accepted
     ),
     TaskLifecycle.PAUSING: (
@@ -95,7 +97,7 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
         (False, False),  # resume during pausing
         (True, True),  # revoke
         (True, True),  # execution completed during pausing reaches paused
-        (True, True),  # deliverable accepted
+        (False, False),  # deliverable accepted: the execution has not ended
         (True, True),  # failure accepted
     ),
     TaskLifecycle.PAUSED: (
@@ -219,6 +221,12 @@ def test_lifecycle_step_is_a_frozen_slotted_record() -> None:
     assert tuple(step.__slots__) == _STEP_FIELDS
     with pytest.raises(FrozenInstanceError):
         step.reason = "mutated"  # type: ignore[misc]  # frozen record: assignment must raise
+
+
+@pytest.mark.parametrize("lifecycle", tuple(TaskLifecycle))
+def test_terminal_answers_for_every_lifecycle(lifecycle: TaskLifecycle) -> None:
+    """#1519: the settled set is asked, never re-declared, by anything that must not move it."""
+    assert terminal(lifecycle) is (lifecycle in _TERMINAL_LIFECYCLES)
 
 
 # ------------------------------------------------------------------ L01
@@ -529,35 +537,47 @@ def test_l04_timeout_on_a_running_task_stays_running() -> None:
 
 
 @pytest.mark.parametrize(
-    ("lifecycle", "execution"),
+    ("lifecycle", "execution", "releases"),
     [
-        (TaskLifecycle.READY, None),
-        (TaskLifecycle.RUNNING, ExecutionCondition.RUNNING),
-        (TaskLifecycle.WAITING, ExecutionCondition.WAITING),
-        (TaskLifecycle.PAUSING, ExecutionCondition.RUNNING),
-        (TaskLifecycle.PAUSED, ExecutionCondition.STOPPED),
+        (TaskLifecycle.READY, None, False),
+        (TaskLifecycle.RUNNING, ExecutionCondition.RUNNING, False),
+        (TaskLifecycle.WAITING, ExecutionCondition.WAITING, False),
+        (TaskLifecycle.PAUSING, ExecutionCondition.RUNNING, False),
+        (TaskLifecycle.RUNNING, ExecutionCondition.UNKNOWN, False),
+        (TaskLifecycle.PAUSED, ExecutionCondition.STOPPED, True),
+        (TaskLifecycle.PAUSING, ExecutionCondition.FAILED, True),
     ],
 )
 def test_l12_revoke_is_terminal_and_retires_routes(
-    lifecycle: TaskLifecycle, execution: ExecutionCondition | None
+    lifecycle: TaskLifecycle, execution: ExecutionCondition | None, releases: bool
 ) -> None:
-    """L12: a revoke is terminal, disposes input, releases locks and retires routes."""
+    """L12: a revoke is terminal, disposes input and retires routes.
+
+    Locks go only when the recorded execution shows it ended (#1519): an unconfirmed stop may
+    still hold the resource, so its lock record survives the revoke.
+    """
     step = next_step(lifecycle, execution, LifecycleAction.REVOKE)
     assert (step.accepted, step.changed) == (True, True)
     assert step.lifecycle is TaskLifecycle.REVOKED
     assert step.accept_new_input is False
     assert step.retain_pending is False
-    assert step.release_locks is True
+    assert step.release_locks is releases
     assert step.retire_routes is True
 
 
-def test_l12_revoke_keeps_a_confirmed_stop_and_unknowns_the_rest() -> None:
-    """L12: a stopped execution stays stopped; anything else becomes unknown."""
+def test_l12_revoke_keeps_an_ended_condition_and_unknowns_the_rest() -> None:
+    """L12: a stopped or failed execution stays recorded; anything else becomes unknown."""
     assert (
         next_step(
             TaskLifecycle.PAUSED, ExecutionCondition.STOPPED, LifecycleAction.REVOKE
         ).execution
         is ExecutionCondition.STOPPED
+    )
+    assert (
+        next_step(
+            TaskLifecycle.PAUSING, ExecutionCondition.FAILED, LifecycleAction.REVOKE
+        ).execution
+        is ExecutionCondition.FAILED
     )
     assert (
         next_step(
@@ -577,14 +597,31 @@ def test_l12_revoke_keeps_a_confirmed_stop_and_unknowns_the_rest() -> None:
     )
 
 
-@pytest.mark.parametrize("lifecycle", _TERMINAL_LIFECYCLES)
-def test_l12_revoke_is_idempotent(lifecycle: TaskLifecycle) -> None:
-    """L12: revoking a terminal task is accepted, changes nothing and repeats no effect."""
-    step = next_step(lifecycle, ExecutionCondition.STOPPED, LifecycleAction.REVOKE)
+@pytest.mark.parametrize(
+    ("execution", "releases"),
+    [
+        (ExecutionCondition.STOPPED, True),
+        (ExecutionCondition.FAILED, True),
+        (ExecutionCondition.UNKNOWN, False),
+        (ExecutionCondition.RUNNING, False),
+    ],
+)
+def test_l12_repeated_revoke_never_moves_the_pair_or_releases_without_evidence(
+    execution: ExecutionCondition, releases: bool
+) -> None:
+    """L12: revoking a terminal task is accepted and changes nothing.
+
+    A later result that proves the stop still settles the lock (#1519): the step reports the
+    release the proof allows, while the pair stays where the first revoke left it.
+    """
+    step = next_step(TaskLifecycle.REVOKED, execution, LifecycleAction.REVOKE)
     assert (step.accepted, step.changed) == (True, False)
-    assert step.lifecycle is lifecycle
-    assert step.execution is ExecutionCondition.STOPPED
-    assert _no_effect_flags(step)
+    assert step.lifecycle is TaskLifecycle.REVOKED
+    assert step.execution is execution
+    assert step.release_locks is releases
+    assert step.retire_routes is False
+    assert step.accept_new_input is False
+    assert step.retain_pending is False
 
 
 @pytest.mark.parametrize("lifecycle", _TERMINAL_LIFECYCLES)
@@ -651,6 +688,45 @@ def test_l13_deliverable_acceptance_completes_a_waiting_task() -> None:
     assert step.execution is ExecutionCondition.STOPPED
     assert step.accept_new_input is False
     assert step.retain_pending is False
+    assert step.release_locks is True
+    assert step.retire_routes is True
+
+
+@pytest.mark.parametrize(
+    ("lifecycle", "execution"),
+    [
+        (TaskLifecycle.READY, None),
+        (TaskLifecycle.RUNNING, ExecutionCondition.RUNNING),
+        (TaskLifecycle.WAITING, ExecutionCondition.WAITING),
+        (TaskLifecycle.PAUSING, ExecutionCondition.RUNNING),
+        (TaskLifecycle.PAUSED, ExecutionCondition.UNKNOWN),
+        (TaskLifecycle.READY, ExecutionCondition.UNKNOWN),
+    ],
+)
+def test_l13_deliverable_acceptance_needs_an_ended_execution(
+    lifecycle: TaskLifecycle, execution: ExecutionCondition | None
+) -> None:
+    """L13/#1519: acceptance never fabricates a stop or releases a possibly live execution.
+
+    A deliverable may exist while the process still runs (or its end was never confirmed).
+    Completing the task there would retire its routes and release its locks on a guess, so the
+    step is refused and the pair is echoed unchanged.
+    """
+    _assert_refused(
+        next_step(lifecycle, execution, LifecycleAction.DELIVERABLE_ACCEPTED),
+        lifecycle,
+        execution,
+    )
+
+
+def test_l13_deliverable_acceptance_keeps_a_failed_execution_record() -> None:
+    """L13/#1519: an ended execution is recorded as it ended, not relabelled ``stopped``."""
+    step = next_step(
+        TaskLifecycle.PAUSED, ExecutionCondition.FAILED, LifecycleAction.DELIVERABLE_ACCEPTED
+    )
+    assert (step.accepted, step.changed) == (True, True)
+    assert step.lifecycle is TaskLifecycle.COMPLETED
+    assert step.execution is ExecutionCondition.FAILED
     assert step.release_locks is True
     assert step.retire_routes is True
 
