@@ -24,7 +24,12 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
     lists = []
     for workflow in sorted((*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml"))):
         # Normalize explicit CRLF and lone CR for checkouts on different platforms.
-        text = workflow.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        text = (
+            workflow.read_text(encoding="utf-8").replace("\r
+", "
+").replace("\r", "
+")
+        )
         # The workflows are job-scoped: a file fetched by another job is not available here.
         # A valid YAML jobs header may have a comment/spacing and job keys may use
         # more than two spaces. Never silently skip a workflow that fetches scripts.
@@ -58,7 +63,9 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
                     # An unresolved array/glob/variable in a script-fetch loop must not
                     # silently make its imports appear complete (OpenCode F7).
                     if any(char in entry for char in "$*([{"):
-                        if "contents/scripts/" in shell and "curl" in shell[loop.end() :]:
+                        if (
+                            "contents/scripts/" in shell and "curl" in shell[loop.end() :]
+                        ):
                             raise AssertionError(
                                 f"{workflow.name}:{job.group(1)}: dynamic script-fetch loop"
                             )
