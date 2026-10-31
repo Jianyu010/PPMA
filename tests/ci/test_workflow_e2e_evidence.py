@@ -140,7 +140,9 @@ def test_uv_fetch_has_bounded_per_request_headroom() -> None:
     attempt = max(seconds for _, seconds in bounds)
     bootstrap = min(seconds for _, seconds in bounds)
     grace = max(each for each, _ in bounds)
-    pause = int(RE_PAUSE.search(install["run"])[1])
+    pause_match = RE_PAUSE.search(install["run"])
+    assert pause_match is not None, "the retry pause must remain explicitly bounded"
+    pause = int(pause_match.group(1))
     worst = 2 * (attempt + grace) + pause + bootstrap + grace
     assert install["timeout-minutes"] * 60 >= worst
     # The job must fit every step before the install, the install, and the bounded evidence run.
