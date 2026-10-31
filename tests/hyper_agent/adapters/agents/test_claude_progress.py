@@ -6,10 +6,23 @@ from ppma.hyper_agent.adapters.agents.claude_code import _Transcript
 from ppma.hyper_agent.ports.types import ExecutionProgress
 
 
-def test_an_engine_that_reports_no_counts_says_so() -> None:
+def test_an_engine_that_reports_no_observations_says_so() -> None:
     progress = ExecutionProgress()
+    assert "phase=not reported by this engine" in progress.diagnostic()
     assert "tool_calls=not reported by this engine" in progress.diagnostic()
     assert "tool_results=not reported by this engine" in progress.diagnostic()
+
+
+def test_counts_accumulate_across_the_calls_of_one_dispatch() -> None:
+    progress = ExecutionProgress()
+    first = _Transcript(progress)
+    first.feed(b'{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}')
+    assert progress.tool_calls == 1
+    # A schema re-ask or retry builds a new transcript: it must keep the earlier evidence.
+    second = _Transcript(progress)
+    assert progress.tool_calls == 1
+    second.feed(b'{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}')
+    assert progress.tool_calls == 2
 
 
 def test_progress_distinguishes_model_waiting_from_tool_execution() -> None:

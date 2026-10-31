@@ -598,9 +598,12 @@ class _Transcript:
     def __init__(self, progress: ExecutionProgress | None = None) -> None:
         self._progress = progress
         if progress is not None:
-            # This engine reports counts: from here a zero means observed none, not unknown.
-            progress.tool_calls = 0
-            progress.tool_results = 0
+            # Seed only an unknown: a re-ask or retry is a later physical call of the same
+            # dispatch, so its transcript must not erase what the earlier call observed (#F4).
+            if progress.tool_calls is None:
+                progress.tool_calls = 0
+            if progress.tool_results is None:
+                progress.tool_results = 0
         self.result: Mapping[str, Any] | None = None
         self.reads: dict[str, str] = {}
         self.failed: set[str] = set()
