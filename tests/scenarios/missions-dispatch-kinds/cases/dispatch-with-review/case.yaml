@@ -2,6 +2,7 @@ id: dispatch-with-review
 title: Mission is dispatched and its result reviewed
 tier: weekly
 status: probation
+anchor: true  # #2095: the nightly's protected core never drops this case
 implementation: in-suite
 differs_by: route
 platforms:

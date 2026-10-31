@@ -136,6 +136,13 @@ def test_a_distilled_draft_is_accepted_by_the_reservoir(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
+    # `check` also validates the #2095 impact map, so the temp reservoir needs one.
+    (root / "impact.yaml").write_text(
+        yaml.safe_dump(
+            {"version": 1, "entries": [{"paths": ["src/ppma/core/*"], "scenarios": ["core-demo"]}]}
+        ),
+        encoding="utf-8",
+    )
     draft = distill(
         _recording(tmp_path), case_id="long-trace", scenario="core-demo", synthetic=True
     )

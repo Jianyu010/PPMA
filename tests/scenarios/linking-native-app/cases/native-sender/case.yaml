@@ -2,6 +2,7 @@ id: native-sender
 title: Native sender links and emits one synthetic fact
 tier: weekly
 status: probation
+anchor: true  # #2095: the nightly's protected core never drops this case
 # Executed by link_entrypoint.py (#1785): a fresh PPMA links tests.native_app through
 # POST /_local/apps and the App's note reaches the ledger through the link. The stand-in's app id
 # is the event namespace (`fake`); `native_app` is the case's handle for it. Probation until
