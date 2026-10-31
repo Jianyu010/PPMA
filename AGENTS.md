@@ -30,6 +30,19 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-31 — **Since the last nightly** (12 changes, in `docs/status-log.md`): Delivery targets
+  can now withhold activation and promote via PromotableDelivery.promote, PPMA_DELIVERY_PROMOTION,
+  or POST /_local/deliveries/{id}/promote; promotion is idempotent and failures leave delivery
+  succeeded (#2211). PR CI gains advisory scenarios-fake running python -m tests.scenarios run
+  --tier biweekly --agent fake --agent-model fake --backend fake --platform linux --max-calls 0, not
+  in REQUIRED_CHECKS (#2202). Stage-B offline pins oasdiff 1.33.0, writes the scripts/ci_api.py
+  contract-tags baseline, exports BREAKING_ARGS=--tags-dir, and records specific block reasons
+  (#1284). Owner and peer controls now use lifecycle.next_step; locks.plan_locks decides conflicts
+  (#1519). scenario-execution.json adds --lane <workflow>/<job> (#2215), and mission results append
+  content-free PPMA observed: evidence (#1466). The Windows install row is now manual
+  windows-stable-manual (#2208), and Weekly refusal diagnostics list counted failures first and name
+  probation failures with durations (#1284, #1922).
+
 - 2026-10-31 — **Since the last nightly** (6 changes, in `docs/status-log.md`):
   scripts/ci_cache_trial.py now separates cold from warm cache behavior for one OpenAI-compatible
   model; --plan sends nothing, and live runs need --authorize RUN_BOUNDED_CACHE_TRIAL and
@@ -139,21 +152,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   (#805/#1529), nightly watchdog single-write/duplicate alarms (#1312), tag-only re-runs (#1316),
   execution-policy effect thresholds (#1102), and Windows `install.ps1` build version (#1315) also
   landed. Read-only workflow runners are restored (#689/#1299/#988).
-
-- 2026-10-26 — **Since the last nightly** (70 changes, in `docs/status-log.md`): #1286 now rejects
-  forged `JudgeEvidence.passed`, malformed ambiguity, invalid scores/digests and contradictory PASS
-  claims as `BLOCKED`, with strict offline negatives; real cadence proofs still need
-  #1283/#1284/#988. #1293 adds report-only GUI evidence via `.github/workflows/gui-report.yml`,
-  reusable by `nightly.yml` once per authenticated real night, with bilingual EN/ZH
-  Playwright/fake-server cases, `OBSERVED_PASS` only on complete synthetic runs, no release gate.
-  #1284 stages SHA-pinned report-only Weekly three-repeat execution and fail-closed
-  cadence/freeze/identity predicates; promotions remain `NOT_AUTHORIZED`. #1287 makes authenticated
-  cross-run metric comparison runnable via `scripts/ci_regression_evidence.py --discover-prior`,
-  advisory only. #1468 adds `dashboard/gsb/daily_history.py` and `make dashboard-backfill`, plus a
-  seven-row lane calendar and morning brief. #1481/#1482 give `ErrorResponse.error` status-specific
-  codes and reject non-integer `Last-Event-ID` on `/v0/spaces/{space}/stream` as 422
-  `validation_error`. #807 hardens JiuwenSwarm streamed replies/tool-denial evidence; #1521 makes
-  Obsidian writes opt-in.
 
 ## 3. Read before working
 
