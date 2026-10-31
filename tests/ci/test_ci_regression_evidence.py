@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import socket
 import sys
 import zipfile
@@ -375,21 +376,49 @@ def test_cli_second_output_failure_rolls_back_first(
 
 
 def test_atomic_report_cleanup_failure_keeps_complete_published_output(
-    tmp_path: Path,
+    tmp_path: Path, capsys: Any
 ) -> None:
-    """A linked report remains READY even when its private temp cannot be removed."""
+    """A linked report stays READY; persistent cleanup failure is redacted and visible."""
     out = tmp_path / "report.json"
     payload = b'{"state":"ADVISORY"}\n'
     with patch(
         "scripts.ci_regression_evidence.os.unlink",
         side_effect=PermissionError("synthetic staging cleanup failure"),
-    ):
+    ) as unlink:
         _write_new(out, payload)
+    assert unlink.call_count == 2
     assert out.read_bytes() == payload
+    warning = capsys.readouterr().err
+    assert warning.count("WARNING: private metric staging cleanup failed") == 1
+    assert str(tmp_path) not in warning
+    assert "synthetic staging cleanup failure" not in warning
+
+
+def test_atomic_report_cleanup_retries_transient_unlink(
+    tmp_path: Path, capsys: Any
+) -> None:
+    """A transient staging cleanup failure is retried without leaking a temp file."""
+    out = tmp_path / "report.json"
+    real_unlink = os.unlink
+    attempts = 0
+
+    def transient_unlink(path: str) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("synthetic transient cleanup failure")
+        real_unlink(path)
+
+    with patch("scripts.ci_regression_evidence.os.unlink", side_effect=transient_unlink):
+        _write_new(out, b"complete")
+    assert attempts == 2
+    assert out.read_bytes() == b"complete"
+    assert not list(tmp_path.glob(".authenticated-metrics-*"))
+    assert capsys.readouterr().err == ""
 
 
 def test_atomic_report_collision_preserves_original_error_after_cleanup_failure(
-    tmp_path: Path,
+    tmp_path: Path, capsys: Any
 ) -> None:
     """An existing report must not be overwritten or hidden by a cleanup error."""
     out = tmp_path / "report.json"
@@ -398,11 +427,16 @@ def test_atomic_report_collision_preserves_original_error_after_cleanup_failure(
         patch(
             "scripts.ci_regression_evidence.os.unlink",
             side_effect=PermissionError("synthetic staging cleanup failure"),
-        ),
+        ) as unlink,
         pytest.raises(FileExistsError),
     ):
         _write_new(out, b"replacement")
+    assert unlink.call_count == 2
     assert out.read_bytes() == b"original"
+    warning = capsys.readouterr().err
+    assert "WARNING: private metric staging cleanup failed" in warning
+    assert str(tmp_path) not in warning
+    assert "synthetic staging cleanup failure" not in warning
 
 
 def test_cli_broken_stdout_preserves_complete_reports(
