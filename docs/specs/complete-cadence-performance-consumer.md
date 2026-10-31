@@ -44,6 +44,15 @@ provenance are `BLOCKED`. Zero/signed references and noise-adjusted limits are
 intentionally `BLOCKED` until #2053 supplies their approved calibration contract.
 A rolling-five advisory report is **never** an accepted best-verified reference.
 
+The candidate and confirmed reference may contain **additional optional measured cases**;
+only the trusted manifest's required case IDs are assessed. Every required case must
+exist in both sources. Optional case rows cannot satisfy missing required rows or
+contribute to required-case PASS. The 5% tolerance and 20% critical thresholds
+use a narrow floating-point boundary allowance (relative/absolute 1e-12) so
+mathematically equal boundaries are not classified differently due to binary
+rounding; clearly out-of-bound values still fail. Offline tests cover both
+lower-is-better cost and higher-is-better accuracy directions.
+
 ## Validation and activation still missing
 
 `python -m pytest tests/ci/test_ci_regression_promotion.py -q` exercises synthetic,
