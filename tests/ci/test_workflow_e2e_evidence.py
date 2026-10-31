@@ -108,6 +108,6 @@ def test_uv_fetch_has_bounded_per_request_headroom() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     evidence = jobs["evidence"]
     assert evidence["env"]["UV_HTTP_TIMEOUT"] == "120"
-    install = next(step for step in evidence["steps"] if step["id"] == "install")
+    install = next(step for step in evidence["steps"] if step.get("id") == "install")
     assert install["timeout-minutes"] == 20
     assert install["continue-on-error"] is True  # receipt remains BLOCKED on exhaustion
