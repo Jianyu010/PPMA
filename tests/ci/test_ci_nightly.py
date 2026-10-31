@@ -121,8 +121,8 @@ def test_summaries_are_collected_and_trimmed(tmp_path: Path) -> None:
     assert collect_summaries(None) == ""
 
 
-def _caps(script: str, limit: str, tmp_path: Path) -> tuple[int, int]:
-    """Run the caps step's script with ``LIMIT`` and read soak/live from its ``GITHUB_OUTPUT``."""
+def _caps(script: str, limit: str, tmp_path: Path) -> tuple[int, int, int]:
+    """Run the caps step's script with ``LIMIT`` and read its three caps from ``GITHUB_OUTPUT``."""
     output = tmp_path / f"github-output-{limit}"
     subprocess.run(
         ["bash", "-c", script],
@@ -134,7 +134,7 @@ def _caps(script: str, limit: str, tmp_path: Path) -> tuple[int, int]:
         if "=" in line:
             key, value = line.split("=", 1)
             values[key] = value
-    return int(values["soak"]), int(values["live"])
+    return int(values["soak"]), int(values["live"]), int(values["scenarios"])
 
 
 def test_the_nightly_job_caps_outlast_the_guards_inside_them(tmp_path: Path) -> None:
@@ -150,15 +150,16 @@ def test_the_nightly_job_caps_outlast_the_guards_inside_them(tmp_path: Path) -> 
     jobs = workflow["jobs"]
     script = jobs["caps"]["steps"][0]["run"]
     # The caps formulas (#564 F11, F15, F9, F12, F14): soak 300 min, or LIMIT + 120 from 180 s;
-    # live (75 * LIMIT + 1860) / 60 + 20 min rounded up from 84 s, else the guards' 156 min floor.
+    # live (75 * LIMIT + 1860) / 60 + 20 min rounded up from 84 s, else the guards' 156 min floor;
+    # scenarios (72 * LIMIT + 1500) / 60 + 15 min from 84 s, else its 169 min floor (#2095).
     expected = {
-        "120": (300, 201),
-        "600": (720, 801),
-        "84": (300, 156),  # (75 * 84 + 1860) / 60 is exactly 136, so ceil changes nothing
-        "83": (300, 156),
-        "180": (300, 276),
-        "179": (300, 275),  # (75 * 179 + 1860) / 60 = 254.75: the shell's rounding up matters
-        "abc": (300, 201),  # not a positive integer: a warning, then the 120 s default
+        "120": (300, 201, 184),
+        "600": (720, 801, 760),
+        "84": (300, 156, 141),  # (75 * 84 + 1860) / 60 is exactly 136, so ceil changes nothing
+        "83": (300, 156, 169),
+        "180": (300, 276, 256),
+        "179": (300, 275, 255),  # (75 * 179 + 1860) / 60 = 254.75: the shell's rounding up matters
+        "abc": (300, 201, 184),  # not a positive integer: a warning, then the 120 s default
     }
     for limit, caps in expected.items():
         assert _caps(script, limit, tmp_path) == caps
@@ -168,11 +169,17 @@ def test_the_nightly_job_caps_outlast_the_guards_inside_them(tmp_path: Path) -> 
         wait = max(240, 5 * limit_s + 60)
         settle = max(600, 5 * limit_s + 180)
         assert expected[str(limit_s)][1] >= (7 * wait + 8 * settle) / 60 + 20
-    # The two jobs read their caps from the caps job's outputs, not from an expression (#1325).
+    # The scenario lane reserves 72 calls under the nightly retry; each may burn the full per-ask
+    # wall, so the cap must outlast that plus its own setup (#2095 F1).
+    for limit_s in (120, 600, 84, 83):
+        assert expected[str(limit_s)][2] >= 72 * limit_s / 60
+    # The three jobs read their caps from the caps job's outputs, not from an expression (#1325).
     assert "needs.caps.outputs" in jobs["soak"]["timeout-minutes"]
     assert "needs.caps.outputs" in jobs["live"]["timeout-minutes"]
+    assert "needs.caps.outputs" in jobs["scenarios-live"]["timeout-minutes"]
     assert "caps" in jobs["soak"]["needs"]
     assert "caps" in jobs["live"]["needs"]
+    assert "caps" in jobs["scenarios-live"]["needs"]
 
 
 def test_workflow_expressions_have_no_arithmetic() -> None:
@@ -255,6 +262,19 @@ def test_the_scenario_lane_is_evidence_only() -> None:
         s for s in lane["steps"] if s.get("name") == "Execute the selected scenario cases"
     )
     assert "--impact" in execute["run"]
+    # F4: the summary names the backend it actually drove, not the openai-compat default.
+    assert "backend $BACKEND" in execute["run"]
+    # F2: an input the lane is built to do without must never redden the night on its own.
+    prepare = next(
+        s for s in lane["steps"] if s.get("name", "").startswith("Prepare the selection")
+    )
+    assert prepare["continue-on-error"] is True
+    # F5: a persistent runner's PYTHONPATH must not shadow the fetched tree in any step.
+    for step in lane["steps"]:
+        if "scripts.ci_nightly_scenarios" in step.get("run", "") or "ci_scenario_select" in (
+            step.get("run") or ""
+        ):
+            assert "env -u PYTHONPATH -u PYTHONSAFEPATH" in step["run"], step.get("name")
 
 
 # #2067: the red-streak state issue. A red scheduled night raises the streak; only a green full

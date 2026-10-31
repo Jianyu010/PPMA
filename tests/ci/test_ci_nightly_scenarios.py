@@ -21,10 +21,12 @@ class FakeReader:
         runs: list[dict[str, Any]] | None = None,
         pages: dict[int, list[str]] | None = None,
         fail: Exception | None = None,
+        status: str = "ahead",
     ) -> None:
         self.runs = runs if runs is not None else []
         self.pages = pages or {}
         self.fail = fail
+        self.status = status
         self.paths: list[str] = []
 
     def json(self, path: str) -> Any:
@@ -34,7 +36,10 @@ class FakeReader:
         if path.startswith("/actions/workflows/"):
             return {"workflow_runs": self.runs}
         page = int(path.rsplit("page=", 1)[-1]) if "page=" in path else 1
-        return {"files": [{"filename": name} for name in self.pages.get(page, [])]}
+        return {
+            "status": self.status,
+            "files": [{"filename": name} for name in self.pages.get(page, [])],
+        }
 
 
 def _run(sha: str) -> dict[str, Any]:
@@ -91,6 +96,24 @@ def test_a_full_last_page_is_a_truncated_diff_and_fails_open() -> None:
     assert result["changed_paths"] == []
     assert result["last_green_sha"] == "bbb"
     assert "cap" in result["reason"]
+
+
+@pytest.mark.parametrize("status", ["behind", "diverged", ""])
+def test_a_compare_the_candidate_is_not_ahead_of_fails_open(status: str) -> None:
+    # `behind` means the base is newer than the candidate: its file list is the merge-base diff,
+    # and an empty one would narrow the night to the protected core by accident.
+    gh = FakeReader(runs=[_run("bbb")], pages={1: []}, status=status)
+    result = preparer.prepare(gh, candidate="ccc")
+    assert result["state"] == "FAIL_OPEN"
+    assert result["changed_paths"] == []
+    assert "no change" in result["reason"]
+
+
+def test_an_identical_compare_is_no_change_and_stays_green() -> None:
+    gh = FakeReader(runs=[_run("bbb")], pages={1: []}, status="identical")
+    result = preparer.prepare(gh, candidate="ccc")
+    assert result["state"] == "OK"
+    assert result["changed_paths"] == []
 
 
 @pytest.mark.parametrize(
@@ -156,7 +179,20 @@ def test_main_leaves_empty_inputs_so_no_stale_diff_is_read(
 
 
 def test_missing_identity_is_a_usage_error_not_a_silent_fail_open(tmp_path: Path) -> None:
-    code = preparer.main(["--changed-paths-out", str(tmp_path / "changed.txt")])
+    # Explicit empties: the CI runner's own GITHUB_REPOSITORY/GITHUB_TOKEN/GITHUB_SHA would
+    # otherwise supply an identity and turn this into a network call.
+    code = preparer.main(
+        [
+            "--repo",
+            "",
+            "--token",
+            "",
+            "--candidate-sha",
+            "",
+            "--changed-paths-out",
+            str(tmp_path / "changed.txt"),
+        ]
+    )
     assert code == 2
     assert not (tmp_path / "changed.txt").exists()
 

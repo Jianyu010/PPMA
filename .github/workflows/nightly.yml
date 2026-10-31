@@ -2,9 +2,9 @@
 # with `make nightly`.
 #
 # - check: tier 1 (`make check`) on main, reusing ci.yml.
-# - caps: the soak and live jobs' `timeout-minutes`, computed in a shell step: GitHub expressions
-#   have no arithmetic, and an arithmetic expression makes GitHub reject the whole workflow file,
-#   so no night starts at all (#1325).
+# - caps: the soak, live and scenario jobs' `timeout-minutes`, computed in a shell step: GitHub
+#   expressions have no arithmetic, and an arithmetic expression makes GitHub reject the whole
+#   workflow file, so no night starts at all (#1325).
 # - soak: the live-model soak (`make soak`, #330) on main (ADR-0021 Amendment 3 point 3, #442).
 #   OFF until the owner turns it on: the repository variable SOAK_NIGHTLY=true runs it every night;
 #   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. The agent is
@@ -168,8 +168,9 @@ jobs:
     outputs:
       soak: ${{ steps.caps.outputs.soak }}
       live: ${{ steps.caps.outputs.live }}
+      scenarios: ${{ steps.caps.outputs.scenarios }}
     steps:
-      - name: Compute the soak and live job caps
+      - name: Compute the soak, live and scenario job caps
         id: caps
         shell: bash
         env:
@@ -191,9 +192,19 @@ jobs:
           else
             live=156
           fi
+          # The scenario lane reserves at most 72 calls (the tier-nightly cases under the nightly
+          # retry) at the same per-ask wall, plus 1500 s of tree setup and entrypoint waits. A
+          # fixed 75-minute timeout would kill a slow night halfway through a case, which reads
+          # as a case failure rather than a timeout.
+          if [ "$LIMIT" -ge 84 ]; then
+            scenarios=$(( (72 * LIMIT + 1500 + 59) / 60 + 15 ))
+          else
+            scenarios=169
+          fi
           {
             echo "soak=$soak"
             echo "live=$live"
+            echo "scenarios=$scenarios"
           } >> "$GITHUB_OUTPUT"
 
   check:
@@ -975,8 +986,9 @@ jobs:
             && needs.preflight.result == 'success' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # Three live cases whose own outer waits are the long part (WAIT/SETTLE in tests/live), plus
-    # a retry reserve each: the same shape as the live job, without the seven-test sum.
-    timeout-minutes: 75
+    # a retry reserve each: the same shape as the live job, without the seven-test sum, and the
+    # same rule for the cap — the per-ask wall times the reserved calls, computed in `caps`.
+    timeout-minutes: ${{ fromJSON(needs.caps.outputs.scenarios || '169') }}
     permissions:
       contents: read
       actions: read # the last green Nightly's SHA and the compare that names the changed paths
@@ -1019,8 +1031,10 @@ jobs:
         id: inputs
         if: ${{ env.LIVE_ON == 'true' }}
         # Bounded and never fatal: a diff that cannot be read leaves both files empty, and the
-        # runner's own fail-open rule selects every applicable case instead (§8.2).
+        # runner's own fail-open rule selects every applicable case instead (§8.2). A red step
+        # here would fail the night over an input the lane is designed to do without.
         timeout-minutes: 5
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ github.sha }}
@@ -1089,10 +1103,11 @@ jobs:
           report="$RUNNER_TEMP/scenarios/run/scenario-execution.json"
           {
             echo "summary<<SCENARIO_SUMMARY_END"
-            echo "tier nightly, backend openai-compat, platform linux, cap $SCENARIO_MAX_CALLS calls, base \`${last_green:-none}\`; exit $status"
+            echo "tier nightly, backend $BACKEND, platform linux, cap $SCENARIO_MAX_CALLS calls, base \`${last_green:-none}\`; exit $status"
             echo '```'
             if [ -f "$report" ]; then
-              uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_nightly_scenarios \
+              env -u PYTHONPATH -u PYTHONSAFEPATH \
+                uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_nightly_scenarios \
                 --summarize-report "$report" ||
                 echo "the report could not be summarized (see the run log)"
             else
@@ -1119,7 +1134,8 @@ jobs:
             echo "no report to read; nothing to file"
             exit 0
           fi
-          uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_scenario_select \
+          env -u PYTHONPATH -u PYTHONSAFEPATH \
+            uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_scenario_select \
             --file-shadow-report "$report" --sha "$GITHUB_SHA" --run-url "$RUN_URL"
 
       - name: Upload the run's evidence

@@ -10,7 +10,9 @@ This preparer writes both. It never fails the lane: a diff it cannot read is *le
 what changed, and the runner's own rule for that is fail open — every applicable case of the tier,
 which on a nightly-tier row is the protected core and nothing worse. A truncated diff is treated
 the same way as a missing one, because GitHub's compare endpoint stops at 300 files and a short
-list would silently narrow the night.
+list would silently narrow the night. A compare that says the candidate is not ahead of the base
+(``behind``, ``diverged``) is not a description of *changed since the base* either, so it fails
+open too.
 """
 
 from __future__ import annotations
@@ -58,18 +60,30 @@ def last_green_sha(reader: Reader, *, workflow: str, candidate: str) -> str | No
     return None
 
 
-def _compare_page(reader: Reader, base: str, head: str, page: int) -> list[str]:
+ANCESTRY = frozenset({"ahead", "identical"})
+"""The compare verdicts that make its file list the paths changed since ``base``. ``behind`` and
+``diverged`` describe two branches, not a diff: the list is the merge-base diff, and a short one
+would narrow the night by accident."""
+
+
+def _compare_page(reader: Reader, base: str, head: str, page: int) -> tuple[str, list[str]]:
     both = f"{urllib.parse.quote(base, safe='')}...{urllib.parse.quote(head, safe='')}"
     compare = reader.json(f"/compare/{both}?per_page={PAGE}&page={page}")
     files = (compare or {}).get("files") or []
-    return [str(item.get("filename") or "") for item in files if item.get("filename")]
+    status = str((compare or {}).get("status") or "")
+    return status, [str(item.get("filename") or "") for item in files if item.get("filename")]
 
 
 def changed_paths(reader: Reader, *, base: str, head: str) -> tuple[list[str], str | None]:
     """Every path the compare names, or ``([], reason)`` when the diff cannot be trusted."""
     paths: list[str] = []
     for page in range(1, FILES_CAP // PAGE + 1):
-        chunk = _compare_page(reader, base, head, page)
+        status, chunk = _compare_page(reader, base, head, page)
+        if page == 1 and status not in ANCESTRY:
+            return [], (
+                f"{head[:7]} is {status or 'of unknown ancestry'} to {base[:7]}, so the compare "
+                "describes no change; selecting every applicable case"
+            )
         paths.extend(chunk)
         if len(chunk) < PAGE:
             return sorted(set(paths)), None
