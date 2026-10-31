@@ -133,6 +133,24 @@ def apply_report(
         handover, handover_kind, handover_at = None, None, None
     if offered and handover is None:
         handover, handover_kind, handover_at = event_id, "offered", now
+        if claim_state == "lost":
+            # The app offering the work again is the invitation the contract promises a retry
+            # for: a refused claim must not outlive it (#2165 F10). The offer reopens the claim,
+            # never the work, and the claims in flight stay: a late report of one is still
+            # PPMA's. A refresh of an offer already in force is not a new invitation.
+            claim, claim_state, claimed_as, claimed_at = None, None, None, None
+    claim_failure = (
+        previous.claim_failure if previous is not None and claim_state == "lost" else None
+    )
+    claim_handover = None
+    if previous is not None and claim_state == "pending":
+        # A hold written before ``claim_handover`` existed carries ``None``: backfill it from the
+        # hand-over in force, so one new invitation still authorizes one retry (#2165 F11).
+        claim_handover = (
+            previous.claim_handover
+            if previous.claim_handover is not None
+            else (previous.handover or "")
+        )
     changed = previous is None or (
         previous.triple != triple
         or previous.offered != offered
@@ -140,6 +158,8 @@ def apply_report(
         or previous.handover != handover
         or previous.claim != claim
         or previous.claim_state != claim_state
+        or previous.claim_handover != claim_handover
+        or previous.claim_failure != claim_failure
         or previous.claims != claims
         or previous.claimed_at != claimed_at
     )
@@ -157,12 +177,8 @@ def apply_report(
         handover_at=handover_at,
         claim=claim,
         claim_state=claim_state,
-        claim_handover=previous.claim_handover
-        if previous is not None and claim_state == "pending"
-        else None,
-        claim_failure=previous.claim_failure
-        if previous is not None and claim_state == "lost"
-        else None,
+        claim_handover=claim_handover,
+        claim_failure=claim_failure,
         claimed_as=claimed_as,
         claims=claims,
         claimed_at=claimed_at,

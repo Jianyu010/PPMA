@@ -495,3 +495,32 @@ def test_a_later_refusal_without_a_cause_keeps_the_one_the_app_reported() -> Non
     assert first.claim_failure == "GitHub refused it."
     again = holding.claim_answered(first, "c1", result="lost", event_id="o2", now=T0)
     assert again.claim_failure == "GitHub refused it.", "a silent outcome cannot erase the cause"
+
+
+def test_a_new_offer_after_a_refused_claim_reopens_it_without_granting_ownership() -> None:
+    # The app offering the work again is the invitation the contract promises a retry for
+    # (#2165 F10); the claim itself still has to be won.
+    lost = holding.claim_answered(
+        holding.claimed(report(None), "c1", now=T0), "c1", result="lost", event_id="o1", now=T0
+    )
+    assert lost.claim_state == "lost"
+    offered = report(lost, "none", offered=True, event_id="e2")
+    assert offered.claim is None
+    assert offered.claim_state is None
+    assert offered.handover_kind == "offered"
+    assert offered.holder == "none", "the offer reopens the claim, not the work"
+    assert offered.claim_failure is None
+    refreshed = report(offered, "none", offered=True, event_id="e3")
+    assert refreshed.handover == "e2", "the same offer's refresh is not a new invitation"
+
+
+def test_an_offer_during_a_legacy_pending_claim_still_authorizes_the_replacement() -> None:
+    # A hold written before ``claim_handover`` existed deserializes it as ``None`` (#2165 F11).
+    pending = holding.claimed(report(None), "c1", now=T0).model_copy(
+        update={"claim_handover": None}
+    )
+    offered = report(pending, "none", offered=True, event_id="e2")
+    assert offered.claim_handover == ""
+    refused = holding.claim_answered(offered, "c1", result="lost", event_id="o1", now=T0)
+    assert refused.claim is None
+    assert refused.claim_state is None
