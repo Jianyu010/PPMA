@@ -963,7 +963,9 @@ def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -
       const timers = new Map();
       let timerId = 0;
       globalThis.window = {location:{search:""}, localStorage:{getItem:()=>"en"},
-        setTimeout: (fn, delay) => { timerId += 1; timers.set(timerId, {fn, delay}); return timerId; },
+        setTimeout: (fn, delay) => {
+          timerId += 1; timers.set(timerId, {fn, delay}); return timerId;
+        },
         clearTimeout: id => { timers.delete(id); }};
       const waiting = {id:"delivery.01ABC", kind:"notification", app:"inbox",
         tool:"inbox.deliver_mission", title:"Publication waiting for you",
