@@ -186,8 +186,7 @@ def test_unrecognized_jobs_header_with_script_download_fails_closed(
     workflows = tmp_path / "workflows"
     workflows.mkdir()
     (workflows / "example.yml").write_text(
-        "jobs:\n  # no job is defined\n"
-        "  # contents/scripts/ci_nightly.py?ref=main\n",
+        "jobs:\n  # no job is defined\n  # contents/scripts/ci_nightly.py?ref=main\n",
         encoding="utf-8",
     )
     monkeypatch.setattr("tests.ci.test_workflow_script_fetches.WORKFLOWS", workflows)
