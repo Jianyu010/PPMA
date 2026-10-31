@@ -140,6 +140,10 @@ def test_no_independent_authenticator_never_accepts_a_self_claim() -> None:
         ("retry_omitted", "retry_cost_omitted"),
         ("unknown_cost", "invalid_measurement"),
         ("wrong_price", "missing_price_provenance"),
+        ("wrong_source", "missing_measurement_source"),
+        ("fractional_calls", "invalid_measurement"),
+        ("fractional_tokens", "invalid_measurement"),
+        ("fractional_totals", "invalid_measurement"),
         ("wrong_pin", "mismatched_pins"),
         ("missing_metric", "missing_metric"),
         ("unverified_digest", "unverified_provenance"),
@@ -166,6 +170,14 @@ def test_missing_stale_or_forged_proof_is_blocked(mutation: str, expected: str) 
         measurement["cases"][CASE]["physical_attempts"][0]["cost_usd"] = None
     elif mutation == "wrong_price":
         measurement["cases"][CASE]["physical_attempts"][0]["price_revision"] = "unknown"
+    elif mutation == "wrong_source":
+        measurement["cases"][CASE]["physical_attempts"][0]["measurement_source"] = "other"
+    elif mutation == "fractional_calls":
+        measurement["cases"][CASE]["physical_attempts"][0]["model_calls"] = 0.5
+    elif mutation == "fractional_tokens":
+        measurement["cases"][CASE]["physical_attempts"][0]["input_tokens"] = 99.5
+    elif mutation == "fractional_totals":
+        measurement["cases"][CASE]["totals"]["model_calls"] = 3.0
     elif mutation == "wrong_pin":
         measurement["cases"][CASE]["pins"] = {**PINS, "model": "other"}
     elif mutation == "missing_metric":

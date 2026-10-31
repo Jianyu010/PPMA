@@ -44,7 +44,7 @@ def _source(source: Any) -> bool:
     )
 
 
-def _physical_attempts(case: Mapping[str, Any], price_revision: str) -> None:
+def _physical_attempts(case: Mapping[str, Any], pins: Mapping[str, Any]) -> None:
     attempts = case.get("physical_attempts")
     if not isinstance(attempts, list) or not 3 <= len(attempts) <= 200:
         raise ValueError("incomplete_physical_attempts")
@@ -64,21 +64,23 @@ def _physical_attempts(case: Mapping[str, Any], price_revision: str) -> None:
             first.add(repeat)
         if attempt.get("state") not in ("PASS", "FAIL", "BLOCKED"):
             raise ValueError("incomplete_physical_attempts")
-        if attempt.get("price_revision") != price_revision:
+        if attempt.get("price_revision") != pins.get("price_revision"):
             raise ValueError("missing_price_provenance")
-        if (
-            not isinstance(attempt.get("measurement_source"), str)
-            or not attempt["measurement_source"]
-        ):
+        if attempt.get("measurement_source") != pins.get("measurement_source"):
             raise ValueError("missing_measurement_source")
         for name in _COUNTERS:
-            totals[name] += _number(attempt.get(name))
+            value = attempt.get(name)
+            if name != "cost_usd" and (type(value) is not int or value < 0):
+                raise ValueError("invalid_measurement")
+            totals[name] += _number(value)
     if first != {1, 2, 3} or case.get("physical_ledger_complete") is not True:
         raise ValueError("incomplete_physical_attempts")
     declared = case.get("totals")
     if not isinstance(declared, Mapping):
         raise ValueError("incomplete_physical_attempts")
     for name in _COUNTERS:
+        if name != "cost_usd" and type(declared.get(name)) is not int:
+            raise ValueError("invalid_measurement")
         if not math.isclose(_number(declared.get(name)), totals[name], rel_tol=1e-9, abs_tol=1e-9):
             raise ValueError("retry_cost_omitted")
 
@@ -163,7 +165,7 @@ def assess_complete_cadence(
             price_revision = pins.get("price_revision")
             if not isinstance(price_revision, str) or not price_revision:
                 raise ValueError("missing_price_provenance")
-            _physical_attempts(observed, price_revision)
+            _physical_attempts(observed, pins)
             metrics, baselines, required_metrics = (
                 observed.get("metrics"),
                 best.get("metrics"),

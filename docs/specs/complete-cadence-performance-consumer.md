@@ -25,8 +25,8 @@ Each required case pins case/fixture, backend/model, environment, price revision
 measurement source, rubric and confirmed reference revision. Its candidate must
 pass independent hard invariants and have exactly three distinct first-attempt
 successful repeats. Every physical attempt, including retries/failures, must have
-explicit nonnegative model calls, input/output tokens and USD cost with price/source
-identity; the declared totals must match the physical attempt sum. The authenticated
+explicit nonnegative integer model calls and input/output tokens, and USD cost with price/source
+identity; each physical attempt's measurement source must match the pinned source, and the declared totals must match the physical attempt sum. The authenticated
 producer must independently prove `physical_ledger_complete` (a JSON boolean alone
 is insufficient). Required metric values must be finite and cost/token projections
 must agree with the physical totals. Missing values are never zero.
