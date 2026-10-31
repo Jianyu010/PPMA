@@ -204,13 +204,10 @@ jobs:
           # The scenario lane's reserved ceiling is its own `--max-calls`, each call bounded by the
           # per-ask wall, plus 1500 s of tree setup and entrypoint waits. A fixed 75-minute
           # timeout would kill a slow night halfway through a case, which reads as a case failure
-          # rather than a timeout. GitHub refuses a job timeout above 360 minutes, so a budget
-          # that cannot fit is clamped and said out loud instead of never starting.
+          # rather than a timeout. The job runs on the self-hosted gate runner like soak and live,
+          # so it is not held to GitHub-hosted runners' 360-minute ceiling: emit the computed
+          # budget, or a supported slow-model night is cut below its own reserved calls (#2095 F9).
           scenarios=$(( (MAX_CALLS * LIMIT + 1500 + 59) / 60 + 15 ))
-          if [ "$scenarios" -gt 350 ]; then
-            echo "::warning::the scenario lane's worst case ($MAX_CALLS calls at ${LIMIT}s) needs $scenarios minutes; GitHub's 360-minute job limit caps it at 350"
-            scenarios=350
-          fi
           {
             echo "soak=$soak"
             echo "live=$live"

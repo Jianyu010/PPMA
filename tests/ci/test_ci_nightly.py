@@ -156,14 +156,15 @@ def test_the_nightly_job_caps_outlast_the_guards_inside_them(tmp_path: Path) -> 
     script = jobs["caps"]["steps"][0]["run"]
     # The caps formulas (#564 F11, F15, F9, F12, F14): soak 300 min, or LIMIT + 120 from 180 s;
     # live (75 * LIMIT + 1860) / 60 + 20 min rounded up from 84 s, else the guards' 156 min floor;
-    # scenarios (MAX_CALLS * LIMIT + 1500) / 60 + 15 min, clamped at 350 (#2095 F1, F7).
+    # scenarios (MAX_CALLS * LIMIT + 1500) / 60 + 15 min, emitted unclamped because the lane runs
+    # on the self-hosted gate runner, not a GitHub-hosted one (#2095 F1, F7, F9).
     expected = {
         "120": (300, 201, 280),
-        "600": (720, 801, 350),  # 1240 min of worst case: GitHub's own 360-minute ceiling
+        "600": (720, 801, 1240),  # 72 reserved calls at 600 s need more than a hosted 360-min cap
         "84": (300, 156, 208),  # (75 * 84 + 1860) / 60 is exactly 136, so ceil changes nothing
         "83": (300, 156, 206),
-        "180": (300, 276, 350),  # 400 min unclamped
-        "179": (300, 275, 350),  # (75 * 179 + 1860) / 60 = 254.75: the shell's rounding up matters
+        "180": (300, 276, 400),
+        "179": (300, 275, 398),  # (75 * 179 + 1860) / 60 = 254.75: the shell's rounding up matters
         "abc": (300, 201, 280),  # not a positive integer: a warning, then the 120 s default
     }
     for limit, caps in expected.items():
@@ -175,7 +176,7 @@ def test_the_nightly_job_caps_outlast_the_guards_inside_them(tmp_path: Path) -> 
         settle = max(600, 5 * limit_s + 180)
         assert expected[str(limit_s)][1] >= (7 * wait + 8 * settle) / 60 + 20
     # The scenario lane's reserved ceiling is its own `--max-calls`, each call bounded by the
-    # per-ask wall: the cap must outlast that plus its setup, or the clamp must be what stops it.
+    # per-ask wall: the cap must outlast that plus its setup, with no clamp to cut it short.
     for limit_s in (120, 84, 83):
         assert expected[str(limit_s)][2] >= 120 * limit_s / 60 + 40  # 1500 s + 15 min
     # A different lane cap moves the scenario timeout with it (F7): 72 calls, the nightly tier's
