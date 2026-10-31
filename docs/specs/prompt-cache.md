@@ -204,6 +204,10 @@ cached (17.5%), 41,762 uncached, `command.decide` 38.9% of the misses and gate p
 more. It counts a task's first completed ask as cold and the rest warm, but the log has no prefix,
 session or expiry identity, so that split is a proxy: a warm miss is neither proven nor ruled out,
 and only a controlled run separates a cold prompt from a reused one (#1959).
+`scripts/ci_cache_trial.py` is that run: three shapes — `cold`, `warm-identical` and
+`warm-append` — with three independent trials each against one model on one gateway, prompts
+synthetic and the report counts only. It sends nothing without `--authorize
+RUN_BOUNDED_CACHE_TRIAL` and a `--max-calls` ceiling its plan fits under.
 
 ## 5. Open follow-ups
 
