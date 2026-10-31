@@ -591,3 +591,96 @@ class TestTrustedMetricLanes(unittest.TestCase):
                 history=self.history,
                 workflow=".github/workflows/other.yml",
             )
+
+    def test_two_authenticated_lanes_cannot_share_a_history(self) -> None:
+        weekly = FakeGitHub(1, self.archive)
+        weekly.run["path"] = ".github/workflows/cadence-evidence.yml"
+        first = collect(
+            weekly,
+            lambda artifact_id: self.archive,
+            run_id=1,
+            expected_sha=SHA,
+            history=self.history,
+            workflow=".github/workflows/cadence-evidence.yml",
+        )
+        assert first["workflow"] == ".github/workflows/cadence-evidence.yml"
+        assert first["inserted"] == 1
+        assert json.loads((self.history / ".actions-workflow.json").read_text()) == {
+            "workflow": ".github/workflows/cadence-evidence.yml"
+        }
+
+        name, payload = record_member(2)
+        nightly_archive = zip_members({name: payload})
+        nightly = FakeGitHub(2, nightly_archive)
+        with pytest.raises(MetricsError, match="workflow mismatch"):
+            collect(
+                nightly,
+                lambda artifact_id: nightly_archive,
+                run_id=2,
+                expected_sha=SHA,
+                history=self.history,
+            )
+        assert len(list((self.history / "records").glob("*.json"))) == 1
+        assert collect(
+            FakeGitHub(1, self.archive),
+            lambda artifact_id: self.archive,
+            run_id=1,
+            expected_sha=SHA,
+            history=self.history,
+            workflow=".github/workflows/cadence-evidence.yml",
+        )["duplicate"] == 1
+
+    def test_unmarked_legacy_history_cannot_be_silently_adopted(self) -> None:
+        name, payload = record_member(1)
+        self.history.joinpath(name).parent.mkdir(parents=True)
+        self.history.joinpath(name).write_bytes(payload)
+        with pytest.raises(MetricsError, match="unmarked metric history"):
+            collect(
+                FakeGitHub(1, self.archive),
+                lambda artifact_id: self.archive,
+                run_id=1,
+                expected_sha=SHA,
+                history=self.history,
+            )
+        assert not (self.history / ".actions-workflow.json").exists()
+
+    def test_tampered_or_symlinked_lane_marker_is_refused(self) -> None:
+        self.history.mkdir()
+        marker = self.history / ".actions-workflow.json"
+        marker.write_text('{"workflow":".github/workflows/untrusted.yml"}')
+        with pytest.raises(MetricsError, match="workflow mismatch"):
+            collect(
+                FakeGitHub(1, self.archive),
+                lambda artifact_id: self.archive,
+                run_id=1,
+                expected_sha=SHA,
+                history=self.history,
+            )
+        marker.unlink()
+        try:
+            marker.symlink_to(self.history / "elsewhere")
+        except (OSError, NotImplementedError):
+            return  # Filesystem cannot create symlinks; mismatch was tested.
+        with pytest.raises(MetricsError, match="unsafe metric history"):
+            collect(
+                FakeGitHub(1, self.archive),
+                lambda artifact_id: self.archive,
+                run_id=1,
+                expected_sha=SHA,
+                history=self.history,
+            )
+
+    def test_failed_actions_rerun_leaves_no_lane_marker(self) -> None:
+        gh = FakeGitHub(1, self.archive)
+        gh.rerun = True
+        gh.rerun_after_call = 2
+        with pytest.raises(MetricsError, match="raced"):
+            collect(
+                gh,
+                lambda artifact_id: self.archive,
+                run_id=1,
+                expected_sha=SHA,
+                history=self.history,
+            )
+        assert not (self.history / ".actions-workflow.json").exists()
+        assert not list((self.history / "records").glob("*.json"))
