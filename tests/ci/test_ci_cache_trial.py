@@ -185,7 +185,9 @@ def test_the_report_splits_first_sends_from_the_ones_that_could_reuse() -> None:
     assert identical["later_sends"]["sends"] == 6
     assert identical["first_sends"]["cache_hit_ratio"] == 1.0
     assert identical["later_sends"]["cache_hit_ratio"] == 1.0
+    # The cold shape has no later sends, and an empty group is not a measured zero either.
     assert shapes["cold"]["later_sends"]["sends"] == 0
+    assert shapes["cold"]["later_sends"]["cache_read_tokens"] is None
     assert document["spent_calls"] == 21
     assert document["state"] == "COMPLETE"
 

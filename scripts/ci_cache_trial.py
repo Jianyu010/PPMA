@@ -156,15 +156,18 @@ def _ratio(num: int, den: int) -> float | None:
 
 def _tally(records: Sequence[Record]) -> dict[str, Any]:
     """The cache and cost totals of a group of sends. A group with no reported read count has
-    ``cache_read_tokens: None``: an unreported field is not a measured zero (#1959)."""
+    ``cache_read_tokens: None``: an unreported field is not a measured zero (#1959). Neither is
+    an empty group a zero, so the cold shape's empty ``later_sends`` says nothing was sent."""
     inputs = [record.usage.input_tokens for record in records]
     reads = [record.usage.cache_read_tokens for record in records]
     outputs = [record.usage.output_tokens for record in records]
     input_total = sum(value for value in inputs if value is not None)
     output_total = sum(value for value in outputs if value is not None)
     read_total = sum(value for value in reads if value is not None)
-    complete = all(value is not None for value in inputs) and all(
-        value is not None for value in reads
+    complete = (
+        bool(records)
+        and all(value is not None for value in inputs)
+        and all(value is not None for value in reads)
     )
     seconds = sorted(record.usage.seconds for record in records)
     return {
