@@ -25,10 +25,7 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
     for workflow in sorted((*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml"))):
         # Normalize explicit CRLF and lone CR for checkouts on different platforms.
         text = (
-            workflow.read_text(encoding="utf-8").replace("\r
-", "
-").replace("\r", "
-")
+            workflow.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
         )
         # The workflows are job-scoped: a file fetched by another job is not available here.
         # A valid YAML jobs header may have a comment/spacing and job keys may use
