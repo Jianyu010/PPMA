@@ -194,7 +194,10 @@ def test_missing_stale_or_forged_proof_is_blocked(mutation: str, expected: str) 
     assert result["promotion_authorized"] is False
 
 
-@pytest.mark.parametrize("missing_pin", ["measurement_source", "model", "environment", "case_hash", "rubric_revision", "reference_revision"])
+@pytest.mark.parametrize(
+    "missing_pin",
+    ["measurement_source", "model", "environment", "case_hash", "rubric_revision", "reference_revision"],
+)
 def test_missing_pin_in_all_three_inputs_is_blocked(missing_pin: str) -> None:
     required, measurement, reference = fixture()
     for pins in (
