@@ -342,10 +342,9 @@ def _imports(name: str, seen: set[str]) -> set[str]:
 
         def visit_If(self, node: ast.If) -> None:
             test = node.test
-            is_type_checking = (
-                isinstance(test, ast.Name) and test.id == "TYPE_CHECKING"
-            ) or (
-                isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+            is_type_checking = (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+                isinstance(test, ast.Attribute)
+                and test.attr == "TYPE_CHECKING"
                 and isinstance(test.value, ast.Name)
                 and test.value.id == "typing"
             )
