@@ -106,11 +106,14 @@ def assess_complete_cadence(
     measurement: Mapping[str, Any] | None,
     reference: Mapping[str, Any] | None,
     authenticate: Callable[[Mapping[str, Any]], bool] | None = None,
+    authenticate_ledger: Callable[[str, Mapping[str, Any], Mapping[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
     """Assess a pinned manifest without touching existing promotion controls.
 
     The authenticator must check independent Actions/API provenance and reference
     integrity, not a JSON authenticated flag. No authenticator means BLOCKED.
+    The separate ledger verifier must independently reconcile all physical
+    attempts against an authenticated external attempt inventory (#2052).
     Even a complete synthetic proof is only EVIDENCE_COMPLETE, never release PASS.
     """
     result: dict[str, Any] = {
@@ -120,6 +123,7 @@ def assess_complete_cadence(
         "rollout": "REPORT_ONLY",
         "reason": "missing_verified_evidence",
         "critical_metrics": [],
+        "completeness_warnings": [],
     }
     try:
         if (
@@ -163,6 +167,7 @@ def assess_complete_cadence(
         if not set(required).issubset(cases) or not set(required).issubset(best_cases):
             raise ValueError("missing_case")
         critical: list[str] = []
+        completeness_warnings: list[str] = []
         breached = False
         for case_id, specification in required.items():
             if not isinstance(specification, Mapping):
@@ -186,6 +191,8 @@ def assess_complete_cadence(
             if not isinstance(price_revision, str) or not price_revision:
                 raise ValueError("missing_price_provenance")
             _physical_attempts(observed, pins)
+            if authenticate_ledger is None or authenticate_ledger(case_id, observed, measurement) is not True:
+                raise ValueError("unverified_physical_ledger")
             metrics, baselines, required_metrics = (
                 observed.get("metrics"),
                 best.get("metrics"),
@@ -207,6 +214,23 @@ def assess_complete_cadence(
                     abs_tol=1e-9,
                 ):
                     raise ValueError("retry_cost_omitted")
+            # A sudden token decrease may mean truncation, even when a
+            # lower-is-better cost/latency bar appears healthy. Optional token
+            # pairs must be comparable; required pairs are checked below too.
+            for token_name in ("input_tokens", "output_tokens"):
+                if token_name not in metrics and token_name not in baselines:
+                    continue
+                if token_name not in metrics or token_name not in baselines:
+                    raise ValueError("missing_metric")
+                current_tokens = _number(metrics[token_name])
+                baseline_tokens = _number(baselines[token_name])
+                if baseline_tokens <= 0:
+                    raise ValueError("uncalibrated_metric")
+                token_floor = baseline_tokens * 0.8
+                if current_tokens < token_floor and not math.isclose(
+                    current_tokens, token_floor, rel_tol=1e-12, abs_tol=1e-12
+                ):
+                    completeness_warnings.append(f"{case_id}:{token_name}:sharp_drop")
             for name, bar in required_metrics.items():
                 if not isinstance(bar, Mapping) or name not in metrics or name not in baselines:
                     raise ValueError("missing_metric")
@@ -239,8 +263,17 @@ def assess_complete_cadence(
                 if critical_change:
                     critical.append(f"{case_id}:{name}")
         result["critical_metrics"] = sorted(critical)
-        result["complete_cadence"] = "FAIL" if breached else "EVIDENCE_COMPLETE"
-        result["reason"] = "metric_breach" if breached else "awaiting_activation_and_e2e"
+        result["completeness_warnings"] = sorted(completeness_warnings)
+        result["complete_cadence"] = (
+            "FAIL" if breached else "BLOCKED" if completeness_warnings else "EVIDENCE_COMPLETE"
+        )
+        result["reason"] = (
+            "metric_breach"
+            if breached
+            else "token_completeness_review"
+            if completeness_warnings
+            else "awaiting_activation_and_e2e"
+        )
     except Exception as exc:
         # No untrusted evidence text, credentials, or filesystem paths in the report.
         reason = str(exc)
@@ -259,6 +292,7 @@ def assess_complete_cadence(
                 "missing_price_provenance",
                 "incomplete_physical_attempts",
                 "missing_measurement_source",
+                "unverified_physical_ledger",
                 "invalid_measurement",
                 "retry_cost_omitted",
                 "missing_metric",
