@@ -10,12 +10,35 @@ from ppma.storage.ports.read import FileReader, StateReader
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
-def _asked_by(name: object) -> tuple[str, ...]:
-    """The names the owner may ask an artifact by: its workspace path and its file name."""
-    if not isinstance(name, str) or not name:
-        return ()
-    leaf = name.replace("\\", "/").rsplit("/", 1)[-1]
-    return (name,) if leaf == name else (name, leaf)
+def _cut(word: str) -> str:
+    """The word without the punctuation a sentence puts around a name, in any script."""
+    start, end = 0, len(word)
+    while start < end and not (word[start].isalnum() or word[start] in "._-"):
+        start += 1
+    while end > start and not (word[end - 1].isalnum() or word[end - 1] in "_-"):
+        end -= 1
+    return word[start:end]
+
+
+def _words(text: str) -> tuple[str, ...]:
+    """The text as whole talking-points: whitespace- and path-separated, case-folded."""
+    words = [_cut(word) for chunk in text.replace("\\", "/").split() for word in chunk.split("/")]
+    return tuple(word.casefold() for word in words if word)
+
+
+def _asked_by(name: object) -> tuple[tuple[str, ...], str | None]:
+    """The names an artifact answers to: its workspace path words and its file-name word."""
+    if not isinstance(name, str):
+        return (), None
+    words = _words(name)
+    return (words, words[-1]) if words else ((), None)
+
+
+def _names_path(turn: tuple[str, ...], path: tuple[str, ...]) -> bool:
+    """The turn names the whole stored path, as consecutive words."""
+    return len(turn) >= len(path) and any(
+        turn[start : start + len(path)] == path for start in range(len(turn) - len(path) + 1)
+    )
 
 
 class MissionArtifacts:
@@ -64,21 +87,22 @@ class MissionArtifacts:
         )
         rows = []
         # Explicit filenames may refer to an older result; do not hide it behind a recent window.
-        # A mission artifact is stored under its workspace path, so its file name matches too.
-        named = (
-            [
-                r
-                for r in records
-                if any(
-                    asked.casefold() in query.casefold()
-                    for a in r.value.get("artifacts", [])
-                    if isinstance(a, dict)
-                    for asked in _asked_by(a.get("name"))
-                )
+        # The whole named path outranks a shared file name, and whole words never match a lookalike
+        # such as `date.md` inside `update.md`.
+        turn = _words(query)
+        by_path: list[Any] = []
+        by_leaf: list[Any] = []
+        for record in records if turn else []:
+            asked = [
+                _asked_by(item.get("name"))
+                for item in record.value.get("artifacts", [])
+                if isinstance(item, dict)
             ]
-            if query
-            else []
-        )
+            if any(_names_path(turn, path) for path, _ in asked if path):
+                by_path.append(record)
+            elif any(leaf is not None and leaf in turn for _, leaf in asked):
+                by_leaf.append(record)
+        named = [*by_path, *by_leaf]
         seen: set[str] = set()
         for record in [*named, *records[:50]]:
             dispatch_id = record.key.removeprefix("dispatches/")

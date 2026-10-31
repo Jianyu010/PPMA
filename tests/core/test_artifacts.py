@@ -108,3 +108,62 @@ async def test_recent_finds_an_old_artifact_asked_by_its_file_name() -> None:
     found = await reader.recent("me", "Where did brief.md go?")
     assert [row["name"] for row in found] == ["reports/brief.md"]
     assert await reader.recent("me", "Where did the other report go?") == []
+
+
+async def _old_artifacts(*named: tuple[str, str]) -> MissionArtifacts:
+    """Dispatches older than the recency window, each holding one committed artifact."""
+    now = [datetime(2026, 10, 1, 12, 0, tzinfo=UTC)]
+
+    def clock() -> datetime:
+        return now[0]
+
+    state, files = InMemoryStateStore(clock=clock), InMemoryFileStore(clock=clock)
+    provenance = CommitProvenance(
+        actor="test", trigger="test", decision_id=None, basis=(), at=now[0]
+    )
+    for dispatch_id, name in named:
+        ref = await files.put("me", name.encode(), mime_type="text/markdown")
+        await state.commit(
+            "me",
+            [
+                StateChange(
+                    dispatch_id,
+                    {"status": "completed", "artifacts": [{"name": name, "file_id": ref.file_id}]},
+                )
+            ],
+            provenance,
+        )
+        now[0] += timedelta(seconds=1)
+    for index in range(51):
+        now[0] += timedelta(seconds=1)
+        await state.commit(
+            "me",
+            [StateChange(f"dispatches/01FILL{index:02d}", {"status": "completed"})],
+            provenance,
+        )
+    return MissionArtifacts(state, files)
+
+
+@pytest.mark.anyio
+async def test_recent_ignores_a_file_name_that_only_contains_the_asked_one() -> None:
+    """`date.md` is not the file named by "where is update.md?"."""
+    reader = await _old_artifacts(("dispatches/01OLD", "reports/date.md"))
+    assert await reader.recent("me", "Where is update.md?") == []
+
+
+@pytest.mark.anyio
+async def test_recent_ranks_the_named_workspace_path_ahead_of_a_basename_lookalike() -> None:
+    """The turn names one full path; another file merely shares the file name."""
+    reader = await _old_artifacts(
+        ("dispatches/01OLD", "reports/brief.md"),
+        ("dispatches/01NEWER", "archive/brief.md"),
+    )
+    found = await reader.recent("me", "Please open reports/brief.md")
+    assert next(row["name"] for row in found) == "reports/brief.md"
+
+
+@pytest.mark.anyio
+async def test_recent_ignores_an_artifact_named_only_by_a_separator() -> None:
+    """A stored name ending in a separator has no file name to ask for."""
+    reader = await _old_artifacts(("dispatches/01OLD", "reports/"))
+    assert await reader.recent("me", "Where is the plan?") == []
