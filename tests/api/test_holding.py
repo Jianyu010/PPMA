@@ -415,6 +415,34 @@ async def _lost_noted(app: Any) -> bool:
 
 
 @pytest.mark.anyio
+async def test_an_unconfirmed_claim_is_not_recorded_as_a_lost_one(tmp_path: Path) -> None:
+    """#2109: a claim whose outcome the app could not report has not been lost by anybody.
+
+    The handler failed (an unreachable app, a timeout): the claim may or may not have landed, so
+    rule 15 may try again and the app's next report — caused by the claim, if it did land —
+    settles it. Recording it as lost instead blocked the work until the app's state changed.
+    """
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await open_work(app)
+        claim = await _claim_of(app)
+        await post(app, v0.outcome(claim, status="failed", app="code"))
+        hold = (await _commitment(app))["hold"]
+        assert not await _lost_noted(app), "nobody proved the claim was lost"
+        assert hold["claim_state"] == "pending", "the work is claimable again, not blocked"
+        assert claim.id in hold["claims"], "the attempt may still be the claim in force"
+
+        # the app's report shows the first claim did land: ownership is PPMA's, not overwritten
+        await post(app, holder("user", causation_id=claim.id))
+        hold = (await _commitment(app))["hold"]
+        assert hold["holder"] == "ppma"
+        assert hold["claim"] == claim.id, "the app settled which claim is in force"
+        assert hold["claim_state"] == "won"
+        assert FIX in await _types(app), "the settled claim lets the work proceed"
+
+
+@pytest.mark.anyio
 async def test_a_report_caused_by_ppmas_claim_reads_as_ppma(tmp_path: Path) -> None:
     agent = _agent(act)
     async with v0.v0_backend(tmp_path, agent) as app:

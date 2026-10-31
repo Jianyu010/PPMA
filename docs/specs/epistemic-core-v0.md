@@ -941,7 +941,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     no new entry may name its `work` (a `contradict` is dropped), and an `observe` naming
     it reinforces it, so the work keeps one entry and its
     holder. Words that hand work back reach the Commander, which releases. A report whose `causation_id`
-    names PPMA's claim in force reads as `ppma`; a released claim's does not. In the Commander
+    names PPMA's claim in force, or any claim command still in flight for the work, reads as `ppma`;
+    a released claim's does not. In the Commander
     (`commander/holding.py`), a command, dispatch or plan effect step bound to a held commitment
     (`about`, `premises`, or its `work` URI in args, goal or context) is checked: `ppma` passes;
     `user` hard and `other` hard are withheld with the holder named; `user` soft is withheld and
@@ -951,8 +952,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `user.request` naming the work's URI or title, a yes) ends on a newer hard hold PPMA did not
     cause, a close or a release; `other` hard ignores it. Through a claim: the Core issues the
     app's `holding: claim` tool (`{work}`) and withholds the effect until the outcome, which
-    wakes the Commander; `executed` makes PPMA the holder, `rejected`/`failed` leaves the work
-    unstarted until the app reports again. An app with no claim tool gets an internal claim
+    wakes the Commander; `executed` (or `modified`) makes PPMA the holder, `rejected`/`expired`/
+    `dismissed` leaves the work unstarted until the app reports again, and `failed` — the app could
+    not say what it wrote — is not a loss: the attempt may still be in force, so it is kept and a
+    later report it caused names the claim that won (ADR-0039 Amendment 2). An app with no claim tool gets an internal claim
     and the user is told. A dispatch on held work that ends other than `completed` releases it
     (the app's `holding: release` tool, else the user is told once); so does a won claim no
     work uses: on the wake its outcome caused, when the decision binds no command (a `ui.*` or

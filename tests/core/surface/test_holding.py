@@ -86,10 +86,57 @@ def test_an_offered_hand_over_lasts_while_the_app_offers_it() -> None:
 
 def test_a_lost_claim_clears_once_the_app_says_what_became_of_the_work() -> None:
     claimed = holding.claimed(report(None), "c1")
-    lost = holding.claim_answered(claimed, "c1", won=False, event_id="o1", now=T0)
+    lost = holding.claim_answered(claimed, "c1", result="lost", event_id="o1", now=T0)
     assert lost.claim_state == "lost"
     assert report(lost, "none", event_id="e2").claim_state == "lost", "same state: still lost"
     assert report(lost, "other", who="Lin", event_id="e3").claim is None
+
+
+def test_a_later_attempt_does_not_erase_the_claim_the_app_settled() -> None:
+    """#2109: the claim in force is the one the app settled, not the newest command PPMA issued.
+
+    A second claim command issued while the first is pending must not make the app's report of
+    the claim it actually made name a command the Core has dropped: that report reads as someone
+    else's hold and clears PPMA's won claim (ADR-0039 points 3 and 6).
+    """
+    first = holding.claimed(report(None), "c1")
+    second = holding.claimed(first, "c2")
+    settled = holding.claim_answered(second, "c1", result="won", event_id="o1", now=T0)
+    assert settled.holder == "ppma", "the first claim's outcome wins"
+    assert settled.claim == "c1"
+    assert settled.claim_state == "won"
+    told = report(settled, "user", causation_id="c1", event_id="e2", now=T0 + timedelta(minutes=1))
+    assert told.holder == "ppma", "the app's report of the claim it settled is PPMA's"
+    assert told.claim_state == "won", "and it keeps the won claim"
+
+
+def test_an_unconfirmed_claim_is_not_a_lost_one() -> None:
+    """#2109: the app never said what became of it, so it is neither won nor somebody else's."""
+    claimed = holding.claimed(report(None), "c1")
+    unconfirmed = holding.claim_answered(claimed, "c1", result="unsettled", event_id="o1", now=T0)
+    assert unconfirmed.claim == "c1", "the attempt may still be the claim in force"
+    assert unconfirmed.claim_state is None, "not lost: the app never said so"
+    settled = report(unconfirmed, "user", causation_id="c1", event_id="e2", now=T0 + timedelta(1))
+    assert settled.holder == "ppma", "the app's later report settles it as PPMA's claim"
+    assert settled.claim_state == "won"
+
+
+def test_an_app_that_reported_someone_else_settles_an_unconfirmed_claim() -> None:
+    claimed = holding.claimed(report(None), "c1")
+    unconfirmed = holding.claim_answered(claimed, "c1", result="unsettled", event_id="o1", now=T0)
+    taken = report(unconfirmed, "other", who="Lin", event_id="e2", now=T0 + timedelta(minutes=5))
+    assert taken.holder == "other"
+    assert taken.claim is None, "the app shows nothing of PPMA's: the attempt is over"
+    assert not taken.claims
+
+
+def test_a_release_records_every_attempt_still_in_flight() -> None:
+    first = holding.claimed(report(None), "c1")
+    second = holding.claimed(first, "c2")
+    gone = holding.released(second, trigger="c9", now=T0)
+    assert gone.claims == ()
+    assert {"c1", "c2"} <= set(gone.released)
+    assert report(gone, "user", causation_id="c1").holder == "user", "no longer PPMA's"
 
 
 def test_only_the_core_or_the_entrys_own_app_sets_a_holder() -> None:

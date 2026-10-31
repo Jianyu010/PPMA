@@ -1,6 +1,9 @@
 # ADR-0039: Who holds the work: holders on commitments, claims, and taking open work
 
 - Status: Accepted (owner, 2026-10-19)
+- Amended 2026-10-31 (#2109): a claim's race is settled by the app's answer, not by the newest
+  command PPMA issued, and a claim whose outcome the app never reported is not a lost one. See
+  "Amendment 2" at the end.
 - Date: 2026-10-18
 
 ## Context
@@ -230,3 +233,29 @@ work says nothing PPMA knows or has to do, only that the work is open. So:
 - Enforced by `core/surface/render.py` (`is_bare_hold`, `on_surface`, used by `split`, the gate's
   slice and trimming) and `tests/api/test_holding.py`
   (`test_an_unheld_report_is_a_bare_hold_off_every_surface_but_still_gated`).
+
+## Amendment 2 (2026-10-31, #2109): the app settles the claim's race, and an unconfirmed claim is not a loss
+
+Point 6 says the race is the app's to settle and that `rejected` or `failed` means PPMA did not
+get the work. The #2106 session showed both halves of that need qualifying.
+
+- **A claim in flight is a set, not one id.** Rule 15 wants a claim only when none is in flight,
+  but a command already issued cannot be recalled, and a second one can reach the app before the
+  first answers. The app settles such a race with the claim it actually made — the earliest one
+  (point 6) — so the Core keeps every claim command for the work that may still be in force
+  (`Hold.claims`) and reads a report caused by any of them as `ppma` (point 3). When the app
+  names one, that is the claim in force: the Core records it as `claim`, whatever it issued last.
+  Before this, issuing a second claim made the app's report of the claim it did make name a
+  command the Core had dropped, so the report read as the `user`'s hold and cleared PPMA's won
+  claim — and the work was claimed again, failed, and the model reported stale blockers.
+- **A claim the app never answered is not a lost one.** `executed` or `modified` wins and
+  `rejected` loses, as point 6 says. `failed` — the handler could not run or could not say what
+  it wrote — proves nothing about who holds the work: it leaves no claim state, keeps the attempt
+  among the claims that may be in force, and lets rule 15 claim again. The app's next
+  `app.holder` settles it: caused by the attempt, it is PPMA's win; naming another holder, it
+  ends the attempt. `expired` and `dismissed` stay losses: the command never ran and nobody
+  handed the work over.
+- Enforced by `core/surface/holding.py` (`claimed`, `claim_answered`, `attribute`,
+  `apply_report`, `released`), `core/ingestor/holding.py` (`_claim_result`) and
+  `tests/core/surface/test_holding.py`, with the end-to-end path in
+  `tests/api/test_holding.py` (`test_an_unconfirmed_claim_is_not_recorded_as_a_lost_one`).

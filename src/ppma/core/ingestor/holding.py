@@ -180,12 +180,12 @@ def _outcome(entries: Entries, message: Message, core: Actor, *, now: datetime) 
     for entry in list(held(entries)):
         hold = entry.hold
         assert hold is not None
-        if hold.claim == command_id:
-            won = payload.status is OutcomeStatus.EXECUTED
+        if hold.claim == command_id or command_id in hold.claims:
+            result = _claim_result(payload.status)
             changed = holding.claim_answered(
-                hold, command_id, won=won, event_id=message.id, now=now
+                hold, command_id, result=result, event_id=message.id, now=now
             )
-            lines.append(f"holder: claim {command_id} {'won' if won else payload.status.value}")
+            lines.append(f"holder: claim {command_id} {result}")
         elif hold.asked == command_id:
             yes = payload.status is OutcomeStatus.EXECUTED and _yes(payload.result)
             changed = holding.ask_answered(hold, command_id, yes=yes, ref=message.id, now=now)
@@ -195,6 +195,20 @@ def _outcome(entries: Entries, message: Message, core: Actor, *, now: datetime) 
         if changed != hold:
             set_holder(entries, core, entry.entry_id, changed)
     return lines
+
+
+def _claim_result(status: OutcomeStatus) -> holding.ClaimResult:
+    """What a claim command's outcome settled (#2109).
+
+    A handler that failed never said whether it wrote the claim — the app's report settles that
+    later, so it is ``unsettled``, not ``lost``. Only a refusal, a dismissal or an expiry proves
+    the claim is not PPMA's.
+    """
+    if status is OutcomeStatus.FAILED:
+        return "unsettled"
+    if status in (OutcomeStatus.EXECUTED, OutcomeStatus.MODIFIED):
+        return "won"
+    return "lost"
 
 
 def _yes(result: object) -> bool:
