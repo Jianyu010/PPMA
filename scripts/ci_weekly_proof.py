@@ -427,13 +427,15 @@ def inspect(
                 # #1283 D4 / §13: a Weekly PASS needs at least one counted (active) case
                 # that really passed; a probation-only lane runs but never authorizes a
                 # rollback point, and a counted pass carrying a hard failure is no pass.
+                # Include probation failures in the refusal's diagnostic even when no
+                # active case passed. Their failures never authorize a checkpoint.
                 if job_name == "weekly" and not counted_passes:
                     return block(
                         "weekly: no counted (active) case passed"
                         + _name_failures(
                             [
                                 item
-                                for item in counted
+                                for item in verdicts
                                 if item["state"] != "PASS" or item["hard_failures"]
                             ]
                         )
