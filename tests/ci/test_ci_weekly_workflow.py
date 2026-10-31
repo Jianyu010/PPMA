@@ -843,8 +843,10 @@ def test_a_green_weekly_opens_one_promotion_pr_not_a_release_claim() -> None:
     assert open_pr["env"]["GH_TOKEN"] == "${{ secrets.PPMA_MERGE_TOKEN }}"
     assert "PPMA_MERGE_TOKEN is not set" in open_pr["run"]
     # Actions does not export GITHUB_TOKEN, and a PR the gate can merge needs this token
-    # explicitly: passing the env alone left the script without a credential (F1).
-    assert '--token "$GH_TOKEN"' in open_pr["run"]
+    # explicitly: passing the env alone left the script without a credential (F1). It reaches
+    # the script through that env only — never argv, where `ps` on the shared runner would show
+    # it (F6), the rule the curls in this file follow with `--config -`.
+    assert "--token" not in open_pr["run"]
     # The plan is proven on the candidate tree, the PR rewrites main's head: the same command
     # re-verifies every case against the base before it flips one (F3).
     assert '--head-root "$RUNNER_TEMP/main-tree/tests/scenarios"' in open_pr["run"]

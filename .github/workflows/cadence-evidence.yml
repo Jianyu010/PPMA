@@ -871,6 +871,9 @@ jobs:
           fi
           # The plan is proven on the candidate; the PR rewrites main's head, so the same
           # command re-verifies every case against the base tree before it flips one (§7.6).
+          # The token stays out of argv — `token_from_env` reads this step's `GH_TOKEN`, so a
+          # local user on the shared runner cannot harvest it from `ps` (the same rule the curls
+          # above follow with `--config -`).
           mkdir -p "$RUNNER_TEMP/main-tree"
           printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
             curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 \
@@ -883,8 +886,7 @@ jobs:
           env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} \
             python -m scripts.ci_scenario_promote pr \
               --report "$LIVE_REPORT" --report "$FAKE_REPORT" \
-              --head-root "$RUNNER_TEMP/main-tree/tests/scenarios" \
-              --token "$GH_TOKEN"
+              --head-root "$RUNNER_TEMP/main-tree/tests/scenarios"
 
       - name: Upload the decision
         if: ${{ always() }}
