@@ -65,6 +65,24 @@ async def test_a_withheld_publication_waits_for_the_owner_in_the_feed() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_withheld_publication_names_the_artifact_the_target_withheld() -> None:
+    """The receipt URL may name something else (ADR-0053 §1): the card shows what would be live."""
+    withheld = Withheld(kind="draft", url="https://github.com/owner/repo/pull/9")
+    wired = _Wired(target=_Target(withheld=withheld))
+    wired.target.receipt = DeliveryReceipt(
+        ok=True, url="https://github.com/owner/repo/commit/" + "b" * 40, commit="b" * 40
+    )
+    record = await wired.request()
+    assert record.url != withheld.url, "this target names the publication by its own URL"
+    assert record.promotion is PromotionState.PENDING
+
+    (card,) = await _delivery_cards(wired)
+    assert card["body"] == withheld.url, "the owner can read what they are asked to activate"
+    assert card["delivery_url"] == withheld.url
+    assert card["severity"] == "info"
+
+
+@pytest.mark.anyio
 async def test_a_settled_publication_reads_delivered_as_before() -> None:
     """Nothing is waiting on a target that published active: the card keeps its old shape."""
     wired = _Wired()

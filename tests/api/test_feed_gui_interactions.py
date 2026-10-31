@@ -960,8 +960,11 @@ def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -
       globalThis.document = {activeElement:null, createElement:t=>new TestNode(t),
         createElementNS:(_,t)=>new TestNode(t), createTextNode:t=>new TestNode("text",t)};
       globalThis.CSS = {escape:v=>v};
+      const timers = new Map();
+      let timerId = 0;
       globalThis.window = {location:{search:""}, localStorage:{getItem:()=>"en"},
-        setTimeout, clearTimeout};
+        setTimeout: (fn, delay) => { timerId += 1; timers.set(timerId, {fn, delay}); return timerId; },
+        clearTimeout: id => { timers.delete(id); }};
       const waiting = {id:"delivery.01ABC", kind:"notification", app:"inbox",
         tool:"inbox.deliver_mission", title:"Publication waiting for you",
         body:"https://github.com/owner/repo/pull/7", status:"pending", severity:"info",
@@ -988,7 +991,8 @@ def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -
               {status:409});
           }
           await gate;
-          upstream = [{...settled, created_at:"2026-10-31T08:00:00Z", promotion:"promoted"}];
+          upstream = [{...waiting, status:"delivered", title:"Mission publication",
+            promotion:"promoted"}];
           return Response.json({...waiting, status:"delivered", promotion:"promoted"});
         }
         throw Error("Unexpected " + url);
@@ -1029,6 +1033,10 @@ def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -
       await flush(); await flush(); await flush();
       assert.equal(button(card("delivery.01ABC"), "Activate"), undefined,
         "the committed record settles the card");
+      assert.ok(!card("delivery.01ABC").textContent.includes("Activating…"),
+        "the card follows the record, not the click that is still in flight");
+      assert.equal(timers.size, 0,
+        "settling the record clears the activation timeout, so it never fires a false warning");
       const link = card("delivery.01ABC").flatten().find(
         n => n.tag === "a" && n.textContent === "Open pull request");
       assert.equal(link?.attrs.href, "https://github.com/owner/repo/pull/7");

@@ -286,9 +286,15 @@ def _record_card(record: DeliveryRecord) -> dict[str, Any]:
     card therefore reads ``pending`` and carries the record's own target, kind and state, so the
     owner's surface can activate it without parsing an id. A refused activation says why instead
     of hiding behind the URL the delivery already has.
+
+    The artifact the owner is asked about is the one the target withheld: ``promotion_url`` is the
+    location the target named for it, and a receipt URL may name something else entirely — a commit,
+    or nothing the owner can open (ADR-0053 §1). Where such a location exists it comes first, so the
+    card never asks the owner to activate something it will not show them.
     """
     waiting = record.promotion is PromotionState.PENDING
     failed = record.promotion is PromotionState.FAILED
+    where = record.promotion_url or record.url
     return {
         "id": "delivery." + record.delivery_id,
         "kind": "notification",
@@ -297,10 +303,10 @@ def _record_card(record: DeliveryRecord) -> dict[str, Any]:
         "decision_id": record.decision_id,
         "created_at": record.updated_at.isoformat(),
         "status": "pending" if waiting else "delivered",
-        "severity": "warning" if failed or not record.url else "info",
+        "severity": "warning" if failed or not where else "info",
         "title": "Publication waiting for you" if waiting else "Mission publication",
-        "body": record.promotion_error or record.url or record.error or "Publishing…",
-        "delivery_url": record.url,
+        "body": record.promotion_error or where or record.error or "Publishing…",
+        "delivery_url": where,
         "delivery_id": record.delivery_id,
         "target": record.target,
         "promotion": record.promotion.value,
