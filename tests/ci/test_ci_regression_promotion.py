@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from copy import deepcopy
+from typing import Any
 
 import pytest
 
@@ -24,7 +26,7 @@ PINS = {
 }
 
 
-def fixture() -> tuple[dict, dict, dict]:
+def fixture() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Explicitly synthetic evidence; no actual Actions artifact is asserted."""
     source = {
         "sha": SHA,
@@ -90,7 +92,13 @@ def fixture() -> tuple[dict, dict, dict]:
     return required, measurement, reference
 
 
-def evaluate(required: dict, measurement: dict, reference: dict, *, authenticate=None) -> dict:
+def evaluate(
+    required: dict[str, Any],
+    measurement: dict[str, Any],
+    reference: dict[str, Any],
+    *,
+    authenticate: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> dict[str, Any]:
     """Run the pure consumer with an explicit independent-authenticator stub."""
     return assess_complete_cadence(
         candidate_sha=SHA,
@@ -212,7 +220,7 @@ def test_metric_projection_cannot_disagree_with_physical_cost() -> None:
 def test_authenticator_error_is_redacted_and_blocks() -> None:
     required, measurement, reference = fixture()
 
-    def broken(_: dict) -> bool:
+    def broken(_: Mapping[str, Any]) -> bool:
         raise RuntimeError("private-provider-token")
 
     result = evaluate(required, measurement, reference, authenticate=broken)
