@@ -9,6 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from ppma.core.delivery import DeliveryRecord, PromotionState
 from ppma.core.feed import confirmation_item
 from ppma.runtime.outbound import OutboundDelivery
 from ppma_contracts.envelope import Message
@@ -141,25 +142,7 @@ class InboxDelivery:
         # Delivery records survive restarts; pending commands are replayed by Inbox._follow.
         if self.outbound is not None:
             for record in await self.outbound.recent(self.space):
-                items.append(
-                    {
-                        "id": "delivery." + record.delivery_id,
-                        "kind": "notification",
-                        "app": "inbox",
-                        "tool": DELIVER,
-                        "decision_id": record.decision_id,
-                        "created_at": record.updated_at.isoformat(),
-                        "status": "delivered",
-                        "severity": "info" if record.url else "warning",
-                        "title": "Mission publication",
-                        "body": record.url or record.error or "Publishing…",
-                        "delivery_url": record.url,
-                        "options": None,
-                        "allow_free_text": False,
-                        "link": None,
-                        "answer": None,
-                    }
-                )
+                items.append(_record_card(record))
         return items
 
     async def expire(self, command_id: str) -> None:
@@ -293,3 +276,37 @@ class InboxDelivery:
             digest=digest,
             now=datetime.now(UTC),
         )
+
+
+def _record_card(record: DeliveryRecord) -> dict[str, Any]:
+    """One committed delivery as the Feed lists it (#2223).
+
+    A publication the target withheld is not delivered in the sense the Feed means: it waits for
+    the owner, because the target's policy asks before anything becomes active (ADR-0053). That
+    card therefore reads ``pending`` and carries the record's own target, kind and state, so the
+    owner's surface can activate it without parsing an id. A refused activation says why instead
+    of hiding behind the URL the delivery already has.
+    """
+    waiting = record.promotion is PromotionState.PENDING
+    failed = record.promotion is PromotionState.FAILED
+    return {
+        "id": "delivery." + record.delivery_id,
+        "kind": "notification",
+        "app": "inbox",
+        "tool": DELIVER,
+        "decision_id": record.decision_id,
+        "created_at": record.updated_at.isoformat(),
+        "status": "pending" if waiting else "delivered",
+        "severity": "warning" if failed or not record.url else "info",
+        "title": "Publication waiting for you" if waiting else "Mission publication",
+        "body": record.promotion_error or record.url or record.error or "Publishing…",
+        "delivery_url": record.url,
+        "delivery_id": record.delivery_id,
+        "target": record.target,
+        "promotion": record.promotion.value,
+        "promotion_kind": record.promotion_kind,
+        "options": None,
+        "allow_free_text": False,
+        "link": None,
+        "answer": None,
+    }

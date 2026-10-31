@@ -913,6 +913,14 @@ export const feed = {
       () => call("GET", `/_local/feed/${encodeURIComponent(id)}/why`),
       () => preview.feed.why(id),
     ),
+  /** Activate one publication the target withheld (#2211, #2223): the owner's own click after
+   *  their policy asked. The committed record, not this reply, is what the Feed shows next. */
+  activate: (delivery) =>
+    live(
+      "feed",
+      () => call("POST", `/_local/deliveries/${encodeURIComponent(delivery)}/promote`),
+      () => preview.feed.activate(delivery),
+    ),
   /** Ask PPMA to do something (#653): the inbox posts it as a `user.request`; → { id, text }. */
   ask: (text, { signal } = {}) =>
     live("feed", () => call("POST", "/_local/requests", { text }, { signal }), () => preview.feed.ask(text)),

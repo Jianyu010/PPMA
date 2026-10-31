@@ -365,6 +365,15 @@ export const feed = {
     return item && { ...clone(item), status };
   },
   ask: async (text) => ({ id: null, text, preview: true }),
+  activate: async (delivery) => {
+    const item = items.find((i) => i.delivery_id === delivery);
+    if (item) {
+      item.status = "delivered";
+      item.promotion = "promoted";
+    }
+    emit();
+    return clone(item);
+  },
   why: async (id) => ({
     decision_id: items.find((i) => i.id === id)?.decision_id ?? id,
     rationale:

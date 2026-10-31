@@ -918,3 +918,145 @@ def test_an_apps_confirmation_is_answered_in_the_feed_with_its_digest() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -> None:
+    """#2223: a record whose policy asks is shown as waiting, with one Activate that calls the
+    owner route with its own delivery id — never a second door, and never twice."""
+    feed = (ASSETS / "js" / "feed.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = r"""
+      import assert from "node:assert/strict";
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
+          this.events = {}; this.dataset = {}; this.style = {}; this.className = "";
+          this.hidden = false;
+        }
+        append(child) { child.parent = this; this.children.push(child); }
+        insertBefore(child, ref) {
+          const from = child.parent?.children.indexOf(child) ?? -1;
+          if (from >= 0) child.parent.children.splice(from, 1);
+          const at = ref == null ? this.children.length : this.children.indexOf(ref);
+          this.children.splice(at < 0 ? this.children.length : at, 0, child);
+          child.parent = this; return child;
+        }
+        remove() {
+          const from = this.parent?.children.indexOf(this) ?? -1;
+          if (from >= 0) this.parent.children.splice(from, 1);
+          this.parent = null;
+        }
+        replaceChildren() { for (const c of this.children) c.parent = null; this.children = []; }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        flatten() { return [this, ...this.children.flatMap(c => c.flatten())]; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+        querySelectorAll(q) { if (q === ".free-text textarea") return []; throw Error(q); }
+        querySelector(q) { return null; }
+        scrollIntoView() {}
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {activeElement:null, createElement:t=>new TestNode(t),
+        createElementNS:(_,t)=>new TestNode(t), createTextNode:t=>new TestNode("text",t)};
+      globalThis.CSS = {escape:v=>v};
+      globalThis.window = {location:{search:""}, localStorage:{getItem:()=>"en"},
+        setTimeout, clearTimeout};
+      const waiting = {id:"delivery.01ABC", kind:"notification", app:"inbox",
+        tool:"inbox.deliver_mission", title:"Publication waiting for you",
+        body:"https://github.com/owner/repo/pull/7", status:"pending", severity:"info",
+        delivery_url:"https://github.com/owner/repo/pull/7", delivery_id:"01ABC",
+        target:"github://owner/repo", promotion:"pending", promotion_kind:"draft",
+        decision_id:"d1", created_at:"2026-10-31T08:00:00Z", options:null,
+        allow_free_text:false, link:null, answer:null};
+      const settled = {...waiting, id:"delivery.01DEF", delivery_id:"01DEF",
+        status:"delivered", title:"Mission publication", promotion:"promoted",
+        created_at:"2026-10-30T08:00:00Z"};
+      let upstream = [settled, waiting];
+      let posts = [];
+      let refuse = false;
+      let release = null;
+      let gate = Promise.resolve();
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/feed") return Response.json(upstream);
+        if (url === "/_local/feed/events") return new Response(new ReadableStream({start(){}}),
+          {status:200, headers:{"Content-Type":"text/event-stream"}});
+        if (url === "/_local/deliveries/01ABC/promote") {
+          posts.push(init.method);
+          if (refuse) {
+            return Response.json({detail:"this delivery's target is set to never promote"},
+              {status:409});
+          }
+          await gate;
+          upstream = [{...settled, created_at:"2026-10-31T08:00:00Z", promotion:"promoted"}];
+          return Response.json({...waiting, status:"delivered", promotion:"promoted"});
+        }
+        throw Error("Unexpected " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__); setSetupToken("owner");
+      const {renderFeed} = await import(__FEED__);
+      const root = new TestNode("root");
+      const app = renderFeed(root,{openApps:()=>{},linked:()=>1});
+      const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
+      const card = id => root.flatten().find(n=>n.tag==="article"&&n.dataset.item===id);
+      const button = (node,text) => node.flatten().find(n=>n.tag==="button"&&n.textContent===text);
+      const section = title => root.flatten().find(n=>n.className==="feed-section" &&
+        n.children.some(c => c.tag === "h2" && c.textContent === title));
+      await flush(); await flush();
+
+      assert.ok(section("Needs you").flatten().includes(card("delivery.01ABC")),
+        "a publication waiting for the owner is one PPMA needs them for");
+      assert.ok(!section("Needs you").flatten().includes(card("delivery.01DEF")),
+        "a settled publication is not waiting for anything");
+      assert.ok(card("delivery.01ABC").textContent.includes("github://owner/repo"));
+      const activate = button(card("delivery.01ABC"), "Activate");
+      assert.ok(activate, "the card offers the owner's own activation");
+      assert.equal(button(card("delivery.01ABC"), "Dismiss"), undefined,
+        "a waiting activation is not dismissible before it is decided");
+      assert.equal(button(card("delivery.01DEF"), "Activate"), undefined,
+        "nothing to activate once the target made it live");
+
+      let open = null;
+      gate = new Promise(resolve => { open = resolve; });
+      activate.events.click();
+      activate.events.click();
+      await flush();
+      assert.deepEqual(posts, ["POST"], "one click sends one request, however fast it is repeated");
+      assert.ok(card("delivery.01ABC").textContent.includes("Activating…"));
+      assert.equal(button(card("delivery.01ABC"), "Activate"), undefined,
+        "the button is not offered while its own request is in flight");
+      open();
+      await flush(); await flush(); await flush();
+      assert.equal(button(card("delivery.01ABC"), "Activate"), undefined,
+        "the committed record settles the card");
+      const link = card("delivery.01ABC").flatten().find(
+        n => n.tag === "a" && n.textContent === "Open pull request");
+      assert.equal(link?.attrs.href, "https://github.com/owner/repo/pull/7");
+
+      upstream = [waiting];
+      app.dispose();
+      const root2 = new TestNode("root");
+      const again = renderFeed(root2,{openApps:()=>{},linked:()=>1});
+      const card2 = id => root2.flatten().find(n=>n.tag==="article"&&n.dataset.item===id);
+      const button2 = (node,text) => node.flatten().find(n=>n.tag==="button"&&n.textContent===text);
+      await flush(); await flush();
+      posts = [];
+      refuse = true;
+      button2(card2("delivery.01ABC"), "Activate").events.click();
+      await flush(); await flush(); await flush();
+      assert.ok(root2.textContent.includes(
+        "Not activated: this delivery's target is set to never promote"),
+        "a refusal says why, in its own words");
+      assert.ok(button2(card2("delivery.01ABC"), "Activate"), "a retry stays available");
+      again.dispose(); console.log("ok");
+    """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"

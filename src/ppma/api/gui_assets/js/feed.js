@@ -17,8 +17,11 @@ const KIND_ICON = { notification: "bell", question: "ask", confirmation: "ask", 
 // What the owner answers to an app's own confirmation (#1650), by the choice's own label: a
 // question may offer only some of them (Obsidian's "cannot show you" offers no Allow, #1660 F2).
 const CONFIRM_ACTIONS = { Allow: "allow", "Don't allow": "dont_allow" };
-/** Waits for the owner: an open question PPMA asked, or an app asking before it acts (#1650). */
-const waiting = (i) => (i.kind === "question" || i.kind === "confirmation") && i.status === "pending";
+/** Waits for the owner: an open question PPMA asked, an app asking before it acts (#1650), or a
+ *  publication the target withheld until the owner activates it (#2211, #2223). */
+const waiting = (i) =>
+  ((i.kind === "question" || i.kind === "confirmation") && i.status === "pending") ||
+  (i.promotion === "pending" && i.status === "pending");
 const BODY_PREVIEW_LIMIT = 240;
 // The request box waits this long for PPMA to take a request in (a local write, normally a few
 // milliseconds) before it says it could not confirm the send (#739).
@@ -580,6 +583,23 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
         href: item.delivery_url, target: "_blank", rel: "noopener noreferrer", class: "btn",
       }, t("Open pull request"))));
     }
+    // A publication the target withheld (#2211): the owner's policy asked, so the card says what
+    // waits and offers the owner's own click — the one thing that activates exactly what it names
+    // (#2223). The record, not the click, decides what the card says next.
+    if (item.promotion === "pending" && typeof item.delivery_id === "string") {
+      slots.push(slot("activation", sig([current?.state ?? null, item.target ?? null]), () =>
+        current?.state === "activating" || current?.state === "activated"
+          ? h("p", { class: "card-answer muted", "aria-live": "polite", "aria-busy": "true" },
+              spinner(), " ", t("Activating…"))
+          : h("div", { class: "card-actions" },
+              h("p", { class: "muted" }, tx(
+                "PPMA published this to {target} but left it inactive. Activate it when you are ready.",
+                { target: item.target ?? item.delivery_url ?? "" },
+              )),
+              h("button", {
+                class: "btn btn-primary", type: "button", onclick: () => activate(item),
+              }, t("Activate")))));
+    }
     if (links.length) slots.push(slot("artifacts", sig(links), () => artifactActions(item, links)));
     // Only a question is answered from PPMA's own options: an app's confirmation answers through
     // its choices, in its own slot below (#1650).
@@ -732,6 +752,26 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     await refresh();
   };
 
+  // The owner activates a publication the target withheld (#2211, #2223): one click calls the
+  // target once through the owner route, and the committed record — not the click — says what the
+  // card reads next, so a refusal stays retryable and a success becomes an ordinary notice.
+  const activate = async (item) => {
+    const pending = beginPending(item.id, "activating");
+    if (!pending) return;
+    try {
+      await feed.activate(item.delivery_id);
+      if (submitting.get(item.id) !== pending) return;
+      pending.state = "activated";
+      armPendingTimeout(item.id, pending, 30000);
+    } catch (error) {
+      if (submitting.get(item.id) !== pending) return;
+      clearSubmitting(item.id);
+      errors.set(item.id, t("Not activated: {error}", { error: error?.message ?? error }));
+    }
+    render();
+    await refresh();
+  };
+
   // ------------------------------------------------------------------ rendering
   const applyWanted = () => {
     if (wanted === null) return;
@@ -799,9 +839,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       }
       errors.set(id, pending.state === "dismissing" || pending.state === "dismissed"
         ? t("Could not confirm dismissal. Check before trying again.")
-        : pending.state === "accepted"
-          ? t("PPMA accepted your reply but has not confirmed it. Check before sending again.")
-          : t("Reply status unknown. Check before sending again."));
+        : pending.state === "activating" || pending.state === "activated"
+          ? t("PPMA did not confirm the activation. Check the card before trying again.")
+          : pending.state === "accepted"
+            ? t("PPMA accepted your reply but has not confirmed it. Check before sending again.")
+            : t("Reply status unknown. Check before sending again."));
       render();
     }, milliseconds);
     answerTimers.set(id, timer);
@@ -947,6 +989,13 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     }
     const displayed = next.map((item) =>
       item.status === "pending" && confirmed.has(item.id) ? confirmed.get(item.id) : item);
+    // A publication stops waiting once the record says so, so the click that activated it settles
+    // here — the same way a terminal question settles its own reply (#2223).
+    for (const item of next) {
+      if (item.promotion === undefined || item.promotion === "pending") continue;
+      clearSubmitting(item.id);
+      errors.delete(item.id);
+    }
     for (const kept of posted.values()) displayed.push(kept.item);
     for (const item of next) {
       reinserted.delete(item.id);

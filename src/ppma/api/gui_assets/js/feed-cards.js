@@ -40,6 +40,11 @@ export function cardProjection(item, local = {}) {
     answer && typeof answer === "object" ? [answer.answer ?? null, answer.option_index ?? null] : (answer ?? null),
     item.expires_at ?? null,
     item.request_id ?? null,
+    // A publication the target withheld (#2223): the card's Activate slot reads these, so a
+    // record that settles while nothing else on the card changes still rebuilds it.
+    item.promotion ?? null,
+    item.delivery_id ?? null,
+    item.target ?? null,
     local.pendingState ?? null,
     local.error ?? null,
     Boolean(local.detailsOpen),

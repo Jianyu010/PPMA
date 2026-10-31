@@ -77,7 +77,10 @@ policy and record).
    the recorded `promotion_head`. A `skipped` (`never`) record refuses the route. A target that
    cannot activate what it published is a typed refusal on that route; under `auto` the same fact
    is recorded as a `failed` promotion with its reason, never raised out of a delivery that has
-   already succeeded.
+   already succeeded. The owner's Feed is the surface for this route: a `pending` record is listed
+   as a card that waits for the owner and carries its own `delivery_id`, `target`, `promotion` and
+   `promotion_kind`, so the page activates exactly the record it names through that same route,
+   and the card follows the committed record (#2223).
 
 6. **GitHub binds the promotion to the published head and verifies by read-back.**
    The target refuses a URL outside the target's repository, a kind other than `draft`, or a
