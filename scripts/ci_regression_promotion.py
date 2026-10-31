@@ -17,6 +17,16 @@ _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _WORKFLOWS = frozenset({".github/workflows/nightly.yml", ".github/workflows/cadence-evidence.yml"})
 _COUNTERS = ("model_calls", "input_tokens", "output_tokens", "cost_usd")
+_PIN_KEYS = frozenset({
+    "case_hash",
+    "backend",
+    "model",
+    "environment",
+    "price_revision",
+    "measurement_source",
+    "rubric_revision",
+    "reference_revision",
+})
 
 
 def _number(value: Any, *, nonnegative: bool = True) -> float:
@@ -135,6 +145,12 @@ def assess_complete_cadence(
             attempt,
         ):
             raise ValueError("stale_candidate")
+        reference_source = reference["source"]
+        if (
+            reference_source["run_id"] == source["run_id"]
+            or reference_source["artifact_id"] == source["artifact_id"]
+        ):
+            raise ValueError("self_referential_reference")
         if measurement.get("state") != "PASS" or reference.get("state") != "CONFIRMED":
             raise ValueError("no_confirmed_baseline")
         if type(reference.get("cohort_count")) is not int or reference["cohort_count"] < 6:
@@ -155,7 +171,9 @@ def assess_complete_cadence(
             pins = specification.get("pins")
             if (
                 not isinstance(pins, Mapping)
-                or not pins
+                or set(pins) != _PIN_KEYS
+                or any(not isinstance(pins[key], str) or not pins[key] for key in _PIN_KEYS)
+                or _DIGEST.fullmatch(pins["case_hash"]) is None
                 or observed.get("pins") != pins
                 or best.get("pins") != pins
             ):
@@ -221,6 +239,7 @@ def assess_complete_cadence(
                 "missing_verified_evidence",
                 "unverified_provenance",
                 "stale_candidate",
+                "self_referential_reference",
                 "no_confirmed_baseline",
                 "missing_case",
                 "mismatched_pins",
