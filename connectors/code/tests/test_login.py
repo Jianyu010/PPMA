@@ -5,6 +5,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
@@ -127,6 +128,11 @@ def test_the_agent_serves_the_saved_repos_without_naming_them(tmp_path: Path) ->
     assert info["EnvironmentVariables"] == {"HTTPS_PROXY": "http://proxy:3128"}
     assert info["Label"] == login.LABEL
     assert "--no-dialogs" in _agent(tmp_path, no_dialogs=True).arguments
+
+
+def test_the_connector_installs_support_for_the_socks_proxy_it_preserves() -> None:
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    assert "httpx[socks]>=0.27" in project["project"]["dependencies"]
 
 
 def test_turn_on_refuses_without_saved_repos(tmp_path: Path) -> None:
