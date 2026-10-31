@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, cast
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -174,6 +174,9 @@ def assess_complete_cadence(
                 for item in (metrics, baselines, required_metrics)
             ):
                 raise ValueError("missing_metric")
+            metrics = cast(Mapping[str, Any], metrics)
+            baselines = cast(Mapping[str, Any], baselines)
+            required_metrics = cast(Mapping[str, Any], required_metrics)
             for name in _COUNTERS:
                 if name in metrics and not math.isclose(
                     _number(metrics[name]),
