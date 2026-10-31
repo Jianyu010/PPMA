@@ -211,18 +211,22 @@ def claim_answered(
     """The claim's outcome: ``won`` makes PPMA the holder, ``lost`` is the app's refusal.
 
     ``unsettled`` — the app failed to say what became of it — keeps the attempt as possibly in
-    force under a ``None`` state: it neither holds the work nor blocks claiming again, and the
-    app's next report settles it.
+    force under a ``None`` state and starts its quiet period (``claimed_at``) over: it neither
+    holds the work nor blocks claiming again, and the app's next report settles it. It never
+    takes back a win the app already reported as caused by that command.
     """
     if hold.claim != command_id and command_id not in hold.claims:
         return hold
     if result == "unsettled":
-        if hold.claim != command_id:
+        if hold.claim != command_id or hold.claim_state == "won":
+            # An outcome that says nothing neither demotes a claim the app already named as the
+            # cause of its hold (point 3) nor settles one that is not in force.
             return hold
         return hold.model_copy(
             update={
                 "claim_state": None,
                 "claims": _attempts(hold.claims, command_id),
+                "claimed_at": now,
                 "event_id": event_id,
             }
         )

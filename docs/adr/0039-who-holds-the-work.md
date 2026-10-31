@@ -256,7 +256,9 @@ get the work. The #2106 session showed both halves of that need qualifying.
   among the claims that may be in force, and lets rule 15 claim again. Rule 15 waits out
   `CLAIM_RETRY` (15 minutes) before it does, holding the work and refusing a repeat claim
   proposal meanwhile: an attempt that is tried again on every wake would hammer a failing app
-  once per wake, a model call each time. The app's
+  once per wake, a model call each time. The wait is measured from when the app's failure is
+  recorded, so a late outcome is not followed by an immediate claim, and it never takes back a
+  win the app already reported as caused by that command. The app's
   next `app.holder` settles it: caused by the attempt, it is PPMA's win; naming another holder,
   it ends the attempt (the work is free to claim again at once, since the app just said what is
   there). `expired` and `dismissed` stay losses: the command never ran and nobody handed the work

@@ -154,13 +154,32 @@ def test_an_app_report_naming_a_claim_keeps_the_other_attempts() -> None:
 
 
 def test_an_unsettled_claim_joins_the_claims_in_flight() -> None:
-    """#2109 F3: a hold written before ``Hold.claims`` existed keeps its attempt attributable."""
-    legacy = holding.claimed(report(None), "c1", now=T0).model_copy(update={"claims": ()})
-    unconfirmed = holding.claim_answered(legacy, "c1", result="unsettled", event_id="o1", now=T0)
+    """#2109 F3, F6: a legacy hold keeps its attempt attributable, and the wait starts now."""
+    later = T0 + timedelta(minutes=5)
+    legacy = holding.claimed(report(None), "c1", now=T0).model_copy(
+        update={"claims": (), "claimed_at": None}
+    )
+    unconfirmed = holding.claim_answered(legacy, "c1", result="unsettled", event_id="o1", now=later)
     assert unconfirmed.claims == ("c1",)
-    retried = holding.claimed(unconfirmed, "c2", now=T0)
-    told = report(retried, "user", causation_id="c1", event_id="e2", now=T0 + timedelta(minutes=1))
+    assert unconfirmed.claimed_at == later, "the quiet period starts when the app failed to answer"
+    retried = holding.claimed(unconfirmed, "c2", now=later)
+    told = report(retried, "user", causation_id="c1", event_id="e2", now=T0 + timedelta(minutes=6))
     assert told.holder == "ppma", "the app's report of the first attempt is still PPMA's"
+
+
+def test_an_ambiguous_outcome_does_not_take_back_a_confirmed_win() -> None:
+    """#2109 F5: the app named the claim as its hold's cause; a late `failed` cannot undo it."""
+    claimed = holding.claimed(report(None), "c1", now=T0)
+    won = report(claimed, "user", causation_id="c1", event_id="e2", now=T0)
+    assert won.claim_state == "won"
+    late = holding.claim_answered(
+        won, "c1", result="unsettled", event_id="o1", now=T0 + timedelta(minutes=1)
+    )
+    assert late.claim == "c1"
+    assert late.claim_state == "won", "an outcome that says nothing does not demote a win"
+    refreshed = report(late, "user", event_id="e3", now=T0 + timedelta(minutes=2))
+    assert refreshed.holder == "ppma"
+    assert refreshed.claim_state == "won"
 
 
 def test_a_run_of_unsettled_attempts_never_drops_the_earliest() -> None:
