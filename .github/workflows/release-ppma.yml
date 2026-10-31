@@ -49,7 +49,7 @@ jobs:
   release:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 40 # the upgrade test installs two PPMA versions
+    timeout-minutes: 46 # includes twelve-minute fetch and two-version upgrade
     permissions:
       actions: read # the Nightly runs that prove a candidate
       contents: write # the tag and the GitHub Release
@@ -58,7 +58,7 @@ jobs:
     steps:
       - name: Fetch main's release scripts (contents API, not git)
         id: fetch
-        timeout-minutes: 9 # nine files of at most 55 s each
+        timeout-minutes: 12 # nine files; retries can take about 66 s each
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }} # main's commit this run belongs to: one tree for every file

@@ -44,9 +44,9 @@ def script_closure(module: str, seen: set[str] | None = None) -> set[str]:
 
 
 def load_time(node: ast.AST) -> Iterator[ast.AST]:
-    """What a module evaluates on import: blocks yes, function and class bodies no."""
+    """What a module evaluates on import: blocks and class bodies yes; function bodies no."""
     for child in ast.iter_child_nodes(node):
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue
         yield child
         yield from load_time(child)

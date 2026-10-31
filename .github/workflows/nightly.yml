@@ -1176,7 +1176,7 @@ jobs:
     needs: [check, soak, live, missions-fake, preflight]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
-    timeout-minutes: 13 # nine-minute fetch, two-minute tagging, plus runner setup
+    timeout-minutes: 16 # twelve-minute fetch, two-minute tagging, plus runner setup
     continue-on-error: true
     concurrency:
       group: nightly-tag
@@ -1186,7 +1186,7 @@ jobs:
       contents: write # the tag and its prerelease
     steps:
       - name: Fetch main's tag scripts (contents API, not git)
-        timeout-minutes: 9 # nine files of at most 55 s each
+        timeout-minutes: 12 # nine files; retries can take about 66 s each
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }}
