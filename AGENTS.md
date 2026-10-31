@@ -30,6 +30,18 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-31 — **Since the last nightly** (5 changes, in `docs/status-log.md`): Weekly
+  runtime-recovery cases now cover runtime-engine-outage and runtime-delivery-recovery via
+  runtime_entrypoint.py::run_case, including gateway-429-retries-connected,
+  crash-mid-ingest-loses-nothing, and outage-pending-then-restored (#2048). Gate queue auto and
+  merge now wake only from posted PR comments carrying <!-- ppma-gate:evaluate -->; edits and
+  deletions start no run (#2150). test_a_moved_reminder_follows_the_commitment captures Friday
+  before the move request and accepts both Friday readings, pending a fresh make live run (#2154).
+  ci_weekly_proof.main() returns zero after publishing valid FAIL/BLOCKED observations, leaving
+  verdicts in proof.json (#2155). core.artifacts.MissionArtifacts.recent matches stored
+  workspace-relative paths then file names, so brief.md resolves beyond recency and update.md does
+  not match date.md (#1388).
+
 - 2026-10-30 — **Since the last nightly** (26 changes, in `docs/status-log.md`): New offline
   scenarios now exist: core-event-integrity (#2047) and connector_entrypoint.py with
   gcal-add-block-verified-upstream and gcal-revoked-grant-add-refused (#2050), plus
@@ -142,18 +154,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   attachment bounds fail closed (#157, #1085). Desktop question windows close after 3 minutes
   (`PPMA_ASK_IDLE_MS`), similar asks offer up to three past answers (#1043, #1045), and Gmail
   reports `app.holder` per thread (#1007).
-
-- 2026-10-21 — **Since the last nightly** (28 changes, in `docs/status-log.md`): With
-  PPMA_WORKERS=on, Workers now have ADR-0041 foundations (#911), dispatch routing (#915),
-  per-mission review (#916), and retire/archive lifecycle (#917); Committer.apply writes
-  workers/track (#912). Surface handling changed: ingest.gate reads a deterministic slice under
-  GATE_SLICE_TOKENS (#950); trims slice at TRIM_SLICE_TOKENS=32k with soft forces and GET
-  /_local/surface?days=N (#953); filters[] can hold noisy events (#952); when ingest.trim times out,
-  core/ingestor/shrink.py retires stalest entries (#835). Refusals persist in ask_refusals and prune
-  to 50 (#559); Read again re-reads all missed events via GET /_local/events/refusals (#902); trust
-  pins survive backend changes (#789, #769); #951 gives Core asks one stable working dir; #739/#954
-  give immediate UI feedback. DispatchResult handoff fields and ppma:engines-changed roster refresh
-  also landed (#914, #934).
 
 ## 3. Read before working
 
