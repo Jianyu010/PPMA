@@ -98,6 +98,7 @@ def evaluate(
     reference: dict[str, Any],
     *,
     authenticate: Callable[[Mapping[str, Any]], bool] | None = None,
+    authenticate_ledger: Callable[[str, Mapping[str, Any], Mapping[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
     """Run the pure consumer with an explicit independent-authenticator stub."""
     return assess_complete_cadence(
@@ -108,6 +109,9 @@ def evaluate(
         measurement=measurement,
         reference=reference,
         authenticate=authenticate,
+        # Only a synthetic fixture stub; production must verify an independent
+        # authenticated source inventory for every physical attempt.
+        authenticate_ledger=authenticate_ledger or (lambda _case, _row, _payload: True),
     )
 
 
@@ -332,3 +336,89 @@ def test_higher_is_better_accuracy_threshold_boundaries(
     assert result["complete_cadence"] == verdict
     assert (f"{CASE}:accuracy_score" in result["critical_metrics"]) is critical
     assert result["promotion_authorized"] is False
+
+
+def test_missing_independent_ledger_verifier_blocks_a_complete_self_claim() -> None:
+    required, measurement, reference = fixture()
+    result = assess_complete_cadence(
+        candidate_sha=SHA,
+        run_id=10,
+        attempt=1,
+        required=required,
+        measurement=measurement,
+        reference=reference,
+        authenticate=lambda _: True,
+    )
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "unverified_physical_ledger"
+
+
+def test_independent_ledger_rejects_an_omitted_retry_with_rebalanced_totals() -> None:
+    required, measurement, reference = fixture()
+    # Trusted external inventory includes a failed paid retry. The untrusted
+    # candidate omits it, adjusts its totals and self-asserts completeness.
+    independent = deepcopy(measurement["cases"][CASE]["physical_attempts"])
+    independent.append({**independent[0], "retry": 1, "state": "FAIL"})
+
+    def verify_ledger(case_id: str, row: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+        return (
+            case_id == CASE
+            and payload["source"]["run_id"] == 10
+            and row["physical_attempts"] == independent
+        )
+
+    result = evaluate(
+        required, measurement, reference,
+        authenticate=lambda _: True,
+        authenticate_ledger=verify_ledger,
+    )
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "unverified_physical_ledger"
+
+
+@pytest.mark.parametrize(("name", "tokens", "warn"), [
+    ("output_tokens", 239, True),
+    ("output_tokens", 240, False),
+    ("input_tokens", 200, True),
+])
+def test_sharp_token_drop_requires_completeness_review(
+    name: str, tokens: int, warn: bool
+) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    row["physical_attempts"][0][name] = tokens - 200
+    row["totals"][name] = tokens
+    row["metrics"][name] = tokens
+    reference["cases"][CASE]["metrics"][name] = 300
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    if warn:
+        assert result["complete_cadence"] == "BLOCKED"
+        assert result["reason"] == "token_completeness_review"
+        assert result["completeness_warnings"] == [f"{CASE}:{name}:sharp_drop"]
+    else:
+        assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+        assert result["completeness_warnings"] == []
+    assert result["promotion_authorized"] is False
+
+
+def test_unpaired_token_metric_is_not_silently_ignored() -> None:
+    required, measurement, reference = fixture()
+    measurement["cases"][CASE]["metrics"]["output_tokens"] = 300
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "missing_metric"
+
+
+def test_ledger_verifier_exception_is_redacted() -> None:
+    required, measurement, reference = fixture()
+
+    def broken(_case: str, _row: Mapping[str, Any], _payload: Mapping[str, Any]) -> bool:
+        raise RuntimeError("secret-ledger-credential")
+
+    result = evaluate(
+        required, measurement, reference,
+        authenticate=lambda _: True,
+        authenticate_ledger=broken,
+    )
+    assert result["complete_cadence"] == "BLOCKED"
+    assert "secret-ledger-credential" not in str(result)
