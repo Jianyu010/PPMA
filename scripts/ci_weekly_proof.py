@@ -433,7 +433,9 @@ def inspect(
                 # Include probation failures in the refusal's diagnostic even when no
                 # active case passed. Their failures never authorize a checkpoint.
                 if job_name == "weekly" and not counted_passes:
-                    return block(
+                    # The bounded three-name list prioritizes counted failures, but
+                    # must never conceal a probation hard-invariant failure beyond it.
+                    reason = (
                         "weekly: no counted (active) case passed"
                         + _name_failures(
                             sorted(
@@ -449,6 +451,10 @@ def inspect(
                             )
                         )
                     )
+                    hard_count = sum(bool(item["hard_failures"]) for item in verdicts)
+                    if hard_count:
+                        reason += f"; {hard_count} hard-invariant failure(s)"
+                    return block(reason)
                 # §13.1's promotion matrix: a counted PASS plus *any* hard-invariant failure
                 # allows no checkpoint, and only the failed case's own promotion PR survives.
                 # §8.1 checks the invariants on every case run, so this veto reads all rows,
