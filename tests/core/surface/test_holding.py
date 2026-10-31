@@ -204,6 +204,82 @@ def test_a_release_records_every_attempt_still_in_flight() -> None:
     assert report(gone, "user", causation_id="c1").holder == "user", "no longer PPMA's"
 
 
+def test_a_new_owner_handover_reopens_a_lost_claim_without_granting_ownership() -> None:
+    handed = holding.handed_over(report(None), "request", "r1", now=T0)
+    lost = holding.claim_answered(
+        holding.claimed(handed, "c1", now=T0), "c1", result="lost", event_id="o1", now=T0
+    )
+    assert lost.claim_state == "lost"
+    assert holding.handed_over(lost, "request", "r1", now=T0) == lost
+    renewed = holding.handed_over(lost, "request", "r2", now=T0 + timedelta(minutes=1))
+    assert renewed.claim is None
+    assert renewed.claim_state is None
+    assert renewed.holder == "none"
+    assert renewed.handover == "r2"
+    assert renewed.handover_at == T0 + timedelta(minutes=1)
+    # An old outcome cannot win the replacement claim.
+    assert holding.claim_answered(renewed, "c1", result="won", event_id="late", now=T0) == renewed
+
+
+def test_reopening_a_lost_claim_does_not_erase_a_competing_hard_holder() -> None:
+    other = report(None, "other", who="Lin")
+    lost = holding.claim_answered(
+        holding.claimed(other, "c1", now=T0), "c1", result="lost", event_id="o1", now=T0
+    )
+    renewed = holding.handed_over(lost, "request", "r2", now=T0)
+    assert renewed.holder == "other"
+    assert renewed.who == "Lin"
+    assert renewed.strength == "hard"
+
+
+def test_a_lost_claim_keeps_the_reported_cause_without_inventing_a_competing_holder() -> None:
+    lost = holding.claim_answered(
+        holding.claimed(report(None), "c1", now=T0),
+        "c1",
+        result="lost",
+        event_id="o1",
+        now=T0,
+        failure="GitHub refused the claim (PoolTimeout).",
+    )
+    assert lost.holder == "none"
+    assert lost.claim_failure == "GitHub refused the claim (PoolTimeout)."
+    item = report(None)
+    assert item.claim_failure is None
+    assert report(lost, "none", event_id="refresh").claim_failure == lost.claim_failure
+    assert report(lost, "other", who="Lin", event_id="conflict").claim_failure is None
+    assert holding.claimed(lost, "c2", now=T0).claim_failure is None
+
+
+def test_an_unsettled_attempt_keeps_no_cause() -> None:
+    """#2109: a failed handler proved nothing, so there is no refusal to report."""
+    unsettled = holding.claim_answered(
+        holding.claimed(report(None), "c1", now=T0),
+        "c1",
+        result="unsettled",
+        event_id="o1",
+        now=T0,
+        failure="GitHub is unreachable (PoolTimeout).",
+    )
+    assert unsettled.claim_failure is None
+    assert unsettled.claim_state is None
+
+
+@pytest.mark.parametrize("state", ["pending", "won"])
+def test_a_new_owner_request_does_not_replace_an_inflight_or_won_claim(state: str) -> None:
+    handed = holding.handed_over(report(None), "request", "r1", now=T0)
+    claimed = holding.claimed(handed, "c1", now=T0)
+    if state == "won":
+        claimed = holding.claim_answered(claimed, "c1", result="won", event_id="o1", now=T0)
+    renewed = holding.handed_over(claimed, "request", "r2", now=T0)
+    if state == "won":
+        assert renewed == claimed
+    else:
+        assert renewed.claim == claimed.claim
+        assert renewed.claim_state == "pending"
+        assert renewed.handover == "r2"
+        assert renewed.claim_handover == "r1"
+
+
 def test_only_the_core_or_the_entrys_own_app_sets_a_holder() -> None:
     entries: Entries = {}
     code = Actor(event_id="e1", at=T0, source_app="code", user=False)
@@ -365,3 +441,105 @@ def test_the_note_tells_the_model_it_may_take_work_handed_over_to_it() -> None:
     assert "only when it holds it" in hold_note("user", "hard", handed_over=False)
     assert "only when it holds it" in hold_note("other", "hard", handed_over=True)
     assert "PPMA holds this work" in hold_note("ppma", "hard", handed_over=True)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_handover_during_a_pending_claim_authorizes_one_retry_after_failure(legacy: bool) -> None:
+    first = holding.handed_over(report(None), "request", "r1", now=T0)
+    pending = holding.claimed(first, "c1", now=T0)
+    if legacy:
+        pending = pending.model_copy(update={"claim_handover": None})
+    renewed = holding.handed_over(pending, "request", "r2", now=T0)
+    assert renewed.claim == "c1"
+    failed = holding.claim_answered(renewed, "c1", result="lost", event_id="o1", now=T0)
+    assert failed.claim is None
+    assert failed.claim_state is None
+    assert failed.holder == "none"
+    assert holding.claim_answered(failed, "c1", result="won", event_id="late", now=T0) == failed
+    second = holding.claimed(failed, "c2", now=T0)
+    lost = holding.claim_answered(second, "c2", result="lost", event_id="o2", now=T0)
+    assert lost.claim_state == "lost"
+    assert holding.handed_over(lost, "request", "r2", now=T0) == lost
+
+
+def test_legacy_pending_claim_without_a_new_handover_does_not_retry_itself() -> None:
+    pending = holding.claimed(
+        holding.handed_over(report(None), "request", "r1", now=T0), "c1", now=T0
+    )
+    pending = pending.model_copy(update={"claim_handover": None})
+    failed = holding.claim_answered(pending, "c1", result="lost", event_id="o1", now=T0)
+    assert failed.claim_state == "lost"
+
+
+def test_an_offer_during_a_pending_claim_authorizes_one_replacement_claim() -> None:
+    # A claim issued with no hand-over behind it (``take_open``) remembers ``""`` (#2165 F7).
+    pending = holding.claimed(report(None), "c1", now=T0)
+    assert pending.claim_handover == ""
+    offered = report(pending, "none", offered=True, event_id="e2")
+    assert offered.claim == "c1"
+    assert offered.handover_kind == "offered"
+    refused = holding.claim_answered(offered, "c1", result="lost", event_id="o1", now=T0)
+    assert refused.claim is None
+    assert refused.claim_state is None
+    again = holding.claimed(refused, "c2", now=T0)
+    assert again.claim_handover == "e2"
+    repeated = holding.claim_answered(again, "c2", result="lost", event_id="o2", now=T0)
+    assert repeated.claim_state == "lost", "the same offer never authorizes a second retry"
+
+
+def test_a_later_refusal_without_a_cause_keeps_the_one_the_app_reported() -> None:
+    pending = holding.claimed(report(None), "c1", now=T0)
+    first = holding.claim_answered(
+        pending, "c1", result="lost", event_id="o1", now=T0, failure="GitHub refused it."
+    )
+    assert first.claim_failure == "GitHub refused it."
+    again = holding.claim_answered(first, "c1", result="lost", event_id="o2", now=T0)
+    assert again.claim_failure == "GitHub refused it.", "a silent outcome cannot erase the cause"
+
+
+def test_a_new_offer_after_a_refused_claim_reopens_it_without_granting_ownership() -> None:
+    # The app offering the work again is the invitation the contract promises a retry for
+    # (#2165 F10); the claim itself still has to be won.
+    lost = holding.claim_answered(
+        holding.claimed(report(None), "c1", now=T0), "c1", result="lost", event_id="o1", now=T0
+    )
+    assert lost.claim_state == "lost"
+    offered = report(lost, "none", offered=True, event_id="e2")
+    assert offered.claim is None
+    assert offered.claim_state is None
+    assert offered.handover_kind == "offered"
+    assert offered.holder == "none", "the offer reopens the claim, not the work"
+    assert offered.claim_failure is None
+    refreshed = report(offered, "none", offered=True, event_id="e3")
+    assert refreshed.handover == "e2", "the same offer's refresh is not a new invitation"
+
+
+def test_an_offer_during_a_legacy_pending_claim_still_authorizes_the_replacement() -> None:
+    # A hold written before ``claim_handover`` existed deserializes it as ``None`` (#2165 F11).
+    pending = holding.claimed(report(None), "c1", now=T0).model_copy(
+        update={"claim_handover": None}
+    )
+    offered = report(pending, "none", offered=True, event_id="e2")
+    assert offered.claim_handover == ""
+    refused = holding.claim_answered(offered, "c1", result="lost", event_id="o1", now=T0)
+    assert refused.claim is None
+    assert refused.claim_state is None
+
+
+def test_an_unsettled_claim_keeps_its_handover_and_takes_a_newer_one() -> None:
+    # An attempt the app never settled is still possibly in force (#2165 F12): a plain refresh
+    # must not wipe the hand-over it was issued with, and an owner instruction that arrives
+    # while it is unresolved is one more invitation, exactly as during a pending claim.
+    unsettled = holding.claim_answered(
+        holding.claimed(report(None), "c1", now=T0), "c1", result="unsettled", event_id="o1", now=T0
+    )
+    assert unsettled.claim_state is None
+    assert unsettled.claim_handover == ""
+    refreshed = report(unsettled, "ppma", event_id="e2")
+    assert refreshed.claim_handover == ""
+    renewed = holding.handed_over(refreshed, "request", "r2", now=T0)
+    assert renewed.claim == "c1"
+    assert renewed.handover == "r2"
+    refused = holding.claim_answered(renewed, "c1", result="lost", event_id="o2", now=T0)
+    assert refused.claim is None
+    assert refused.claim_state is None

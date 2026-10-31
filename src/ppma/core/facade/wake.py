@@ -68,6 +68,7 @@ from ppma.core.decisions import (
     DispatchRequest,
 )
 from ppma.core.facade.commits import Commit, decision, decision_kind
+from ppma.core.facade.dispatch_feedback import queued_commands
 from ppma.core.facade.turns import recent_turns
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.load import load_labeller
@@ -895,9 +896,13 @@ class Wake:
             basis = (*basis, BasisRef("phase", FAST))
 
         mission_sends = False
+        prepared_commands = issued.commands
 
         async def build(version: int) -> ActivationDecision:
             nonlocal filter_result, mission_sends, issued
+            # A CAS retry re-routes against fresh state; do not reuse an earlier attempt's
+            # queue notice if that Worker became idle before this build.
+            issued = replace(issued, commands=prepared_commands)
             if await self._relied_on_changed(space, snapshot, proposal.work):
                 raise ReliedOnChanged
             if await self._entry_appeared(space, entries_before, entry_words):
@@ -995,6 +1000,10 @@ class Wake:
                 run = routed.request if routed.run else None
                 if not routed.run:
                     waiting = f" — the mission waits for the one running on {routed.key}"
+                    issued = replace(
+                        issued,
+                        commands=queued_commands(issued.commands, dispatch, routed.waiting_for),
+                    )
             if (phase == FAST or already) and issued.commands:
                 deltas.extend(
                     receipts.deltas(

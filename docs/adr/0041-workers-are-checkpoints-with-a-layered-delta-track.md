@@ -199,11 +199,14 @@ is asked. When the Commander decides a DISPATCH:
    A live Worker with that key in a **different** partition is never used as it is: it is reset
    into the dispatch's partition first (point 7). An archived Worker with that key is revived
    (point 8), and is reset rather than compacted if its stored partition differs.
-2. **A unique skeleton link.** Otherwise, if the waking event's skeleton links reach exactly one
+2. **A unique skeleton link.** Otherwise, if the waking event's `about` links reach exactly one
    live Worker's work, and that Worker's partition is the dispatch's, that Worker is used. Links
    that reach two or more Workers are a conflict, and a single link to a Worker in another
    partition does not count: both go fresh. A link never resets or re-partitions a Worker; only an
    exact key does (rule 1).
+   Other relation types remain context, not work identity (#2165): a failure that `contradicts`
+   a broad goal or supplies evidence about it must not queue an independent retry on that
+   goal's Worker. Exact-key work remains serialized even when its execution is unconfirmed.
 3. **Fresh.** Otherwise the mission starts fresh. If the dispatch names a work ID that no live or
    archived Worker holds, a new Worker is created for it, with a base rendered now and the current
    sequence number as its watermark (as at a compaction, point 6); with no work

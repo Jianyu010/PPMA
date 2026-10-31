@@ -567,7 +567,7 @@ modules and their record shapes; its §12 lists where the code deviates from the
   its exact key (`DispatchRequest.work`, derived from its bound entries by `workers/bound.py`,
   never by a model) and a mission returns `report_for_worker`, `handoff_note` and
   `handoff_applied` on `DispatchResult` (#914). Routing (`core/workers/route.py`, #915), in
-  the DISPATCH decision's own commit: the exact work key, else a unique link from the bound
+  the DISPATCH decision's own commit: the exact work key, else a unique `about` link from the bound
   entries one hop out (two, or one in another partition, is a conflict and goes fresh), else
   fresh; a work key with no Worker creates one with a base of the external entries linked to
   the work plus one hop (the whole surface when it is within 2× of that), filtered by the

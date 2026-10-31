@@ -414,6 +414,46 @@ async def _lost_noted(app: Any) -> bool:
     return any("was not won" in note for note in await _holds(app))
 
 
+async def _claim_state(app: Any) -> str | None:
+    state = (await _commitment(app))["hold"]["claim_state"]
+    return str(state) if state is not None else None
+
+
+@pytest.mark.anyio
+async def test_a_lost_claim_is_not_reclaimed_by_a_model_proposal(tmp_path: Path) -> None:
+    def claim_unless_answer(request: AskRequest) -> dict[str, Any]:
+        if "answer" in v0.block(request, "WOKE_BY")["kinds"]:
+            return v0.SILENT_DECIDE
+        claim = {**_fix(), "type": CLAIM, "args": {"work": WORK}}
+        return v0.decide([claim, _fix()])
+
+    agent = _agent(claim_unless_answer)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await open_work(app)
+        first = await _claim_of(app)
+        await post(app, v0.outcome(first, status="rejected", app="code"))
+
+        async def lost() -> bool:
+            return await _claim_state(app) == "lost"
+
+        await v0.wait_for(lost)
+        assert (await _types(app)).count(CLAIM) == 1
+        # An ordinary wake proposes the claim again; the loss refuses it until a handover.
+        await post(app, opened())
+        assert (await _types(app)).count(CLAIM) == 1, "a lost claim is not re-claimed"
+        assert FIX not in await _types(app)
+        # A fresh owner instruction may claim again, always short of execution.
+        await post(
+            app,
+            v0.event("user.request", app="code", payload={"text": f"Please take {WORK} again"}),
+        )
+        claims = [m for m in await _commands(app) if m.type == CLAIM]
+        assert len(claims) == 2
+        assert claims[-1].id != first.id
+        assert FIX not in await _types(app)
+
+
 @pytest.mark.anyio
 async def test_an_unconfirmed_claim_is_not_recorded_as_a_lost_one(tmp_path: Path) -> None:
     """#2109: a claim whose outcome the app could not report has not been lost by anybody.
@@ -444,6 +484,42 @@ async def test_an_unconfirmed_claim_is_not_recorded_as_a_lost_one(tmp_path: Path
         assert hold["claim"] == claim.id, "the app settled which claim is in force"
         assert hold["claim_state"] == "won"
         assert FIX in await _types(app), "the settled claim lets the work proceed"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reference", [WORK, "#7"])
+async def test_a_new_owner_request_reopens_a_lost_claim_but_grants_no_ownership(
+    tmp_path: Path, reference: str
+) -> None:
+    """#2165: a refused claim keeps its cause; a fresh owner instruction claims again."""
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await open_work(app)
+        first = await _claim_of(app)
+        refused = v0.outcome(first, status="rejected", app="code")
+        refused = refused.model_copy(
+            update={"payload": {**refused.payload, "detail": "GitHub refused the claim."}}
+        )
+        await post(app, refused)
+        await v0.wait_for(lambda: _lost_noted(app))
+        hold = (await _commitment(app))["hold"]
+        assert hold["claim_failure"] == "GitHub refused the claim."
+        assert (await _types(app)).count(CLAIM) == 1
+        assert FIX not in await _types(app)
+        await post(
+            app,
+            v0.event(
+                "user.request", app="code", payload={"text": f"Please take {reference} again"}
+            ),
+        )
+        claims = [m for m in await _commands(app) if m.type == CLAIM]
+        assert len(claims) == 2
+        assert claims[-1].id != first.id
+        assert FIX not in await _types(app), "renewed handover is not successful ownership"
+        await post(app, v0.outcome(claims[-1], app="code"))
+        assert FIX in await _types(app)
+        assert (await _commitment(app))["hold"]["claim_failure"] is None
 
 
 @pytest.mark.anyio

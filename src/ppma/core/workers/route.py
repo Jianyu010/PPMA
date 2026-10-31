@@ -37,7 +37,7 @@ from ppma.core import records
 from ppma.core.decisions import Delta, DispatchRequest
 from ppma.core.flow.labels import Labeller, entry_sources
 from ppma.core.surface import Entries
-from ppma.core.surface.entry import Entry, EventSource
+from ppma.core.surface.entry import Entry, EventSource, LinkKind
 from ppma.core.surface.identity import WORK_FIELD
 from ppma.core.surface.render import estimate_tokens, render_surface, split
 from ppma.core.workers.compact import (
@@ -93,6 +93,8 @@ class Routed:
     """``False``: the Worker is busy, the input waits on it, and no mission starts now."""
     request: DispatchRequest | None = None
     """The dispatch as it runs, its ``work`` set to the Worker it runs on."""
+    waiting_for: str | None = None
+    """The recorded dispatch whose execution/review keeps this input queued."""
 
 
 def partition_for(
@@ -144,14 +146,21 @@ def _labels(labeller: Labeller, sources: Iterable[EventSource]) -> tuple[Sensiti
     return tuple(Sensitivity(label) for label in labeller.sensitivity(sources))
 
 
-def _neighbours(entries: Entries, ids: Iterable[str]) -> set[str]:
+def _neighbours(entries: Entries, ids: Iterable[str], *, routing: bool = False) -> set[str]:
     """``ids`` plus every entry one link away, in either direction."""
     start = {entry_id for entry_id in ids if entry_id in entries}
     found = set(start)
     for entry_id in start:
-        found.update(link.to for link in entries[entry_id].links if link.to in entries)
+        found.update(
+            link.to
+            for link in entries[entry_id].links
+            if link.to in entries and (not routing or link.kind is LinkKind.ABOUT)
+        )
     for entry in entries.values():
-        if any(link.to in start for link in entry.links):
+        if any(
+            link.to in start and (not routing or link.kind is LinkKind.ABOUT)
+            for link in entry.links
+        ):
             found.add(entry.entry_id)
     return found
 
@@ -425,7 +434,11 @@ async def _route(
         worker = live.get(request.work)
         key = request.work
     else:
-        reached = _keys_of(entries, _neighbours(entries, (*bound, *woke))) & live.keys()
+        # A failure can contradict a broad goal without being the same work. Only ABOUT
+        # expresses work affinity; other relations still inform the rendered base.
+        reached = (
+            _keys_of(entries, _neighbours(entries, (*bound, *woke), routing=True)) & live.keys()
+        )
         same = [key for key in reached if same_scope(live[key].partition, scope)]
         if len(reached) == 1 and len(same) == 1:
             rule, key, worker = "link", same[0], live[same[0]]
@@ -467,7 +480,13 @@ async def _route(
                 "owed": owed,
             }
         )
-        return Routed(rule=rule, key=key, deltas=(worker_delta(waiting),), run=False)
+        return Routed(
+            rule=rule,
+            key=key,
+            deltas=(worker_delta(waiting),),
+            run=False,
+            waiting_for=worker.running,
+        )
     stats: Delta | None = None
     created = False
     if worker is None:
