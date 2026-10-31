@@ -28,7 +28,8 @@ def _steps() -> dict[str, dict[str, Any]]:
 def test_the_deterministic_cases_run_on_a_pull_request_only() -> None:
     # A push to main and the nightly's `workflow_call` reuse already run `check`, and the cadence
     # fake lanes run on main's own tree: this job is the PR's own evidence.
-    parsed = _ci()
+    # `on:` parses as the boolean `True`, so the mapping's keys are not all strings.
+    parsed = cast(dict[Any, Any], _ci())
     assert list(parsed[True]) == ["pull_request"]
     assert set(parsed[True]["pull_request"]["types"]) == {
         "opened",
