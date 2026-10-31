@@ -358,17 +358,16 @@ def test_checked_in_mapping_covers_every_scenario_and_most_anchors() -> None:
     assert len(mapping.entries) >= len(entries)
     assert len(digest) == 64
     # An anchor protects a scenario's place in the night, so every scenario the nightly can
-    # reach has one. Reachability here mirrors `applicable_rows(tier="nightly")`: the scenario
-    # is active, and it still has a case that is neither retired nor quarantined and is due at
-    # nightly. A weekly-only scenario (#2048's runtime edges) is never reached, so it carries
-    # no anchor; its protection is the weekly floor. Both sets are read from that same slice,
-    # so an anchor on a case the night never runs cannot stand in for a missing one.
+    # reach has one. "Reach" is the selector's own slice, not a re-derivation: the rows a
+    # nightly selects from (`applicable_rows`, which drops non-active scenarios, retired and
+    # quarantined cases, wrong platform, backend and a GUI case with no browser) and the cases
+    # the runner can really execute. A weekly-only scenario (#2048's runtime edges) is never
+    # in that slice, so it carries no anchor; its protection is the weekly floor.
+    rows = ci_scenario_select.applicable_rows(
+        entries, tier="nightly", platform="linux", backend="openai-compat", gui=False
+    )
     reachable = [
-        (scenario, case)
-        for scenario, cases in entries
-        if scenario.status == "active"
-        for case, _ in cases
-        if case.tier == "nightly" and case.status not in ("retired", "quarantined")
+        (scenario, case) for scenario, case, _ in rows if ci_scenario_select._executable(case)
     ]
     anchored = {scenario.id for scenario, case in reachable if case.anchor}
     assert {scenario.id for scenario, _ in reachable} <= anchored
