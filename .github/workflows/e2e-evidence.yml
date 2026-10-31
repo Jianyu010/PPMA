@@ -128,7 +128,9 @@ jobs:
           set -euo pipefail
           cd "$SOURCE"
           python_version=$(tr -d '\r\n ' < .python-version)
-          uv python install "$python_version"
+          # The interpreter comes over the same link, so it is bounded too: an unbounded bootstrap
+          # would eat the retry's share of the cap (#1284).
+          timeout --kill-after=30 300 uv python install "$python_version"
           # The pool has several runners and uv's wheel cache is per-runner, so a night that lands
           # on a cold one pays for every wheel over a link that keeps dropping response bodies.
           # Each attempt is bounded, so the retry always gets its turn instead of the step's own

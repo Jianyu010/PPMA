@@ -1,10 +1,13 @@
 """The Stage-B executor stays trusted-main, cold-startable, bounded and non-mutating (#988)."""
 
+import re
 from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/e2e-evidence.yml"
+RE_BOUNDED = re.compile(r"timeout --kill-after=(\d+) (\d+)")
+RE_PAUSE = re.compile(r'if \[ "\$attempt" -lt 2 \]; then sleep (\d+)')
 
 
 def test_workflow_is_only_callable_from_trusted_main_nightly() -> None:
@@ -128,13 +131,22 @@ def test_uv_fetch_has_bounded_per_request_headroom() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     evidence = jobs["evidence"]
     assert evidence["env"]["UV_HTTP_TIMEOUT"] == "120"
-    install = next(step for step in evidence["steps"] if step.get("id") == "install")
-    # Two bounded attempts plus the pause between them must fit inside the step's own cap (#1284).
-    # 2 * (20m + 30s SIGKILL grace) + 15s retry pause + 5m Python bootstrap.
-    assert install["timeout-minutes"] * 60 >= 2 * (1200 + 30) + 15 + 5 * 60
-    # The job must also leave time for the 155m evidence step and always() receipts.
-    route = next(step for step in evidence["steps"] if step.get("id") == "evidence")
+    steps = evidence["steps"]
+    install = next(step for step in steps if step.get("id") == "install")
+    # The budgets are derived from what the step actually runs, never pinned here: the bootstrap
+    # and each sync attempt are bounded, with a SIGKILL grace and a pause between attempts (#1284).
+    bounds = [(int(g), int(s)) for g, s in RE_BOUNDED.findall(install["run"])]
+    assert len(bounds) == 2, "the Python bootstrap and each sync attempt are bounded"
+    attempt = max(seconds for _, seconds in bounds)
+    bootstrap = min(seconds for _, seconds in bounds)
+    grace = max(each for each, _ in bounds)
+    pause = int(RE_PAUSE.search(install["run"])[1])
+    worst = 2 * (attempt + grace) + pause + bootstrap + grace
+    assert install["timeout-minutes"] * 60 >= worst
+    # The job must fit every step before the install, the install, and the bounded evidence run.
+    route = next(step for step in steps if step.get("id") == "evidence")
+    before = sum(step.get("timeout-minutes") or 0 for step in steps[: steps.index(install)])
     assert evidence["timeout-minutes"] >= (
-        install["timeout-minutes"] + route["timeout-minutes"] + 15
+        before + install["timeout-minutes"] + route["timeout-minutes"]
     )
     assert install["continue-on-error"] is True  # receipt remains BLOCKED on exhaustion
