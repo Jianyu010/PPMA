@@ -372,13 +372,12 @@ class WeeklyProofTests(unittest.TestCase):
         receipt = next(
             step["run"]
             for step in workflow["jobs"]["weekly"]["steps"]
-            if step.get("name")
-            == "Write redacted SHA-bound execution receipt"
+            if step.get("name") == "Write redacted SHA-bound execution receipt"
         )
         assert "def seconds(value):" in receipt
         assert 'seconds(cause["wall_seconds"])' in receipt
         assert 'seconds(cause["cpu_active_seconds"])' in receipt
-        assert '0 <= value < 10000000' in receipt
+        assert "0 <= value < 10000000" in receipt
 
     def test_an_empty_or_truncated_lane_is_never_a_complete_observation(self) -> None:
         """F1: missing rows are missing evidence, not a vacuous ``all()`` pass."""
