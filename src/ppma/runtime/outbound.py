@@ -153,6 +153,7 @@ class OutboundDelivery:
                 if (
                     existing.promotion is PromotionState.PENDING
                     and self._promotion_policy(existing.target) is PromotionPolicy.AUTO
+                    and isinstance(adapter, PromotableDelivery)
                 ):
                     # An auto promotion that never committed (a crash between the delivery and
                     # its activation) is finished by the next confirmed request.
@@ -244,6 +245,15 @@ class OutboundDelivery:
                 # with an unusual revision writes a record that still parses (#2211 review F3).
                 kind = _recorded_kind(withheld)
                 withheld_url = (withheld.url or receipt.url) if withheld is not None else None
+                promotion = _withheld_promotion(withheld if kind else None, policy)
+                promotion_error = None
+                if promotion is PromotionState.PENDING and not isinstance(
+                    adapter, PromotableDelivery
+                ):
+                    # A target that withholds but cannot activate is a wiring fault, recorded
+                    # rather than raised out of a delivery that already succeeded (#2211 F5).
+                    promotion = PromotionState.FAILED
+                    promotion_error = f"the {adapter.name} target cannot activate what it published"
                 updated = record.model_copy(
                     update={
                         "state": DeliveryState.SUCCEEDED,
@@ -252,11 +262,11 @@ class OutboundDelivery:
                         "error": None,
                         "retryable": False,
                         "updated_at": self._clock(),
-                        "promotion": _withheld_promotion(withheld if kind else None, policy),
+                        "promotion": promotion,
                         "promotion_kind": kind,
                         "promotion_head": _recorded_head(withheld),
                         "promotion_url": withheld_url if kind else None,
-                        "promotion_error": None,
+                        "promotion_error": promotion_error,
                         "promotion_at": None,
                     }
                 )
@@ -669,18 +679,25 @@ def _withheld_promotion(withheld: Withheld | None, policy: PromotionPolicy) -> P
 
 
 def _recorded_kind(withheld: Withheld | None) -> str | None:
-    """The target's word for its withheld state, bounded to what the record holds."""
+    """The target's word for its withheld state, if the record can hold it whole."""
     if withheld is None:
         return None
-    return withheld.kind.strip()[:MAX_PROMOTION_KIND_CHARS] or None
+    kind = withheld.kind.strip()
+    return kind if kind and len(kind) <= MAX_PROMOTION_KIND_CHARS else None
 
 
 def _recorded_head(withheld: Withheld | None) -> str | None:
-    """The revision a promotion binds: one opaque token, or nothing a promotion can verify."""
+    """The revision a promotion binds: one opaque token, or nothing a promotion can verify.
+
+    The whole value is checked before it is bounded, so a revision too long for the record falls
+    back to the published commit instead of being truncated into a different head (#2211 F4).
+    """
     if withheld is None or not withheld.expected_head:
         return None
-    revision = withheld.expected_head.strip()[:MAX_PROMOTION_HEAD_CHARS]
-    return revision if _REVISION.fullmatch(revision) else None
+    revision = withheld.expected_head.strip()
+    if len(revision) > MAX_PROMOTION_HEAD_CHARS or not _REVISION.fullmatch(revision):
+        return None
+    return revision
 
 
 def _lock_target(target: str) -> str:

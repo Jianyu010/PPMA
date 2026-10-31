@@ -48,10 +48,11 @@ policy and record).
    opaque revision token — a commit, a version, a document revision — not a SHA, so a target
    without git binds what it published. `promotion_url` is the `Withheld.url` the target named,
    falling back to the receipt's URL, and it is what the promotion addresses. Values a target
-   reports are bounded to what the record holds, and every commit re-validates the record: a
-   target's own revision must never write a record `list()` then skips. A promotion failure
-   leaves the delivery `succeeded`: the artifact is published either way, and a retry is a
-   promotion, not a second delivery.
+   reports are bounded to what the record holds — the whole value is checked before it is
+   bounded, so nothing is truncated into a different revision — and every commit re-validates the
+   record: a target's own revision must never write a record `list()` then skips. A promotion
+   failure leaves the delivery `succeeded`: the artifact is published either way, and a retry is
+   a promotion, not a second delivery.
 
 4. **The order is delivery commit → activation.** The Runtime commits the succeeded delivery
    (and its pending or skipped promotion) first, then, under `auto`, calls the target. A crash
@@ -65,7 +66,9 @@ policy and record).
    `POST /_local/deliveries/{id}/promote` (loopback, owner-authenticated) activates a `pending`
    or `failed` promotion; it is idempotent per delivery and never promotes a different head than
    the recorded `promotion_head`. A `skipped` (`never`) record refuses the route. A target that
-   cannot activate what it published is a typed refusal.
+   cannot activate what it published is a typed refusal on that route; under `auto` the same fact
+   is recorded as a `failed` promotion with its reason, never raised out of a delivery that has
+   already succeeded.
 
 6. **GitHub binds the promotion to the published head and verifies by read-back.**
    The target refuses a URL outside the target's repository, a kind other than `draft`, or a

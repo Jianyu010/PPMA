@@ -20,6 +20,7 @@ from ppma.core import records
 from ppma.core.artifacts import MissionArtifacts
 from ppma.core.commit import MissionCommitted
 from ppma.core.delivery import (
+    MAX_PROMOTION_HEAD_CHARS,
     DeliveryRecord,
     DeliveryState,
     PromotionState,
@@ -665,3 +666,29 @@ async def test_a_withheld_publication_without_a_kind_is_not_promotable() -> None
     assert record.promotion_kind is None
     with pytest.raises(ValueError, match="nothing withheld"):
         await wired.service.promote(_SPACE, record.delivery_id)
+
+
+@pytest.mark.anyio
+async def test_a_revision_longer_than_the_record_can_hold_falls_back_to_the_commit() -> None:
+    """The whole revision is checked before it is bounded, never truncated (#2211 F4)."""
+    target = _Target(
+        withheld=Withheld(kind="draft", expected_head="v" + "1" * MAX_PROMOTION_HEAD_CHARS)
+    )
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    assert record.promotion_head is None
+    await wired.service.promote(_SPACE, record.delivery_id)
+    assert target.promotions[0].expected_head == record.commit
+
+
+@pytest.mark.anyio
+async def test_a_withholding_target_that_cannot_activate_is_recorded_not_raised() -> None:
+    """A confirmed delivery that published answers with its record, never a refusal (#2211 F5)."""
+    wired = _Wired(delivery_target=_PlainTarget(), promotions={"github": PromotionPolicy.AUTO})
+    record = await wired.request()
+
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.promotion is PromotionState.FAILED
+    assert "cannot activate" in (record.promotion_error or "")
+    assert (await wired.request()).promotion is PromotionState.FAILED
