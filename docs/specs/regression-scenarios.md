@@ -998,6 +998,18 @@ described here cannot establish full cadence assurance. No workflow is changed b
   are the only cadence fake jobs that run `backends: [fake]` cases, and the live jobs never
   select them (§7.1). Each fake job's verdict is part of its cadence's: a red fake job is a red
   nightly (no patch tag), a red weekly (no rollback tag) or a red biweekly row.
+- **PR CI executes the deterministic half of the reservoir** (`scenarios.yml`'s `scenarios-fake`,
+  #2202): every non-draft PR runs `python -m tests.scenarios run --tier biweekly --agent fake
+  --agent-model fake --backend fake --platform linux --max-calls 0` and uploads its
+  `scenario-execution.json`. A broken setup, step or predicate then fails the PR that wrote it
+  instead of the next night's or week's fake lane. Every applicable fake-only case runs (the
+  `ui: web` ones still need `--gui`), not only the cases the diff touches: a changed product path
+  can break a case the PR never edited, and the row makes no model call and no network call (§1,
+  invariant 12). The job is **advisory** — not in
+  `REQUIRED_CHECKS` — until it has run green on real PRs; §11.1's offline checks stay the only
+  scenario obligation a PR must satisfy. It owns a workflow of its own rather than sitting in
+  `ci.yml`: gate-queue fails `merge-gate` on a watched workflow that ends without success, so a
+  red case inside `CI` would block an unrelated PR and delay the gate until the job finished.
 - **The GUI fake lane is separate from those fake jobs** (#1293 D7): `nightly.yml`'s `gui-fake`
   job calls `gui-report.yml` with `soft_fail: true`, and that workflow runs
   `python -m tests.scenarios run --tier weekly --backend fake --agent fake --agent-model fake

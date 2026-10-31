@@ -36,7 +36,10 @@ def test_tier_one_stages_have_their_own_pools() -> None:
 
 
 def test_no_other_job_joins_a_cn_pool() -> None:
-    moved = {"ci.yml": {"check"}, "hygiene.yml": {"hygiene"}}
+    # `scenarios-fake` (#2202) is tier 1's deterministic scenario run: it fetches the same PR tree
+    # as `check`, makes no model call, and stays advisory (never a required check). It keeps its
+    # own workflow so a failing run cannot revoke the gate that watches `CI`.
+    moved = {"ci.yml": {"check"}, "hygiene.yml": {"hygiene"}, "scenarios.yml": {"scenarios-fake"}}
     # Amendment 17 (#1553): the GUI browser lane is the one exception, and
     # `test_the_gui_lane_on_a_cn_pool_stays_main_only_and_read_only` pins its boundary.
     moved["gui-report.yml"] = {"admission", "report"}

@@ -3,6 +3,9 @@
 # (workflow_call). One step per target so the first failing check is obvious; a failure skips all
 # following checks to save CI runner time. PR hygiene is .github/workflows/hygiene.yml;
 # the `ready` label and `merge-gate` are .github/workflows/gate.yml and gate-queue.yml.
+#
+# The reservoir's deterministic cases run on a PR in scenarios.yml (#2202), not here: gate-queue
+# revokes the gate on a failing CI run, and that job is advisory.
 name: CI
 
 on:
@@ -168,3 +171,4 @@ jobs:
           ${{ success() && steps.sync.outcome == 'success'
           && steps.tags.outcome == 'success' }}
         run: make contracts-breaking BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"
+
