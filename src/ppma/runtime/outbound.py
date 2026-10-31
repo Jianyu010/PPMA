@@ -269,7 +269,7 @@ class OutboundDelivery:
                         "updated_at": self._clock(),
                         "promotion": promotion,
                         "promotion_kind": kind,
-                        "promotion_head": _recorded_head(withheld),
+                        "promotion_head": _recorded_head(withheld) if kind else None,
                         "promotion_url": withheld_url if kind else None,
                         "promotion_error": promotion_error,
                         "promotion_at": None,

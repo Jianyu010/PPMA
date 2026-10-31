@@ -124,6 +124,14 @@ def test_only_a_succeeded_delivery_carries_a_promotion() -> None:
         _record(promotion=PromotionState.PENDING)
 
 
+def test_nothing_withheld_names_no_kind_head_or_url() -> None:
+    """`none` and a binding cannot both be on one record (#2211 F10)."""
+    with pytest.raises(ValidationError, match="only a withheld publication carries"):
+        _record(**_SUCCEEDED, promotion_head="b" * 40)
+    with pytest.raises(ValidationError, match="only a withheld publication carries"):
+        _record(**_SUCCEEDED, promotion_kind="draft")
+
+
 def test_a_promotion_state_names_its_evidence() -> None:
     with pytest.raises(ValidationError, match="needs the time it was promoted"):
         _record(**_SUCCEEDED, promotion=PromotionState.PROMOTED)

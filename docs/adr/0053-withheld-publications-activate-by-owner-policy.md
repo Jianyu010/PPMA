@@ -56,7 +56,9 @@ policy and record).
    receipt whose URL the record cannot hold is recorded as a failed delivery with that reason,
    never raised from a delivery that has already been published, and a revision too long for the
    record is simply left off it. A promotion failure leaves the delivery `succeeded`: the
-   artifact is published either way, and a retry is a promotion, not a second delivery.
+   artifact is published either way, and a retry is a promotion, not a second delivery. The
+   record says one thing: `none` carries no kind, head or URL, and the record validator refuses
+   that combination, so a reader can never take a binding out of an active publication.
 
 4. **The order is delivery commit → activation.** The Runtime commits the succeeded delivery
    (and its pending or skipped promotion) first, then, under `auto`, calls the target. A crash

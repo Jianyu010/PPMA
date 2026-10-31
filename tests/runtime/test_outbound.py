@@ -700,6 +700,19 @@ async def test_a_withheld_publication_without_a_kind_is_not_promotable() -> None
 
 
 @pytest.mark.anyio
+async def test_an_unusable_kind_records_no_part_of_a_promotion() -> None:
+    """State, kind, head and URL agree: `none` names nothing (#2211 F10)."""
+    target = _Target(withheld=Withheld(kind="   ", expected_head="c" * 40))
+    wired = _Wired(target=target)
+    record = await wired.request()
+
+    assert record.state is DeliveryState.SUCCEEDED
+    assert record.promotion is PromotionState.NONE
+    assert record.promotion_head is None
+    assert record.promotion_url is None
+
+
+@pytest.mark.anyio
 async def test_a_revision_longer_than_the_record_can_hold_falls_back_to_the_commit() -> None:
     """The whole revision is checked before it is bounded, never truncated (#2211 F4)."""
     target = _Target(

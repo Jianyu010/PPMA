@@ -145,6 +145,10 @@ class DeliveryRecord(BaseModel):
             raise ValueError("only a succeeded delivery carries a URL or commit")
         if self.promotion is not PromotionState.NONE and self.state is not DeliveryState.SUCCEEDED:
             raise ValueError("only a succeeded delivery can carry a promotion")
+        if self.promotion is PromotionState.NONE and (
+            self.promotion_kind or self.promotion_head or self.promotion_url
+        ):
+            raise ValueError("only a withheld publication carries its kind, head or URL")
         if self.promotion is PromotionState.PROMOTED and self.promotion_at is None:
             raise ValueError("a promoted delivery needs the time it was promoted")
         if self.promotion is PromotionState.FAILED and not self.promotion_error:
