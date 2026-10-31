@@ -11,9 +11,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 from ppma_bridge.sdk.login import LoginAgent, LoginError
 
 from ppma_code import config, login, windows_login
+from ppma_code.github import GitHub
 
 
 def test_missing_windows_startup_command_is_reported_as_unavailable(
@@ -132,7 +134,20 @@ def test_the_agent_serves_the_saved_repos_without_naming_them(tmp_path: Path) ->
 
 def test_the_connector_installs_support_for_the_socks_proxy_it_preserves() -> None:
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
-    assert "httpx[socks]>=0.27" in project["project"]["dependencies"]
+    requirements = [Requirement(item) for item in project["project"]["dependencies"]]
+    assert any(req.name == "httpx" and "socks" in req.extras for req in requirements)
+
+
+@pytest.mark.anyio
+async def test_the_github_client_constructs_with_a_preserved_socks_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("all_proxy", "socks5://127.0.0.1:7897")
+    monkeypatch.setenv("ALL_PROXY", "socks5://127.0.0.1:7897")
+    github = GitHub("token")
+    await github.aclose()
 
 
 def test_turn_on_refuses_without_saved_repos(tmp_path: Path) -> None:
