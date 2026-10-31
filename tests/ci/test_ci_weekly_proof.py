@@ -365,10 +365,10 @@ class WeeklyProofTests(unittest.TestCase):
 
     def test_weekly_failure_summary_includes_bounded_timing(self) -> None:
         """The operator can distinguish a timeout from a quick assertion failure."""
-        workflow = yaml.safe_load(
-            (Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml")
-            .read_text(encoding="utf-8")
+        workflow_path = (
+            Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
         )
+        workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
         receipt = next(
             step["run"]
             for step in workflow["jobs"]["weekly"]["steps"]
