@@ -343,6 +343,119 @@ class WeeklyProofTests(unittest.TestCase):
                 assert report["reason"] == reason
                 assert report["pass_rate"] is None
 
+    def test_probation_hard_failure_is_named_when_no_active_case_passes(self) -> None:
+        """#1922: an uncounted hard failure must not disappear behind the active-case veto."""
+        gh = MockGH()
+
+        def change(payload: dict[str, Any]) -> dict[str, Any]:
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            live["cases"] = [dict(row, counts=False) for row in live["cases"]]
+            live["cases"][4].update(state="FAIL", hard_invariant_failed=True)
+            live.update(counted_cases=0, counted_passes=0, pass_rate=None, pass_rate_warning=False)
+            return payload
+
+        self.mutate(gh, "weekly", change)
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+        assert report["reason"] == (
+            "weekly: no counted (active) case passed"
+            " (apps-sender-receiver-roundtrip/receiver-only 2/3 hard)"
+            "; 1 hard-invariant failure(s)"
+        )
+
+    def test_counted_failure_precedes_three_probation_failures_in_bounded_reason(self) -> None:
+        """F2: a three-name receipt must not hide the active failure behind probation."""
+        gh = MockGH()
+
+        def change(payload: dict[str, Any]) -> dict[str, Any]:
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            rows: list[dict[str, Any]] = []
+            for index in range(3):
+                probation = attempt_rows(
+                    "apps-sender-receiver-roundtrip",
+                    f"probation-{index}",
+                    3,
+                    counts=False,
+                )
+                for row in probation[:2]:
+                    row["state"] = "FAIL"
+                rows.extend(probation)
+            active = attempt_rows(*ACTIVE, 3, counts=True)
+            for row in active[:2]:
+                row["state"] = "FAIL"
+            # Source order puts three probation failures before the only active
+            # failure. The bounded diagnostic must name the active failure first.
+            live["cases"] = [*rows, *active]
+            live.update(
+                planned_attempts=12,
+                observed_calls_used=12,
+                counted_cases=1,
+                counted_passes=0,
+                pass_rate=0.0,
+                pass_rate_warning=True,
+            )
+            return payload
+
+        self.mutate(gh, "weekly", change)
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+        assert report["reason"].startswith(
+            "weekly: no counted (active) case passed"
+            " (missions-delegation/real-engine-request-to-review 1/3"
+        )
+
+    def test_probation_hard_failure_survives_bounded_three_name_limit(self) -> None:
+        """F3: a fourth probation hard failure must remain visible in the reason."""
+        gh = MockGH()
+
+        def change(payload: dict[str, Any]) -> dict[str, Any]:
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            rows: list[dict[str, Any]] = []
+            for index in range(3):
+                active = attempt_rows("missions-delegation", f"active-{index}", 3, counts=True)
+                for row in active[:2]:
+                    row["state"] = "FAIL"
+                rows.extend(active)
+            probation = attempt_rows(
+                "apps-sender-receiver-roundtrip", "probation-hard", 3, counts=False
+            )
+            probation[0]["hard_invariant_failed"] = True
+            live["cases"] = [*rows, *probation]
+            live.update(
+                planned_attempts=12,
+                observed_calls_used=12,
+                counted_cases=3,
+                counted_passes=0,
+                pass_rate=0.0,
+                pass_rate_warning=True,
+            )
+            return payload
+
+        self.mutate(gh, "weekly", change)
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+        assert "probation-hard" not in report["reason"]
+        assert report["reason"].endswith("; 1 hard-invariant failure(s)")
+
+    def test_weekly_failure_summary_includes_bounded_timing(self) -> None:
+        """The operator can distinguish a timeout from a quick assertion failure."""
+        workflow_path = (
+            Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
+        )
+        workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        receipt = next(
+            step["run"]
+            for step in workflow["jobs"]["weekly"]["steps"]
+            if step.get("name") == "Write redacted SHA-bound execution receipt"
+        )
+        assert "def seconds(value):" in receipt
+        assert 'seconds(cause["wall_seconds"])' in receipt
+        assert 'seconds(cause["cpu_active_seconds"])' in receipt
+        assert "0 <= value < 10000000" in receipt
+
     def test_an_empty_or_truncated_lane_is_never_a_complete_observation(self) -> None:
         """F1: missing rows are missing evidence, not a vacuous ``all()`` pass."""
 
@@ -419,7 +532,8 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["state"] == "BLOCKED"
         assert report["reason"] == (
             "weekly: no counted (active) case passed"
-            " (missions-delegation/real-engine-request-to-review 2/3)"
+            " (missions-delegation/real-engine-request-to-review 2/3 hard)"
+            "; 1 hard-invariant failure(s)"
         )
 
     def test_a_probation_hard_failure_still_refuses_the_checkpoint(self) -> None:
@@ -437,7 +551,7 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["state"] == "BLOCKED"
         assert report["reason"] == (
             "weekly: a hard invariant failed; no checkpoint"
-            " (apps-sender-receiver-roundtrip/receiver-only 2/3)"
+            " (apps-sender-receiver-roundtrip/receiver-only 2/3 hard)"
         )
 
     def test_a_rate_below_two_thirds_is_reported_with_a_warning(self) -> None:

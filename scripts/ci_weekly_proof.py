@@ -199,7 +199,10 @@ def _name_failures(items: list[dict[str, Any]], *, limit: int = 3) -> str:
     if not items:
         return ""
     names = [
-        f"{item['scenario_id']}/{item['case_id']} {item['passes']}/{item['attempts']}"
+        (
+            f"{item['scenario_id']}/{item['case_id']} {item['passes']}/{item['attempts']}"
+            + (" hard" if item["hard_failures"] else "")
+        )
         for item in items[:limit]
     ]
     if len(items) > limit:
@@ -427,17 +430,28 @@ def inspect(
                 # #1283 D4 / §13: a Weekly PASS needs at least one counted (active) case
                 # that really passed; a probation-only lane runs but never authorizes a
                 # rollback point, and a counted pass carrying a hard failure is no pass.
+                # Include probation failures in the refusal's diagnostic even when no
+                # active case passed. Their failures never authorize a checkpoint.
                 if job_name == "weekly" and not counted_passes:
-                    return block(
-                        "weekly: no counted (active) case passed"
-                        + _name_failures(
-                            [
+                    # The bounded three-name list prioritizes counted failures, but
+                    # must never conceal a probation hard-invariant failure beyond it.
+                    reason = "weekly: no counted (active) case passed" + _name_failures(
+                        sorted(
+                            (
                                 item
-                                for item in counted
+                                for item in verdicts
                                 if item["state"] != "PASS" or item["hard_failures"]
-                            ]
+                            ),
+                            # The receipt is bounded to three names: always show
+                            # the active case that failed the counted-pass bar before
+                            # probation failures, regardless of source row order.
+                            key=lambda item: not item["counts"],
                         )
                     )
+                    hard_count = sum(bool(item["hard_failures"]) for item in verdicts)
+                    if hard_count:
+                        reason += f"; {hard_count} hard-invariant failure(s)"
+                    return block(reason)
                 # §13.1's promotion matrix: a counted PASS plus *any* hard-invariant failure
                 # allows no checkpoint, and only the failed case's own promotion PR survives.
                 # §8.1 checks the invariants on every case run, so this veto reads all rows,
