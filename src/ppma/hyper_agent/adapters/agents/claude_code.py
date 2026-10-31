@@ -337,6 +337,10 @@ class ClaudeCodeAgent:
         # is made for an answer that can no longer arrive. Each call below then takes its own
         # bound from that same deadline, so a shape repair is never handed a fresh one (§20 B11).
         self._limit(request)
+        if request.progress is not None and request.progress.phase is None:
+            # The ask passed this engine's preflight: it is starting even while attachments,
+            # settings and argv are still being prepared, before any transcript exists (F7).
+            request.progress.phase = "starting"
         workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))
         try:
             # File writes are blocking I/O; they run in a worker thread (AGENTS.md §7).
@@ -605,7 +609,7 @@ class _Transcript:
             if progress.tool_results is None:
                 progress.tool_results = 0
             if progress.phase is None:
-                # This engine reports phases; started but no event yet is not "no reporting".
+                # Direct construction outside ask(): still this engine, still no event yet.
                 progress.phase = "starting"
         self.result: Mapping[str, Any] | None = None
         self.reads: dict[str, str] = {}
