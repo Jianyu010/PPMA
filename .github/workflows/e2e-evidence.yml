@@ -41,9 +41,9 @@ jobs:
     # Advisory until Issue/route receipts are validated by Stage C, never a release gate.
     continue-on-error: true
     runs-on: [self-hosted, ppma-gate]
-    # 50m install + 155m bounded evidence + 20m bootstrap/upload/receipt headroom.
+    # 50m install + 155m bounded evidence + bounded uv bootstraps + 20m upload/receipt headroom.
     # Job cap must not truncate the always() failure receipt on a cold runner (#1284).
-    timeout-minutes: 225
+    timeout-minutes: 240
     env:
       # The hp-laptop executor can take more than uv's 30s default per wheel (#988).
       # Remain bounded by the install step's 50-minute timeout.
@@ -105,18 +105,35 @@ jobs:
           rm -f "$RUN_ROOT/tree.tar.gz"
           cmp "$BOOTSTRAP" "$SOURCE/scripts/ci_e2e_evidence.py"
 
-      # This action bootstraps uv when the clean executor has no global installation.
+      # Every other self-hosted lane (check, soak, live) just calls `uv`, so the pool carries it
+      # and using it costs no network at all (#1284, run 41192329529: setup-uv's `latest` lookup
+      # sat on raw.githubusercontent.com for five minutes and then died with `fetch failed`).
       - name: Bootstrap uv
         id: uv
         if: ${{ steps.source.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          command -v uv
+          uv --version
+
+      # Cold-start fallback only. A pinned release skips the `latest` index that
+      # raw.githubusercontent.com serves and this link drops; the archive comes from the
+      # releases mirror instead (#1284).
+      - name: Bootstrap uv when the executor has none
+        id: uv_fetch
+        if: ${{ steps.source.outcome == 'success' && steps.uv.outcome != 'success' }}
+        continue-on-error: true
+        timeout-minutes: 8
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
+          version: "0.13.6"
 
       - name: Install the locked project in this run's isolated environment
         id: install
-        if: ${{ steps.source.outcome == 'success' && steps.uv.outcome == 'success' }}
+        if: ${{ steps.source.outcome == 'success' && (steps.uv.outcome == 'success' || steps.uv_fetch.outcome == 'success') }}
         continue-on-error: true
         # Room for two 20m attempts, 30s kill grace each, 15s pause, and Python bootstrap.
         timeout-minutes: 50
@@ -200,7 +217,7 @@ jobs:
           fi
           if [ '${{ steps.source.outcome }}' != success ]; then
             reason='trusted source fetch or integrity verification failed'
-          elif [ '${{ steps.uv.outcome }}' != success ]; then
+          elif [ '${{ steps.uv.outcome }}' != success ] && [ '${{ steps.uv_fetch.outcome }}' != success ]; then
             reason='uv bootstrap failed on the executor'
           elif [ '${{ steps.install.outcome }}' != success ]; then
             reason='locked isolated installation failed on the executor'

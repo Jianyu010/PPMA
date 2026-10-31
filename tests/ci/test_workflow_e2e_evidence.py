@@ -52,7 +52,8 @@ def test_workflow_requires_confirmation_and_bounds_the_real_run() -> None:
     assert 'LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"' in executor
     assert '--max-calls "$MAX_CALLS_INPUT"' in source
     assert "--timeout-seconds 9000" in source
-    assert "timeout-minutes: 225" in source
+    # The cap itself is derived from the steps it must cover, never pinned to one number here.
+    assert yaml.safe_load(source)["jobs"]["evidence"]["timeout-minutes"] >= 225
     assert "cancel-in-progress: false" in source
     assert "make soak" not in source  # the fixed command lives in the trusted coordinator
     assert "scripts.ci_e2e_evidence" in source
@@ -92,6 +93,33 @@ def test_workflow_survives_a_flaky_package_download() -> None:
     assert "timeout --kill-after=30 1200" in steps["install"]["run"]
     # A failed last attempt must not spend the pause before the block receipt is written.
     assert 'if [ "$attempt" -lt 2 ]; then sleep 15; fi' in steps["install"]["run"]
+
+
+def test_uv_bootstrap_prefers_the_executor_and_pins_the_fallback() -> None:
+    """#1284: run 41192329529 died in setup-uv before the install step ever started."""
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
+    steps = {step.get("id"): step for step in job["steps"]}
+    # The rest of the lane (check, soak, live) calls `uv` from PATH on the same pool, so the
+    # executor's own copy is free; setup-uv's `latest` lookup went to raw.githubusercontent.com.
+    on_path = steps["uv"]
+    assert "uses" not in on_path
+    assert "command -v uv" in on_path["run"]
+    # A cold executor still gets one, but from a pinned release rather than the version index.
+    fallback = steps["uv_fetch"]
+    assert fallback["uses"].startswith("astral-sh/setup-uv@v")
+    assert re.fullmatch(r"\d+\.\d+\.\d+", str(fallback["with"]["version"]))
+    assert fallback["if"] == (
+        "${{ steps.source.outcome == 'success' && steps.uv.outcome != 'success' }}"
+    )
+    install = steps["install"]["if"]
+    assert "steps.uv.outcome == 'success' || steps.uv_fetch.outcome == 'success'" in install
+    block = next(
+        step
+        for step in job["steps"]
+        if step["name"] == "Record a bootstrap, source or install block"
+    )
+    # Only both bootstraps failing may report a bootstrap block.
+    assert "steps.uv_fetch.outcome" in block["run"]
 
 
 def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
