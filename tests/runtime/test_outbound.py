@@ -422,6 +422,19 @@ async def test_preview_does_not_publish_and_binds_the_actual_patch() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_preview_names_the_record_the_confirmation_creates() -> None:
+    """A mixed-case spelling previews the id and target `request` will commit (#2211 F9)."""
+    wired = _Wired()
+    await wired.add_dispatch()
+    preview = await wired.service.preview(_SPACE, _DISPATCH, "GitHub://Owner/Repo", title="Fix")
+    record = await wired.service.request(_SPACE, _DISPATCH, "GitHub://Owner/Repo", title="Fix")
+
+    assert preview["delivery_id"] == record.delivery_id
+    assert preview["target"] == record.target == "github://owner/repo"
+    assert wired.committer.plans[0][0] == "delivery.request"
+
+
+@pytest.mark.anyio
 async def test_a_published_url_does_not_depend_on_retained_patch_bytes() -> None:
     wired = _Wired()
     first = await wired.request()

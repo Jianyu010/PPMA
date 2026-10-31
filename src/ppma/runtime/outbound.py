@@ -375,6 +375,9 @@ class OutboundDelivery:
         receipt_snapshot: Sequence[DeliveryRecord] | None = None,
     ) -> dict[str, Any]:
         """Read the concrete publication without committing or invoking the target."""
+        # A preview names the record `request` would create, so it reads the same one spelling
+        # (#2211 review F9).
+        target = _canonical_target(target)
         adapter = self._adapter(target)
         existing = await self._existing(space, dispatch_id, target, receipts=receipt_snapshot)
         if existing is not None and existing.update_of != update_of:
