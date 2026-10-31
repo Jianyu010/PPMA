@@ -2,9 +2,10 @@
 
 A revoke whose peer never confirmed its stop leaves the space-wide ``unknown-resource`` lock
 behind. ``_start`` treats any held lock as conflicting with every new task, so one leaked lock
-would block every later mission forever — including the mission that would fix it. The rule in
-:func:`locks.release_allowed` already says a terminal lifecycle may release; this checks the start
-path applies it.
+would block every later mission forever — including the mission that would fix it. The lock is
+not released on a guess (#1519): a start by a new owner takes a terminal task's lock over, which
+is the separate supersede rule in ``operations._lock_block`` and what this checks the start path
+applies.
 """
 
 import logging

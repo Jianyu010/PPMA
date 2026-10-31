@@ -46,6 +46,7 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind
 from ppma.core.mission_control import inputs, keys, lifecycle
 from ppma.core.mission_control.lifecycle import LifecycleAction
+from ppma.core.mission_control.locks import LockHolder, plan_locks
 from ppma.core.mission_control.models import (
     ControlState,
     MissionAttempt,
@@ -693,14 +694,20 @@ def _lock_conflict(
     unreleased lock records still block replacement even if the current binding says stopped.
     Locks of a task this same commit ends are not held anymore: the commit releases them, so a
     waiter must not be left parked by what that commit takes away.
+
+    Both halves — the committed lock records and the plans of tasks that still hold resources —
+    become one holder set for :func:`locks.plan_locks`, so recovery asks the same all-or-nothing
+    rule a start does instead of re-deriving conflicts here (#1519).
     """
-    if any(
-        held.task_id != task.task_id
-        and held.task_id not in ended
-        and any(keys.locks_conflict(wanted, held.canonical_key) for wanted in task.resource_locks)
-        for held in records.locks
-    ):
-        return True
+    holders = [
+        LockHolder(
+            task_id=record.task_id,
+            owner_epoch=record.owner_epoch,
+            canonical_key=record.canonical_key,
+        )
+        for record in records.locks
+        if record.task_id not in ended
+    ]
     for other in tasks.values():
         if other.task_id == task.task_id or other.task_id in ended:
             continue
@@ -711,13 +718,15 @@ def _lock_conflict(
         holds_plan = unconfirmed_revoke if other.lifecycle is TaskLifecycle.REVOKED else other.alive
         if not holds_plan:
             continue
-        if any(
-            keys.locks_conflict(one, two)
-            for one in task.resource_locks
-            for two in other.resource_locks
-        ):
-            return True
-    return False
+        holders.extend(
+            LockHolder(
+                task_id=other.task_id,
+                owner_epoch=other.owner_epoch,
+                canonical_key=held,
+            )
+            for held in other.resource_locks
+        )
+    return not plan_locks(task.resource_locks, holders, task_id=task.task_id).ok
 
 
 def _resumes(

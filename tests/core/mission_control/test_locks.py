@@ -1,23 +1,24 @@
-"""S05-S07: canonical lock keys, all-or-nothing planning, release and takeover (§13.3, ADR-0044).
+"""S05-S07: canonical lock keys, all-or-nothing planning and release (§13.3, ADR-0044).
 
 The planner is a pure function over the locks a caller believes are held, so these tests pin the
 decidable rules directly: a conflict denies every requested key, re-acquiring a held lock is
-lawful, an unresolvable resource conflicts conservatively, a lock is released only once the task
-cannot still be running, and a takeover needs a confirmed stop plus a strictly higher epoch.
+lawful, an unresolvable resource conflicts conservatively, and a lock is released only once the
+execution that took it has ended (#1519). Takeover by a new start is a separate rule and lives in
+``operations._lock_block``, where #1994 settled it.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from ppma.common.mission_protocol import ObservedResource, TaskLifecycle
+from ppma.common.mission_protocol import ExecutionCondition, ObservedResource
 from ppma.core.mission_control.keys import UNKNOWN_RESOURCE
 from ppma.core.mission_control.locks import (
     LockConflict,
     LockDecision,
     LockHolder,
     canonical_lock_keys,
-    may_take_over,
+    execution_ended,
     plan_locks,
     release_allowed,
 )
@@ -200,50 +201,28 @@ def test_ok_matches_conflicts_equals_empty(wanted: list[str], held: list[str]) -
         assert decision.granted == ()
 
 
-# ------------------------------------------------------------------ S07: release and takeover
+# ------------------------------------------------------------------ S07: release
 
 
 @pytest.mark.parametrize(
-    ("lifecycle", "confirmed", "expected"),
+    ("execution", "expected"),
     [
-        (TaskLifecycle.PAUSING, False, False),
-        (TaskLifecycle.PAUSED, False, False),
-        (TaskLifecycle.RUNNING, False, False),
-        (TaskLifecycle.WAITING, False, False),
-        (TaskLifecycle.READY, False, False),
-        (TaskLifecycle.PAUSING, True, True),
-        (TaskLifecycle.PAUSED, True, True),
-        (TaskLifecycle.RUNNING, True, True),
-        (TaskLifecycle.REVOKED, False, True),
-        (TaskLifecycle.COMPLETED, False, True),
-        (TaskLifecycle.FAILED, False, True),
+        (None, False),
+        (ExecutionCondition.STARTING, False),
+        (ExecutionCondition.RUNNING, False),
+        (ExecutionCondition.WAITING, False),
+        (ExecutionCondition.UNKNOWN, False),
+        (ExecutionCondition.STOPPED, True),
+        (ExecutionCondition.FAILED, True),
     ],
 )
-def test_s07_release_needs_a_confirmed_stop_or_a_terminal_lifecycle(
-    lifecycle: TaskLifecycle, confirmed: bool, expected: bool
+def test_s07_release_needs_an_execution_that_has_ended(
+    execution: ExecutionCondition | None, expected: bool
 ) -> None:
-    """A paused task whose stop is unconfirmed may still hold the resource, so it never releases."""
-    assert release_allowed(lifecycle, execution_confirmed_stopped=confirmed) is expected
+    """An unconfirmed end may still hold the resource, so it never releases (#1519).
 
-
-@pytest.mark.parametrize(
-    ("confirmed", "new_epoch", "previous_epoch", "expected"),
-    [
-        (True, 5, 4, True),
-        (True, 4, 4, False),
-        (True, 3, 4, False),
-        (False, 5, 4, False),
-    ],
-)
-def test_s07_takeover_needs_confirmed_termination_and_a_strictly_higher_epoch(
-    confirmed: bool, new_epoch: int, previous_epoch: int, expected: bool
-) -> None:
-    """Both conditions are required; an equal or lower epoch never takes over a live owner."""
-    assert (
-        may_take_over(
-            previous_termination_confirmed=confirmed,
-            new_owner_epoch=new_epoch,
-            previous_owner_epoch=previous_epoch,
-        )
-        is expected
-    )
+    A terminal lifecycle alone is not evidence: ``revoked`` with ``unknown`` execution is a legal
+    pair whose process may still be running, so its lock record stays until a stop is proven.
+    """
+    assert execution_ended(execution) is expected
+    assert release_allowed(execution) is expected
