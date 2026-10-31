@@ -1,6 +1,8 @@
 """The Stage-B executor stays trusted-main, cold-startable, bounded and non-mutating (#988)."""
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
@@ -126,6 +128,96 @@ def test_uv_bootstrap_prefers_the_executor_and_pins_the_fallback() -> None:
     )
     # Only both bootstraps failing may report a bootstrap block.
     assert "steps.uv_fetch.outcome" in block["run"]
+
+
+def test_offline_route_supplies_what_make_check_needs_without_git() -> None:
+    """#1284: run 41197391658 installed fine, then died in contracts-breaking."""
+    root = WORKFLOW.parents[2]
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
+    steps = {step.get("id"): step for step in job["steps"]}
+    # `make check` ends in contracts-breaking, which needs `git tag --merged`; a tarball tree has
+    # no git, so the executor writes the same file-based baseline tier 1 uses (#518).
+    tags = steps["contract_tags"]
+    assert '"$SOURCE/scripts/ci_api.py"' in tags["run"]
+    assert "contract-tags --head" in tags["run"]
+    assert '--out "$RUN_ROOT/contract-tags"' in tags["run"]
+    assert "BREAKING_ARGS=--tags-dir $RUN_ROOT/contract-tags" in tags["run"]
+    assert tags["env"]["GH_TOKEN"] == "${{ github.token }}"
+    # Same link as everything else here that flakes, so one 5xx must not cost the night
+    # (review F3): bounded attempts with a pause, like the install.
+    assert "for attempt in 1 2 3; do" in tags["run"]
+    assert "timeout --kill-after=10 120" in tags["run"]
+    assert "steps.contract_tags.outcome == 'success'" in steps["evidence"]["if"]
+    # The gate also needs oasdiff; a runner that carries it skips the download, a cold one gets
+    # the release tier 1 pins, checksum included, and never the wrong architecture.
+    oasdiff = steps["oasdiff"]
+    assert "command -v oasdiff" in oasdiff["run"]
+    assert "RUNNER_ARCH_INPUT" in oasdiff["run"]
+    # Required, not best-effort: without the tool the routed target fails at its last step, so
+    # the lane blocks here instead of spending the night (review F1).
+    assert "continue-on-error" not in oasdiff
+    assert "steps.oasdiff.outcome == 'success'" in steps["evidence"]["if"]
+    # The retry budget must fit inside the step's own bound (review F2).
+    attempt_match = re.search(r"--max-time (\d+)", oasdiff["run"])
+    retries_match = re.search(r"--retry (\d+)", oasdiff["run"])
+    assert attempt_match is not None
+    assert retries_match is not None
+    attempt = int(attempt_match.group(1))
+    retries = int(retries_match.group(1))
+    assert (retries + 1) * attempt <= oasdiff["timeout-minutes"] * 60
+    ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert oasdiff["env"]["OASDIFF_VERSION"] in ci
+    assert oasdiff["env"]["OASDIFF_SHA256"] in ci
+    block = next(
+        step
+        for step in job["steps"]
+        if step["name"] == "Record a bootstrap, source or install block"
+    )
+    assert "steps.contract_tags.outcome" in block["run"]
+    assert "steps.oasdiff.outcome" in block["run"]
+
+
+def test_preinstalled_oasdiff_requires_pinned_version(tmp_path: Path) -> None:
+    """#1284 / OpenCode F4: a stale pool binary must not bypass pinned provisioning."""
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
+    step = next(s for s in job["steps"] if s.get("id") == "oasdiff")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    binary = bin_dir / "oasdiff"
+    curl = bin_dir / "curl"
+    # A network-free stub proves the fallback was attempted without fetching releases.
+    curl.write_text(
+        '#!/bin/sh\nprintf called > "$RUN_ROOT/curl-called"\nexit 23\n',
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    env = dict(
+        os.environ,
+        PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        RUN_ROOT=str(tmp_path),
+        RUNNER_OS_INPUT="Linux",
+        RUNNER_ARCH_INPUT="X64",
+        OASDIFF_VERSION=step["env"]["OASDIFF_VERSION"],
+        OASDIFF_SHA256=step["env"]["OASDIFF_SHA256"],
+        GITHUB_PATH=str(tmp_path / "github-path"),
+    )
+    marker = tmp_path / "curl-called"
+    for reported, accepted in (
+        ("oasdiff version 1.33.0", True),
+        ("oasdiff v1.33.0", True),
+        ("oasdiff version 1.32.0", False),
+        ("oasdiff version 1.33.01", False),
+        ("oasdiff version 1.33.0-rc1", False),
+        ("unknown", False),
+    ):
+        marker.unlink(missing_ok=True)
+        binary.write_text(f"#!/bin/sh\nprintf '%s\\n' '{reported}'\n", encoding="utf-8")
+        binary.chmod(0o755)
+        result = subprocess.run(
+            ["bash", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=15
+        )
+        assert (result.returncode == 0) is accepted, (reported, result.stderr)
+        assert marker.exists() is (not accepted), reported
 
 
 def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
