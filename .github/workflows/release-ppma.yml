@@ -123,30 +123,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -m scripts.ci_release publish
 
-      - name: Compare stable tags after publish (read-only)
-        if: ${{ always() && steps.fetch.outcome == 'success' }}
-        continue-on-error: true
-        working-directory: ${{ runner.temp }}/release
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
-        run: |
-          python3 -m scripts.ci_release_stable_audit after \
-            --before "$RUNNER_TEMP/release/stable-before.json" \
-            --publish-outcome "$PUBLISH_OUTCOME" \
-            --out "$RUNNER_TEMP/release/stable-ref-audit.json"
-
-      - name: Keep redacted stable ref audit with this run
-        if: ${{ always() && steps.fetch.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-stable-ref-audit-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/release/stable-before.json
-            ${{ runner.temp }}/release/stable-ref-audit.json
-          if-no-files-found: warn
-          retention-days: 365
       # Signed connector downloads (#543): the newest release's connector wheels, connectors.json
       # and its Ed25519 signature. Only this pool holds the key; without it nothing is attached.
       - name: Attach signed connectors to the newest release
@@ -159,6 +135,7 @@ jobs:
         run: uv run --no-project --python 3.12 --with 'cryptography>=44' python -m scripts.ci_connectors
 
       - name: Prepare the release PR
+        id: prepare
         # Also after a failed publish (an inconsistent version on main): a release still owed is
         # prepared, and the publish error stays on the run.
         if: ${{ !cancelled() && steps.fetch.outcome == 'success' && github.event_name != 'push' }}
@@ -172,3 +149,33 @@ jobs:
             exit 1
           fi
           python3 -m scripts.ci_release prepare $FORCE
+
+      # This runs after BOTH publish and prepare, including their failure paths.
+      # A two-read difference cannot prove which actor wrote a ref or that a
+      # failing candidate was physically exercised. Never feed it into a gate.
+      - name: Compare stable tags after release preparation (read-only)
+        if: ${{ always() && steps.fetch.outcome == 'success' }}
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+        run: |
+          python3 -m scripts.ci_release_stable_audit after \
+            --before "$RUNNER_TEMP/release/stable-before.json" \
+            --publish-outcome "$PUBLISH_OUTCOME" \
+            --prepare-outcome "$PREPARE_OUTCOME" \
+            --out "$RUNNER_TEMP/release/stable-ref-audit.json"
+
+      - name: Keep redacted stable ref audit with this run
+        if: ${{ always() && steps.fetch.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-stable-ref-audit-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/release/stable-before.json
+            ${{ runner.temp }}/release/stable-ref-audit.json
+          if-no-files-found: warn
+          retention-days: 365
