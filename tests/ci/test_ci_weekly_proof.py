@@ -361,6 +361,7 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["reason"] == (
             "weekly: no counted (active) case passed"
             " (apps-sender-receiver-roundtrip/receiver-only 2/3 hard)"
+            "; 1 hard-invariant failure(s)"
         )
 
     def test_counted_failure_precedes_three_probation_failures_in_bounded_reason(self) -> None:
@@ -404,6 +405,42 @@ class WeeklyProofTests(unittest.TestCase):
             "weekly: no counted (active) case passed"
             " (missions-delegation/real-engine-request-to-review 1/3"
         )
+
+    def test_probation_hard_failure_survives_bounded_three_name_limit(self) -> None:
+        """F3: a fourth probation hard failure must remain visible in the reason."""
+        gh = MockGH()
+
+        def change(payload: dict[str, Any]) -> dict[str, Any]:
+            live = payload["weekly-scenarios/scenario-execution.json"]
+            rows: list[dict[str, Any]] = []
+            for index in range(3):
+                active = attempt_rows(
+                    "missions-delegation", f"active-{index}", 3, counts=True
+                )
+                for row in active[:2]:
+                    row["state"] = "FAIL"
+                rows.extend(active)
+            probation = attempt_rows(
+                "apps-sender-receiver-roundtrip", "probation-hard", 3, counts=False
+            )
+            probation[0]["hard_invariant_failed"] = True
+            live["cases"] = [*rows, *probation]
+            live.update(
+                planned_attempts=12,
+                observed_calls_used=12,
+                counted_cases=3,
+                counted_passes=0,
+                pass_rate=0.0,
+                pass_rate_warning=True,
+            )
+            return payload
+
+        self.mutate(gh, "weekly", change)
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+        assert "probation-hard" not in report["reason"]
+        assert report["reason"].endswith("; 1 hard-invariant failure(s)")
 
     def test_weekly_failure_summary_includes_bounded_timing(self) -> None:
         """The operator can distinguish a timeout from a quick assertion failure."""
