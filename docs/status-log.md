@@ -4332,6 +4332,20 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   PRs a verdict (#1419); AI relevance verdicts are tied to what the run read (#1420); stochastic
   evidence audits are fail-closed (#1286); a GUI browser driver prototype exists (#1293); and
   JiuwenSwarm A2A re-asks share one time budget (#807).
+- 2026-10-26 — **Since the last nightly** (70 changes, in `docs/status-log.md`): #1286 now rejects
+  forged `JudgeEvidence.passed`, malformed ambiguity, invalid scores/digests and contradictory PASS
+  claims as `BLOCKED`, with strict offline negatives; real cadence proofs still need
+  #1283/#1284/#988. #1293 adds report-only GUI evidence via `.github/workflows/gui-report.yml`,
+  reusable by `nightly.yml` once per authenticated real night, with bilingual EN/ZH
+  Playwright/fake-server cases, `OBSERVED_PASS` only on complete synthetic runs, no release gate.
+  #1284 stages SHA-pinned report-only Weekly three-repeat execution and fail-closed
+  cadence/freeze/identity predicates; promotions remain `NOT_AUTHORIZED`. #1287 makes authenticated
+  cross-run metric comparison runnable via `scripts/ci_regression_evidence.py --discover-prior`,
+  advisory only. #1468 adds `dashboard/gsb/daily_history.py` and `make dashboard-backfill`, plus a
+  seven-row lane calendar and morning brief. #1481/#1482 give `ErrorResponse.error` status-specific
+  codes and reject non-integer `Last-Event-ID` on `/v0/spaces/{space}/stream` as 422
+  `validation_error`. #807 hardens JiuwenSwarm streamed replies/tool-denial evidence; #1521 makes
+  Obsidian writes opt-in.
 - 2026-10-27 — **What is now true (#1287)**: portable regression-metric readers and writers reject symlinked `records/` and `resets/` directories as well as linked history roots; deterministic zero-network tests exercise case/scenario comparison, history loading, ingestion and audited reset. This closes the path-consistency gap reported as OpenCode F1 on #1656, subject to remote CI and review; it does not supply real cross-run baselines or authorize performance release gates.
 - 2026-10-27 — **Removal-marker accounting counts each dead line once (#1393)**: a departed
   entry's line that lives in the changes log is no longer counted again as dead (only its old base
@@ -7590,3 +7604,125 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   authorization**: the two lanes stay report-only and their receipts stay `BLOCKED` — no release,
   checkpoint or candidate claim follows from it (`scripts/ci_scenario_promote.py`, offline-tested
   in `tests/ci/test_ci_scenario_promote.py`).
+- 2026-10-31 — **A withheld publication is activated by the owner's policy, per target scheme
+  (#2211)**: a delivery target may publish without activating (a draft PR starts no CI) and
+  reports `DeliveryReceipt.withheld`; the Runtime records `promotion`
+  (`none|pending|promoted|failed|skipped`) on the delivery record and applies
+  `PPMA_DELIVERY_PROMOTION` (`<scheme>=auto|ask|never`, default `ask`) through the new
+  `PromotableDelivery.promote`, with the owner route `POST /_local/deliveries/{id}/promote`
+  for a pending or failed one. Activation is a separate committed fact: a failed promotion
+  leaves the delivery `succeeded`, promotion is idempotent per delivery, and it binds the
+  published head. The GitHub target marks a draft ready by GraphQL node id and verifies by
+  read-back, because the mutation takes no expected SHA (ADR-0051); an already-ready PR is a
+  no-op. Records written before the change parse unchanged. The port speaks in
+  `withheld`/`promote`, not drafts, so a mail, docs or calendar target reuses the policy, the
+  record and the route (ADR-0049, ADR-0053). A promotion addresses the withheld URL the target
+  named (falling back to the receipt's), binds one opaque revision token rather than a SHA, and
+  the owner route and a repeated confirmation share one per-delivery lock key, so one
+  publication is activated once and a target's own revision still commits a record that parses.
+  A target's identity folds its scheme (case-insensitive for every scheme) and, below it, only a
+  GitHub repository name, so one publication is one record and one lock however it is written.
+  Offline fake-target and fake-HTTP tests cover
+  auto/ask/never, idempotency, failure and head mismatch; no real model or network call.
+- 2026-10-31 — **The deterministic scenario cases now run in PR CI (#2202)**: `scenarios.yml` gains a
+  `scenarios-fake` job that executes the reservoir's fake-only cases on every non-draft PR —
+  `python -m tests.scenarios run --tier biweekly --agent fake --agent-model fake --backend fake
+  --platform linux --max-calls 0` — and uploads its `scenario-execution.json` as
+  `pr-scenarios-<run>-<attempt>`. `--backend fake` starts `ppma serve --profile fake` and makes no
+  model call and no network call, so the job is what PR CI may do under invariant 12 (§1); it
+  strips provider credentials and the runner's `PYTHONPATH` from the process, and receives
+  `CANDIDATE_SHA` as the merge commit the tarball unpacked, never the PR head. Before this job a
+  broken setup, step or predicate was found only by the next night's `missions-fake` / `gui-fake`
+  lane or the Weekly's `weekly_fake` job, on a cadence run whose redness costs a night; here it
+  names the case in its own PR. All 22 applicable fake-only cases over 17 scenarios run (339 s on
+  a developer box; three more are `ui: web` and need `--gui`), not only the ones the diff touches,
+  because a changed product path can break a case the PR never edited. The job is **advisory**: it is not
+  in `REQUIRED_CHECKS`, so a red run reports the case but never blocks a merge until it has run
+  green on real PRs. It keeps a workflow of its own (`PR scenarios`) because gate-queue fails
+  `merge-gate` on any watched workflow that ends without success: inside `ci.yml` a red case would
+  have blocked an unrelated PR and delayed the gate until the job finished (#2203 F1).
+  `docs/specs/regression-scenarios.md` §15 records the lane.
+- 2026-10-31 — **Stage-B refuses an unpinned preinstalled oasdiff (#1284)**: the offline E2E route now accepts a runner PATH copy only when its reported version matches the pinned 1.33.0; an older, malformed or prerelease version falls through to the checksum-verified archive and blocks if that cannot be provisioned. A zero-network executable-stub test covers accepted and refused versions. This is a candidate fix for OpenCode F4, not a claim of real Stage-B E2E PASS or a release-gate change.
+- 2026-10-31 — **The Stage-B offline route supplies what `make check` cannot find without git (#1284)**: run `41197391658` finally installed and ran the routed target, then failed in `contracts-breaking` with `could not list merged contracts-v* tags` — that gate picks its baseline with `git tag --merged`, and the executor's tree is a tarball with no git. The lane now writes the same file-based baseline tier 1 uses (`python3 -I scripts/ci_api.py contract-tags`, #518) through three bounded attempts and exports `BREAKING_ARGS=--tags-dir …` to the coordinator, and it provisions the pinned `oasdiff` 1.33.0 (same version and checksum as tier 1) as a required step: a runner that already carries the tool skips the download, each download attempt is bounded at five minutes with one retry inside a fifteen-minute step, and an unsupported architecture fails rather than installing the wrong binary. Baseline and tool failures each write their own block reason instead of a generic stop, and the job cap rises to 285 minutes over the 272 minutes those bounds sum to.
+- 2026-10-31 — **Owner controls and peer messages move a mission task through one lifecycle
+  authority (#1519)**: an owner pause/revoke now asks `lifecycle.next_step` what the pair
+  `(lifecycle, execution)` becomes instead of writing `pausing`/`revoked`/`stopped` by hand, and a
+  step that moves nothing is answered without a commit, so a repeated pause or revoke is a no-op
+  by the same rule the message path uses. The binding mirrors the execution the step settled, as
+  it already did on the message path, so a revoke that unknowns a live execution no longer leaves
+  the binding reading `running`.
+  Evidence stays evidence: a status line may record itself on its attempt and still settles a
+  terminal task's execution when it proves that execution ended, but a line that would make the
+  settled task live again moves nothing, a control result without a proof resolves nothing, and
+  no status ever releases a lock. Route retirement follows the lifecycle, not the lock: a task
+  left `revoked` owns no delivering route whatever its stop evidence, while its lock record stays
+  until the execution is proven ended, since the process may still hold the resource.
+  `locks.release_allowed` is now the same rule read off the execution, `may_take_over` is gone
+  (it contradicted #1994's start-path supersede and was never wired), and recovery decides a lock
+  conflict with `locks.plan_locks`, so a start and a recovery ask one all-or-nothing question.
+  A new offline parity table drives the owner and protocol entry points over the same committed
+  state for confirmed and unconfirmed stops, repeated controls, terminal messages and stale
+  epochs, and checks the pair, the lock record, the commit count and the unchanged audit trail.
+- 2026-10-31 — **Authenticated metric report cleanup stays non-fatal (#1287)**: a closed or
+  broken stderr cannot mask a successfully published report or an original destination collision;
+  a transient staging unlink failure gets a bounded 50 ms delay before retry. Offline fault
+  injection covers both publication outcomes and warning-stream failures. Performance remains
+  advisory; no physical benchmark or release gate is claimed.
+- 2026-10-31 — **A completed mission result carries what its engine actually executed (#1466)**:
+  the worker appends one content-free `PPMA observed: …` evidence line naming the selected
+  engine, last phase and tool call/result/failure counts, and says explicitly when an
+  instrumented engine reported no tool call — its report, not proof that none ran — so the Core
+  can tell an executed result from narration.
+  Counts only: no prompt, argument, path, output or exit status is retained, and a harness that
+  reports no observation adds nothing rather than claiming a zero (ADR-0047 Amendment 2).
+- 2026-10-31 — **Mission timeouts retain execution observations (#2187)**: Outer dispatch
+  deadlines retain the selected engine, last observed CLI phase and tool call/result counts.
+  Prompts, reasoning, tool arguments and outputs are excluded; progress proves neither capability
+  nor completion. Commander guidance requires current capability evidence, a reason for retries,
+  and repository-required issue linkage in PR proposals. Provider latency remains external;
+  prompting alone does not establish a completed issue-to-PR-to-CI acceptance run.
+- 2026-10-31 — **No scheduled lane can select two reservoir rows; one is now a manual checklist
+  (#2208)**: `install-clean/windows-stable` declared `platforms: [windows]` in a `case.yaml`, while
+  every automated lane passes `--platform linux` and `install_entrypoint.py` drives
+  `scripts/install.sh`, so nothing could ever run it — and §12 already describes that scenario as
+  "plus a manual `case.md` per platform", so the yaml was what disagreed with the design. The
+  automated row keeps its history as `status: retired` with a `retired_reason` (hygiene's
+  retirement rule), and the coverage moves to `windows-stable-manual`, a manual checklist
+  (`case.md`, windows, `differs_by: route`, 30 minutes) with the Goal / Setup / Steps / Pass when /
+  Fail when sections and a sign-off note: the installer's channel, its checksum, startup from the
+  installed location, a saved and tested model, a restart that keeps the data directory, and an
+  uninstall that leaves no process or stale autostart entry. It starts in `probation` like every
+  new case (§10), so it is not counted until its first PASS sign-off; from that sign-off D10's
+  required Windows row is a `counted` manual case, and the biweekly blocks on a missing or stale
+  one instead of carrying a row no run could ever fill. The other case, `backends-same-answer/jiuwenswarm-request`, stays
+  automated and unchanged: both live lanes map `SOAK_AGENT=jiuwenswarm` to `--backend jiuwenswarm`,
+  so it executes whenever the row is pinned — the default row is `openai-compat` (§1), which is
+  configuration, not a missing lane. §12 now says both out loud. `install-clean` keeps its three
+  Linux cases, and the reservoir still counts the three distinct cases §11.1 asks for (the checklist
+  counts as one, #1291).
+- 2026-10-31 — **A receipt now names the lane that ran it, not only the tier it selected
+  (#2215)**: a `scenario-execution.json` recorded `tier` — what the run selected — and nothing
+  about which job asked for it. Four lanes select different tiers for different reasons
+  (`nightly.yml/scenarios-live`, the Nightly's `gui-report.yml/report` rehearsal of `--tier
+  weekly` cases, `cadence-evidence.yml/weekly` and its `_fake` sibling, and
+  `scenarios.yml/scenarios-fake` on every PR), and two of them select the same tier, so a GUI
+  rehearsal receipt was indistinguishable in the file alone from the Weekly's own evidence.
+  The runner takes `--lane <workflow>/<job>`, each of the five invocations passes its own, a run
+  that names none records `local`, and an unusable value is refused with the other identity
+  checks. The Nightly summary line now reads `lane: … — tier …`, the Weekly summary names its
+  lane, and the GUI report says it rehearses weekly-tier cases rather than being the Weekly. The
+  two cadence jobs execute a fetched proven tree, so they probe that tree's `run --help` and pass
+  `--lane` only when the candidate knows it; the Weekly summary prints the lane the receipt
+  actually named, never the one the job hoped for. The field is a label, never an authorization
+  input: the pins, the run identity and the producer's pinned job names still decide what a
+  receipt proves (§7.1).
+- 2026-10-31 — **Weekly refusal diagnostics prioritize counted failures (#1284)**: the
+  authenticated Weekly proof lists failing active cases before probation cases in its bounded
+  no-counted-pass reason, even when probation rows appear first. A zero-network regression
+  fixture covers three failing probation cases preceding one failing active case. This changes
+  diagnostic ordering only; BLOCKED verdicts and release authorization remain unchanged.
+- 2026-10-31 — **Weekly refusal diagnostics name probation failures and durations (#1284, #1922)**: a
+  no-active-pass proof now identifies failing probation cases and marks hard-invariant failures
+  even when a case passes 2/3 repeats, without changing its BLOCKED verdict;
+  the Weekly summary reports bounded wall/CPU seconds for each failed scenario, not raw installer logs.
+  Environmental timeout classification remains an owner decision; no checkpoint or release gate changed.
