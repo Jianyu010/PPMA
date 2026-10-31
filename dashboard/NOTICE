@@ -30,7 +30,7 @@ upstream and unchanged:
                          section is appended to the export; PPMA Nightly artifact
                          names and real-app classifier evidence reach the E2E tab
   gsb/ppma_e2e.py        new: PPMA-specific Nightly E2E status, provenance and
-                         bounded real-app classifier receipt projection
+                         bounded real-app classifier receipt projection and SHA-bound synthetic GUI reports
   gsb/ci_pytest.py       new: exact-run/attempt CI pytest case totals, with
                          missing reports and zero observed cases kept distinct (#1837)
   gsb/morning.py         new: read-only morning brief (verdict, soak/live proof,

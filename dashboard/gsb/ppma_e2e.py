@@ -27,6 +27,15 @@ APP_STATUSES = {"PASS", "FAIL", "BLOCKED", "NOT_RUN", "STALE"}
 SHA = re.compile(r"[a-f0-9]{40}\Z")
 
 
+GUI_PROOF_STEPS = (
+    "Execute isolated EN/ZH request-box and Settings control cases",
+    "Validate both exact-SHA, exact-case report-only contracts",
+    "Execute canonical fake GUI scenario cases (report-only)",
+    "Verify both canonical cases and SHA-bound zero-call receipts",
+    "Upload synthetic browser evidence (not release evidence)",
+)
+
+
 def _stage_jobs(jobs, key):
     if key == "soak":
         return [j for j in jobs if (j.get("name") or "").lower() == "soak"]
@@ -41,7 +50,9 @@ def _stage_jobs(jobs, key):
 
 
 def _artifact(run, prefix):
-    expected = f"{prefix}-{run['id']}-{run.get('attempt') or 1}"
+    expected = (f"gui-report-{run.get('sha')}-{run.get('attempt') or 1}-{run['id']}"
+                if prefix == "gui-report" else
+                f"{prefix}-{run['id']}-{run.get('attempt') or 1}")
     return next((a for a in run.get("artifacts") or [] if a.get("name") == expected
                  and not a.get("expired")), None)
 
@@ -59,9 +70,14 @@ def read_real_app_report(gh, cfg, run):
     blob = gh.download_artifact(cfg.repo, artifact["id"], max_bytes=1024 * 1024)
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
         entries = [item for item in archive.infolist() if not item.is_dir()]
-        if len(entries) != 1 or entries[0].filename != "report.json" or entries[0].file_size > 64 * 1024:
+        names = [item.filename for item in entries]
+        # Nightly uploads the classifier and an optional read-only Obsidian preflight.
+        # Neither the second file nor a green job is a real-app PASS receipt.
+        if (not names or len(names) != len(set(names)) or "report.json" not in names
+                or not set(names) <= {"report.json", "preflight.json"}
+                or any(item.file_size > 64 * 1024 for item in entries)):
             return None
-        doc = json.loads(archive.read(entries[0]).decode("utf-8"))
+        doc = json.loads(archive.read("report.json").decode("utf-8"))
     if (not isinstance(doc, dict) or doc.get("lane") != "live-app-e2e" or
             doc.get("source") != "external-app-evidence-required" or
             not isinstance(doc.get("runner"), str) or not doc["runner"]):
@@ -99,10 +115,89 @@ def read_real_app_report(gh, cfg, run):
             "url": artifact["url"], "artifact_id": artifact["id"]}
 
 
+
+def read_gui_report(gh, cfg, run):
+    """Read the authenticated Nightly's fake-browser evidence, never live GUI proof."""
+    jobs = _stage_jobs(run.get("jobs") or [], "gui_fake")
+    report_jobs = [j for j in jobs if (j.get("name") or "").lower().endswith("/ report")]
+    if len(report_jobs) != 1 or report_jobs[0].get("conclusion") != "success":
+        return None
+    steps = {item.get("name"): item.get("conclusion")
+             for item in report_jobs[0].get("steps") or []}
+    if any(steps.get(name) != "success" for name in GUI_PROOF_STEPS):
+        return None
+    artifact = _artifact(run, "gui-report")
+    if (artifact is None or not isinstance(artifact.get("size"), int)
+            or not 0 < artifact["size"] <= 2 * 1024 * 1024):
+        return None
+    blob = gh.download_artifact(cfg.repo, artifact["id"], max_bytes=2 * 1024 * 1024)
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        entries = [entry for entry in archive.infolist() if not entry.is_dir()]
+        names = [entry.filename for entry in entries]
+        needed = ("web-request-box/report.json", "settings-controls/report.json",
+                  "scenario-runner/scenario-execution.json")
+        if (len(entries) > 256 or len(names) != len(set(names))
+                or any(name not in names for name in needed)
+                or any(archive.getinfo(name).file_size > 64 * 1024 for name in needed)):
+            return None
+        reports = [json.loads(archive.read(name).decode("utf-8")) for name in needed]
+
+    matrix = {("en", "normal"): "PASS", ("en", "broken-route"): "FAIL",
+              ("zh", "normal"): "PASS", ("zh", "broken-route"): "FAIL"}
+    for report in reports[:2]:
+        if (not isinstance(report, dict) or report.get("head_sha") != run.get("sha")
+                or report.get("status") != "PASS" or report.get("report_only") is not True
+                or report.get("release_evidence") is not False):
+            return None
+        rows = report.get("checks")
+        if not isinstance(rows, list) or len(rows) != len(matrix):
+            return None
+        verified = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            key = (row.get("language"), row.get("mode"))
+            if (key not in matrix or key in verified or row.get("expect") != matrix[key]
+                    or row.get("observed") != matrix[key] or row.get("verified") is not True):
+                return None
+            verified.add(key)
+        if verified != set(matrix):
+            return None
+
+    canonical = reports[2]
+    if not isinstance(canonical, dict):
+        return None
+    cases = canonical.get("cases")
+    if (canonical.get("candidate_sha") != run.get("sha")
+            or canonical.get("backend") != "fake"
+            or canonical.get("observed_calls_complete") is not True
+            or type(canonical.get("observed_calls_used")) is not int
+            or canonical["observed_calls_used"] != 0
+            or not isinstance(cases, list)
+            or type(canonical.get("selected_cases")) is not int
+            or len(cases) != canonical["selected_cases"]):
+        return None
+    case_ids = set()
+    for case in cases:
+        if not isinstance(case, dict):
+            return None
+        key = (case.get("scenario_id"), case.get("case_id"))
+        if (key in case_ids or case.get("state") != "OBSERVED_PASS"
+                or type(case.get("calls_used")) is not int or case["calls_used"] != 0):
+            return None
+        case_ids.add(key)
+    if not {("gui-controls", "web-request-box"),
+            ("gui-controls", "settings-controls")} <= case_ids:
+        return None
+    return {"status": "PASS", "reason": "已核验 2 个 Fake GUI 场景的中英双语正常/故障路由（8 项）；不代表真实模型或 Electron 验收",
+            "executed": 8, "passed": 8, "failed": 0, "pass_rate_pct": 100.0,
+            "url": artifact["url"]}
+
+
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 
 
-def _stage(run, key, title, kind, app_report=None):
+def _stage(run, key, title, kind, app_report=None, gui_report=None):
     jobs = _stage_jobs(run.get("jobs") or [], key)
     artifacts = {"soak": "soak", "live_model": "live", "live_app": "live-app-e2e"}
     artifact = _artifact(run, artifacts[key]) if key in artifacts else None
@@ -126,7 +221,11 @@ def _stage(run, key, title, kind, app_report=None):
         elif base["status"] == "PASS":
             base.update(status="BLOCKED", reason=f"job 成功，但未验证执行步骤 {proof}")
         return base
-    if key == "live_app" and app_report:
+    if key == "gui_fake" and gui_report and base["status"] == "PASS":
+        base.update(status=gui_report["status"], reason=gui_report["reason"],
+                    counts={k: gui_report[k] for k in ("executed", "passed", "failed", "pass_rate_pct")},
+                    artifact_url=gui_report["url"])
+    elif key == "live_app" and app_report:
         base.update(status=app_report["status"], reason=app_report["reason"],
                     counts={k: app_report[k] for k in ("executed", "passed", "failed", "pass_rate_pct")},
                     artifact_url=app_report["url"])
@@ -135,12 +234,13 @@ def _stage(run, key, title, kind, app_report=None):
     return base
 
 
-def build(runs, rules, default_branch, *, app_report=None, limit=10):
+def build(runs, rules, default_branch, *, app_report=None, gui_report=None, limit=10):
     """Keep latest main Nightly attempts, never mixing PR/fork/manual branch runs."""
     nights = [r for r in nightly_runs(runs, rules) if r.get("branch") == default_branch]
     history = []
     for i, run in enumerate(nights[:limit]):
-        stages = [_stage(run, key, title, kind, app_report if i == 0 else None)
+        stages = [_stage(run, key, title, kind, app_report if i == 0 else None,
+                         gui_report if i == 0 else None)
                   for key, title, kind in STAGES]
         history.append({"id": run["id"], "attempt": run.get("attempt") or 1,
                         "sha": run.get("sha"), "created_at": run.get("created_at"),

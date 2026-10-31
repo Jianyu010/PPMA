@@ -23,6 +23,7 @@ from .github import GitHubError
 from .reports import artifact_layer, parse_report_zip
 from .run_window import collect as collect_run_window
 from .ci_pytest import CI_NAME, TEST_STEP
+from .ppma_e2e import GUI_PROOF_STEPS
 
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 # How many runs get jobs and artifacts read. Nightly is picked first.
@@ -72,7 +73,8 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
                         # Only the proof and failed steps are kept; the snapshot stays small.
                         "steps": [{"name": s.get("name"), "conclusion": s.get("conclusion")}
                                   for s in j.get("steps", [])
-                                  if s.get("name") in PROOF_STEPS or s.get("name") == TEST_STEP
+                                  if s.get("name") in PROOF_STEPS or s.get("name") in GUI_PROOF_STEPS
+                                  or s.get("name") == TEST_STEP
                                   or s.get("conclusion") == "failure"][:60]}
                        for j in jobs]
         run["jobs_status"] = "available"
@@ -92,7 +94,7 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
                          "url": (run.get("url") or f"https://github.com/{cfg.repo}/actions/runs/{run['id']}")
                          + f"/artifacts/{a['id']}"}
                         for a in artifacts
-                        if re.match(r"^(soak|live|live-app-e2e|missions|gui)-\d+-\d+(?:-|$)", a.get("name") or "")
+                        if re.match(r"^(?:(?:soak|live|live-app-e2e|missions)-\d+-\d+(?:-|$)|gui-report-[a-f0-9]{40}-\d+-\d+$)", a.get("name") or "")
                         and (a.get("workflow_run") or {}).get("id", run["id"]) == run["id"]
                         and (a.get("workflow_run") or {}).get("head_sha", run.get("sha")) == run.get("sha")
                         and (run.get("attempt", 1) <= 1 or
@@ -450,7 +452,7 @@ def build_project(gh, repo, settings=None, *, history=None):
         if repo.lower() == "jianyu010/ppma":
             # PPMA does not produce the vendored ScienceDiscovery E2E artifacts.
             # Project its actual trusted-main Nightly jobs/artifact links instead.
-            from .ppma_e2e import build as build_ppma_e2e, read_real_app_report
+            from .ppma_e2e import build as build_ppma_e2e, read_real_app_report, read_gui_report
             nights = [run for run in nightly_runs(doc["quality"]["runs"], rules)
                       if run.get("branch") == meta["default_branch"]]
             from .ci_pytest import summarize as summarize_ci_pytest
@@ -466,8 +468,16 @@ def build_project(gh, repo, settings=None, *, history=None):
                     # Missing or unreadable proof is not a PASS; the E2E tab
                     # still shows the Nightly and its independently read jobs.
                     pass
+            gui_report = None
+            if nights:
+                try:
+                    gui_report = read_gui_report(gh, cfg, nights[0])
+                except (GitHubError, OSError, ValueError, RuntimeError, KeyError, TypeError,
+                        zipfile.BadZipFile):
+                    pass
             tests["ppma_e2e"] = build_ppma_e2e(doc["quality"]["runs"], rules,
-                                                 meta["default_branch"], app_report=app_report)
+                                                 meta["default_branch"], app_report=app_report,
+                                                 gui_report=gui_report)
     doc["collection"] = collection_quality(
         gh, doc, coverage=coverage, history_enabled=bool(history),
         history_summary=history_summary, history_store=history_store,
