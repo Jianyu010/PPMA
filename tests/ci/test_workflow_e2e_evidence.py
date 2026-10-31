@@ -82,6 +82,13 @@ def test_workflow_survives_a_flaky_package_download() -> None:
     # written with its reason instead of the run dying on `set -e`.
     assert "for attempt in 1 2; do" in steps["install"]["run"]
     assert steps["install"]["continue-on-error"] is True
+    # Run 41182332315: attempt 1 spent nineteen minutes on a cold runner's cache, and the step's
+    # own cap killed the retry before it could use what that attempt had already downloaded. Each
+    # attempt is bounded, and the step is sized for two of them plus the pause between.
+    assert "timeout --kill-after=30 1200" in steps["install"]["run"]
+    assert steps["install"]["timeout-minutes"] == 45
+    # A failed last attempt must not spend the pause before the block receipt is written.
+    assert 'if [ "$attempt" -lt 2 ]; then sleep 15; fi' in steps["install"]["run"]
 
 
 def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
@@ -122,5 +129,6 @@ def test_uv_fetch_has_bounded_per_request_headroom() -> None:
     evidence = jobs["evidence"]
     assert evidence["env"]["UV_HTTP_TIMEOUT"] == "120"
     install = next(step for step in evidence["steps"] if step.get("id") == "install")
-    assert install["timeout-minutes"] == 20
+    # Two bounded attempts plus the pause between them must fit inside the step's own cap (#1284).
+    assert install["timeout-minutes"] >= 41
     assert install["continue-on-error"] is True  # receipt remains BLOCKED on exhaustion

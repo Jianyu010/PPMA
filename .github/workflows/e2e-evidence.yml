@@ -116,7 +116,8 @@ jobs:
         id: install
         if: ${{ steps.source.outcome == 'success' && steps.uv.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 20
+        # Room for two bounded attempts: 20 + 20 minutes and the pause between them (#1284).
+        timeout-minutes: 45
         env:
           # uv's 30-second default aborted a 2 MB wheel after five minutes of healthy downloads
           # on this runner (#1284); the GUI lane keeps the same 120 for the same CN link.
@@ -126,16 +127,20 @@ jobs:
           cd "$SOURCE"
           python_version=$(tr -d '\r\n ' < .python-version)
           uv python install "$python_version"
-          # A transfer that dies mid-extraction leaves no reusable archive, and one flaky wheel
-          # is not worth a whole blocked night: try twice, then let the block receipt say so.
+          # The pool has several runners and uv's wheel cache is per-runner, so a night that lands
+          # on a cold one pays for every wheel over a link that keeps dropping response bodies.
+          # Each attempt is bounded, so the retry always gets its turn instead of the step's own
+          # cap killing it (#1284, run 41182332315: attempt 1 alone took 19 minutes), and uv's
+          # cache carries whatever the previous attempt finished.
           for attempt in 1 2; do
             # Unset on a clean executor, so this still defaults to --locked; the package-mirror
             # runners set --frozen, where a hardcoded --locked cannot match the lock (#342).
-            if UV_PROJECT_ENVIRONMENT="$RUN_ROOT/.venv" uv sync ${PPMA_UV_LOCK:---locked}; then
+            if timeout --kill-after=30 1200 \
+                env UV_PROJECT_ENVIRONMENT="$RUN_ROOT/.venv" uv sync ${PPMA_UV_LOCK:---locked}; then
               exit 0
             fi
             echo "::warning::uv sync attempt $attempt failed on the executor"
-            sleep 15
+            if [ "$attempt" -lt 2 ]; then sleep 15; fi
           done
           exit 1
 
