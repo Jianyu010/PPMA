@@ -102,3 +102,13 @@ def test_skipped_or_unknown_publish_does_not_claim_no_new_tags() -> None:
     before, after = sample(), sample()
     for outcome in ("skipped", "unknown", "cancelled"):
         assert compare(before, after, publish_outcome=outcome)["state"] == "BLOCKED"
+
+
+def test_failed_prepare_without_new_tag_is_not_candidate_proof() -> None:
+    before, after = sample(), sample()
+    result = compare(
+        before, after, publish_outcome="success", prepare_outcome="failure"
+    )
+    assert result["state"] == "NO_NEW_STABLE_TAGS_OBSERVED"
+    assert result["prepare_outcome"] == "failure"
+    assert result["candidate_failure_proven"] is False
