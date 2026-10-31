@@ -169,6 +169,17 @@ def collect(
                 marker = history / ".import-incomplete"
                 if marker.exists():
                     raise MetricsError("incomplete metric history import; quarantine and inspect")
+                # A portable history is bound to exactly one authenticated Actions
+                # lane. The comparator has no workflow selector, so sharing it
+                # between Nightly and Weekly would silently mix baselines.
+                lane_marker = history / ".actions-workflow.json"
+                if lane_marker.is_symlink():
+                    raise MetricsError("unsafe metric history workflow marker")
+                if lane_marker.exists():
+                    if _read_json(lane_marker) != {"workflow": workflow}:
+                        raise MetricsError("metric history workflow mismatch")
+                elif any((history / "records").glob("*.json")):
+                    raise MetricsError("unmarked metric history cannot be trusted for a lane")
                 latest = gh.call("GET", f"/actions/runs/{run_id}")
                 if (
                     not isinstance(latest, Mapping)
@@ -213,6 +224,22 @@ def collect(
                         or after.get("conclusion") != "success"
                     ):
                         raise MetricsError("Actions rerun raced with metrics publication")
+                    # Commit the lane binding under the same lock and rollback
+                    # marker as the records; never leave a mixed history on
+                    # failed publication. Existing bindings are immutable.
+                    lane_payload = {"workflow": workflow}
+                    lane_existed = lane_marker.exists()
+                    try:
+                        if _write_once(lane_marker, lane_payload):
+                            inserted_paths.append(lane_marker)
+                    except BaseException:
+                        if (
+                            not lane_existed
+                            and lane_marker.exists()
+                            and _read_json(lane_marker) == lane_payload
+                        ):
+                            inserted_paths.append(lane_marker)
+                        raise
                 except BaseException as error:
                     rollback_failed = False
                     for destination in reversed(inserted_paths):
@@ -236,6 +263,7 @@ def collect(
             "actions_run_id": run_id,
             "attempt": attempt,
             "artifact_sha256": digest.group(1),
+            "workflow": workflow,
             "eligible": len(records),
             "inserted": inserted,
             "duplicate": len(records) - inserted,
