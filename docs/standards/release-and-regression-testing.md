@@ -468,13 +468,15 @@ for manual cases, so a scenario change makes old sign-offs STALE.
 
 ## 8. The runner
 
-One runner executes every tier; the three scheduled jobs differ only in schedule and `--tier`. The
-runner core is generic; the repository supplies an adapter (section 12).
+One runner executes every tier; the jobs differ in schedule, `--tier` and the `--lane` they name.
+The runner core is generic; the repository supplies an adapter (section 12). `--tier` says which
+cases a run selected and `--lane` says which workflow job asked for them; the two are different
+facts, because one lane can select a tier that another lane owns (#2215).
 
 ### 8.1 Command line
 
 ```
-scenarios run --tier nightly|weekly|biweekly
+scenarios run --tier nightly|weekly|biweekly [--lane WORKFLOW/JOB]
     [--scenario ID ...] [--case SCENARIO/CASE ...]
     --platform linux|macos|windows --backend LABEL
     --agent NAME [--agent-model M] [--judge-model M]

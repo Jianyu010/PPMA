@@ -142,7 +142,9 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     execute = next(step for step in steps if step.get("id") == "execute")
     assert execute.get("continue-on-error") is not True
     canonical = next(step for step in steps if step.get("id") == "canonical")
-    assert "--tier weekly --backend fake" in canonical["run"]
+    # The lane is named, not only the tier: this is the Nightly's GUI rehearsal (#2215).
+    assert "--tier weekly --lane gui-report.yml/report" in canonical["run"]
+    assert "--backend fake" in canonical["run"]
     assert "--max-calls 0" in canonical["run"]
     # Only the lane that installed the gui group may select a `ui: web` case (#1293 F7).
     assert "--gui" in canonical["run"]

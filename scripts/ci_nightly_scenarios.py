@@ -129,6 +129,8 @@ def summarize(report: dict[str, Any]) -> list[str]:
     selected = selection.get("selected") or []
     shadow = selection.get("shadow") or []
     lines = [
+        # The lane names who ran this selection; the tier only says what it asked for (#2215).
+        f"lane: {report.get('lane') or 'unknown'} — tier {report.get('tier') or 'unknown'}",
         f"selection: {selection.get('mode')} — {selection.get('reason')}",
         f"selected: {', '.join(selected) if selected else '(none)'}",
         f"shadow: {', '.join(shadow) if shadow else '(none)'}",

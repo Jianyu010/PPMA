@@ -272,6 +272,8 @@ def test_the_scenario_lane_is_evidence_only() -> None:
         s for s in lane["steps"] if s.get("name") == "Execute the selected scenario cases"
     )
     assert "--impact" in execute["run"]
+    # #2215: the receipt names the lane that asked, not only the tier it selected.
+    assert "--lane nightly.yml/scenarios-live" in execute["run"]
     # F4: the summary names the backend it actually drove, not the openai-compat default.
     assert "backend $BACKEND" in execute["run"]
     # F2: an input the lane is built to do without must never redden the night on its own.

@@ -82,7 +82,8 @@ jobs:
             -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
             -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
             uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
-              --tier biweekly --agent fake --agent-model fake --backend fake \
+              --tier biweekly --lane scenarios.yml/scenarios-fake \
+              --agent fake --agent-model fake --backend fake \
               --platform linux --max-calls 0 --out "$RUNNER_TEMP/scenarios"
 
       - name: Upload the receipt

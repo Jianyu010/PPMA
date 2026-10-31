@@ -64,6 +64,8 @@ def test_it_executes_every_case_of_the_deterministic_row() -> None:
     # The whole set, not only the cases the diff touched: a changed product path can break a case
     # the PR never edited, and the fake row costs no model call.
     assert "--tier biweekly" in execute
+    # The receipt names this lane, so a `biweekly` tier on a PR is never read as a release week.
+    assert "--lane scenarios.yml/scenarios-fake" in execute
     assert "--agent fake" in execute
     assert "--agent-model fake" in execute
     assert "--backend fake" in execute

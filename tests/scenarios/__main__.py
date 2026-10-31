@@ -76,6 +76,11 @@ def main(argv: list[str] | None = None) -> int:
         help="repository-relative paths changed since --last-green-sha, one per line",
     )
     parser.add_argument("--last-green-sha", help="the last fully green Nightly's SHA")
+    parser.add_argument(
+        "--lane",
+        help="who selected this run, `<workflow>/<job>` (e.g. nightly.yml/scenarios-live); "
+        "omitted for a local run (#2215)",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument(
         "recording", type=Path, nargs="?", help="export zip of a recorded manual run (distill)"
@@ -151,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
             impact=args.impact,
             changed_paths=changed,
             last_green_sha=args.last_green_sha,
+            lane=args.lane,
         )
         # A signal that lands after the runner's last poll (during its final fsync, say) is
         # still a stop request: the caller must never read a cancelled run as a success.
