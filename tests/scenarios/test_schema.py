@@ -57,6 +57,11 @@ class ReservoirTests(unittest.TestCase):
         self.case_path = self.root / "case-family" / "cases" / "first-case" / "case.yaml"
         self._write(self.scenario_path, _scenario())
         self._write(self.case_path, _case())
+        # `check` also validates the checked-in impact map against the reservoir (#2095).
+        self._write(
+            self.root / "impact.yaml",
+            {"version": 1, "entries": [{"paths": ["src/*"], "scenarios": ["case-family"]}]},
+        )
         fixture = self.case_path.parent / "fixtures" / "data.json"
         fixture.parent.mkdir(parents=True)
         fixture.write_text(json.dumps({"synthetic": True}), encoding="utf-8")

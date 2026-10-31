@@ -503,6 +503,25 @@ A case is selected when all hold:
 - its status is `active` (counts), `probation` (runs, does not count) or `quarantined` (runs and
   does not count until its `until` date has passed; afterwards it is treated exactly as active).
 
+The nightly additionally narrows that set by impact (#2095). `tests/scenarios/impact.yaml` maps
+repository path globs to scenario and case IDs; `check` rejects an unknown ID and a non-retired
+scenario no entry names. A nightly selection is the union of
+
+- the protected core: every case with `anchor: true`, every case of a nightly-floor scenario, and
+  every deterministic (`fake`-only) case;
+- the cases whose scenario or ID the changed paths (from the last green Nightly's SHA to the
+  candidate) name;
+- a deterministic sample of the remaining applicable cases, drawn from the candidate SHA.
+
+The remaining live cases left out are the shadow pool: a fixed share runs once without a retry,
+never enters the verdicts or the cadence bar, and a shadow failure files or comments on one
+`source/nightly` finding named `Selection missed (<scenario>/<case>)`, so a missing mapping is
+learned rather than hidden. A missing, invalid or stale mapping, and any changed path no entry
+matches, selects every applicable case instead of a smaller set. Weekly and biweekly never narrow:
+they run every applicable case. The selection and its reserved calls are recorded in the run's
+receipt, and `python -m tests.scenarios run --impact` or
+`python -m scripts.ci_scenario_select` reproduces it offline.
+
 ### 8.3 Execution and isolation
 
 - **Fresh state for every case and every repeat.** Each gets a new data directory or database and
@@ -1002,6 +1021,8 @@ the scenarios replacing them have proved themselves.
 | acceptance reference | best verified; five-cohort bootstrap plus independent confirmation | §4.1; latest-five median remains diagnostic only |
 | nightly budget | 300 model calls, 45 minutes, hard combined cap; reserve `(effective r + 1) × budget` per case | 2× an ordinary case, 4× a valid three-repeat pack (§11.2); revise after the first measured weeks |
 | deterministic-case budget | none: deterministic cases share the nightly budget | a separate job and minute budget is allowed (11.2) |
+| impact sampling | 25% of the cases left after the protected core, drawn from the candidate SHA | #2095; the selection and its reserved calls are in the receipt (§8.2) |
+| shadow sample | 10% of the unselected live cases, one attempt without a retry | never voted; a failure files one `source/nightly` selection-missed finding |
 | quarantine | at most 14 days; expired counts again | renewal needs a new reason |
 | probation | one green weekly (automated), one PASS sign-off (manual) | |
 | nightly time | 02:00 local | |

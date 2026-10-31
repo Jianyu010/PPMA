@@ -2,6 +2,7 @@ id: restart-mid-attempt
 title: A killed service retains unknown execution and resource locks
 tier: nightly
 status: probation
+anchor: true  # #2095: the nightly's protected core never drops this case
 implementation: in-suite
 differs_by: state
 platforms:

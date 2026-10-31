@@ -8,6 +8,7 @@ title: The same event id posted twice is recorded once and the first fact stands
 # never a live-row observation.
 tier: weekly
 status: probation
+anchor: true  # #2095: the nightly's protected core never drops this case
 implementation: automated
 differs_by: state
 platforms: [linux, macos, windows]

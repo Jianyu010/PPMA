@@ -2,6 +2,7 @@ id: sender-only
 title: Sender-only facts enter without an outbound tool
 tier: nightly
 status: probation
+anchor: true  # #2095: the nightly's protected core never drops this case
 implementation: automated
 differs_by: route
 platforms: [linux, macos, windows]
