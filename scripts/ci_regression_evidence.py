@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -304,11 +305,22 @@ def _write_new(path: Path, content: bytes) -> None:
             os.fsync(stream.fileno())
         os.link(temporary, path)
     finally:
-        # os.link has already published a complete report. A private staging
-        # cleanup failure must neither turn it into false BLOCKED nor mask an
-        # original publication error; staging names are not report artifacts.
-        with suppress(OSError):
-            os.unlink(temporary)
+        # The hard link may already have published a complete report. Cleanup
+        # must not mask either that success or the original publication error.
+        # Retry a transient unlink failure, then warn without printing the
+        # private path or report contents. Only named outputs may be uploaded.
+        for _ in range(2):
+            try:
+                os.unlink(temporary)
+                break
+            except OSError:
+                continue
+        else:
+            print(
+                "WARNING: private metric staging cleanup failed; "
+                "check for orphaned staging files before artifact upload",
+                file=sys.stderr,
+            )
 
 
 def main(argv: list[str] | None = None) -> int:
