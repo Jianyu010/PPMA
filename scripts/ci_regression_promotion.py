@@ -17,16 +17,18 @@ _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _WORKFLOWS = frozenset({".github/workflows/nightly.yml", ".github/workflows/cadence-evidence.yml"})
 _COUNTERS = ("model_calls", "input_tokens", "output_tokens", "cost_usd")
-_PIN_KEYS = frozenset({
-    "case_hash",
-    "backend",
-    "model",
-    "environment",
-    "price_revision",
-    "measurement_source",
-    "rubric_revision",
-    "reference_revision",
-})
+_PIN_KEYS = frozenset(
+    {
+        "case_hash",
+        "backend",
+        "model",
+        "environment",
+        "price_revision",
+        "measurement_source",
+        "rubric_revision",
+        "reference_revision",
+    }
+)
 
 
 def _number(value: Any, *, nonnegative: bool = True) -> float:
