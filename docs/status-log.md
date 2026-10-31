@@ -1776,6 +1776,17 @@ night they are folded into one summary in AGENTS.md §2 and moved here
 - 2026-10-21 — **Record/Replay preserves prompt-cache usage (#158)**: Version 1 cassettes now
   store reported cache read/write token counts for replay hits and inference tallies. Older
   cassettes still load with unknown (`None`) counts; zero stays distinct from unknown.
+- 2026-10-21 — **Since the last nightly** (28 changes, in `docs/status-log.md`): With
+  PPMA_WORKERS=on, Workers now have ADR-0041 foundations (#911), dispatch routing (#915),
+  per-mission review (#916), and retire/archive lifecycle (#917); Committer.apply writes
+  workers/track (#912). Surface handling changed: ingest.gate reads a deterministic slice under
+  GATE_SLICE_TOKENS (#950); trims slice at TRIM_SLICE_TOKENS=32k with soft forces and GET
+  /_local/surface?days=N (#953); filters[] can hold noisy events (#952); when ingest.trim times out,
+  core/ingestor/shrink.py retires stalest entries (#835). Refusals persist in ask_refusals and prune
+  to 50 (#559); Read again re-reads all missed events via GET /_local/events/refusals (#902); trust
+  pins survive backend changes (#789, #769); #951 gives Core asks one stable working dir; #739/#954
+  give immediate UI feedback. DispatchResult handoff fields and ppma:engines-changed roster refresh
+  also landed (#914, #934).
 - 2026-10-22 — **Old PRs are re-checked by the AI review, not a person (#1027, #1057, #1063)**: the relevance
   gate waits for twenty merges (was five) or a linked Issue change, then the sweep asks main's
   OpenCode review to re-judge the head against what merged since and the Issues' current text.
@@ -7273,7 +7284,6 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   a capped dispatch from being refused, and an engine uncleared for the dispatch's sensitivity is
   a trust decision the fallback answers rather than a cost refusal it is blamed for.
 - 2026-10-30 — **Weekly alias audit refuses rollover snapshots (#1284)**: `promotion.json` now brackets its two read-only `latest-weekly-pass` samples with complete immutable Weekly ref inventories; a changed checkpoint, revoked repository access or annotated alias is `BLOCKED` instead of a misleading absent/stale claim. The GraphQL CAS writer remains disconnected, and no release decision or tag/ref is changed.
-
 - 2026-10-30 — **CAS confirmation namespace race guard (#1284)**: disconnected GraphQL CAS now brackets its final pointer sample with two complete, authenticated Weekly ref inventories and blocks a concurrent checkpoint addition, including duplicate no-write events. Strict zero-network negatives added; production CAS remains disabled and no release gate changes.
 - 2026-10-30 — **Weekly checkpoint creation receipts distinguish confirmed writes from concurrent retries (#1284)**: `checkpoint.json.created` is true only after an acknowledged GitHub ref POST; an idempotent PASS after a duplicate 422 or lost response records the existing immutable rollback ref without falsely claiming this observer created it. Offline race and lost-response cases cover the distinction. No pointer, release gate, tag policy or workflow trigger changed.
 - 2026-10-30 — **The Weekly's install pre-fetch asks curl whether it knows
@@ -7292,3 +7302,27 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   published, so the guarantee the step advertises holds.
 - 2026-10-30 — **Weekly alias inventory is explicit and fail-closed (#1284)**: the read-only `promotion.json` now reports `latest-weekly-pass` separately from the immutable `weekly-YYYY-MM-DD` checkpoint. A missing alias is `BLOCKED`, a mismatched alias is `STALE`, malformed or changing reads are `BLOCKED`, and even a matching alias is only `RECORDED_UNVERIFIED`, never a release PASS. Strict offline tests cover absence, matching, stale, malformed and concurrent observations. This does **not** connect the GraphQL CAS writer, move a ref, authorize a stable release, or replace #1288 physical matrix and human sign-off.
 - 2026-10-30 — **GraphQL CAS groundwork for Weekly rollback alias (#1284)**: `scripts/ci_cadence_pointer_cas.py` stages a one-shot, server-atomic `updateRefs` beforeOid adapter with strict offline concurrent-writer and lost-reply refusals, repository-identity-bound pre/post observations, and a narrow transport error contract that does not mask programming errors, padded legacy GitHub node IDs, and a bounded second pointer read that rejects concurrent confirmation races. It has no production caller or HTTP transport, moves no pointer, and does not authorize a release; the immutable Weekly checkpoint remains the source of truth.
+- 2026-10-30 — Weekly runtime recovery cases — outage, delivery and crash edges (#2048)
+
+  - 2026-10-30 — **Weekly runtime-recovery cases authored for the #2048 checkpoint**: `runtime-engine-outage` and `runtime-delivery-recovery` seed the `runtime` family with three probation weekly cases on the new `runtime_entrypoint.py::run_case` — a 429-bursting gateway retried inside HyperAgent's one bounded retry level with the engine still connected (`gateway-429-retries-connected`), a SIGKILL mid-ingest that records and decides the accepted event exactly once (`crash-mid-ingest-loses-nothing`), and a dead engine that parks a posted event until the saved engine's restore decides it without a restart (`outage-pending-then-restored`). The entrypoint builds the default path over real SQLite on the configured engine seam, switches engines through the real `PUT /_local/engines/main` route and EngineManager, restarts on per-generation event loops (graceful, and kill with no shutdown so in-flight asks die as in a real crash), injects faults only at the checked-in `EngineManager._build` seam, and merges every generation's ledger so a crashed generation's accepted work is neither lost nor double-counted. Everything runs offline on the D7 fake row at zero calls and is refused before any build when the case declares something it cannot run faithfully; the physical Weekly receipt stays with the report-only lane.
+- 2026-10-30 — **An OpenCode answer round wakes the gate once (#2150)**: a PR conversation
+  comment wakes `Gate queue`'s `auto` and `merge` only when it carries
+  `<!-- ppma-gate:evaluate -->`, and only a posted comment: edits and deletions start no run.
+  Plain `F<n>: <fix or reason>` answers and resolved threads are evidence and wake nothing, so
+  answering a review costs one evaluation and one merger pass instead of one per reply; the
+  author closes the round with one summary comment carrying the marker, which may hold every
+  answer as a markdown list. The 15-minute sweep and the
+  manual dispatch remain the fallbacks, what counts as an answer is unchanged, and a marker with
+  findings still unanswered leaves `merge-gate` pending. ADR-0021 Amendment 21 records why the
+  per-comment wake was narrowed.
+- 2026-10-31 — **The live moved-reminder Friday assertion is anchored before the second request and accepts both Friday readings (#2154)**: `test_a_moved_reminder_follows_the_commitment` formerly computed the expected date after inference and settle loops, which could cross local midnight. It now reads PPMA's timezone before the conversation, captures the speaking day immediately before the move request, and accepts today or next Friday only when that request is made on a Friday. The original Saturday reminder is not accepted as a move. The previous 2026-10-30 Weekly run (41021263989) failed on the old Friday assertion. This change has not yet been validated by a fresh physical `make live` run; remote PR CI and latest-HEAD OpenCode must re-evaluate it before normal Gate Queue merge.
+- 2026-10-31 — **What is now true (#2155)**: The read-only Weekly proof observer no longer fails red when it validly observes a FAIL/BLOCKED source lane: `ci_weekly_proof.main()` returns zero after publishing a valid FAIL/BLOCKED observation, so the verdict lives in `proof.json` rather than duplicating the source failure into a `Workflow failed outside a PR` issue. The verify step has no `continue-on-error`: unexpected verifier crashes and caught API, listing or ZIP-parse failures still fail the job, while the fallback replaces any untrusted receipt with BLOCKED for audit without masking the red verifier job. The private observer-error marker is removed before publishing the receipt; a valid negative source verdict remains a completed observation.
+- 2026-10-31 — **A mission artifact is found by its file name, not only its workspace path
+  (#1388)**: `core.artifacts.MissionArtifacts.recent` matches a file the turn names as a whole
+  name — its stored workspace-relative path first, then its own file name — so a report saved
+  under `reports/brief.md` still answers "where is brief.md?" once it leaves the fifty-dispatch
+  recency window, `update.md` no longer counts as naming `date.md`, and an unspaced turn such as
+  `meeting-brief.md的链接` still names the file. The rest of #1388 landed earlier (PR #1390, main
+  via #1477): bounded committed-artifact context in request-box replies, the authenticated loopback
+  download route, and the Feed's download buttons. Offline regression:
+  `tests/core/test_artifacts.py`.
