@@ -156,8 +156,12 @@ def test_offline_route_supplies_what_make_check_needs_without_git() -> None:
     assert "continue-on-error" not in oasdiff
     assert "steps.oasdiff.outcome == 'success'" in steps["evidence"]["if"]
     # The retry budget must fit inside the step's own bound (review F2).
-    attempt = int(re.search(r"--max-time (\d+)", oasdiff["run"])[1])
-    retries = int(re.search(r"--retry (\d+)", oasdiff["run"])[1])
+    attempt_match = re.search(r"--max-time (\d+)", oasdiff["run"])
+    retries_match = re.search(r"--retry (\d+)", oasdiff["run"])
+    assert attempt_match is not None
+    assert retries_match is not None
+    attempt = int(attempt_match.group(1))
+    retries = int(retries_match.group(1))
     assert (retries + 1) * attempt <= oasdiff["timeout-minutes"] * 60
     ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert oasdiff["env"]["OASDIFF_VERSION"] in ci
