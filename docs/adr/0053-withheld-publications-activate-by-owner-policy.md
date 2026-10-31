@@ -30,11 +30,11 @@ policy and record).
 ## Decision
 
 1. **The port names publication and activation separately.**
-   `common/delivery.DeliveryReceipt` gains `withheld: Withheld | None` — a `kind` (`draft`), the
-   URL, and the head the target published. A target that publishes active artifacts reports
-   `None` and needs nothing else. `PromotableDelivery.promote(PromotionRequest) ->
-   PromotionReceipt` is the one extra method a withholding target implements. Neither names a
-   pull request.
+   `common/delivery.DeliveryReceipt` gains `withheld: Withheld | None` — a `kind` (`draft`), a URL
+   (where the withheld publication lives, when the receipt's URL does not name it), and the head
+   the target published. A target that publishes active artifacts reports `None` and needs
+   nothing else. `PromotableDelivery.promote(PromotionRequest) -> PromotionReceipt` is the one
+   extra method a withholding target implements. Neither names a pull request.
 
 2. **The owner sets one policy per target scheme.** `PromotionPolicy` is `auto | ask | never`;
    `PPMA_DELIVERY_PROMOTION` carries `<scheme>=<policy>` pairs (e.g. `github=auto`) and is read
@@ -44,15 +44,22 @@ policy and record).
 3. **Activation is committed state, separate from the delivery.**
    `DeliveryRecord` gains `promotion` (`none | pending | promoted | failed | skipped`),
    `promotion_kind`, `promotion_head`, `promotion_url`, `promotion_error` and `promotion_at`,
-   all defaulted so records written before this change keep parsing. A promotion failure leaves
-   the delivery `succeeded`: the artifact is published either way, and a retry is a promotion,
-   not a second delivery.
+   all defaulted so records written before this change keep parsing. `promotion_head` is one
+   opaque revision token — a commit, a version, a document revision — not a SHA, so a target
+   without git binds what it published. `promotion_url` is the `Withheld.url` the target named,
+   falling back to the receipt's URL, and it is what the promotion addresses. Values a target
+   reports are bounded to what the record holds, and every commit re-validates the record: a
+   target's own revision must never write a record `list()` then skips. A promotion failure
+   leaves the delivery `succeeded`: the artifact is published either way, and a retry is a
+   promotion, not a second delivery.
 
 4. **The order is delivery commit → activation.** The Runtime commits the succeeded delivery
    (and its pending or skipped promotion) first, then, under `auto`, calls the target. A crash
    between them leaves a recorded `pending` promotion; the owner route finishes it, and a
    repeated confirmed request finishes it too under `auto`. Nothing is ever an unrecorded
-   external write.
+   external write. Both entry points take the same per-delivery lock key, derived from the
+   record rather than from whichever spelling the caller used, so one delivery is activated
+   once.
 
 5. **The only execution paths are the policy and the owner route.**
    `POST /_local/deliveries/{id}/promote` (loopback, owner-authenticated) activates a `pending`

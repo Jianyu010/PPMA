@@ -49,6 +49,8 @@ from ppma.core.delivery import (
     DELIVERY_PREFIX,
     MAX_BODY_CHARS,
     MAX_ERROR_CHARS,
+    MAX_PROMOTION_HEAD_CHARS,
+    MAX_PROMOTION_KIND_CHARS,
     MAX_TITLE_CHARS,
     DeliveryRecord,
     DeliveryState,
@@ -71,6 +73,7 @@ __all__ = ["MAX_PATCH_BYTES", "OutboundDelivery", "delivery_branch"]
 BRANCH_PREFIX = "ppma/mission/"
 """The remote branch namespace PPMA owns for delivered missions."""
 _BASE = re.compile(r"^[0-9a-f]{7,64}$")
+_REVISION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._:-]*$")
 _PATCH_NAME = "mission.patch"
 _BASE_NAME = "mission-base.txt"
 
@@ -139,12 +142,7 @@ class OutboundDelivery:
         """
         adapter = self._adapter(target)
         delivery = make_delivery_id(dispatch_id, target)
-        # An unqualified GitHub target can adopt a base-qualified receipt, so both spellings
-        # must serialize before reading/committing that receipt and invoking the adapter.
-        lock_target = _canonical_target(target)
-        if target.startswith("github://"):
-            lock_target = lock_target.partition("?")[0]
-        async with self._lock(make_delivery_id(dispatch_id, lock_target)):
+        async with self._lock(make_delivery_id(dispatch_id, _lock_target(target))):
             existing = await self._existing(space, dispatch_id, target)
             if existing is not None:
                 delivery = existing.delivery_id
@@ -242,6 +240,10 @@ class OutboundDelivery:
                     )
                 policy = self._promotion_policy(target)
                 withheld = receipt.withheld
+                # What the target reported is bounded to what the record can hold, so a target
+                # with an unusual revision writes a record that still parses (#2211 review F3).
+                kind = _recorded_kind(withheld)
+                withheld_url = (withheld.url or receipt.url) if withheld is not None else None
                 updated = record.model_copy(
                     update={
                         "state": DeliveryState.SUCCEEDED,
@@ -250,16 +252,16 @@ class OutboundDelivery:
                         "error": None,
                         "retryable": False,
                         "updated_at": self._clock(),
-                        "promotion": _withheld_promotion(withheld, policy),
-                        "promotion_kind": withheld.kind if withheld is not None else None,
-                        "promotion_head": withheld.expected_head if withheld is not None else None,
-                        "promotion_url": None,
+                        "promotion": _withheld_promotion(withheld if kind else None, policy),
+                        "promotion_kind": kind,
+                        "promotion_head": _recorded_head(withheld),
+                        "promotion_url": withheld_url if kind else None,
                         "promotion_error": None,
                         "promotion_at": None,
                     }
                 )
                 await self._commit(updated, trigger="delivery.result")
-                if withheld is not None and policy is PromotionPolicy.AUTO:
+                if updated.promotion is PromotionState.PENDING and policy is PromotionPolicy.AUTO:
                     # Activation runs after the delivery commit: a crash in between leaves a
                     # recorded pending promotion the owner route can finish, never an
                     # unrecorded external write.
@@ -281,7 +283,9 @@ class OutboundDelivery:
         if stored is None:
             raise ValueError(f"no delivery {delivery_id!r} in this space")
         record = parse_delivery_record(key, stored.value)
-        async with self._lock(record.delivery_id):
+        # The same lock a repeated confirmation takes, derived the same way from the record, so
+        # an owner click and an auto-finish never call the target twice (#2211 review F1).
+        async with self._lock(make_delivery_id(record.dispatch_id, _lock_target(record.target))):
             # Read again under the lock: a delivery or another promotion may have committed.
             stored = await self._state.get(space, key)
             if stored is None:
@@ -307,7 +311,7 @@ class OutboundDelivery:
             dispatch_id=record.dispatch_id,
             target=record.target,
             kind=record.promotion_kind,
-            url=record.url,
+            url=record.promotion_url or record.url,
             expected_head=record.promotion_head or record.commit,
         )
         try:
@@ -323,7 +327,7 @@ class OutboundDelivery:
                 update={
                     "promotion": PromotionState.PROMOTED,
                     "promotion_error": None,
-                    "promotion_url": receipt.url or record.url,
+                    "promotion_url": record.promotion_url or receipt.url or record.url,
                     "promotion_at": now,
                     "updated_at": now,
                 }
@@ -626,10 +630,15 @@ class OutboundDelivery:
         return updated
 
     async def _commit(self, record: DeliveryRecord, *, trigger: str) -> None:
-        """Write one delivery record through the Core's commit seam (invariants 3 and 9)."""
-        plan = MissionCommit(
-            extra=(MissionWrite(delivery_key(record.delivery_id), record.model_dump(mode="json")),)
-        )
+        """Write one delivery record through the Core's commit seam (invariants 3 and 9).
+
+        The record is validated again here: ``model_copy`` does not check what a target reported,
+        and a value the model rejects would leave a record ``list()`` skips while the publication
+        exists (#2211 review F3).
+        """
+        checked = DeliveryRecord.model_validate(record.model_dump(mode="json"))
+        stored = checked.model_dump(mode="json")
+        plan = MissionCommit(extra=(MissionWrite(delivery_key(checked.delivery_id), stored),))
         await self._committer.commit_mission(
             record.space,
             plan,
@@ -657,6 +666,31 @@ def _withheld_promotion(withheld: Withheld | None, policy: PromotionPolicy) -> P
     if withheld is None:
         return PromotionState.NONE
     return PromotionState.SKIPPED if policy is PromotionPolicy.NEVER else PromotionState.PENDING
+
+
+def _recorded_kind(withheld: Withheld | None) -> str | None:
+    """The target's word for its withheld state, bounded to what the record holds."""
+    if withheld is None:
+        return None
+    return withheld.kind.strip()[:MAX_PROMOTION_KIND_CHARS] or None
+
+
+def _recorded_head(withheld: Withheld | None) -> str | None:
+    """The revision a promotion binds: one opaque token, or nothing a promotion can verify."""
+    if withheld is None or not withheld.expected_head:
+        return None
+    revision = withheld.expected_head.strip()[:MAX_PROMOTION_HEAD_CHARS]
+    return revision if _REVISION.fullmatch(revision) else None
+
+
+def _lock_target(target: str) -> str:
+    """The target spelling ``request`` and ``promote`` serialize one delivery on.
+
+    An unqualified GitHub target can adopt a base-qualified receipt, so the base query and the
+    repository's case are dropped before the lock key is derived (#2211 review F1).
+    """
+    canonical = _canonical_target(target)
+    return canonical.partition("?")[0] if target.startswith("github://") else canonical
 
 
 def _canonical_target(target: str) -> str:

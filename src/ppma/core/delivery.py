@@ -21,6 +21,8 @@ from ppma.core.surface.entry import AwareUtc
 
 __all__ = [
     "DELIVERY_PREFIX",
+    "MAX_PROMOTION_HEAD_CHARS",
+    "MAX_PROMOTION_KIND_CHARS",
     "DeliveryRecord",
     "DeliveryState",
     "PromotionState",
@@ -38,6 +40,10 @@ MAX_BODY_CHARS = 60_000
 """The most characters the owner's delivery body may hold."""
 MAX_ERROR_CHARS = 1_000
 """The most characters of a target's refusal that is kept on the record."""
+MAX_PROMOTION_KIND_CHARS = 64
+"""The most characters of a target's word for its withheld state."""
+MAX_PROMOTION_HEAD_CHARS = 128
+"""The most characters of the published revision a promotion binds."""
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -103,11 +109,22 @@ class DeliveryRecord(BaseModel):
     update_url: str | None = None
     promotion: PromotionState = PromotionState.NONE
     """Whether a withheld publication was activated, and how far that got (#2211)."""
-    promotion_kind: str | None = Field(default=None, max_length=64)
+    promotion_kind: str | None = Field(
+        default=None, min_length=1, max_length=MAX_PROMOTION_KIND_CHARS
+    )
     """The target's word for the inactive state (``draft``), as its receipt reported it."""
-    promotion_head: str | None = Field(default=None, pattern=r"^[0-9a-f]{7,64}$")
-    """The published revision a promotion must verify; never a later one."""
+    promotion_head: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_PROMOTION_HEAD_CHARS,
+        pattern=r"^[0-9A-Za-z][0-9A-Za-z._:-]*$",
+    )
+    """The published revision a promotion must verify; never a later one.
+
+    One opaque token, not a commit: a target without git binds a version or a document revision.
+    """
     promotion_url: str | None = Field(default=None, max_length=2_000)
+    """Where the withheld publication lives, when the receipt's URL does not name it."""
     promotion_error: str | None = Field(default=None, max_length=MAX_ERROR_CHARS)
     promotion_at: AwareUtc | None = None
 
