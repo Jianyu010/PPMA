@@ -165,7 +165,9 @@ def assess_complete_cadence(
                 raise ValueError("missing_price_provenance")
             _physical_attempts(observed, price_revision)
             metrics, baselines, required_metrics = (
-                observed.get("metrics"), best.get("metrics"), specification.get("metrics")
+                observed.get("metrics"),
+                best.get("metrics"),
+                specification.get("metrics"),
             )
             if not all(
                 isinstance(item, Mapping) and item
@@ -207,11 +209,25 @@ def assess_complete_cadence(
     except Exception as exc:
         # No untrusted evidence text, credentials, or filesystem paths in the report.
         reason = str(exc)
-        result["reason"] = reason if reason in {
-            "missing_verified_evidence", "unverified_provenance", "stale_candidate",
-            "no_confirmed_baseline", "missing_case", "mismatched_pins",
-            "hard_failure", "missing_price_provenance", "incomplete_physical_attempts",
-            "missing_measurement_source", "invalid_measurement", "retry_cost_omitted",
-            "missing_metric", "uncalibrated_metric",
-        } else "invalid_evidence"
+        result["reason"] = (
+            reason
+            if reason
+            in {
+                "missing_verified_evidence",
+                "unverified_provenance",
+                "stale_candidate",
+                "no_confirmed_baseline",
+                "missing_case",
+                "mismatched_pins",
+                "hard_failure",
+                "missing_price_provenance",
+                "incomplete_physical_attempts",
+                "missing_measurement_source",
+                "invalid_measurement",
+                "retry_cost_omitted",
+                "missing_metric",
+                "uncalibrated_metric",
+            }
+            else "invalid_evidence"
+        )
     return result
