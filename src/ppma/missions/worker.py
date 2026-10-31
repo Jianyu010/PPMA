@@ -139,6 +139,20 @@ def _budget_exceeded(result: DispatchResult, log: str) -> DispatchResult:
     )
 
 
+def _observed_evidence(progress: ExecutionProgress) -> str:
+    """One evidence line saying what the completed attempt observed (#1466).
+
+    Content-free by construction: ``ExecutionProgress`` carries the engine and counts, never a
+    prompt, argument, path or output. The line is prefixed so the Core reads it as PPMA's
+    observation rather than the mission's claim, and an instrumented engine that ran nothing is
+    named as such — that is the difference between an executed result and narration.
+    """
+    line = f"PPMA observed: {progress.diagnostic()}"
+    if progress.tool_calls == 0:
+        return f"{line}; the engine executed no tool for this dispatch"
+    return line
+
+
 def _failure(
     harness_name: str,
     dispatch_id: str,
@@ -311,6 +325,11 @@ async def run_dispatch(
                 result,
                 log=f"{result.log}; {diagnostic}" if result.log else diagnostic,
             )
+    if result.outcome is DispatchOutcome.COMPLETED and progress.observed():
+        # #1466: the Core reviews a proposal from what the engine actually did. The mission's
+        # own evidence is its claims; this line is PPMA's content-free observation of the
+        # attempt, so a narrated success cannot pass for an executed one.
+        result = replace(result, evidence=(*result.evidence, _observed_evidence(progress)))
     if result.dispatch_id != envelope.dispatch_id:
         return _failure(
             harness.name,

@@ -655,6 +655,11 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   opencode mission runs the same way, in its CLI's workspace-write mode under the same wall
   (#855). Record/replay and the other agents keep the in-process `AskHarness`, which runs no
   tools.
+- **Execution evidence on a completed result (#1466):** the worker returns what the engine
+  observed — the selected engine, last phase, and tool call, result and failure counts — as one
+  `PPMA observed: …` evidence line, so the Core can tell an executed result from narration. The
+  counts are content-free (no prompt, argument, path, output or exit status), and a harness that
+  observes nothing adds no line rather than claiming a zero (ADR-0047 Amendment 2).
 - **Approved checkout (#862, `PPMA_MISSION_REPOS`):** when a dispatch's Worker key is a
   `code://github/<owner>/<repo>/issues|pulls/<n>` URI and the owner approved that repository
   (`{"owner/repo": "/absolute/worktree"}`), the Runtime stages its tracked `HEAD` at `repo/` in

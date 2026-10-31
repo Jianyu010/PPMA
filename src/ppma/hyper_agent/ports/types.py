@@ -33,6 +33,22 @@ class ExecutionProgress:
     """Calls the engine reported. ``None``: this engine reports no counts, so a zero is unknown."""
     tool_results: int | None = None
     """Results the engine reported. ``None``: no instrument, so a zero is unknown."""
+    tool_failures: int | None = None
+    """Results the engine reported as failed. ``None``: no instrument, so a zero is unknown.
+
+    A failed tool result is the engine's own observation that a command or a write did not
+    succeed; because it is a count, the command, its output and any exit status stay out of the
+    record (#1466)."""
+
+    def observed(self) -> bool:
+        """Whether the engine reported any observation at all (``None`` everywhere: it did not)."""
+        return (
+            self.engine is not None
+            or self.phase is not None
+            or self.tool_calls is not None
+            or self.tool_results is not None
+            or self.tool_failures is not None
+        )
 
     def diagnostic(self) -> str:
         """Render content-free observations from the attempt that actually ran."""
@@ -41,6 +57,7 @@ class ExecutionProgress:
             f"phase={_reported(self.phase)}; "
             f"tool_calls={_reported(self.tool_calls)}; "
             f"tool_results={_reported(self.tool_results)}; "
+            f"tool_failures={_reported(self.tool_failures)}; "
             "observations only, not proof of completion or tool availability"
         )
 

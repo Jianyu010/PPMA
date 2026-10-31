@@ -134,3 +134,23 @@ itself enforce application effect policy; PPMA still does not provision publicat
 Validation uses fake subprocesses for invocation and capability regression tests. Actual PPT
 and web generation, runtime availability and stop/revoke require separate live acceptance;
 offline success does not establish that an arbitrary model completed those tasks.
+
+## Amendment 2 — A completed result carries what the engine observed (2026-10-31, #1466)
+
+A mission that narrated work it never executed was indistinguishable from one that ran it. The
+transcript's tool activity was retained only for timeouts and failures (the worker's
+`ExecutionProgress` diagnostic); a COMPLETED result reached the Core as report text plus the
+model's own evidence claims.
+
+`ExecutionProgress` therefore also counts failed tool results, and `run_dispatch` appends one
+`PPMA observed: execution progress: …` line to a completed result's evidence when the engine
+reported any observation. The line names the selected engine, the last phase, and the tool call,
+result and failure counts. It is content-free — no prompt, reasoning, argument, path, output or
+exit status — and prefixed so the Core reads it as PPMA's observation, not the mission's claim.
+An instrumented engine that reported no tool call gets the explicit sentence `the engine executed
+no tool for this dispatch`; a harness that reports no observation (a fake or in-process ask) adds
+no line at all rather than asserting a zero.
+
+This changes evidence, not authority: the result is still a proposal the Core reviews, the
+attempt still commits nothing, and the counts prove neither completion nor capability. The live
+acceptance the issue names — a real PPT or web task, and stop/revoke — remains separate.
