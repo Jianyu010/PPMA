@@ -87,7 +87,9 @@ def inventory(gh: Any, *, run_id: int, attempt: int, sha: str) -> dict[str, Any]
     return result
 
 
-def compare(before: object, after: object, *, publish_outcome: str) -> dict[str, Any]:
+def compare(
+    before: object, after: object, *, publish_outcome: str, prepare_outcome: str = "unknown"
+) -> dict[str, Any]:
     """Compare exact run/attempt-bound observations; never assert candidate proof."""
     report: dict[str, Any] = {
         "schema_version": 1,
@@ -96,6 +98,9 @@ def compare(before: object, after: object, *, publish_outcome: str) -> dict[str,
         "reason": "trusted before/after stable inventories unavailable",
         "publish_outcome": (
             publish_outcome if publish_outcome in {"success", "failure", "skipped"} else "unknown"
+        ),
+        "prepare_outcome": (
+            prepare_outcome if prepare_outcome in {"success", "failure", "skipped"} else "unknown"
         ),
         "run_id": None,
         "attempt": None,
@@ -111,7 +116,11 @@ def compare(before: object, after: object, *, publish_outcome: str) -> dict[str,
         return report
     fields = ("run_id", "attempt", "source_sha")
     if (
-        before.get("state") != "OBSERVED"
+        before.get("schema_version") != 1
+        or after.get("schema_version") != 1
+        or before.get("mode") != "read-only stable-tag inventory; not release authorization"
+        or after.get("mode") != "read-only stable-tag inventory; not release authorization"
+        or before.get("state") != "OBSERVED"
         or after.get("state") != "OBSERVED"
         or any(before.get(k) != after.get(k) for k in fields)
         or type(before.get("run_id")) is not int
@@ -158,11 +167,11 @@ def compare(before: object, after: object, *, publish_outcome: str) -> dict[str,
     )
     if changed or (publish_outcome == "failure" and added):
         report.update(state="ALERT", reason="stable namespace changed unexpectedly; investigate")
-    elif publish_outcome == "failure":
+    elif publish_outcome == "failure" or prepare_outcome == "failure":
         report.update(
             state="NO_NEW_STABLE_TAGS_OBSERVED",
             reason=(
-                "failed publish added no stable ref in two observations; "
+                "failed release step added no stable ref in two observations; "
                 "candidate proof still required"
             ),
         )
@@ -181,6 +190,7 @@ def main() -> int:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--before", type=Path)
     parser.add_argument("--publish-outcome", default="unknown")
+    parser.add_argument("--prepare-outcome", default="unknown")
     args = parser.parse_args()
     try:
         run_id = int(os.environ.get("GITHUB_RUN_ID", "0"))
@@ -201,7 +211,10 @@ def main() -> int:
             prior = json.loads(args.before.read_text(encoding="utf-8")) if args.before else None
         except (OSError, ValueError, UnicodeError):
             prior = None
-        result = compare(prior, snapshot, publish_outcome=args.publish_outcome)
+        result = compare(
+            prior, snapshot, publish_outcome=args.publish_outcome,
+            prepare_outcome=args.prepare_outcome,
+        )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     print(f"Stable release audit: {result['state']} ({result['reason']})")
