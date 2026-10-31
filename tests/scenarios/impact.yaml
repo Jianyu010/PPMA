@@ -22,6 +22,11 @@ entries:
   - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*]
     scenarios: [core-confidence, history-import-then-operate, install-clean]
 
+  # The assembled runtime seam (#2048): ingest, the lane park/recovery loop, the Committer over
+  # SQLite and the engine switch. Its weekly delivery and outage edges run for real on it.
+  - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*, src/ppma/hyper_agent/*, src/ppma/storage/*]
+    scenarios: [runtime-delivery-recovery, runtime-engine-outage]
+
   # Shared plumbing is used by nearly every scenario, so it selects all of them.
   - paths: [src/ppma/common/*]
     scenarios:
@@ -71,6 +76,8 @@ entries:
       - missions-delegation
       - missions-dispatch-kinds
       - missions-lifecycle-control
+      - runtime-delivery-recovery
+      - runtime-engine-outage
 
   # A dependency bump can change any engine answer and the install path.
   - paths: [pyproject.toml, uv.lock]
