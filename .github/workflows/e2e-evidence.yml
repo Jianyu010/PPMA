@@ -41,9 +41,9 @@ jobs:
     # Advisory until Issue/route receipts are validated by Stage C, never a release gate.
     continue-on-error: true
     runs-on: [self-hosted, ppma-gate]
-    # Every step is bounded; their sum is 257m. The extra 8m is transition slack between steps,
+    # Every step is bounded; their sum is 272m. The extra 13m is transition slack between steps,
     # and a cap under that sum would truncate the always() failure receipt (#1284).
-    timeout-minutes: 265
+    timeout-minutes: 285
     env:
       # The hp-laptop executor can take more than uv's 30s default per wheel (#988).
       # Remain bounded by the install step's 50-minute timeout.
@@ -202,22 +202,33 @@ jobs:
       - name: Resolve the contract baseline without git
         id: contract_tags
         if: ${{ steps.install.outcome == 'success' }}
-        timeout-minutes: 5
+        # The baseline is a few API reads on the same link that flakes elsewhere here, so each
+        # attempt is bounded and retried rather than losing the night to one 5xx or timeout.
+        timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I "$SOURCE/scripts/ci_api.py" contract-tags \
-            --head "$TESTED_SHA" --out "$RUN_ROOT/contract-tags"
-          echo "BREAKING_ARGS=--tags-dir $RUN_ROOT/contract-tags" >> "$GITHUB_ENV"
+          for attempt in 1 2 3; do
+            if timeout --kill-after=10 120 \
+                env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I "$SOURCE/scripts/ci_api.py" \
+                contract-tags --head "$TESTED_SHA" --out "$RUN_ROOT/contract-tags"; then
+              echo "BREAKING_ARGS=--tags-dir $RUN_ROOT/contract-tags" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::warning::contract-tags attempt $attempt failed on the executor"
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
+          done
+          exit 1
 
       # The contract gate also needs the oasdiff binary: the pool runners that carry it skip the
-      # download, and a cold executor gets the release tier 1 pins, checksum included.
+      # download, and a cold executor gets the release tier 1 pins, checksum included. This step
+      # is required — the routed target cannot pass without the tool, so running it anyway only
+      # spends the night to fail at the last target (review F1).
       - name: Provide oasdiff for the contract gate
         id: oasdiff
         if: ${{ steps.install.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 15
         env:
           OASDIFF_VERSION: 1.33.0
           OASDIFF_SHA256: 43a4e328e2d13ba1552d760aa68d2485c75c5621f309f6ff64ae895188345247
@@ -227,13 +238,15 @@ jobs:
             oasdiff --version
             exit 0
           fi
-          # The pinned archive is the linux/amd64 build tier 1 checks out; elsewhere the step
-          # leaves the toolchain alone rather than installing the wrong binary.
+          # The pinned archive is the linux/amd64 build tier 1 checks out; a runner that is
+          # neither has no supported binary, so this fails instead of pretending it ran.
           if [ "$RUNNER_OS_INPUT" != Linux ] || [ "$RUNNER_ARCH_INPUT" != X64 ]; then
-            echo "::warning::no pinned oasdiff for $RUNNER_OS_INPUT/$RUNNER_ARCH_INPUT"
-            exit 0
+            echo "::error::no pinned oasdiff for $RUNNER_OS_INPUT/$RUNNER_ARCH_INPUT"
+            exit 1
           fi
-          curl -sSfL --connect-timeout 10 --max-time 180 --retry 5 --retry-all-errors \
+          # 6.8 MB over this executor's link: a 5-minute attempt fits even at ~25 KB/s, and two
+          # of them plus the pause stay inside the step's 15-minute cap (review F2).
+          curl -sSfL --connect-timeout 10 --max-time 300 --retry 1 --retry-all-errors \
             -o "$RUN_ROOT/oasdiff.tar.gz" \
             "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
           echo "${OASDIFF_SHA256}  $RUN_ROOT/oasdiff.tar.gz" | sha256sum -c -
@@ -244,7 +257,7 @@ jobs:
 
       - name: Route the bounded evidence run
         id: evidence
-        if: ${{ steps.install.outcome == 'success' && steps.contract_tags.outcome == 'success' }}
+        if: ${{ steps.install.outcome == 'success' && steps.contract_tags.outcome == 'success' && steps.oasdiff.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 155
         env:
@@ -288,6 +301,8 @@ jobs:
             reason='locked isolated installation failed on the executor'
           elif [ '${{ steps.contract_tags.outcome }}' != success ]; then
             reason='the contract baseline tags could not be resolved without git'
+          elif [ '${{ steps.oasdiff.outcome }}' != success ]; then
+            reason='the pinned oasdiff could not be provided on the executor'
           else
             reason='evidence coordinator stopped before writing a receipt'
           fi

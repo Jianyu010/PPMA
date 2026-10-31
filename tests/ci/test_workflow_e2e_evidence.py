@@ -136,17 +136,29 @@ def test_offline_route_supplies_what_make_check_needs_without_git() -> None:
     # `make check` ends in contracts-breaking, which needs `git tag --merged`; a tarball tree has
     # no git, so the executor writes the same file-based baseline tier 1 uses (#518).
     tags = steps["contract_tags"]
-    assert 'scripts/ci_api.py" contract-tags' in tags["run"]
+    assert '"$SOURCE/scripts/ci_api.py"' in tags["run"]
+    assert "contract-tags --head" in tags["run"]
     assert '--out "$RUN_ROOT/contract-tags"' in tags["run"]
     assert "BREAKING_ARGS=--tags-dir $RUN_ROOT/contract-tags" in tags["run"]
     assert tags["env"]["GH_TOKEN"] == "${{ github.token }}"
+    # Same link as everything else here that flakes, so one 5xx must not cost the night
+    # (review F3): bounded attempts with a pause, like the install.
+    assert "for attempt in 1 2 3; do" in tags["run"]
+    assert "timeout --kill-after=10 120" in tags["run"]
     assert "steps.contract_tags.outcome == 'success'" in steps["evidence"]["if"]
     # The gate also needs oasdiff; a runner that carries it skips the download, a cold one gets
     # the release tier 1 pins, checksum included, and never the wrong architecture.
     oasdiff = steps["oasdiff"]
     assert "command -v oasdiff" in oasdiff["run"]
-    assert oasdiff["continue-on-error"] is True
     assert "RUNNER_ARCH_INPUT" in oasdiff["run"]
+    # Required, not best-effort: without the tool the routed target fails at its last step, so
+    # the lane blocks here instead of spending the night (review F1).
+    assert "continue-on-error" not in oasdiff
+    assert "steps.oasdiff.outcome == 'success'" in steps["evidence"]["if"]
+    # The retry budget must fit inside the step's own bound (review F2).
+    attempt = int(re.search(r"--max-time (\d+)", oasdiff["run"])[1])
+    retries = int(re.search(r"--retry (\d+)", oasdiff["run"])[1])
+    assert (retries + 1) * attempt <= oasdiff["timeout-minutes"] * 60
     ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert oasdiff["env"]["OASDIFF_VERSION"] in ci
     assert oasdiff["env"]["OASDIFF_SHA256"] in ci
@@ -156,6 +168,7 @@ def test_offline_route_supplies_what_make_check_needs_without_git() -> None:
         if step["name"] == "Record a bootstrap, source or install block"
     )
     assert "steps.contract_tags.outcome" in block["run"]
+    assert "steps.oasdiff.outcome" in block["run"]
 
 
 def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
