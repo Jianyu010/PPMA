@@ -320,8 +320,8 @@ a false five-run baseline. Reimporting the same lane is idempotent. An existing
 nonempty history without the marker is not silently adopted as trusted Actions
 history; start a fresh lane-specific directory and reimport authenticated
 artifacts. A mismatched or symlinked marker is rejected. Offline `ingest`
-remains a separate diagnostic path and must never be treated as authenticated
-Actions evidence. This is history isolation, **not** production artifact
+remains a separate diagnostic path and is refused for a lane-bound history;
+its records must never be treated as authenticated Actions evidence. This is history isolation, **not** production artifact
 publication, durable retention or a best-verified promotion reference.
 
 ## Authenticated cross-run one-command report (advisory)
