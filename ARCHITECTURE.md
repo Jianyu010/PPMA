@@ -1462,6 +1462,13 @@ extend or start another cycle while waiting for the periodic drain. One-shot req
 
 ## 11. Invariants (enforced where possible)
 
+Mission timeout diagnostics (#2187) retain attempt-local, content-free execution observations
+through the outer worker cancellation: selected engine, last CLI phase, tool call/result counts.
+The observations cross the existing Harness/ask ports only in memory, carry no prompt, reasoning,
+tool arguments or outputs, and establish neither capability nor successful effects.
+Commander publication guidance checks repository contribution requirements, explicit issue links
+and required body declarations before preparing the owner's publication confirmation.
+
 Configured-engine outages (#679) leave accepted observations pending: the Runtime waits before
 handling when main is disconnected and parks a trigger on `EngineUnavailableError`, resuming at
 most once per 30 seconds with a fresh Core view and ask budget. Ingress still records through the

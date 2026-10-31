@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from ppma.hyper_agent.ports.money import MoneyTerms
-from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma.hyper_agent.ports.types import ExecutionProgress, ModelProvenance, Usage
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +249,8 @@ class AskRequest:
     Set only for a mission attempt whose harness declared live input; ``None`` everywhere else,
     and then no message reaches the engine mid-ask. An adapter that cannot stream ignores it and
     the ask is exactly what it was without it."""
+    progress: ExecutionProgress | None = None
+    """In-memory diagnostics only; never rendered or used as evidence of successful work."""
 
 
 @dataclass(frozen=True, slots=True)

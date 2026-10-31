@@ -103,6 +103,7 @@ from ppma.hyper_agent.ports import (
     Usage,
 )
 from ppma.hyper_agent.ports.errors import ProviderUnavailableError
+from ppma.hyper_agent.ports.types import ExecutionProgress
 
 if TYPE_CHECKING:
     from ppma.hyper_agent.ports import Agent
@@ -369,7 +370,7 @@ class ClaudeCodeAgent:
                     text = f"{prompt}\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
                 if request.live is not None:
                     return await live_call(text, replay=reask is None)
-                transcript = _Transcript()
+                transcript = _Transcript(request.progress)
                 invocation = Invocation(
                     argv=argv,
                     stdin=text.encode("utf-8"),
@@ -392,7 +393,7 @@ class ClaudeCodeAgent:
                 it would answer the wrong turn.
                 """
                 assert request.live is not None
-                session = _LiveSession()
+                session = _LiveSession(request.progress)
                 invocation = LiveInvocation(
                     argv=argv,
                     message=session.message(text),
@@ -594,7 +595,8 @@ def _whole_document(stdout: bytes) -> Mapping[str, Any] | None:
 class _Transcript:
     """Consume events immediately; retain only the final answer and Read metadata."""
 
-    def __init__(self) -> None:
+    def __init__(self, progress: ExecutionProgress | None = None) -> None:
+        self._progress = progress
         self.result: Mapping[str, Any] | None = None
         self.reads: dict[str, str] = {}
         self.failed: set[str] = set()
@@ -619,7 +621,24 @@ class _Transcript:
             return None
         if not isinstance(event, Mapping):
             return None
+        if self._progress is not None:
+            progress = self._progress
+            kind = event.get("type")
+            if kind == "system" and event.get("subtype") == "init":
+                progress.phase = "connected"
+            elif kind == "system" and event.get("subtype") == "thinking_tokens":
+                progress.phase = "thinking"
+            elif kind == "assistant":
+                progress.phase = "assistant"
+            for block in _content_blocks(event):
+                if block.get("type") == "tool_use":
+                    progress.tool_calls += 1
+                    progress.phase = "tool"
+                elif block.get("type") == "tool_result":
+                    progress.tool_results += 1
         if _is_result(event):
+            if self._progress is not None:
+                self._progress.phase = "result"
             self.result = event
             return event
         for block in _content_blocks(event):
@@ -648,8 +667,8 @@ class _LiveSession:
     mid-turn leaves the session open, and the answer the mission keeps is the turn it ended.
     """
 
-    def __init__(self) -> None:
-        self.transcript = _Transcript()
+    def __init__(self, progress: ExecutionProgress | None = None) -> None:
+        self.transcript = _Transcript(progress)
         self._sent: list[str] = []
 
     def message(self, text: str) -> bytes:

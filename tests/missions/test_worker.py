@@ -109,6 +109,38 @@ def test_run_dispatch_past_deadline_is_timed_out(tmp_path: Path) -> None:
     assert result.outcome is DispatchOutcome.TIMED_OUT
 
 
+@pytest.mark.anyio
+async def test_outer_timeout_retains_attempt_progress_after_cancellation(tmp_path: Path) -> None:
+    observed = asyncio.Event()
+    stopped = asyncio.Event()
+
+    class ThinkingHarness:
+        name = "roster"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            assert envelope.progress is not None
+            envelope.progress.engine = "claude-code:test-model"
+            envelope.progress.phase = "thinking"
+            observed.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+            raise AssertionError("not reached")
+
+    async def timer(seconds: float) -> None:
+        await observed.wait()
+
+    result = await run_dispatch(ThinkingHarness(), _envelope(tmp_path), sleep=timer)
+    assert result.outcome is DispatchOutcome.TIMED_OUT
+    assert stopped.is_set()
+    assert "engine=claude-code:test-model; phase=thinking" in result.log
+    assert "tool_calls=0; tool_results=0" in result.log
+    assert "not proof of completion or tool availability" in result.log
+    assert not result.artifacts
+    assert result.proposed_delta is None
+
+
 def test_run_dispatch_harness_sleeping_past_budget_is_timed_out(tmp_path: Path) -> None:
     harness: Harness = StubHarness(_result(), delay=10.0)
     envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=1))

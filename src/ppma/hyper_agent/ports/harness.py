@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from ppma.hyper_agent.ports.ask import HistoryMessage
-from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma.hyper_agent.ports.types import ExecutionProgress, ModelProvenance, Usage
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +93,8 @@ class DispatchEnvelope:
     ask's instructions and adds no task or domain text of its own; a harness may append a
     statement of its own sandbox or tools (``WorkspaceHarness`` adds the workspace rule). Empty:
     the Core supplied no framing, and a harness fails the dispatch closed rather than invent one."""
+    progress: ExecutionProgress | None = None
+    """Worker-owned transport observations, shared with the harness for timeout diagnostics."""
     answer_schema: Mapping[str, Any] | None = None
     """The Core's JSON-schema answer contract for this mission (ADR-0028 decision 4, #763): the
     ``ports.mission.MissionAnswer`` shape, advertised to the engine so it answers in that shape.

@@ -11,6 +11,29 @@ what says which engine a latency and a window check describe.
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
+
+
+@dataclass(slots=True)
+class ExecutionProgress:
+    """Attempt-local observations, never prompts, reasoning, arguments, paths or output.
+
+    Shared only in memory so an outer deadline retains progress after cancelling a CLI.
+    These observations are diagnostics, never proof of capability or success.
+    """
+
+    engine: str | None = None
+    phase: Literal["starting", "connected", "thinking", "assistant", "tool", "result"] = "starting"
+    tool_calls: int = 0
+    tool_results: int = 0
+
+    def diagnostic(self) -> str:
+        """Render content-free observations from the attempt that actually ran."""
+        return (
+            f"execution progress: engine={self.engine or 'unknown'}; phase={self.phase}; "
+            f"tool_calls={self.tool_calls}; tool_results={self.tool_results}; "
+            "observations only, not proof of completion or tool availability"
+        )
 
 
 @dataclass(frozen=True, slots=True)

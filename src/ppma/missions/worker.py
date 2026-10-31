@@ -33,7 +33,7 @@ from ppma.hyper_agent.ports.harness import (
     DispatchResult,
     Harness,
 )
-from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma.hyper_agent.ports.types import ExecutionProgress, ModelProvenance, Usage
 from ppma.missions.staging import stage
 
 logger = logging.getLogger(__name__)
@@ -253,6 +253,8 @@ async def run_dispatch(
     cannot be resolved (a symlink loop or an ``OSError``) yield a ``FAILED`` proposal.
     """
     now = clock()
+    progress = ExecutionProgress()
+    envelope = replace(envelope, progress=progress)
     timeout = remaining_seconds(envelope, now)
     if timeout <= 0:
         return _failure(
@@ -286,7 +288,7 @@ async def run_dispatch(
             harness.name,
             envelope.dispatch_id,
             DispatchOutcome.TIMED_OUT,
-            "dispatch exceeded its wall-clock or deadline budget",
+            "dispatch exceeded its wall-clock or deadline budget; " + progress.diagnostic(),
             clock(),
         )
     except Exception as exc:

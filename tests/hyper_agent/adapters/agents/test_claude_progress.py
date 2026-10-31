@@ -1,0 +1,46 @@
+"""Content-free progress survives a mission deadline without retaining model payloads."""
+
+import json
+
+from ppma.hyper_agent.adapters.agents.claude_code import _Transcript
+from ppma.hyper_agent.ports.types import ExecutionProgress
+
+
+def test_progress_distinguishes_model_waiting_from_tool_execution() -> None:
+    progress = ExecutionProgress()
+    transcript = _Transcript(progress)
+    transcript.feed(b'{"type":"system","subtype":"init"}')
+    assert str(progress.phase) == "connected"
+    transcript.feed(b'{"type":"system","subtype":"thinking_tokens","text":"PRIVATE"}')
+    assert str(progress.phase) == "thinking"
+    assert progress.tool_calls == 0
+    transcript.feed(
+        json.dumps(
+            {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {"type": "tool_use", "name": "Bash", "input": {"command": "PRIVATE"}},
+                    ]
+                },
+            }
+        ).encode()
+    )
+    assert str(progress.phase) == "tool"
+    assert progress.tool_calls == 1
+    transcript.feed(
+        json.dumps(
+            {
+                "type": "user",
+                "message": {
+                    "content": [
+                        {"type": "tool_result", "content": "PRIVATE", "is_error": True},
+                    ]
+                },
+            }
+        ).encode()
+    )
+    assert progress.tool_results == 1
+    assert "PRIVATE" not in progress.diagnostic()
+    transcript.feed(b'{"type":"result","result":"PRIVATE"}')
+    assert str(progress.phase) == "result"
