@@ -207,12 +207,10 @@ def test_missing_stale_or_forged_proof_is_blocked(mutation: str, expected: str) 
 )
 def test_missing_pin_in_all_three_inputs_is_blocked(missing_pin: str) -> None:
     required, measurement, reference = fixture()
-    for pins in (
-        required[CASE]["pins"],
-        measurement["cases"][CASE]["pins"],
-        reference["cases"][CASE]["pins"],
-    ):
-        pins.pop(missing_pin)
+    missing = {key: value for key, value in PINS.items() if key != missing_pin}
+    required[CASE]["pins"] = missing
+    measurement["cases"][CASE]["pins"] = missing
+    reference["cases"][CASE]["pins"] = missing
     result = evaluate(required, measurement, reference, authenticate=lambda _: True)
     assert result["complete_cadence"] == "BLOCKED"
     assert result["reason"] == "mismatched_pins"
@@ -221,12 +219,10 @@ def test_missing_pin_in_all_three_inputs_is_blocked(missing_pin: str) -> None:
 @pytest.mark.parametrize("invalid", ["", None, 42])
 def test_non_string_required_pin_is_blocked(invalid: object) -> None:
     required, measurement, reference = fixture()
-    for pins in (
-        required[CASE]["pins"],
-        measurement["cases"][CASE]["pins"],
-        reference["cases"][CASE]["pins"],
-    ):
-        pins["measurement_source"] = invalid
+    bad_pins = {**PINS, "measurement_source": invalid}
+    required[CASE]["pins"] = bad_pins
+    measurement["cases"][CASE]["pins"] = bad_pins
+    reference["cases"][CASE]["pins"] = bad_pins
     result = evaluate(required, measurement, reference, authenticate=lambda _: True)
     assert result["complete_cadence"] == "BLOCKED"
     assert result["reason"] == "mismatched_pins"
