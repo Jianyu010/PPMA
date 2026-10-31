@@ -568,6 +568,7 @@ def test_stable_prefetch_names_the_hop_that_failed(tmp_path: Path) -> None:
         "at unpack-tree local-archive",
         "at validate-version local-validation",
         "at electron-checksums github-electron-releases",
+        "at electron-checksums-api github-api-electron-release",
         "at verify-checksums local-checksum",
         "at electron-zip electron-mirror",
         "at verify-electron local-checksum",
