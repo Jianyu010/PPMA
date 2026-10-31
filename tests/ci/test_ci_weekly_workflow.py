@@ -842,4 +842,11 @@ def test_a_green_weekly_opens_one_promotion_pr_not_a_release_claim() -> None:
     # is opened and the plan is left on the artifact for a human.
     assert open_pr["env"]["GH_TOKEN"] == "${{ secrets.PPMA_MERGE_TOKEN }}"
     assert "PPMA_MERGE_TOKEN is not set" in open_pr["run"]
+    # Actions does not export GITHUB_TOKEN, and a PR the gate can merge needs this token
+    # explicitly: passing the env alone left the script without a credential (F1).
+    assert '--token "$GH_TOKEN"' in open_pr["run"]
+    # The plan is proven on the candidate tree, the PR rewrites main's head: the same command
+    # re-verifies every case against the base before it flips one (F3).
+    assert '--head-root "$RUNNER_TEMP/main-tree/tests/scenarios"' in open_pr["run"]
+    assert "/tarball/main" in open_pr["run"]
     assert promote["permissions"] == {"contents": "read", "actions": "read"}

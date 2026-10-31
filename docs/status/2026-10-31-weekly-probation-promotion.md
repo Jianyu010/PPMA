@@ -8,7 +8,10 @@
   a deterministic case, the report's own backend otherwise, and the report's platform), its
   verdict is `PASS` with at least one decided attempt and no hard-invariant failure (§13), and the
   digest the run executed is still its `case_hash` — an edited case re-enters probation rather
-  than inheriting an old pass (§7.6). The PR rewrites exactly one line per file (`status:
+  than inheriting an old pass (§7.6). The plan is proven on the candidate tree, while the PR
+  rewrites `main`'s head, so the `pr` command fetches `main`'s tarball and re-verifies every case
+  against that tree: a case that is already `active`, has changed, or is gone there is skipped and
+  named, never flipped and never fatal to the others. The PR rewrites exactly one line per file (`status:
   probation` → `active`) and lists each case with the backend that proved it; a later green
   Weekly updates it, and a Weekly with nothing to promote closes it. **It is case lifecycle, not
   authorization**: the two lanes stay report-only and their receipts stay `BLOCKED` — no release,

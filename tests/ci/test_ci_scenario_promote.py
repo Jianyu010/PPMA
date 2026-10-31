@@ -65,14 +65,11 @@ def _report(
 def _promote(
     case: Any | None = None,
     reports: list[dict[str, Any]] | None = None,
-    *,
-    root: Path = Path("/repo/tests/scenarios"),
 ) -> tuple[list[promoter.Promotion], list[promoter.Refusal]]:
     scenario = SimpleNamespace(id="family")
     return promoter.promotable(
         _entries((scenario, case if case is not None else _case())),
         reports if reports is not None else [_report()],
-        root,
     )
 
 
@@ -82,7 +79,8 @@ def test_a_green_weekly_promotes_the_case_it_proved() -> None:
     assert [(item.identity, item.backend, item.digest) for item in promoted] == [
         ("family/case", "openai-compat", DIGEST)
     ]
-    assert promoted[0].path == Path("/repo/tests/scenarios/family/cases/case/case.yaml")
+    # The path is what the contents and trees APIs take: repository-relative, never a host path.
+    assert promoted[0].path == Path("tests/scenarios/family/cases/case/case.yaml")
 
 
 def test_an_active_case_is_left_alone() -> None:
@@ -297,12 +295,92 @@ def test_a_dry_run_writes_nothing() -> None:
     assert repo.calls == []
 
 
-def test_a_case_yaml_that_no_longer_says_probation_is_an_error() -> None:
-    repo = FakeRepo()
+def test_a_case_yaml_that_no_longer_says_probation_is_skipped_not_fatal() -> None:
+    # A verified plan and main's head can still race; one case moving must not cost the rest.
+    repo = FakeRepo(pull={"number": 9})
     promoted, _ = _promote()
     repo.files[promoted[0].path.as_posix()] = "status: active\n"
-    with pytest.raises(ValueError, match="status: probation"):
-        promoter.open_pr(repo, promoted)
+    result = promoter.open_pr(repo, promoted)
+    assert result == (
+        "pr: nothing to promote; closed #9"
+        "; skipped 1: family/case has no single `status: probation` line"
+    )
+    assert repo.calls == [("close_pull", 9)]
+
+
+def test_a_case_missing_at_head_is_skipped_and_named() -> None:
+    repo = FakeRepo()
+    promoted, _ = _promote()
+    result = promoter.open_pr(repo, promoted)
+    assert "skipped 1: family/case missing on main" in result
+    assert [call[0] for call in repo.calls] == []
+
+
+def test_only_the_case_that_still_moves_is_committed() -> None:
+    repo = FakeRepo()
+    promoted, _ = _promote()
+    second = promoter.Promotion(
+        scenario="family",
+        case="other",
+        path=Path("tests/scenarios/family/cases/other/case.yaml"),
+        digest=OTHER,
+        backend="openai-compat",
+    )
+    repo.files[promoted[0].path.as_posix()] = "status: active\n"
+    repo.files[second.path.as_posix()] = "id: other\nstatus: probation\n"
+    result = promoter.open_pr(repo, [promoted[0], second])
+    assert result == (
+        "pr: #7 promotes 1 cases; skipped 1: family/case has no single `status: probation` line"
+    )
+    ((_, _, files),) = [call for call in repo.calls if call[0] == "commit"]
+    assert list(files) == ["tests/scenarios/family/cases/other/case.yaml"]
+    assert "| `family/other` |" in repo.calls[-1][1]
+    assert "| `family/case` |" not in repo.calls[-1][1]
+
+
+def _head(*cases: tuple[Any, str]) -> list[tuple[Any, list[tuple[Any, str]]]]:
+    return [(SimpleNamespace(id="family"), [(case, digest) for case, digest in cases])]
+
+
+def test_only_the_cases_main_still_holds_in_probation_are_promoted() -> None:
+    promoted, _ = _promote()
+    kept, skipped = promoter.verified(
+        promoted, _head((_case(), DIGEST), (_case("retired-one", status="active"), DIGEST))
+    )
+    assert [item.identity for item in kept] == ["family/case"]
+    assert skipped == []
+
+
+@pytest.mark.parametrize(
+    ("head_cases", "reason"),
+    [
+        ((), "no longer in main"),
+        ((("active", DIGEST),), "already active on main"),
+        ((("probation", OTHER),), "changed on main since the Weekly ran it"),
+    ],
+)
+def test_a_case_that_moved_on_main_is_left_in_probation(
+    head_cases: tuple[tuple[str, str], ...], reason: str
+) -> None:
+    promoted, _ = _promote()
+    head = _head(*[(_case(status=status), digest) for status, digest in head_cases])
+    kept, skipped = promoter.verified(promoted, head)
+    assert kept == []
+    assert [item.reason for item in skipped] == [reason]
+
+
+def test_the_token_comes_from_the_runners_gh_token_when_no_flag_is_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Actions does not export GITHUB_TOKEN; the promotion step hands the owner token as GH_TOKEN.
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    assert promoter.token_from_env(None) == ""
+    monkeypatch.setenv("GITHUB_TOKEN", "workflow")
+    assert promoter.token_from_env("") == "workflow"
+    monkeypatch.setenv("GH_TOKEN", "owner")
+    assert promoter.token_from_env("") == "owner"
+    assert promoter.token_from_env("explicit") == "explicit"
 
 
 def test_main_reads_every_report_and_writes_the_plan(
@@ -336,3 +414,54 @@ def test_pr_needs_an_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(promoter, "load_reservoir", lambda root: [])
     code = promoter.main(["pr", "--report", str(report), "--repo", "", "--token", ""])
     assert code == 2
+
+
+def test_pr_without_the_base_tree_promotes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The PR rewrites main's head, so a run that names no base tree cannot verify what it flips.
+    report = tmp_path / "weekly.json"
+    report.write_text(json.dumps(_report()), encoding="utf-8")
+    monkeypatch.setattr(promoter, "load_reservoir", lambda root: [])
+    code = promoter.main(["pr", "--report", str(report), "--repo", "o/r", "--token", "t"])
+    assert code == 2
+
+
+def test_pr_verifies_the_base_tree_before_it_flips_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "weekly.json"
+    report.write_text(json.dumps(_report()), encoding="utf-8")
+    candidate, head = tmp_path / "candidate", tmp_path / "head"
+
+    def load(root: Path) -> list[tuple[Any, list[tuple[Any, str]]]]:
+        # The candidate still holds what the run proved; main's head has moved on.
+        return (
+            _entries((SimpleNamespace(id="family"), _case()))
+            if root == candidate
+            else _head((_case(), OTHER))
+        )
+
+    monkeypatch.setattr(promoter, "load_reservoir", load)
+    fake = FakeRepo()
+    monkeypatch.setattr(promoter, "Repo", lambda gh: fake)
+    code = promoter.main(
+        [
+            "pr",
+            "--report",
+            str(report),
+            "--root",
+            str(candidate),
+            "--head-root",
+            str(head),
+            "--repo",
+            "o/r",
+            "--token",
+            "t",
+        ]
+    )
+    printed = capsys.readouterr()
+    assert code == 0
+    assert "promotion skipped family/case: changed on main" in printed.err
+    assert fake.calls == []
+    assert "pr: nothing to promote" in printed.out

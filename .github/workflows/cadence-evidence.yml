@@ -869,9 +869,22 @@ jobs:
             echo "::warning::PPMA_MERGE_TOKEN is not set; the promotion plan is left for a human"
             exit 0
           fi
+          # The plan is proven on the candidate; the PR rewrites main's head, so the same
+          # command re-verifies every case against the base tree before it flips one (§7.6).
+          mkdir -p "$RUNNER_TEMP/main-tree"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 \
+              -H "Accept: application/vnd.github+json" \
+              -o "$RUNNER_TEMP/main-tree.tar.gz" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/main"
+          tar -xzf "$RUNNER_TEMP/main-tree.tar.gz" -C "$RUNNER_TEMP/main-tree" \
+            --strip-components=1 --no-same-owner
+          rm -f "$RUNNER_TEMP/main-tree.tar.gz"
           env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} \
             python -m scripts.ci_scenario_promote pr \
-              --report "$LIVE_REPORT" --report "$FAKE_REPORT"
+              --report "$LIVE_REPORT" --report "$FAKE_REPORT" \
+              --head-root "$RUNNER_TEMP/main-tree/tests/scenarios" \
+              --token "$GH_TOKEN"
 
       - name: Upload the decision
         if: ${{ always() }}

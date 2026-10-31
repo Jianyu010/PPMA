@@ -33,13 +33,22 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from scripts.ci_gate import GitHub
-from tests.scenarios.schema import Case, Scenario, fake_only, load_reservoir
+from tests.scenarios.schema import (
+    Case,
+    Scenario,
+    ValidationProblem,
+    fake_only,
+    load_reservoir,
+)
 
 BRANCH = "scenario-promotion/weekly"
 TITLE = "test(scenarios): promote the cases a green Weekly proved (§11.1)"
 
 TREE = "main"
 """The PR's base: always ``main``'s head, as the nightly's status summary does."""
+
+RESERVOIR = Path("tests/scenarios")
+"""The reservoir's repository-relative path: the contents and trees APIs take no host path."""
 
 STATUS_LINE = re.compile(r"(?m)^(status:[ \t]*)probation([ \t]*(?:#.*)?)$")
 """The one line a promotion rewrites; anything else in the file stays byte-for-byte."""
@@ -134,7 +143,6 @@ def _applies(case: Case, report: dict[str, Any]) -> bool:
 def promotable(
     entries: Iterable[tuple[Scenario, list[tuple[Case, str]]]],
     reports: Sequence[dict[str, Any]],
-    root: Path,
 ) -> tuple[list[Promotion], list[Refusal]]:
     """The cases one green Weekly proved, and the probation cases it did not."""
     usable = [report for report in reports if not_green(report) is None]
@@ -175,12 +183,50 @@ def promotable(
                 Promotion(
                     scenario=scenario.id,
                     case=case.id,
-                    path=root / scenario.id / "cases" / case.id / "case.yaml",
+                    # Repository-relative: this value is handed to the contents and trees APIs,
+                    # which reject an absolute host path (§11.1).
+                    path=RESERVOIR / scenario.id / "cases" / case.id / "case.yaml",
                     digest=digest,
                     backend=str(report.get("backend")),
                 )
             )
     return promoted, refused
+
+
+def verified(
+    promoted: Sequence[Promotion],
+    head_entries: Iterable[tuple[Scenario, list[tuple[Case, str]]]],
+) -> tuple[list[Promotion], list[Refusal]]:
+    """The promotions ``main``'s head still holds exactly as the Weekly ran them (§7.6).
+
+    The plan is built from the candidate tree the run executed, but the PR rewrites ``main``'s
+    head: a case edited or already promoted there is not the case that PASSed, and flipping it
+    would let an edit inherit an old verdict. Such a case is skipped, never raised on — one
+    stale case must not cost the others their promotion.
+    """
+    at_head = {
+        f"{scenario.id}/{case.id}": (case, digest)
+        for scenario, cases in head_entries
+        for case, digest in cases
+    }
+    kept: list[Promotion] = []
+    skipped: list[Refusal] = []
+    for item in promoted:
+        current = at_head.get(item.identity)
+        if current is None:
+            skipped.append(Refusal(item.scenario, item.case, f"no longer in {TREE}"))
+            continue
+        case, digest = current
+        if case.status != "probation":
+            skipped.append(Refusal(item.scenario, item.case, f"already {case.status} on {TREE}"))
+            continue
+        if digest != item.digest:
+            skipped.append(
+                Refusal(item.scenario, item.case, f"changed on {TREE} since the Weekly ran it")
+            )
+            continue
+        kept.append(item)
+    return kept, skipped
 
 
 def promote_text(text: str) -> str | None:
@@ -192,11 +238,15 @@ def promote_text(text: str) -> str | None:
 def plan(
     root: Path, reports: Sequence[dict[str, Any]]
 ) -> tuple[list[Promotion], list[Refusal], list[str]]:
-    """The promotion set, the refusals, and why each report was unusable (if it was)."""
+    """The promotion set, the refusals, and why each report was unusable (if it was).
+
+    These are the cases the *candidate* tree proves; ``verified`` narrows them to what ``main``'s
+    head still holds once the PR's base is known.
+    """
     problems = [
         f"{report.get('backend')}: {why}" for report in reports if (why := not_green(report))
     ]
-    promoted, refused = promotable(load_reservoir(root), reports, root.resolve())
+    promoted, refused = promotable(load_reservoir(root), reports)
     return promoted, refused, problems
 
 
@@ -313,32 +363,51 @@ class Publisher(Protocol):
 
 
 def open_pr(repo: Publisher, promoted: Sequence[Promotion], *, dry_run: bool = False) -> str:
-    """Commit the promotions to ``BRANCH`` and open or update the PR; close it when empty."""
+    """Commit the promotions to ``BRANCH`` and open or update the PR; close it when empty.
+
+    A case whose ``case.yaml`` is missing or no longer says ``probation`` at ``main``'s head is
+    skipped and named, never raised on: the verified plan and the head can still race, and one
+    case moving must not cost the others their promotion.
+    """
     pull = repo.open_pull()
-    if not promoted:
-        if pull is not None and not dry_run:
-            repo.close_pull(int(pull["number"]))
-            return f"pr: nothing to promote; closed #{pull['number']}"
-        return "pr: nothing to promote"
     head = repo.head()
     writes: dict[str, str] = {}
+    skipped: list[str] = []
     for item in promoted:
         current = repo.file(item.path.as_posix(), head)
         if current is None:
-            raise ValueError(f"{item.identity}: case.yaml missing on {TREE}")
+            skipped.append(f"{item.identity} missing on {TREE}")
+            continue
         changed = promote_text(current)
         if changed is None:
-            raise ValueError(f"{item.identity}: no single `status: probation` line to rewrite")
+            skipped.append(f"{item.identity} has no single `status: probation` line")
+            continue
         writes[item.path.as_posix()] = changed
+    note = f"; skipped {len(skipped)}: {', '.join(skipped)}" if skipped else ""
+    if not writes:
+        if pull is not None and not dry_run:
+            repo.close_pull(int(pull["number"]))
+            return f"pr: nothing to promote; closed #{pull['number']}{note}"
+        return f"pr: nothing to promote{note}"
     if dry_run:
-        return f"pr: would promote {len(writes)} cases on {head[:7]}"
+        return f"pr: would promote {len(writes)} cases on {head[:7]}{note}"
     sha = repo.commit(head, writes, TITLE)
     repo.point(sha)
-    text = body(promoted)
+    text = body([item for item in promoted if item.path.as_posix() in writes])
     if pull is None:
-        return f"pr: #{repo.create_pull(text)} promotes {len(writes)} cases"
+        return f"pr: #{repo.create_pull(text)} promotes {len(writes)} cases{note}"
     repo.update_pull(int(pull["number"]), text)
-    return f"pr: #{pull['number']} promotes {len(writes)} cases (updated)"
+    return f"pr: #{pull['number']} promotes {len(writes)} cases (updated){note}"
+
+
+def token_from_env(explicit: str | None) -> str:
+    """The PR token: the flag, else the runner's ``GH_TOKEN``, else ``GITHUB_TOKEN``.
+
+    GitHub Actions does not export ``GITHUB_TOKEN`` on its own, and the promotion step hands the
+    owner's token to the script as ``GH_TOKEN`` (a PR that should start checks needs it, #2159),
+    so reading only ``GITHUB_TOKEN`` would leave the ``pr`` command without a credential.
+    """
+    return explicit or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -348,10 +417,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--report", type=Path, action="append", required=True, help="a scenario-execution.json"
     )
-    parser.add_argument("--root", type=Path, default=Path("tests/scenarios"))
+    parser.add_argument("--root", type=Path, default=RESERVOIR)
+    parser.add_argument(
+        "--head-root",
+        type=Path,
+        help=f"pr: a checkout of {TREE}'s head; the plan is re-verified against its tree",
+    )
     parser.add_argument("--out", type=Path, help="plan: write the decision JSON here")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
-    parser.add_argument("--token", default=os.environ.get("GITHUB_TOKEN", ""))
+    parser.add_argument("--token", default="")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     reports: list[dict[str, Any]] = []
@@ -384,10 +458,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if args.command == "plan":
         return 0
-    if not args.repo or not args.token:
-        print("scenario promote: --repo and --token are required for `pr`", file=sys.stderr)
+    token = token_from_env(args.token)
+    if not args.repo or not token or args.head_root is None:
+        print(
+            "scenario promote: --repo, a token and --head-root are required for `pr`",
+            file=sys.stderr,
+        )
         return 2
-    result = open_pr(Repo(GitHub(args.repo, args.token)), promoted, dry_run=args.dry_run)
+    try:
+        head_entries = load_reservoir(args.head_root)
+    except ValidationProblem as exc:
+        print(f"scenario promote: {TREE}'s tree unreadable: {exc}", file=sys.stderr)
+        return 2
+    verified_items, skipped = verified(promoted, head_entries)
+    for item in skipped:
+        print(f"::warning::promotion skipped {item.identity}: {item.reason}", file=sys.stderr)
+    result = open_pr(Repo(GitHub(args.repo, token)), verified_items, dry_run=args.dry_run)
     print(f"scenario promote: {result}")
     return 0
 
