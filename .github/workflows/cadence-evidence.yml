@@ -330,10 +330,20 @@ jobs:
           # #1922: plain --retry does not retry a dropped TLS stream. On 2026-10-29 this fetch
           # died with "OpenSSL SSL_read: unexpected eof" after all three attempts, which left
           # the install case with no release.json and the receipt unable to say why.
+          # The GitHub release-asset host is intermittently unreachable from the gate box
+          # (#1922; run 41189873037). Keep the official Electron checksum trust root:
+          # retry through gh's authenticated GitHub API release-asset path, never a
+          # checksum served by the Electron binary mirror.
           at electron-checksums github-electron-releases
-          curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 $RETRY_ALL \
+          if ! curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 $RETRY_ALL \
             -o "$RUNNER_TEMP/SHASUMS256.txt" \
-            "https://github.com/electron/electron/releases/download/v$version/SHASUMS256.txt"
+            "https://github.com/electron/electron/releases/download/v$version/SHASUMS256.txt"; then
+            at electron-checksums-api github-api-electron-release
+            # gh release download resolves the same upstream release asset through
+            # the authenticated API. A timeout or missing asset remains a hard block.
+            timeout 120s gh release download "v$version" --repo electron/electron \
+              --pattern SHASUMS256.txt --dir "$RUNNER_TEMP" --clobber
+          fi
           at verify-checksums local-checksum
           want=$(grep " \*\{0,1\}$zip\$" "$RUNNER_TEMP/SHASUMS256.txt" | cut -d' ' -f1)
           [[ "$want" =~ ^[0-9a-f]{64}$ ]] || exit 2
