@@ -112,3 +112,13 @@ def test_failed_prepare_without_new_tag_is_not_candidate_proof() -> None:
     assert result["state"] == "NO_NEW_STABLE_TAGS_OBSERVED"
     assert result["prepare_outcome"] == "failure"
     assert result["candidate_failure_proven"] is False
+
+
+def test_failed_prepare_with_new_stable_tag_never_claims_zero_new_tags() -> None:
+    before = sample()
+    after = sample(FakeGH([FakeGH.tag(REF, A), FakeGH.tag(NEXT, B)]))
+    result = compare(before, after, publish_outcome="success", prepare_outcome="failure")
+    assert result["state"] == "ALERT"
+    assert result["new_stable_tags"] == [{"ref": NEXT, "sha": B}]
+    assert result["candidate_failure_proven"] is False
+    assert result["stable_release_authorized"] is False
