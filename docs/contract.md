@@ -790,14 +790,16 @@ unrelated coding task. Explicitly keyed work still waits for its current executi
 When that happens, a companion inbox notification states that execution has not started and
 names the prior dispatch. An unknown managed execution is never declared stopped to unblock it.
 
-A new owner handover of work whose previous claim failed permits another claim attempt, not
+A new owner handover of work whose claim was refused permits another claim attempt, not
 execution of the work. The successful claim outcome is still required. The same handover's
-replay, ordinary wakes, and unchanged holder refreshes do not loop claims. Claim failures retain
-the app's reported cause internally, so a network timeout is not presented as proof that someone
-else won the work. Successful claims and hard holds by others retain their safeguards. A new handover
-received while a claim is pending is remembered without replacing that command; if it fails,
-the newer instruction permits one replacement claim. A failure without a newer instruction
-stays lost and cannot retry itself.
+replay, ordinary wakes, and unchanged holder refreshes do not loop claims. A refused claim
+retains the app's reported cause internally, so a refusal is not presented as proof that someone
+else won the work. Successful claims and hard holds by others retain their safeguards. A new
+handover received while a claim is pending is remembered without replacing that command; if that
+command is refused, the newer instruction permits one replacement claim. A refusal with no newer
+instruction stays lost and no model proposal retries it; an outcome the app never reported is
+unsettled rather than lost (ADR-0039 Amendment 2, #2109), and rule 15's own path decides when to
+try again.
 A short `#number` names work for handover only if it identifies exactly one reported work URI
 in the space; ambiguous numbers require the full URI or title.
 Core inference stays tool-free except attachment reading. Host MCP servers, hooks and settings
