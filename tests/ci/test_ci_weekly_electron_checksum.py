@@ -7,9 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-WORKFLOW = (
-    Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
-)
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
 CHECKSUM = "a" * 64
 ZIP = "electron-v33.0.0-linux-x64.zip"
 
@@ -38,18 +36,18 @@ def _run(
         curl = binary / "curl"
         curl.write_text(
             "#!/bin/sh\n"
-            "if [ \"$CURL_MODE\" != ok ]; then exit 28; fi\n"
-            "printf '%s\\n' \"$CHECKSUM_LINE\" > \"$RUNNER_TEMP/SHASUMS256.txt\"\n",
+            'if [ "$CURL_MODE" != ok ]; then exit 28; fi\n'
+            'printf \'%s\\n\' "$CHECKSUM_LINE" > "$RUNNER_TEMP/SHASUMS256.txt"\n',
             encoding="utf-8",
         )
         gh = binary / "gh"
         gh.write_text(
             "#!/bin/sh\n"
-            "echo called > \"$RUNNER_TEMP/gh-called\"\n"
-            "[ \"$1\" = release ] && [ \"$2\" = download ] "
-            "&& [ \"$3\" = v33.0.0 ] || exit 44\n"
-            "if [ \"$GH_MODE\" != ok ]; then exit 22; fi\n"
-            "printf '%s\\n' \"$CHECKSUM_LINE\" > \"$RUNNER_TEMP/SHASUMS256.txt\"\n",
+            'echo called > "$RUNNER_TEMP/gh-called"\n'
+            '[ "$1" = release ] && [ "$2" = download ] '
+            '&& [ "$3" = v33.0.0 ] || exit 44\n'
+            'if [ "$GH_MODE" != ok ]; then exit 22; fi\n'
+            'printf \'%s\\n\' "$CHECKSUM_LINE" > "$RUNNER_TEMP/SHASUMS256.txt"\n',
             encoding="utf-8",
         )
         curl.chmod(0o755)
@@ -67,9 +65,7 @@ def _run(
             "at() { :; }\n"
             "version=33.0.0\n"
             f"zip={ZIP}\n"
-            "RETRY_ALL=''\n"
-            + _checksum_shell()
-            + "\nprintf 'want=%s\\n' \"$want\"\n"
+            "RETRY_ALL=''\n" + _checksum_shell() + "\nprintf 'want=%s\\n' \"$want\"\n"
         )
         result = subprocess.run(
             ["bash", "-c", script],
@@ -81,9 +77,7 @@ def _run(
         )
         called = (root / "gh-called").exists()
         written = (
-            (root / "SHASUMS256.txt").read_text()
-            if (root / "SHASUMS256.txt").exists()
-            else ""
+            (root / "SHASUMS256.txt").read_text() if (root / "SHASUMS256.txt").exists() else ""
         )
         return result, called, written
 
