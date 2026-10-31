@@ -459,6 +459,11 @@ jobs:
               text = " ".join(str(value).split())
               return text[:limit]
 
+          def seconds(value):
+              # Diagnostics only: accept finite nonnegative bounded durations, never raw logs.
+              return (f"{value:.1f}s" if type(value) in (int, float)
+                      and 0 <= value < 10000000 else "unknown")
+
           def scenario_causes():
               # #1922: the receipt must name the case and why, not only the step that failed.
               # The lane already writes every row's verdict; read them instead of re-deriving.
@@ -561,6 +566,8 @@ jobs:
                               detail = cause["reason"] or "no step reason"
                               if cause["missing"]:
                                   detail += "; missing " + ", ".join(cause["missing"])
+                              detail += ("; wall " + seconds(cause["wall_seconds"])
+                                         + "; cpu " + seconds(cause["cpu_active_seconds"]))
                               output.write(
                                   f"- scenarios `{cause['scenario_id']}/{cause['case_id']}`: "
                                   f"{cause['state']} — {detail}\n")
