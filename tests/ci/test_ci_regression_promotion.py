@@ -281,3 +281,54 @@ def test_authenticator_error_is_redacted_and_blocks() -> None:
     result = evaluate(required, measurement, reference, authenticate=broken)
     assert result["complete_cadence"] == "BLOCKED"
     assert "private-provider-token" not in str(result)
+
+
+def test_optional_measured_case_does_not_block_required_subset() -> None:
+    required, measurement, reference = fixture()
+    measurement["cases"]["optional/extra-case"] = {"unrelated": "not a required case"}
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+    assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize(
+    ("cost", "verdict", "critical"),
+    [
+        (3.15, "EVIDENCE_COMPLETE", False),
+        (3.15001, "FAIL", False),
+        (3.6, "FAIL", False),
+        (3.60001, "FAIL", True),
+    ],
+)
+def test_lower_is_better_cost_threshold_boundaries(
+    cost: float, verdict: str, critical: bool
+) -> None:
+    required, measurement, reference = fixture()
+    measured = measurement["cases"][CASE]
+    measured["physical_attempts"][0]["cost_usd"] = cost - 2.0
+    measured["totals"]["cost_usd"] = cost
+    measured["metrics"]["cost_usd"] = cost
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == verdict
+    assert (f"{CASE}:cost_usd" in result["critical_metrics"]) is critical
+    assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize(
+    ("accuracy", "verdict", "critical"),
+    [
+        (0.9405, "EVIDENCE_COMPLETE", False),
+        (0.9404, "FAIL", False),
+        (0.792, "FAIL", False),
+        (0.7919, "FAIL", True),
+    ],
+)
+def test_higher_is_better_accuracy_threshold_boundaries(
+    accuracy: float, verdict: str, critical: bool
+) -> None:
+    required, measurement, reference = fixture()
+    measurement["cases"][CASE]["metrics"]["accuracy_score"] = accuracy
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == verdict
+    assert (f"{CASE}:accuracy_score" in result["critical_metrics"]) is critical
+    assert result["promotion_authorized"] is False
