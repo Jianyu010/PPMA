@@ -163,7 +163,9 @@ def compare(
         removed_or_moved_tags=changed,
     )
     if changed or ((publish_outcome == "failure" or prepare_outcome == "failure") and added):
-        report.update(state="ALERT", reason="stable namespace changed during failed step; investigate")
+        report.update(
+            state="ALERT", reason="stable namespace changed during failed step; investigate"
+        )
     elif publish_outcome == "failure" or prepare_outcome == "failure":
         report.update(
             state="NO_NEW_STABLE_TAGS_OBSERVED",
