@@ -30,6 +30,17 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-31 — **Since the last nightly** (7 changes, in `docs/status-log.md`): The nightly fetch
+  guard's offline tests reject commented or unresolved script inventories, and Stage-B is sized for
+  two bounded attempts with timeout --kill-after=30 1200, a 50-minute step, and a 225-minute job
+  (#1284), while the SHA-pinned E2E executor uses a 120-second uv HTTP timeout (#988). #1287 keeps
+  complete advisory metric reports when private temporary-file removal fails. #2165 reopens refused
+  claims on owner handover or renewed app offer and limits Worker selection without an exact work
+  key to about links, so document retries do not inherit unrelated tasks. #1293 and #1708 make the
+  E2E board validate SHA-first gui-report artifacts and real-app receipts. #1288 adds report-only
+  scripts/ci_release_report.py, uploading release-matrix-<sha>-<run_id>-<attempt> with
+  release_allowed: false; the candidate still needs real receipts and the owner's sign-off.
+
 - 2026-10-31 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Nightly impact
   selection now exists in `tests/scenarios/impact.yaml`, validated by `python -m tests.scenarios
   check`; `scripts/ci_scenario_select.py` and `python -m tests.scenarios run --impact
@@ -145,17 +156,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   PRs a verdict (#1419); AI relevance verdicts are tied to what the run read (#1420); stochastic
   evidence audits are fail-closed (#1286); a GUI browser driver prototype exists (#1293); and
   JiuwenSwarm A2A re-asks share one time budget (#807).
-
-- 2026-10-25 — **Since the last nightly** (138 changes, in `docs/status-log.md`): E2E evidence is
-  SHA-bound and budgeted, redacts secrets, and never closes Issues (#988). ADR-0045 sets
-  execution-policy defaults (#1031); send always asks (#1033); --agent-timeout sets per-ask limits
-  (#564). POST /_local/corrections gives Edit/That's wrong/Forget this (#1032); Settings→Privacy's
-  write-scope lets PPMA change chosen calendars (#1094). code coalesces a round into one report
-  (#1147); Codex Core asks resume per-task sessions, chunk over-limit prompts, and skip compaction
-  (#1199/#1261/#1238). Configure app lists and stops filters via POST /_local/filters/{id}/lift
-  (#1149); read-only EventKit items are not moved (#1092). make test uses -n 2 on Linux (#814).
-  Rolling devN builds count first-parent merges (#1337), nightly restarted (#1325), JiuwenSwarm A2A
-  engine (#807), dashboard (#1299), ADR-0046 per-app handles (#1319).
 
 ## 3. Read before working
 
