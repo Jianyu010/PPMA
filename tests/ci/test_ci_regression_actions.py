@@ -701,3 +701,27 @@ class TestTrustedMetricLanes(unittest.TestCase):
         with pytest.raises(MetricsError, match="offline ingest cannot modify"):
             ingest(self.history, run_file, SHA)
         assert len(list((self.history / "records").glob("*.json"))) == 1
+
+    def test_lane_marker_publish_failure_rolls_back_all_records(self) -> None:
+        original = _write_once
+
+        def fail_after_marker_link(path: Path, data: dict[str, Any]) -> bool:
+            result = original(path, data)
+            if path.name == ".actions-workflow.json":
+                raise OSError("synthetic marker fsync failure")
+            return result
+
+        with (
+            patch.object(actions, "_write_once", side_effect=fail_after_marker_link),
+            pytest.raises(MetricsError, match="unavailable"),
+        ):
+            collect(
+                FakeGitHub(1, self.archive),
+                lambda artifact_id: self.archive,
+                run_id=1,
+                expected_sha=SHA,
+                history=self.history,
+            )
+        assert not list((self.history / "records").glob("*.json"))
+        assert not (self.history / ".actions-workflow.json").exists()
+        assert not (self.history / ".import-incomplete").exists()
