@@ -1,4 +1,4 @@
-"""Offline shell regression for the official Electron checksum fallback (#1284, #1922)."""
+"""Offline tests for the official Electron checksum fallback (#1284, #1922)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
+WORKFLOW = (
+    Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
+)
 CHECKSUM = "a" * 64
 ZIP = "electron-v33.0.0-linux-x64.zip"
 
@@ -21,11 +23,14 @@ def _checksum_shell() -> str:
     assert "gh release download" in section
     assert "--repo electron/electron" in section
     assert "--pattern SHASUMS256.txt" in section
-    assert "ELECTRON_MIRROR" not in section  # never trust the binary mirror for checksums
+    # The binary mirror must never supply the checksum trust root.
+    assert "ELECTRON_MIRROR" not in section
     return "\n".join(line[10:] for line in section.splitlines())
 
 
-def _run(curl_mode: str, gh_mode: str, checksum_line: str) -> tuple[subprocess.CompletedProcess[str], bool, str]:
+def _run(
+    curl_mode: str, gh_mode: str, checksum_line: str
+) -> tuple[subprocess.CompletedProcess[str], bool, str]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         binary = root / "bin"
@@ -41,7 +46,8 @@ def _run(curl_mode: str, gh_mode: str, checksum_line: str) -> tuple[subprocess.C
         gh.write_text(
             "#!/bin/sh\n"
             "echo called > \"$RUNNER_TEMP/gh-called\"\n"
-            "[ \"$1\" = release ] && [ \"$2\" = download ] && [ \"$3\" = v33.0.0 ] || exit 44\n"
+            "[ \"$1\" = release ] && [ \"$2\" = download ] "
+            "&& [ \"$3\" = v33.0.0 ] || exit 44\n"
             "if [ \"$GH_MODE\" != ok ]; then exit 22; fi\n"
             "printf '%s\\n' \"$CHECKSUM_LINE\" > \"$RUNNER_TEMP/SHASUMS256.txt\"\n",
             encoding="utf-8",
@@ -74,7 +80,11 @@ def _run(curl_mode: str, gh_mode: str, checksum_line: str) -> tuple[subprocess.C
             timeout=10,
         )
         called = (root / "gh-called").exists()
-        written = (root / "SHASUMS256.txt").read_text() if (root / "SHASUMS256.txt").exists() else ""
+        written = (
+            (root / "SHASUMS256.txt").read_text()
+            if (root / "SHASUMS256.txt").exists()
+            else ""
+        )
         return result, called, written
 
 
