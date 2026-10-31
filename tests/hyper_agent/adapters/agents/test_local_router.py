@@ -401,7 +401,11 @@ def test_the_switch_only_decides_who_is_asked_first() -> None:
     assert local_saw.context == request.context
     assert local_saw.sensitivity == request.sensitivity
     window = attempt_window(local_wait(request, _view().settings))
-    assert local_saw.budget.max_seconds == pytest.approx(window), "capped at its own slice"
+    # The router stamps the slice from a *re-read* clock (`local_deadline - now`), so the value
+    # is the window less the wall time elapsed since it was computed. A relative tolerance of
+    # 1e-6 is a few microseconds and cannot hold under load; this is the same bound the retry
+    # wrapper's sibling test grants that re-stamp (#2124, #2125).
+    assert local_saw.budget.max_seconds == pytest.approx(window, abs=1.0), "capped at its own slice"
     assert api_saw.budget == request.budget, "the API leg keeps the caller's own budget"
     # The preference really was the only difference: each state asked one engine and not the other.
     assert local_first_api.seen == []
