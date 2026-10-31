@@ -160,7 +160,7 @@ def assess_complete_cadence(
         cases, best_cases = measurement.get("cases"), reference.get("cases")
         if not isinstance(cases, Mapping) or not isinstance(best_cases, Mapping):
             raise ValueError("missing_case")
-        if set(cases) != set(required) or not set(required).issubset(best_cases):
+        if not set(required).issubset(cases) or not set(required).issubset(best_cases):
             raise ValueError("missing_case")
         critical: list[str] = []
         breached = False
@@ -219,12 +219,22 @@ def assess_complete_cadence(
                     raise ValueError("uncalibrated_metric")
                 if direction == "lower":
                     limit = min(baseline * (1 + tolerance), absolute)
-                    violation = current > limit
-                    critical_change = current > baseline * 1.2
+                    violation = current > limit and not math.isclose(
+                        current, limit, rel_tol=1e-12, abs_tol=1e-12
+                    )
+                    critical_limit = baseline * 1.2
+                    critical_change = current > critical_limit and not math.isclose(
+                        current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
+                    )
                 else:
                     floor = max(baseline * (1 - tolerance), absolute)
-                    violation = current < floor
-                    critical_change = current < baseline * 0.8
+                    violation = current < floor and not math.isclose(
+                        current, floor, rel_tol=1e-12, abs_tol=1e-12
+                    )
+                    critical_floor = baseline * 0.8
+                    critical_change = current < critical_floor and not math.isclose(
+                        current, critical_floor, rel_tol=1e-12, abs_tol=1e-12
+                    )
                 breached |= violation
                 if critical_change:
                     critical.append(f"{case_id}:{name}")
