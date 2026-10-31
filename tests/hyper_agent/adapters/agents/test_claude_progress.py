@@ -18,11 +18,21 @@ def test_counts_accumulate_across_the_calls_of_one_dispatch() -> None:
     first = _Transcript(progress)
     first.feed(b'{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}')
     assert progress.tool_calls == 1
+    assert progress.phase == "tool"
     # A schema re-ask or retry builds a new transcript: it must keep the earlier evidence.
     second = _Transcript(progress)
     assert progress.tool_calls == 1
+    assert progress.phase == "tool"
     second.feed(b'{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}')
     assert progress.tool_calls == 2
+
+
+def test_an_instrumented_engine_before_its_first_event_reports_starting() -> None:
+    progress = ExecutionProgress()
+    _Transcript(progress)
+    assert progress.phase == "starting"
+    assert "phase=starting" in progress.diagnostic()
+    assert "not reported by this engine" not in progress.diagnostic()
 
 
 def test_progress_distinguishes_model_waiting_from_tool_execution() -> None:

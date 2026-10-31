@@ -23,8 +23,12 @@ class ExecutionProgress:
     """
 
     engine: str | None = None
-    phase: Literal["connected", "thinking", "assistant", "tool", "result"] | None = None
-    """The last phase the engine reported. ``None``: this engine reports no phase."""
+    phase: Literal["starting", "connected", "thinking", "assistant", "tool", "result"] | None = None
+    """The last phase the engine reported. ``None``: this engine reports no phase.
+
+    ``starting`` is an observation too: an instrumented engine whose invocation began but
+    whose transcript emitted no event yet. It is distinct from ``None``, which says this
+    engine reports no phase at all (review F6)."""
     tool_calls: int | None = None
     """Calls the engine reported. ``None``: this engine reports no counts, so a zero is unknown."""
     tool_results: int | None = None

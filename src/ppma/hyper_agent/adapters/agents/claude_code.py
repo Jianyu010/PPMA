@@ -604,6 +604,9 @@ class _Transcript:
                 progress.tool_calls = 0
             if progress.tool_results is None:
                 progress.tool_results = 0
+            if progress.phase is None:
+                # This engine reports phases; started but no event yet is not "no reporting".
+                progress.phase = "starting"
         self.result: Mapping[str, Any] | None = None
         self.reads: dict[str, str] = {}
         self.failed: set[str] = set()
