@@ -1,6 +1,8 @@
 """The Stage-B executor stays trusted-main, cold-startable, bounded and non-mutating (#988)."""
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
@@ -174,6 +176,46 @@ def test_offline_route_supplies_what_make_check_needs_without_git() -> None:
     assert "steps.contract_tags.outcome" in block["run"]
     assert "steps.oasdiff.outcome" in block["run"]
 
+
+
+def test_preinstalled_oasdiff_requires_pinned_version(tmp_path: Path) -> None:
+    """#1284 / OpenCode F4: a stale pool binary must not bypass pinned provisioning."""
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
+    step = next(s for s in job["steps"] if s.get("id") == "oasdiff")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    binary = bin_dir / "oasdiff"
+    curl = bin_dir / "curl"
+    # A network-free stub proves the fallback was attempted without fetching releases.
+    curl.write_text('#!/bin/sh\nprintf called > "$RUN_ROOT/curl-called"\nexit 23\n', encoding="utf-8")
+    curl.chmod(0o755)
+    env = dict(
+        os.environ,
+        PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        RUN_ROOT=str(tmp_path),
+        RUNNER_OS_INPUT="Linux",
+        RUNNER_ARCH_INPUT="X64",
+        OASDIFF_VERSION=step["env"]["OASDIFF_VERSION"],
+        OASDIFF_SHA256=step["env"]["OASDIFF_SHA256"],
+        GITHUB_PATH=str(tmp_path / "github-path"),
+    )
+    marker = tmp_path / "curl-called"
+    for reported, accepted in (
+        ("oasdiff version 1.33.0", True),
+        ("oasdiff v1.33.0", True),
+        ("oasdiff version 1.32.0", False),
+        ("oasdiff version 1.33.01", False),
+        ("oasdiff version 1.33.0-rc1", False),
+        ("unknown", False),
+    ):
+        marker.unlink(missing_ok=True)
+        binary.write_text(f"#!/bin/sh\nprintf '%s\\n' '{reported}'\n", encoding="utf-8")
+        binary.chmod(0o755)
+        result = subprocess.run(
+            ["bash", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=15
+        )
+        assert (result.returncode == 0) is accepted, (reported, result.stderr)
+        assert marker.exists() is (not accepted), reported
 
 def test_nightly_alone_selects_current_stage_a_target_and_calls_evidence() -> None:
     root = WORKFLOW.parents[2]

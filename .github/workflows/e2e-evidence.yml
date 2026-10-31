@@ -234,9 +234,14 @@ jobs:
           OASDIFF_SHA256: 43a4e328e2d13ba1552d760aa68d2485c75c5621f309f6ff64ae895188345247
         run: |
           set -euo pipefail
+          # Accept a pool binary only if its reported version matches the pinned contract tool.
+          # A stale or unparseable copy falls through to the checksum-verified archive (F4).
           if command -v oasdiff >/dev/null 2>&1; then
-            oasdiff --version
-            exit 0
+            detected="$(oasdiff --version 2>/dev/null || true)"
+            if [[ "$detected" =~ (^|[[:space:]])v?${OASDIFF_VERSION//./\\.}([[:space:]]|$) ]]; then
+              exit 0
+            fi
+            echo "::warning::oasdiff on PATH is not the pinned version; provisioning pinned release"
           fi
           # The pinned archive is the linux/amd64 build tier 1 checks out; a runner that is
           # neither has no supported binary, so this fails instead of pretending it ran.
