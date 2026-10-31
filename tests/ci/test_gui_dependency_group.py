@@ -88,7 +88,8 @@ def test_manual_gui_report_exercises_the_canonical_fake_scenario_runner() -> Non
     assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$browsers" >> "$GITHUB_ENV"' in workflow
     assert "CANDIDATE_SHA: ${{ github.sha }}" in workflow
     assert "python -m tests.scenarios run" in workflow
-    assert "--tier weekly --backend fake --agent fake --agent-model fake" in workflow
+    assert "--tier weekly --lane gui-report.yml/report" in workflow
+    assert "--backend fake --agent fake --agent-model fake" in workflow
     assert (
         "--platform linux --max-calls 0 --gui --out .ppma/gui-results/scenario-runner" in workflow
     )

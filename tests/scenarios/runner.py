@@ -38,6 +38,16 @@ from tests.scenarios.schema import (
 )
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+LANE = re.compile(r"[a-z0-9][a-z0-9_./-]{0,79}\Z")
+"""A receipt's lane: `<workflow>/<job>`, the one that asked for this selection (#2215).
+
+The tier says which cases a lane selected; the lane says who selected them. Several lanes select
+different tiers, and the Nightly's GUI rehearsal and the Weekly both select `weekly`, so a receipt
+that names only its tier reads as the Weekly's own evidence. The field is a label, never an
+authorization input: the run identity and the pins decide.
+"""
+LOCAL_LANE = "local"
+"""Every run that is not a workflow job says so, rather than borrowing a tier's name."""
 # Owner #1283 D8: every Weekly/Biweekly case has three independent attempts.
 WEEKLY_REPEATS = 3
 # A versioned root keeps current evidence out of artifact globs that still see
@@ -894,6 +904,7 @@ def run(
     impact: bool = False,
     changed_paths: Iterable[str] = (),
     last_green_sha: str | None = None,
+    lane: str | None = None,
 ) -> int:
     """Emit a bounded redacted receipt even when no case can be executed."""
     stop = cancelled if cancelled is not None else (lambda: False)
@@ -902,6 +913,8 @@ def run(
         "mode": "report-only; no promotion",
         "candidate_sha": sha if SHA.fullmatch(sha) else None,
         "tier": tier,
+        # Which lane asked for this selection; the tier says what it asked for (#2215).
+        "lane": lane or LOCAL_LANE,
         # #1286 §13: what this host could positively prove, and whether the run demanded it.
         "capabilities": _capabilities(),
         "runner_verified": False,
@@ -946,6 +959,7 @@ def run(
             or type(max_calls) is not int
             or (backend == "fake" and max_calls != 0)
             or (backend != "fake" and max_calls <= 0)
+            or (lane is not None and (not isinstance(lane, str) or LANE.fullmatch(lane) is None))
         ):
             report["reason"] = "invalid pinned run identity or execution budget"
             return 2

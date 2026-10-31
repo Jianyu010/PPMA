@@ -234,6 +234,8 @@ def test_the_report_summary_names_the_selection_and_each_case(
                 },
                 "reserved_call_ceiling": 8,
                 "reason": "ran",
+                "lane": "nightly.yml/scenarios-live",
+                "tier": "nightly",
                 "cases": [{"scenario_id": "a", "case_id": "one", "state": "PASS"}],
             }
         ),
@@ -241,10 +243,22 @@ def test_the_report_summary_names_the_selection_and_each_case(
     )
     assert preparer.main(["--summarize-report", str(report)]) == 0
     printed = capsys.readouterr().out
+    # #2215: the summary says which lane ran this selection, not only which tier it selected.
+    assert "lane: nightly.yml/scenarios-live — tier nightly" in printed
     assert "selection: impact — 1 selected, 0 shadow, 2 omitted" in printed
     assert "selected: a/one" in printed
     assert "reserved calls: 8; reason: ran" in printed
     assert "  a/one: PASS" in printed
+
+
+def test_a_report_without_a_lane_says_unknown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#2215: an older receipt that predates `--lane` is never given a tier's name instead."""
+    report = tmp_path / "scenario-execution.json"
+    report.write_text(json.dumps({"cases": []}), encoding="utf-8")
+    assert preparer.main(["--summarize-report", str(report)]) == 0
+    assert "lane: unknown — tier unknown" in capsys.readouterr().out
 
 
 def test_an_unreadable_report_is_a_warning_line_not_a_crash(

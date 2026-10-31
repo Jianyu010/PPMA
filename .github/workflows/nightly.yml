@@ -1091,7 +1091,10 @@ jobs:
             *) echo "::error::BLOCKED: unsupported pinned nightly agent"; exit 2 ;;
           esac
           last_green=$(cat "$RUNNER_TEMP/scenarios/last-green-sha.txt" 2>/dev/null || true)
+          # The receipt names this lane, not only its tier: the Nightly's own nightly-tier
+          # selection is a different lane from the Weekly's and the GUI rehearsal's (#2215).
           args=(--tier nightly --impact --backend "$BACKEND" --platform linux
+                --lane nightly.yml/scenarios-live
                 --agent "$PPMA_LIVE_AGENT" --agent-model "$SOAK_MODEL"
                 --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/scenarios/run")
           if [ -f "$RUNNER_TEMP/scenarios/changed-paths.txt" ]; then

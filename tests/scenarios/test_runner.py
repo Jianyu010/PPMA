@@ -58,6 +58,7 @@ def _invoke(
     tier: str = "weekly",
     verify_runner: bool = False,
     cancelled: Callable[[], bool] | None = None,
+    lane: str | None = None,
 ) -> dict[str, Any]:
     scenario = SimpleNamespace(id="synthetic-family", status="active")
     monkeypatch.setattr(
@@ -77,6 +78,7 @@ def _invoke(
         gui=gui,
         verify_runner=verify_runner,
         cancelled=cancelled,
+        lane=lane,
     )
     assert result == expected_exit
     report = json.loads((out / "scenario-execution.json").read_text())
@@ -106,6 +108,27 @@ def test_documented_cases_block_before_process_or_network(
     assert report["cases"][0]["repeat"] is None
     assert report["cases"][0]["attempted"] is False
     assert report["case_invariants"] == "NOT_VERIFIED"
+
+
+def test_a_receipt_names_its_lane_beside_its_tier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2215: the tier says what the run selected; the lane says who selected it."""
+    report = _invoke(tmp_path, monkeypatch, [_case()], lane="nightly.yml/scenarios-live")
+    assert report["lane"] == "nightly.yml/scenarios-live"
+    assert report["tier"] == "weekly"
+
+
+def test_a_receipt_with_no_lane_says_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _invoke(tmp_path, monkeypatch, [_case()])["lane"] == "local"
+
+
+def test_an_unusable_lane_is_refused_before_any_case_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = _invoke(tmp_path, monkeypatch, [_case()], lane="Nightly.yml/scenarios live")
+    assert report["reason"] == "invalid pinned run identity or execution budget"
+    assert report["cases"] == []
 
 
 def test_probation_cases_run_but_are_never_counted(

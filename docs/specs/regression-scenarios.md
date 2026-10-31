@@ -326,7 +326,7 @@ signed_at: 2026-11-03T15:20:00Z
 ## 7. The runner
 
 ```
-python -m tests.scenarios run --tier nightly|weekly|biweekly
+python -m tests.scenarios run --tier nightly|weekly|biweekly [--lane WORKFLOW/JOB]
     [--scenario ID ...] [--case SCENARIO/CASE ...]
     --agent openai|claude-code|fake [--agent-model M] [--agent-timeout S] [--judge-model M]
     --backend LABEL --platform linux|macos|windows
@@ -366,6 +366,17 @@ A case is selected when all hold:
 
 **Nightly case choice:** for each scenario, the nightly runs its `nightly`-tier cases. When a
 scenario has more than one, all run. The nightly does not rotate cases.
+
+**Tier versus lane (#2215):** `--tier` says *which cases a run selected*; `--lane` says *which
+workflow job asked for them*, and every receipt records both. The two are not the same fact: the
+Nightly's GUI rehearsal (`gui-report.yml/report`), the Weekly's own lane
+(`cadence-evidence.yml/weekly` and its `_fake` sibling), a PR's deterministic run
+(`scenarios.yml/scenarios-fake`) and the Nightly's live lane (`nightly.yml/scenarios-live`) select
+different tiers, and two different lanes can select the same tier — the GUI rehearsal runs
+`--tier weekly` cases on a night. A summary therefore names the lane as well as the tier, and a
+receipt from another lane is never read as the Weekly's evidence, even when its tier is `weekly`.
+The field is a label, not an authorization input: the run identity, the pins and the observer's
+pinned job names decide what a receipt proves. A run that names no lane records `local`.
 
 ### 7.2 Execution
 

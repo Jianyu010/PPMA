@@ -369,8 +369,11 @@ jobs:
           set -euo pipefail
           # `--gui` is what lets a `ui: web` case be selected at all: the general fake jobs
           # never pass it, so they cannot select a case whose Chromium they do not install.
+          # `--lane` says this is the Nightly's GUI rehearsal of `--tier weekly` cases, never
+          # the Weekly's own lane, so its receipt is not read as Weekly evidence (#2215).
           uv run ${PPMA_UV_LOCK:---locked} --group gui python -m tests.scenarios run \
-            --tier weekly --backend fake --agent fake --agent-model fake \
+            --tier weekly --lane gui-report.yml/report \
+            --backend fake --agent fake --agent-model fake \
             --platform linux --max-calls 0 --gui --out .ppma/gui-results/scenario-runner
 
       - name: Verify both canonical cases and SHA-bound zero-call receipts
@@ -423,6 +426,9 @@ jobs:
             echo "## GUI controls: fake-profile browser (report-only)"
             echo
             echo "Source SHA: \`$GITHUB_SHA\`"
+            # Tier and lane are different facts (#2215): this job rehearses `--tier weekly`
+            # cases on a night, and its receipt must never read as the Weekly's own lane.
+            echo "Lane: \`gui-report.yml/report\` — \`--tier weekly\` cases, not the Weekly lane."
             echo "Standalone: \`$EXECUTE_OUTCOME\`; validation: \`$VALIDATE_OUTCOME\`."
             echo "Canonical fake runner: \`$CANONICAL_OUTCOME\`; receipt: \`$VERIFY_OUTCOME\`; artifact: \`$UPLOAD_OUTCOME\`."
             if [[ "$BLOCKED_OUTCOME" == success ]]; then

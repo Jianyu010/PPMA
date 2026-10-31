@@ -91,6 +91,8 @@ def test_weekly_executes_full_gate_and_fails_closed_without_scenario_runner() ->
     assert tags_dir in steps["tags"]["run"]
     assert tags_dir in steps["check"]["run"]
     assert 'python -m tests.scenarios run --tier "$CADENCE_TIER"' in steps["scenarios"]["run"]
+    # The lane is named too: the same tier also runs on the Nightly's GUI rehearsal (#2215).
+    assert "--lane cadence-evidence.yml/weekly" in steps["scenarios"]["run"]
     assert "make soak" in steps["soak"]["run"]
     assert "make live" in steps["live"]["run"]
     assert "steps.scenarios.outcome == 'success'" in steps["soak"]["if"]

@@ -409,7 +409,10 @@ jobs:
             weekly|biweekly) ;;
             *) echo "::error::BLOCKED: unknown cadence tier"; exit 2 ;;
           esac
+          # The lane is this job, not the tier it selected: the same `weekly`/`biweekly` tier
+          # also runs on the Nightly's GUI rehearsal and on PRs (#2215).
           env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier "$CADENCE_TIER" \
+            --lane cadence-evidence.yml/weekly \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
             --backend "$BACKEND" --platform linux \
             --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
@@ -551,6 +554,9 @@ jobs:
                   label = {"biweekly": "Biweekly", "weekly": "Weekly"}.get(report["tier"], "Weekly")
                   output.write(f"## {label} execution (report-only, #1284)\n\n")
                   output.write(f"Candidate SHA: {report['candidate_sha'] or 'BLOCKED'}\n\n")
+                  # The lane, not only the tier: a `weekly` receipt from another lane is not
+                  # this one (#2215).
+                  output.write("Lane: cadence-evidence.yml/weekly\n\n")
                   output.write(f"Nightly run/attempt: {report['nightly_run_id']}/{report['nightly_attempt']}\n\n")
                   for name, state in steps.items():
                       output.write(f"- {name}: {state}\n")
@@ -715,7 +721,8 @@ jobs:
             -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
             -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
             uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
-              --tier "$CADENCE_TIER" --agent fake --agent-model fake \
+              --tier "$CADENCE_TIER" --lane cadence-evidence.yml/weekly_fake \
+              --agent fake --agent-model fake \
               --backend fake --platform linux --max-calls 0 \
               --out "$RUNNER_TEMP/weekly-fake"
 
