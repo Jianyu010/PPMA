@@ -438,6 +438,14 @@ class Rule15:
                     f"PPMA's claim on {hold.work} is unsettled; wait for the app's answer "
                     "without claiming again"
                 )
+            if hold.claim_state == "lost":
+                # A refused outcome is not a fresh hand-over: rule 15 withholds the work and
+                # this path must not let a model proposal retry the claim the user has not
+                # asked for again (#2165 review F4). A hand-over clears the state here.
+                return (
+                    f"claim {hold.claim} was not won; wait for the app's report or a new owner "
+                    "handover before claiming again"
+                )
         return None
 
 
