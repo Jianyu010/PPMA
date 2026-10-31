@@ -3,11 +3,13 @@ title: Install the current stable release on Windows
 tier: weekly
 # Retired as an automated case, not as coverage: every lane passes `--platform linux` and
 # install_entrypoint.py runs the Linux `scripts/install.sh`, so no run could select this row.
-# The checklist in case.md carries the same outcome with a sign-off (#2208, #1286 §7).
+# The sibling checklist `../windows-stable-manual/case.md` carries the same outcome with a
+# sign-off (#2208, #1286 §7).
 status: retired
 retired_reason: >-
   No scheduled lane can select a Windows row (#2208); the same install channel-and-startup
-  outcome is covered by this directory's manual case.md, which D10 counts as required.
+  outcome is covered by the sibling manual checklist ../windows-stable-manual/case.md, whose
+  Windows row D10 makes required.
 implementation: documented
 # A different route from linux-stable: the Windows installer rather than install.sh.
 differs_by: route

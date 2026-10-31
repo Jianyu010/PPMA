@@ -8,9 +8,10 @@
   (`case.md`, windows, `differs_by: route`, 30 minutes) with the Goal / Setup / Steps / Pass when /
   Fail when sections and a sign-off note: the installer's channel, its checksum, startup from the
   installed location, a saved and tested model, a restart that keeps the data directory, and an
-  uninstall that leaves no process or stale autostart entry. D10 makes Windows rows required, so it
-  is a `counted` manual row: the biweekly now needs a tester's sign-off for it instead of carrying a
-  row no run could ever fill. The other case, `backends-same-answer/jiuwenswarm-request`, stays
+  uninstall that leaves no process or stale autostart entry. It starts in `probation` like every
+  new case (§10), so it is not counted until its first PASS sign-off; from that sign-off D10's
+  required Windows row is a `counted` manual case, and the biweekly blocks on a missing or stale
+  one instead of carrying a row no run could ever fill. The other case, `backends-same-answer/jiuwenswarm-request`, stays
   automated and unchanged: both live lanes map `SOAK_AGENT=jiuwenswarm` to `--backend jiuwenswarm`,
   so it executes whenever the row is pinned — the default row is `openai-compat` (§1), which is
   configuration, not a missing lane. §12 now says both out loud. `install-clean` keeps its three
