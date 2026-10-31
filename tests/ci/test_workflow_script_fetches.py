@@ -25,9 +25,9 @@ def fetch_lists() -> list[tuple[str, set[str]]]:
     for workflow in sorted((*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml"))):
         text = workflow.read_text(encoding="utf-8")
         # The workflows are job-scoped: a file fetched by another job is not available here.
-        if "\njobs:\n" not in text:
+        if re.search(r"(?m)^jobs:[ \t]*$", text) is None:
             continue
-        body = text.split("\njobs:\n", 1)[1]
+        body = re.split(r"(?m)^jobs:[ \t]*$", text, maxsplit=1)[1]
         jobs = list(re.finditer(r"(?m)^  ([\w-]+):[ \t]*(?:#.*)?$", body))
         for index, job in enumerate(jobs):
             section = body[job.end() : jobs[index + 1].start() if index + 1 < len(jobs) else None]
