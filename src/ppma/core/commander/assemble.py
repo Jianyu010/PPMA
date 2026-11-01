@@ -153,7 +153,7 @@ from ppma.core.commander.tools import (
 )
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
-from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
+from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest, Refusal
 from ppma.core.flow import check as flow_check
 from ppma.core.flow import health as health_copy
 from ppma.core.flow.content import ContentIndex, work_parts
@@ -2756,6 +2756,49 @@ def assemble(
     )
 
 
+def assemble_failed_outcome(
+    space_view: SpaceView,
+    woke_by: WokeBy,
+    *,
+    settings: Settings,
+    reason: str,
+    refusal: Refusal | None = None,
+) -> CommandProposal | None:
+    """A proposal delivering the guaranteed failure notice when decide fails (#1101).
+
+    Rule 18 sends a plain-words notice for a failed command the user chose through an answer.
+    When the Commander's decide ask fails (e.g. time budget, exception) on an outcome wake,
+    delivering the failure notice must not depend on the model answering.
+    """
+    if not {"outcome", "answer"}.intersection(woke_by.kinds):
+        return None
+    work = _Assembly(space_view, woke_by, settings)
+    work.tell_failed()
+    if not work.commands:
+        return None
+    basis: list[BasisRef] = [BasisRef("memory", entry_id) for entry_id in work.about]
+    basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
+    basis.append(BasisRef("failure", "command.decide", reason))
+    if refusal is not None:
+        basis.append(BasisRef("refusal", refusal.engine, refusal.note()))
+    basis.extend(work.unmet_refs)
+    basis.extend(Cost().refs())
+    review = f"failed decide notice [{'; '.join(work.notes)}]" if work.notes else ""
+    return CommandProposal(
+        review=review,
+        commands=tuple(work.commands),
+        unmet=tuple(work.unmet),
+        basis=tuple(basis),
+        plugin_refs=space_view.plugin_refs,
+        about=tuple(work.about),
+        work=tuple(space_view.work.values()),
+        relied_on=work.relied_on(""),
+        refusal=refusal,
+        flow_pending=tuple(work.flow_pending),
+        holds=tuple(work.holds),
+    )
+
+
 __all__ = [
     "MAX_ASKS_IN_ROW",
     "RULE_2_RATIONALE",
@@ -2763,4 +2806,5 @@ __all__ = [
     "USER_REQUEST_KIND",
     "Settings",
     "assemble",
+    "assemble_failed_outcome",
 ]

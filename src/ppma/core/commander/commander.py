@@ -9,6 +9,7 @@ contained here: a proposal with ``skipped`` set and nothing issued; a
 
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime
 
@@ -214,12 +215,38 @@ class Commander:
         except Exception as exc:
             reason = f"could not decide on {', '.join(woke_by.kinds) or 'the wake'}: {exc}"
             logger.warning("Commander wake in %s skipped: %s", space, reason)
+            refusal = Refusal.from_error(exc)
+            if refresh is not None:
+                with suppress(Exception):
+                    woke_by = await refresh()
+            settings = assemble.Settings(
+                now=self._clock(),
+                ids=self._ids,
+                default_deadline=self._expiry.default,
+                ask_lifetime=self._expiry.lifetime(UI_ASK),
+                mission_seconds=self._mission_seconds,
+                fast=fast,
+                model_version=None,
+            )
+            failed_outcome: CommandProposal | None = None
+            try:
+                failed_outcome = assemble.assemble_failed_outcome(
+                    space_view,
+                    woke_by,
+                    settings=settings,
+                    reason=reason,
+                    refusal=refusal,
+                )
+            except Exception:
+                logger.exception("Could not assemble failure notice on failed decide in %s", space)
+            if failed_outcome is not None:
+                return failed_outcome
             basis = (*(BasisRef("plugin", ref) for ref in space_view.plugin_refs), *Cost().refs())
             return CommandProposal(
                 review="",
                 basis=basis,
                 skipped=reason,
-                refusal=Refusal.from_error(exc),
+                refusal=refusal,
                 plugin_refs=space_view.plugin_refs,
             )
         settings = assemble.Settings(

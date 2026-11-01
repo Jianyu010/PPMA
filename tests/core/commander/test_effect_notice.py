@@ -8,9 +8,11 @@ the model from asking again.
 """
 
 import asyncio
+from typing import Any
 
 import pytest
 
+from ppma.core.commander import assemble
 from ppma.core.commander.assemble import (
     FAILED_EFFECT_TITLE,
     WAITING_FOR_EFFECT,
@@ -90,7 +92,7 @@ def _failed(
     return Delta(key=delta.key, value={**delta.value, "answers_to": list(answers_to)})
 
 
-async def _assemble(answer: dict[str, object], *records: Delta) -> CommandProposal:
+async def _assemble(answer: dict[str, object] | Exception, *records: Delta) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (health_manifest(),))
     await seed(state, SPACE, [entry_delta(entry("s1")), *records])
@@ -163,6 +165,39 @@ def test_a_failed_command_the_user_chose_gets_one_plain_notice() -> None:
     assert "Nothing was changed" not in str(draft.args["body"])
     assert draft.args["severity"] == "warning"
     assert draft.about == ("s1",)
+
+
+def test_a_failed_decide_on_the_outcome_wake_still_delivers_failure_notice() -> None:
+    proposal = asyncio.run(
+        _assemble(RuntimeError("time budget exceeded"), _answered_ask(), _failed())
+    )
+    (draft,) = [c for c in proposal.commands if c.type == UI_NOTIFY]
+    assert draft.target == HEALTH
+    assert draft.args["title"] == FAILED_EFFECT_TITLE
+    assert draft.args["body"] == (
+        "Health did not confirm the change you chose (\u201cyes, clear it\u201d). "
+        "Ask me to try again, or make the change yourself."
+    )
+    assert draft.args["severity"] == "warning"
+    assert draft.about == ("s1",)
+    assert proposal.skipped is None
+    assert any(
+        ref.kind == "failure" and "time budget exceeded" in (ref.note or "")
+        for ref in proposal.basis
+    )
+
+
+def test_failed_outcome_assembly_exception_falls_back_to_skipped_proposal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(*args: Any, **kwargs: Any) -> None:
+        raise ValueError("broken assembly")
+
+    monkeypatch.setattr(assemble, "assemble_failed_outcome", _raise)
+    proposal = asyncio.run(_assemble(RuntimeError("decide crashed"), _answered_ask(), _failed()))
+    assert proposal.skipped is not None
+    assert "decide crashed" in proposal.skipped
+    assert proposal.commands == ()
 
 
 def test_the_second_failure_is_told_too() -> None:
