@@ -715,7 +715,11 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   rewrites a succeeded delivery. `ppma deliveries` and `ppma promote <id>` are the command-line
   surface for the same route (#2229): a client of the running server's owner routes, never a
   second writer of the data directory that server owns. Nothing here names pull requests, so a
-  mail, docs or calendar target reuses the policy, record and route.
+  mail, docs or calendar target reuses the policy, record and route. A publication left `pending`
+  or `failed` is not only listed but announced: the release timer takes an injected source of
+  items that ask the owner for something, and `/poll` supplies the deliveries whose promotion
+  waits on a person, so they answer to the same quiet hours, daily cap and one-slot-per-id rule
+  as a question (#2232, ADR-0038).
   The legacy dispatch runner also retains completed result files through Core before review
   and workspace cleanup (#2128). Their file references stay on the dispatch record, so the
   same artifact reader and delivery service work after cleanup; a file-store failure becomes
