@@ -43,7 +43,6 @@ def _clean(value: Any, *, limit: int = MAX_REASON) -> str:
     return " ".join(str(value).split())[:limit]
 
 
-
 def checkpoint_obligation(
     candidate: dict[str, Any] | None,
     verdict: str,
