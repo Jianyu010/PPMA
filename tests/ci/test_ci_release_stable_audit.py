@@ -106,6 +106,19 @@ def test_skipped_or_unknown_publish_does_not_claim_no_new_tags() -> None:
         assert compare(before, after, publish_outcome=outcome)["state"] == "BLOCKED"
 
 
+def test_failed_prepare_cannot_make_unknown_publish_a_no_new_observation() -> None:
+    before, after = sample(), sample()
+    for outcome in ("skipped", "unknown", "cancelled"):
+        result = compare(
+            before, after, publish_outcome=outcome, prepare_outcome="failure"
+        )
+        assert result["state"] == "BLOCKED"
+        assert result["reason"] == "publish outcome unavailable"
+        assert result["new_stable_tags"] == []
+        assert result["candidate_failure_proven"] is False
+        assert result["stable_release_authorized"] is False
+
+
 def test_successful_noop_publish_reports_no_stable_ref_change() -> None:
     before, after = sample(), sample()
     result = compare(before, after, publish_outcome="success", prepare_outcome="success")
