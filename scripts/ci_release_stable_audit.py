@@ -31,24 +31,26 @@ def _digest(refs: Mapping[str, str]) -> str:
 # GitHub's matching-refs endpoint does not expose a reliable pagination contract.
 # The REST tags listing does; a full final page is NOT proof of completeness.
 _PAGE_SIZE = 100
-_MAX_PAGES = 100  # at most 100 data pages; page 101 must be empty
+_MAX_TAGS = 10_000  # count actual tags, not pages (servers may clamp per_page)
+_MAX_REQUESTS = _MAX_TAGS + 1  # one tag/page plus explicit empty confirmation
 
 
 def _scan_tags(gh: Any) -> tuple[dict[str, str], dict[str, str]]:
-    """Read every page, refusing duplicates, malformed entries or a hard page cap."""
+    """Read every page, refusing duplicates, malformed entries or a hard tag cap."""
     all_tags: dict[str, str] = {}
     ppma_tags: dict[str, str] = {}
     stable: dict[str, str] = {}
     # A short page may be caused by a server-side per_page clamp. Require an
-    # explicit empty page, including page MAX_PAGES + 1 at the exact boundary.
-    for page in range(1, _MAX_PAGES + 2):
+    # explicit empty page; bound both total tags and requests to avoid runaway
+    # pagination even if the server returns just one tag per page.
+    for page in range(1, _MAX_REQUESTS + 1):
         items = gh.call("GET", f"/tags?per_page={_PAGE_SIZE}&page={page}")
         if not isinstance(items, list) or len(items) > _PAGE_SIZE:
             raise ValueError("invalid tag page")
         if not items:
             return stable, ppma_tags
-        if page > _MAX_PAGES:
-            raise ValueError("tag listing exceeded explicit page cap")
+        if len(all_tags) + len(items) > _MAX_TAGS:
+            raise ValueError("tag listing exceeded explicit tag cap")
         for item in items:
             if not isinstance(item, Mapping):
                 raise ValueError("invalid tag")
@@ -71,7 +73,7 @@ def _scan_tags(gh: Any) -> tuple[dict[str, str], dict[str, str]]:
                     raise ValueError("invalid PPMA version tag")
                 if match.group(3) == "0":
                     stable[f"refs/tags/{name}"] = commit
-    raise ValueError("tag listing exceeded explicit page cap")
+    raise ValueError("tag listing exceeded explicit tag cap")
 
 
 def inventory(gh: Any, *, run_id: int, attempt: int, sha: str) -> dict[str, Any]:
