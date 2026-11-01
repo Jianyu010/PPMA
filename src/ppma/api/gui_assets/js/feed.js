@@ -990,9 +990,12 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     const displayed = next.map((item) =>
       item.status === "pending" && confirmed.has(item.id) ? confirmed.get(item.id) : item);
     // A publication stops waiting once the record says so, so the click that activated it settles
-    // here — the same way a terminal question settles its own reply (#2223).
+    // here — the same way a terminal question settles its own reply (#2223). Only that click's own
+    // state is cleared: the same card's Dismiss can have failed, and its reason is not ours to drop.
     for (const item of next) {
       if (item.promotion === undefined || item.promotion === "pending") continue;
+      const current = submitting.get(item.id);
+      if (current?.state !== "activating" && current?.state !== "activated") continue;
       clearSubmitting(item.id);
       errors.delete(item.id);
     }

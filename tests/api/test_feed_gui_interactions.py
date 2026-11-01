@@ -997,6 +997,9 @@ def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -
             promotion:"promoted"}];
           return Response.json({...waiting, status:"delivered", promotion:"promoted"});
         }
+        if (url === "/_local/feed/delivery.01ABC/dismiss") {
+          return Response.json({detail:"the inbox is unavailable"}, {status:503});
+        }
         throw Error("Unexpected " + url);
       };
       const {setSetupToken} = await import(__CLIENT__); setSetupToken("owner");
@@ -1058,6 +1061,21 @@ def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -
         "Not activated: this delivery's target is set to never promote"),
         "a refusal says why, in its own words");
       assert.ok(button2(card2("delivery.01ABC"), "Activate"), "a retry stays available");
+
+      // Once the record settles the card is an ordinary delivered notice, and the activation's
+      // settle path must not clear what another action on that card had to say (#2223 F3).
+      upstream = [{...waiting, status:"delivered", title:"Mission publication",
+        promotion:"promoted"}];
+      again.focus("delivery.01ABC");
+      await flush(); await flush();
+      button2(card2("delivery.01ABC"), "Dismiss").events.click();
+      await flush(); await flush();
+      assert.ok(root2.textContent.includes("Not dismissed: the inbox is unavailable"),
+        "a dismissal that fails says why");
+      again.focus("delivery.01ABC");
+      await flush(); await flush();
+      assert.ok(root2.textContent.includes("Not dismissed: the inbox is unavailable"),
+        "a later read does not erase a reason the settle path does not own");
       again.dispose(); console.log("ok");
     """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
     result = subprocess.run(
