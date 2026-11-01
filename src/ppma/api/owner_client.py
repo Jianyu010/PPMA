@@ -154,6 +154,13 @@ class OwnerClient:
                 headers={"authorization": f"Bearer {self.token}"},
             ) as http:
                 response = http.request(method, path, params={"space": space})
+        # A timeout in the connection phase means no connection ever existed — the server is not
+        # there — while one after it means a server that has the request and is still working.
+        # `PoolTimeout` belongs with the first: no connection was obtained either way.
+        except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise OwnerUnreachable(
+                f"could not connect within {self.timeout:g}s ({type(exc).__name__})"
+            ) from exc
         except httpx.TimeoutException as exc:
             raise OwnerTimedOut(
                 f"no answer within {self.timeout:g}s ({type(exc).__name__})"

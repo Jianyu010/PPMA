@@ -7,7 +7,9 @@ No model call, and no network beyond the loopback socket.
 
 import socket
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 
 from ppma.api.auth import CredentialLookup, DevTokenAuth, Principal, Role, StrictAuth
@@ -145,6 +147,21 @@ def test_a_slow_server_times_out_rather_than_looking_absent() -> None:
         client = OwnerClient(f"http://127.0.0.1:{held.getsockname()[1]}", "test-token", timeout=0.5)
         with pytest.raises(OwnerTimedOut):
             client.deliveries()
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectTimeout, httpx.PoolTimeout])
+def test_a_connect_timeout_is_an_absent_server_not_a_slow_one(
+    monkeypatch: pytest.MonkeyPatch, failure: type[httpx.TimeoutException]
+) -> None:
+    # No connection ever existed, so "it may still be working" is the wrong advice (#2231 F5).
+    def boom(*_args: Any, **_named: Any) -> Any:
+        raise failure("timed out")
+
+    monkeypatch.setattr(httpx.Client, "request", boom)
+    with pytest.raises(OwnerUnreachable) as raised:
+        OwnerClient("https://ppma.example:8765", "test-token", timeout=1).deliveries()
+    assert not isinstance(raised.value, OwnerTimedOut)
+    assert "could not connect" in str(raised.value)
 
 
 @pytest.mark.anyio
