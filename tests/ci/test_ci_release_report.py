@@ -196,7 +196,11 @@ def test_a_full_biweekly_pass_only_defers_its_weekly_checkpoint() -> None:
             {"day": "2026-11-03", "sha": SHA},
             "PASS",
             matrix.Report(
-                SHA, "r1", "b" * 64, "PASS", "bad Windows",
+                SHA,
+                "r1",
+                "b" * 64,
+                "PASS",
+                "bad Windows",
                 rows=(matrix.RowResult("windows-desktop", True, "BLOCKED", "no session"),),
             ),
             "BLOCKED",
