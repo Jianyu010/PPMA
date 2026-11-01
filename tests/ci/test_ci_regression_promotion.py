@@ -426,4 +426,5 @@ def test_ledger_verifier_exception_is_redacted() -> None:
         authenticate_ledger=broken,
     )
     assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "unverified_physical_ledger"
     assert "secret-ledger-credential" not in str(result)
