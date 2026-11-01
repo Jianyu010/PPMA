@@ -313,9 +313,7 @@ def test_non_active_first_physical_attempt_blocks_unaccounted_usage(
         verdict=verdict,
         attempts=[attempt(1, verdict=verdict)],
     )
-    with pytest.raises(
-        MetricsError, match="non-active physical attempts require authenticated"
-    ):
+    with pytest.raises(MetricsError, match="non-active physical attempts require authenticated"):
         build([("core-confidence", report(cases=[case(), excluded]))])
 
 
