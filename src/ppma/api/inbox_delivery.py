@@ -157,12 +157,18 @@ class InboxDelivery:
         commits it ``pending`` before the target is called (review F3) — and that has to be
         judged on the record as it stands after the read, because a promotion can commit while
         the Feed's snapshot is being read (review F5).
+
+        Every committed delivery is read, not the Feed's newest twenty (review F6): a proposal
+        held through quiet hours or a full day's budget drops out of that window as newer
+        publications commit, and the release timer would then prune its hold and never announce
+        it, which is the opposite of what a waiting publication is for. Only the two states that
+        ask are confirmed one by one, so the extra reads stay with the rare candidates.
         """
         if self.outbound is None:
             return []
         scope = space or self.space
         asking: list[dict[str, Any]] = []
-        for record in await self.outbound.recent(scope):
+        for record in await self.outbound.list(scope):
             if record.promotion not in NEEDS_OWNER:
                 continue
             current = await self.outbound.committed(scope, record.delivery_id)

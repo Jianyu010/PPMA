@@ -288,6 +288,37 @@ async def test_a_snapshot_read_before_the_activation_is_rechecked(tmp_path: Path
 
 
 @pytest.mark.anyio
+async def test_a_held_publication_older_than_the_feed_window_is_still_reported(
+    tmp_path: Path,
+) -> None:
+    # Review F6: the Feed's newest twenty is a display window, not the set of things asking for
+    # the owner. A proposal held through quiet hours or a full day's budget must keep being
+    # reported, or the release timer prunes its hold and it is never announced at all.
+    built = build_runtime(tmp_path, clock=Clock())
+    outbound = OutboundDelivery(
+        built.state,
+        InMemoryFileStore(),
+        Committer(built.state),
+        {"github": DraftTarget()},
+        clock=Clock(),
+    )
+    built.runtime.outbound = outbound
+    held = "01K8Z3Q4R5S6T7V8W9X0Y1Z2A4"
+    await seed(
+        built.state,
+        delivered(held, promotion=PromotionState.PENDING),
+        *(
+            delivered(held[:-2] + f"{minute:02d}", promotion=PromotionState.PROMOTED, minute=minute)
+            for minute in range(1, 21)
+        ),
+    )
+
+    assert held not in {record.delivery_id for record in await outbound.recent(LOCAL_SPACE)}
+    reported = await Inbox(built.core, built.runtime, built.views).deliveries.waiting(LOCAL_SPACE)
+    assert [item["id"] for item in reported] == [f"delivery.{held}"]
+
+
+@pytest.mark.anyio
 async def test_the_poll_announces_it_until_the_owner_acts(tmp_path: Path) -> None:
     # End to end through the route with a real delivery record: the surface that holds deliveries
     # reports the one that waits, and the Core's own budget decides whether it is announced.
