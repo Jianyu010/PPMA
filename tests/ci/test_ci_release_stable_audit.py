@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+from typing import cast
 from unittest.mock import patch
 
 from scripts.ci_release_stable_audit import compare, inventory
@@ -52,7 +53,7 @@ class FakeGH:
             {
                 "name": str(ref["ref"]).removeprefix("refs/tags/"),
                 # Real REST /tags commit entries have sha/url, not type.
-                "commit": {"sha": ref["object"]["sha"]},
+                "commit": {"sha": cast(dict[str, str], ref["object"])["sha"]},
             }
             for ref in chunk
         ]
