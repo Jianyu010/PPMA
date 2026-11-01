@@ -34,6 +34,12 @@ class MissionSurvey:
     """Task ids deliberately not resumed, each with its reason."""
     ended: tuple[str, ...] = ()
     """Task ids this restart ends because their committed lifetime ran out (PPMA#171)."""
+    inconsistent: tuple[str, ...] = ()
+    """``"<code>: <reason>"`` for every disagreement among linked records (#1518).
+
+    Each entry names the task, what disagrees and what to inspect. A disagreement that may hide a
+    live attempt also appears under ``held``: recovery keeps that task's locks and does not end,
+    resume or settle it from records that contradict each other."""
 
 
 @dataclass(frozen=True, slots=True)

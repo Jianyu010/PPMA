@@ -837,14 +837,64 @@ No new protocol record type.
 | MissionTask | Task lifecycle, owner epoch, revision, scopes and current binding | Binding names the current dispatch/attempt; task terminality alone cannot free a possibly live attempt |
 | MissionAttempt | One execution's physical condition, status sequence and stop evidence | Attempt/task/dispatch/epoch must agree; UNKNOWN remains possibly live and retains protection |
 
-This describes current responsibilities, not a claim that all cross-record invariants are
-mechanically checked. #1518 (Evelynn-V) owns precise consistency checks at recovery and the
-ADR question of consolidating dispatch/task status. #1519 (Evelynn-V) owns removing the duplicate
-owner/protocol lifecycle state machines. Both are explicit post-merge work, not completed here.
-Managed Missions stays default-off. Nightly fake and weekly real-engine reservoir cases opt in;
-ADR-0044 records default-on exit criteria and the 2026-12-01 legacy retirement target.
-Blocked route observations keep their reason and no unauthorized content, but consume neither
-pending input capacity nor the bounded eligible assignment batch.
+This describes current responsibilities, and the linking invariants below are mechanically checked
+at recovery. #1518 implemented the check in `core.mission_control.consistency.diagnose`, which
+`MissionRecovery` runs before it plans any ending or resume. ADR-0054 proposes the answer to the
+follow-up question of consolidating dispatch/task status and awaits the owner's decision, since
+#1518 carries `agent/human-only`. #1519 (Evelynn-V) still owns removing
+the duplicate owner/protocol lifecycle state machines; that is explicit post-merge work, not
+completed here. Managed Missions stays default-off. Nightly fake and weekly real-engine reservoir
+cases opt in; ADR-0044 records default-on exit criteria and the 2026-12-01 legacy retirement
+target. Blocked route observations keep their reason and no unauthorized content, but consume
+neither pending input capacity nor the bounded eligible assignment batch.
+
+Recovery's check reads exactly the mission records plus the dispatch and Worker records those
+tasks and attempts name, and reports each disagreement as an `Inconsistency`. The invariants it
+enforces are:
+
+- **Binding ↔ attempt.** The task's binding names one attempt that exists, belongs to the same
+  task, names the binding's `dispatch_id`, and agrees with the attempt's `condition` and with the
+  task's own `execution`. A confirmed stop keeps the binding: `stopped` in both places is
+  consistent, not a mismatch. A retained attempt may carry an older `owner_epoch`; that is legal
+  under ADR-0044 and is not a disagreement.
+- **Possibly live work is bound.** A possibly live execution (`starting`, `running`, `waiting`,
+  `unknown`) needs a current binding, and every possibly live, unfenced attempt must be the one the
+  binding names. Revoked tasks and fenced attempts are exempt: ADR-0044 deliberately keeps them,
+  and `revoked` with an unconfirmed stop is a legal, meaningful pair (§11).
+- **A dispatch status is never a physical stop.** A final dispatch (`completed`, `failed`,
+  `cancelled`) beside a possibly live attempt is reported as a disagreement. Recovery does not end
+  the task, does not release its locks and does not settle its Worker from that dispatch status;
+  the attempt is inspected first. `Recovery.owed_worker_reviews` asks the same predicate the check
+  uses (`consistency.may_still_run`), over the task row, its binding (including a bound attempt
+  whose record is gone) and every attempt the task records. Revocation ends authorization, not
+  execution: a revoked task keeps its Worker's review while its execution, an unfenced attempt or
+  its own binding names `starting`/`running`/`waiting`, and is exempt only once nothing says a
+  process runs (§11). A binding whose attempt record was not read is not a stop either, for a
+  revoked task as much as for a settled one. The §11 exemption covers the binding rule only: a
+  revoked task's *unfenced* live attempt beside a final dispatch is reported like any other, since
+  the dispatch may not claim a stop the attempt denies; only a fenced attempt is retained evidence
+  of an older epoch whose dispatch may legitimately have closed (ADR-0044).
+- **A Worker's `running` is a review claim.** It names the dispatch under review, not a live
+  process. A Worker still running a dispatch its mission closed has a review owed; while the
+  linked attempt may be live, `Recovery.owed_worker_reviews` leaves it to mission recovery instead
+  of settling it. The dispatch record's own `mission_task_id` also names that review, so the claim
+  is found where the mission closed a dispatch no attempt read still names.
+- **Absence is not evidence.** A missing or unreadable attempt holds the task it is bound to; a
+  missing dispatch record is reported without proving a stop; a dispatch record that cannot be
+  read as a `DispatchStatus` is treated exactly like one that is not there; an attempt whose task
+  record is missing or unreadable is reported (`attempt_task_missing`) instead of being dropped.
+
+A disagreement that may hide a live attempt (`holds`) keeps the task, its locks, its budget and its
+routes where they are: recovery refuses to resume or end it, states the reason in
+`MissionSurvey.held`, and names what to inspect in `MissionSurvey.inconsistent`. Any disagreement
+that could hide a live attempt — a holding one, an attempt whose task record is missing, or a live
+attempt whose dispatch record cannot be read — also withholds that task's owed START/RESUME, so a
+re-delivery cannot start it. The one intent exempted is the one whose own delivery explains the
+absence (the still-owed start that creates that dispatch record), and only while that is the sole
+reason the task withholds starts: a task that still holds keeps every start. A start a restart
+blocked for this cause is re-armed once nothing withholds it any more, so repairing the records
+lifts the hold instead of stranding the mission; a deadline refusal is never lifted. Recovery never
+invents a stop, a liveness time or a reconcile result from a record set that contradicts itself.
 
 ### Storage — `src/ppma/storage/` (Built)
 

@@ -27,7 +27,7 @@ boundary exists to prevent.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
@@ -45,6 +45,7 @@ from ppma.core.commit import Applied, MissionCommitted
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind
 from ppma.core.mission_control import inputs, keys, lifecycle
+from ppma.core.mission_control.consistency import Inconsistency, diagnose
 from ppma.core.mission_control.lifecycle import LifecycleAction
 from ppma.core.mission_control.locks import LockHolder, plan_locks
 from ppma.core.mission_control.models import (
@@ -66,7 +67,11 @@ from ppma.core.mission_control.models import (
 )
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.core.mission_control.survey import MissionResumption, MissionSurvey
+from ppma.core.records import dispatch_key
+from ppma.core.workers.keys import LIVE_PREFIX, parse_worker, worker_of
+from ppma.core.workers.model import WorkerRecord, WorkerStatus
 from ppma.storage.ports.read import StateReader
+from ppma_contracts.dispatches import DispatchStatus
 
 __all__ = ["MissionRecovery", "MissionSurvey"]
 
@@ -81,6 +86,9 @@ HELD_SEPARATOR = ": "
 
 DEADLINE_REASON = "mission deadline expired"
 """The cause a restart records when it ends a task whose committed lifetime ran out (PPMA#171)."""
+
+DISAGREEMENT_REASON = "mission records disagree; its start is withheld until they are inspected"
+"""The cause a restart records when it withholds a start whose records disagree (#2226 F2)."""
 
 _ACTIVE = frozenset(
     {
@@ -137,6 +145,14 @@ class _Records:
     locks: tuple[MissionResourceLock, ...]
     unreadable: tuple[tuple[str, str | None], ...]
     """``(state key, task id or None)`` of records that must not be read as absent (§18)."""
+    dispatches: tuple[tuple[str, DispatchStatus | None], ...] = ()
+    """``(dispatch id, status)`` for every dispatch the live work links to; ``None`` means the
+    record could not be read, which the consistency check must not read as a stop (#1518)."""
+    dispatch_tasks: tuple[tuple[str, str], ...] = ()
+    """``(dispatch id, mission task id)`` for every dispatch above whose record names its task, so
+    a Worker's review is found even when no attempt still names that dispatch (#2226 F14)."""
+    workers: tuple[tuple[str, WorkerRecord], ...] = ()
+    """``(worker key, record)`` for every Worker a task names, when it has a live record."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,10 +196,13 @@ class _Plan:
     """What ending them writes besides the task: the routes it may no longer deliver on."""
     end_deletes: tuple[str, ...] = ()
     """The lock keys an ended task releases, so a dead mission holds no business mutex."""
-    late_starts: frozenset[str] = frozenset()
-    """Owed START/RESUME intents of tasks whose lifetime ran out, ended or held: the commit
-    blocks each of them, and the survey does not hand one over, so a mission past its deadline
-    is never started by a re-delivery (PPMA#171, #1761 review F6)."""
+    inconsistent: tuple[Inconsistency, ...] = ()
+    """Every disagreement among the linked records observed by this survey (#1518)."""
+    late_starts: Mapping[str, str] = field(default_factory=dict)
+    """Owed START/RESUME intents of tasks whose lifetime ran out, ended or held, mapped to the
+    reason the commit records when it blocks them: the commit blocks each of them, and the survey
+    does not hand one over, so a mission past its deadline — or one whose records disagree — is
+    never started by a re-delivery (PPMA#171, #1761 review F6, #2226 F2)."""
 
 
 class MissionRecovery:
@@ -229,6 +248,9 @@ class MissionRecovery:
             scans=plan.scans,
             held=tuple(f"{task_id}{HELD_SEPARATOR}{reason}" for task_id, reason in plan.held),
             ended=tuple(task.task_id for task in plan.ends),
+            inconsistent=tuple(
+                f"{finding.code}: {finding.reason}" for finding in plan.inconsistent
+            ),
         )
 
     async def resume(self, space: str) -> Handled:
@@ -318,6 +340,9 @@ class MissionRecovery:
                 unreadable.append((record.key, _raw_task_id(record.value)))
                 continue
             _bucket(parsed, tasks, scopes, routes, attempts, controls, outbox, scans, locks)
+        live = await self._live_workers(space)
+        dispatches, dispatch_tasks = await self._dispatch_statuses(space, attempts, live)
+        workers = _mission_workers(tasks, live, dispatch_tasks)
         return _Records(
             tasks=tuple(tasks),
             scopes=tuple(scopes),
@@ -328,7 +353,81 @@ class MissionRecovery:
             scans=tuple(scans),
             locks=tuple(locks),
             unreadable=tuple(unreadable),
+            dispatches=dispatches,
+            dispatch_tasks=dispatch_tasks,
+            workers=workers,
         )
+
+    async def _dispatch_statuses(
+        self,
+        space: str,
+        attempts: Sequence[MissionAttempt],
+        workers: Sequence[tuple[str, WorkerRecord]],
+    ) -> tuple[tuple[tuple[str, DispatchStatus | None], ...], tuple[tuple[str, str], ...]]:
+        """The status of every dispatch the live work links to, and ``None`` if unreadable.
+
+        Only dispatches a non-retained live attempt or a live Worker names are read: those are the
+        only ones the check consults, and reading every dispatch of a long-lived space on each
+        restart would turn recovery into a full scan of historical work (#1518). A fenced attempt
+        is retained evidence of an older epoch whose dispatch status changes no finding, and a
+        binding's dispatch is read through the attempt it must name, if that attempt exists at all
+        (#2226 F15).
+
+        Each readable record also names its mission task, which the check uses to find the review a
+        Worker still owes when no attempt it read names that dispatch any more (#2226 F14).
+        """
+        named = {attempt.dispatch_id for attempt in attempts if attempt.live and not attempt.fenced}
+        named.update(worker.running for _, worker in workers if worker.running is not None)
+        found: list[tuple[str, DispatchStatus | None]] = []
+        owners: list[tuple[str, str]] = []
+        for dispatch_id in sorted(named):
+            record = await self._state.get(space, dispatch_key(dispatch_id))
+            found.append((dispatch_id, None if record is None else _dispatch_status(record.value)))
+            task_id = _dispatch_task(None if record is None else record.value)
+            if task_id is not None:
+                owners.append((dispatch_id, task_id))
+        return tuple(found), tuple(owners)
+
+    async def _live_workers(self, space: str) -> tuple[tuple[str, WorkerRecord], ...]:
+        """Every live Worker record that is not idle, in key order, for the stale-``running`` check.
+
+        The check asks a Worker through its own record, never through a task: a Worker still
+        ``running`` a dispatch its mission closed is exactly the review whose task record may be
+        the missing or unreadable one (#2226 F16). An unreadable Worker record is the Worker path's
+        business, not recovery's: the mission check only needs to know whether a settled dispatch
+        is still claimed.
+        """
+        found: list[tuple[str, WorkerRecord]] = []
+        for record in await self._state.list(space, prefix=LIVE_PREFIX):
+            key = worker_of(record.key)
+            if key is None:
+                continue
+            try:
+                worker = parse_worker(record.value)
+            except ValueError:
+                continue
+            if worker.status is WorkerStatus.IDLE or worker.running is None:
+                continue
+            found.append((key, worker))
+        found.sort(key=lambda item: item[0])
+        return tuple(found)
+
+
+def _mission_workers(
+    tasks: Sequence[MissionTask],
+    live: Sequence[tuple[str, WorkerRecord]],
+    dispatch_tasks: Sequence[tuple[str, str]],
+) -> tuple[tuple[str, WorkerRecord], ...]:
+    """The live Workers the mission check asks about (#1518, #2226 F16).
+
+    A readable task names its Worker through ``worker_key``, and a Worker whose dispatch record
+    names a mission task is asked about through that record instead — including the one whose task
+    record is missing or unreadable, whose stalled review nothing else would surface. Every other
+    live Worker is the legacy dispatch path's business, not the mission check's.
+    """
+    named = {task.worker_key for task in tasks}
+    claimed = dict(dispatch_tasks)
+    return tuple((key, worker) for key, worker in live if key in named or worker.running in claimed)
 
 
 def _seam(first: MissionCommitSeam | None, second: MissionCommitSeam) -> MissionCommitSeam:
@@ -387,9 +486,13 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     could still deliver and releases the locks it held.
     """
     tasks = {task.task_id: task for task in records.tasks}
+    # The check runs first: a disagreement may hide a live attempt, so it must be able to stop
+    # the expiry below before any lock is released on the strength of one of the records (#1518).
+    findings = _diagnosed(records, tasks)
+    holds = {finding.task_id for finding in findings if finding.holds}
     # The expiry is decided first so the holds it clears are not read as holds: a task this commit
     # ends no longer keeps a lock or a plan another task is waiting for (#1761 review F3).
-    ends, blocked = _expired(records, tasks, now=now)
+    ends, blocked = _expired(records, tasks, now=now, holds=holds)
     ended = {task.task_id for task in ends}
     held = _held(records, tasks, now=now, ended=ended)
     for task_id in ended:
@@ -398,6 +501,25 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     # recorded, so the survey says why it is really still held (#1761 review F4).
     for task_id, reasons in blocked.items():
         held.setdefault(task_id, set()).update(reasons)
+    # A disagreement that may hide a live attempt keeps the task, its locks and its budget where
+    # they are, and the survey names what to inspect instead of picking one record over another.
+    for finding in findings:
+        if finding.holds and finding.task_id not in ended:
+            held.setdefault(finding.task_id, set()).add(
+                f"mission records disagree ({finding.code}); keep the task's locks and inspect "
+                "its execution"
+            )
+    # A task whose records disagree withholds its start exactly as a task past its deadline does:
+    # a re-delivered START would begin a mission the survey just said must not be started
+    # (#2226 F2). The deadline reason wins where both apply, so the recorded cause stays specific.
+    late = _late_starts(records, ended | set(blocked), cause=DEADLINE_REASON)
+    for message_id, cause in _late_starts(
+        records,
+        {finding.task_id for finding in findings if finding.withholds_start} - ended,
+        cause=DISAGREEMENT_REASON,
+        exempt=_explained_absences(findings, records),
+    ).items():
+        late.setdefault(message_id, cause)
     return _Plan(
         inspect=_inspections(records, tasks, now=now),
         resume=_resumes(records, tasks, held, ended),
@@ -409,9 +531,78 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
         ends=ends,
         end_records=_retired_routes(records, ended, now=now),
         end_deletes=_held_locks(records, ended),
-        # Every task whose lifetime ran out, ended or held: a start owed for either is never sent.
-        late_starts=_late_starts(records, ended | set(blocked)),
+        inconsistent=findings,
+        late_starts=late,
     )
+
+
+def _explained_absences(
+    findings: Sequence[Inconsistency], records: _Records
+) -> set[tuple[str, str]]:
+    """The ``(task id, dispatch id)`` absences a still-owed start intent explains (#2226 F7, F8).
+
+    A live attempt whose dispatch record is not there because the intent that will create it has
+    not been delivered is not a disagreement: withholding that intent would block the delivery that
+    repairs the record set, so no restart could ever start the mission. Only that one intent is
+    exempt — every other start the same task owes is withheld as usual.
+
+    A task that still holds is exempt from nothing: its records already name something that may be
+    running, so the missing dispatch is not the absence standing between it and a start, and
+    delivering that start would run a second execution beside it (#2226 F11).
+    """
+    holds = {finding.task_id for finding in findings if finding.holds}
+    awaiting = {
+        (record.task_id, record.dispatch_id)
+        for record in records.outbox
+        if record.state is not OutboxState.DONE and record.dispatch_id is not None
+    }
+    return {
+        (finding.task_id, finding.dispatch_id)
+        for finding in findings
+        if finding.withholds_start
+        and finding.task_id not in holds
+        and finding.dispatch_id is not None
+        and (finding.task_id, finding.dispatch_id) in awaiting
+    }
+
+
+def _diagnosed(records: _Records, tasks: Mapping[str, MissionTask]) -> tuple[Inconsistency, ...]:
+    """The model-free cross-record check over exactly the records this survey read (#1518)."""
+    return diagnose(
+        tasks=tasks,
+        attempts={attempt.attempt_id: attempt for attempt in records.attempts},
+        dispatches=dict(records.dispatches),
+        workers=dict(records.workers),
+        dispatch_tasks=dict(records.dispatch_tasks),
+    )
+
+
+def _dispatch_task(value: Mapping[str, Any] | None) -> str | None:
+    """The mission task a dispatch record names for itself, when it names a readable one.
+
+    The check uses it to find a Worker's review the attempts can no longer name (#2226 F14). A
+    record without the field, or with one that is not a task id, names no task: the check falls back
+    to the attempts, which is the only evidence a legacy record leaves.
+    """
+    if value is None:
+        return None
+    found = value.get("mission_task_id")
+    return found if isinstance(found, str) and found else None
+
+
+def _dispatch_status(value: Mapping[str, Any]) -> DispatchStatus | None:
+    """The status a dispatch record carries, or ``None`` when it cannot be read as one.
+
+    A record whose ``status`` is missing or unknown is treated exactly like a record that is not
+    there: a dispatch that cannot prove what it is has proved nothing about the attempt.
+    """
+    found = value.get("status")
+    if not isinstance(found, str):
+        return None
+    try:
+        return DispatchStatus(found)
+    except ValueError:
+        return None
 
 
 def _inspections(
@@ -514,7 +705,11 @@ def _targets(control: MissionControl) -> tuple[str, ...]:
 
 
 def _expired(
-    records: _Records, tasks: Mapping[str, MissionTask], *, now: datetime
+    records: _Records,
+    tasks: Mapping[str, MissionTask],
+    *,
+    now: datetime,
+    holds: Collection[str] = (),
 ) -> tuple[tuple[MissionTask, ...], dict[str, set[str]]]:
     """The terminal records of tasks whose committed lifetime ran out, and the ones still held.
 
@@ -528,6 +723,11 @@ def _expired(
     The step itself comes from the lifecycle module, never from this module's own guess (§13.2),
     and a step the lifecycle refuses leaves the task held with its reason rather than dropped: an
     expired task that is neither ended nor held would otherwise still be eligible for a resume.
+
+    ``holds`` names the tasks the cross-record check found disagreeing in a way that may hide a
+    live attempt (#1518). Such a task is not ended no matter how settled its own columns look:
+    ending it would release locks and retire routes on the strength of records that contradict
+    each other, and the survey reports the disagreement for inspection instead.
     """
     ends: list[MissionTask] = []
     blocked: dict[str, set[str]] = {}
@@ -543,6 +743,11 @@ def _expired(
         if task.task_id in named or unknown:
             blocked.setdefault(task.task_id, set()).add(
                 "mission deadline expired but a mission record is unreadable"
+            )
+            continue
+        if task.task_id in holds:
+            blocked.setdefault(task.task_id, set()).add(
+                "mission deadline expired while its mission records disagree"
             )
             continue
         unproven = (
@@ -883,8 +1088,14 @@ def _body_operation(record: MissionOutbox) -> ControlOperation | None:
         return None
 
 
-def _late_starts(records: _Records, expired: Collection[str]) -> frozenset[str]:
-    """The owed start/resume intents of a task whose lifetime ran out (§17.5, PPMA#171).
+def _late_starts(
+    records: _Records,
+    withheld: Collection[str],
+    *,
+    cause: str,
+    exempt: Collection[tuple[str, str | None]] = (),
+) -> dict[str, str]:
+    """The owed start/resume intents of a task the restart must not start, with their cause.
 
     Only a start or resume is withheld: a stop or pause still reaches a task whose execution may
     be live, because the restart must still be able to stop it (§18). An intent that is no control
@@ -894,12 +1105,17 @@ def _late_starts(records: _Records, expired: Collection[str]) -> frozenset[str]:
     that record cannot be read. A control intent whose operation nothing proves is withheld too:
     an unreadable record is never read as absent, and this one could be the start of a mission
     past its deadline (#1761 review F7).
+
+    ``exempt`` names ``(task id, dispatch id)`` pairs whose absence the block itself explains: that
+    one intent is delivered, and every other start the task owes is withheld as usual (#2226 F8).
     """
     starts = {ControlOperation.START, ControlOperation.RESUME}
     operations = {control.control_id: control.operation for control in records.controls}
-    late: list[str] = []
+    late: dict[str, str] = {}
     for record in records.outbox:
-        if record.task_id not in expired or record.state is OutboxState.DONE:
+        if record.task_id not in withheld or record.state is OutboxState.DONE:
+            continue
+        if (record.task_id, record.dispatch_id) in exempt:
             continue
         if record.kind is not OutboxKind.CONTROL:
             continue
@@ -907,8 +1123,8 @@ def _late_starts(records: _Records, expired: Collection[str]) -> frozenset[str]:
         if operation is None:
             operation = _body_operation(record)
         if operation is None or operation in starts:
-            late.append(record.message_id)
-    return frozenset(late)
+            late[record.message_id] = cause
+    return late
 
 
 def _rearmed_owed(
@@ -916,7 +1132,7 @@ def _rearmed_owed(
     *,
     now: datetime,
     ended: Collection[str] = (),
-    late: Collection[str] = (),
+    late: Mapping[str, str],
 ) -> tuple[MissionOutbox, ...]:
     """The owed intents a restart re-arms NOW, under their own message id (§17 step 5, R02).
 
@@ -926,17 +1142,23 @@ def _rearmed_owed(
     same restart ends is blocked instead of re-armed, and so is a start or resume owed by a task
     whose lifetime ran out but that the restart must hold — a mission past its lifetime is never
     started by a re-delivery, whether the restart ended it or only could not (§18, PPMA#171).
+    ``late`` names the rest, with the cause the block records: a start withheld because the task's
+    records disagree says so, instead of blaming a deadline that never passed (#2226 F2). A start a
+    previous restart blocked for exactly that reason is re-armed once nothing withholds it any
+    more: that refusal asked for an inspection, not for a permanent stop, and leaving it in place
+    would strand a mission whose records have since been repaired (#2226 F12).
     """
     rearmed: list[MissionOutbox] = []
     for record in owed:
-        if record.state is OutboxState.BLOCKED:
+        if record.state is OutboxState.BLOCKED and not _liftable(record, ended=ended, late=late):
             continue
-        if record.task_id in ended or record.message_id in late:
+        cause = DEADLINE_REASON if record.task_id in ended else late.get(record.message_id)
+        if cause is not None:
             rearmed.append(
                 record.model_copy(
                     update={
                         "state": OutboxState.BLOCKED,
-                        "blocked_cause": DEADLINE_REASON,
+                        "blocked_cause": cause,
                         "updated_at": now,
                     }
                 )
@@ -952,6 +1174,22 @@ def _rearmed_owed(
             )
         )
     return tuple(rearmed)
+
+
+def _liftable(record: MissionOutbox, *, ended: Collection[str], late: Mapping[str, str]) -> bool:
+    """Whether a ``blocked`` intent's refusal is one this restart has since lifted (#2226 F12).
+
+    ``blocked`` is not retryable in general: a refusal says something the intent must not repeat.
+    One cause is different — a start withheld because the task's records disagreed asks for an
+    inspection, and once they agree the inspection has happened. The intent is re-armed only when
+    nothing withholds it now: its task is not ended and it is not among ``late``. Every other cause,
+    a deadline above all, outlives any repair and stays blocked.
+    """
+    return (
+        record.blocked_cause == DISAGREEMENT_REASON
+        and record.task_id not in ended
+        and record.message_id not in late
+    )
 
 
 def _controls(
