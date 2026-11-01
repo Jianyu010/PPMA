@@ -231,11 +231,9 @@ def assess_complete_cadence(
                 ):
                     raise ValueError("retry_cost_omitted")
             # A sudden token decrease may mean truncation, even when a
-            # lower-is-better cost/latency bar appears healthy. Optional token
-            # pairs must be comparable; required pairs are checked below too.
-            # Missing both sides is not permission to skip a token-completeness
-            # check. A complete cadence requires comparable candidate and
-            # best-verified token counts for every mandatory case.
+            # lower-is-better cost/latency bar appears healthy. A complete
+            # cadence requires both candidate and best-verified input/output
+            # token counts; omitting both sides must not skip this check.
             for token_name in ("input_tokens", "output_tokens"):
                 if token_name not in metrics or token_name not in baselines:
                     raise ValueError("missing_metric")
