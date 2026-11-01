@@ -1774,6 +1774,48 @@ def test_f1_tier_wired_end_to_end_through_engine_manager(tmp_path: Path) -> None
     cand = next(c for c in instance._dispatch_base() if c.id == "main")
     assert cand.tier == 1
 
+    # Reload from disk preserves tier in config and candidate
+    restarted = manager(tmp_path, MemorySecrets())
+    assert restarted._view("main").tier == 1
+    reloaded_cand = next(c for c in restarted._dispatch_base() if c.id == "main")
+    assert reloaded_cand.tier == 1
+
+
+def test_f10_tier_changed_moves_settings_revision(tmp_path: Path) -> None:
+    """Finding F10: Changing tier moves slot revision without clearing saved marker."""
+    instance = manager(tmp_path, MemorySecrets())
+    instance.update(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://one.test/v1", model="m", tier=1),
+    )
+    rev1 = instance._view("main").settings_revision
+    # Save with different tier
+    instance.update(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://one.test/v1", model="m", tier=2),
+    )
+    assert instance._view("main").settings_revision == rev1 + 1
+    assert instance._view("main").tier == 2
+
+
+def test_f13_create_profile_omitted_tier_matches_legacy_fingerprint(tmp_path: Path) -> None:
+    """Finding F13: Omitted tier produces legacy fingerprint without 'tier' key."""
+    instance = manager(tmp_path, MemorySecrets())
+    raw_fingerprint = instance._fingerprint(
+        {
+            "name": "a",
+            "base_url": "https://one.test/v1",
+            "model": "model-a",
+            "allow_insecure_http": False,
+            "credential": instance._credential_shape(provided("key-1")),
+        }
+    )
+    # create with tier=None should match raw_fingerprint
+    v = instance.create_profile(create("a", tier=None), idempotency_key="legacy-key")
+    replay = instance._replay_create("legacy-key", raw_fingerprint, provided("key-1"))
+    assert replay is not None
+    assert replay.id == v.id
+
 
 def test_f3_update_profile_preserves_tier_when_omitted(tmp_path: Path) -> None:
     """Finding F3: Updating a profile preserves record.tier when change.tier is omitted."""

@@ -1430,7 +1430,7 @@ def test_f2_effort_unmet_false_for_easy_with_stronger_model() -> None:
 
 
 def test_f4_opencode_medium_prefers_capable_model_over_models_0() -> None:
-    """Finding F4: opencode medium does not pick models[0] when later models are capable."""
+    """Finding F4: opencode medium prefers capable model before unmarked and models[0]."""
     cand = _cli(
         "opencode",
         models=("vendor/mini", "vendor/pro"),
@@ -1441,6 +1441,14 @@ def test_f4_opencode_medium_prefers_capable_model_over_models_0() -> None:
     assert choice is not None
     assert choice.model == "vendor/pro"
     assert choice.effort_unmet is False
+
+    # Also prefers capable tier 2 over unmarked listed first
+    cand_unmarked_first = _cli(
+        "opencode",
+        models=("vendor/unmarked", "vendor/pro"),
+        model_tiers={"vendor/pro": 2},
+    )
+    assert _model_for(cand_unmarked_first, "medium") == "vendor/pro"
 
     cand_small_only = _cli(
         "opencode",
@@ -1457,9 +1465,58 @@ def test_f4_opencode_medium_prefers_capable_model_over_models_0() -> None:
 def test_f5_codex_cli_without_pinned_model_does_not_fail_effort() -> None:
     """Finding F5: codex CLI without pinned model does not falsely report effort unmet."""
     cand = _cli("codex", model=None)
+    choice_easy = choose([cand], "easy", frozenset())
+    assert choice_easy is not None
+    assert choice_easy.effort_unmet is False
+
+    choice_hard = choose([cand], "hard", frozenset())
+    assert choice_hard is not None
+    assert choice_hard.effort_unmet is False
+
+
+def test_f9_easy_accepts_stronger_opencode_model() -> None:
+    """Finding F9: An easy opencode dispatch accepts the lowest-tier known model."""
+    cand = _cli(
+        "opencode",
+        models=("vendor/pro",),
+        model_tiers={"vendor/pro": 2},
+    )
+    assert _model_for(cand, "easy") == "vendor/pro"
     choice = choose([cand], "easy", frozenset())
     assert choice is not None
+    assert choice.model == "vendor/pro"
     assert choice.effort_unmet is False
+
+    cand_two = _cli(
+        "opencode",
+        models=("vendor/pro", "vendor/mid"),
+        model_tiers={"vendor/pro": 2, "vendor/mid": 1},
+    )
+    # Picks lowest-tier known (tier 1 over tier 2)
+    assert _model_for(cand_two, "easy") == "vendor/mid"
+
+
+def test_f11_record_detected_tier_thread_safety() -> None:
+    """Finding F11: Concurrent access to detected tiers cache does not raise."""
+    import concurrent.futures
+
+    clear_detected_tiers()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [
+            pool.submit(record_detected_tier, f"engine-{i % 150}", i % 3) for i in range(500)
+        ]
+        for f in concurrent.futures.as_completed(futures):
+            f.result()
+    assert len(roster._DETECTED_TIERS) <= roster._MAX_DETECTED_TIERS
+    clear_detected_tiers()
+
+
+def test_f12_parse_parameter_tier_rejects_booleans() -> None:
+    """Finding F12: Booleans are rejected by parse_parameter_tier."""
+    assert parse_parameter_tier(True) is None
+    assert parse_parameter_tier(False) is None
+    assert parse_parameter_tier("7B") == 0
+    assert parse_parameter_tier(7_000_000_000) == 0
 
 
 def test_f8_detected_tiers_cache_bounding_and_clear() -> None:

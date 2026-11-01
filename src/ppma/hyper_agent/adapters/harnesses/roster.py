@@ -26,6 +26,7 @@ can serve is reported as ``BUDGET_EXCEEDED`` without being sent at all.
 """
 
 import logging
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -178,6 +179,7 @@ class Choice:
 
 
 _MAX_DETECTED_TIERS = 100
+_DETECTED_TIERS_LOCK = threading.Lock()
 _DETECTED_TIERS: dict[str, int] = {}
 """Runtime-detected tiers keyed by EngineIdentity.key, ensuring model swaps re-detect (#2126)."""
 
@@ -185,25 +187,28 @@ _DETECTED_TIERS: dict[str, int] = {}
 def record_detected_tier(identity: EngineIdentity | str, tier: int | None) -> None:
     """Record a detected tier for an engine identity."""
     key = identity.key if isinstance(identity, EngineIdentity) else identity
-    if tier is not None:
-        if len(_DETECTED_TIERS) >= _MAX_DETECTED_TIERS and key not in _DETECTED_TIERS:
-            # Evict oldest entry to prevent unbounded memory growth (#2126 F8)
-            first_key = next(iter(_DETECTED_TIERS))
-            _DETECTED_TIERS.pop(first_key, None)
-        _DETECTED_TIERS[key] = tier
-    else:
-        _DETECTED_TIERS.pop(key, None)
+    with _DETECTED_TIERS_LOCK:
+        if tier is not None:
+            if len(_DETECTED_TIERS) >= _MAX_DETECTED_TIERS and key not in _DETECTED_TIERS:
+                # Evict oldest entry to prevent unbounded memory growth (#2126 F8, F11)
+                first_key = next(iter(_DETECTED_TIERS))
+                _DETECTED_TIERS.pop(first_key, None)
+            _DETECTED_TIERS[key] = tier
+        else:
+            _DETECTED_TIERS.pop(key, None)
 
 
 def get_detected_tier(identity: EngineIdentity | str) -> int | None:
     """Retrieve a previously detected tier for an engine identity."""
     key = identity.key if isinstance(identity, EngineIdentity) else identity
-    return _DETECTED_TIERS.get(key)
+    with _DETECTED_TIERS_LOCK:
+        return _DETECTED_TIERS.get(key)
 
 
 def clear_detected_tiers() -> None:
-    """Clear all detected tier entries (for testing and catalog resets, #2126 F8)."""
-    _DETECTED_TIERS.clear()
+    """Clear all detected tier entries (for testing and catalog resets, #2126 F8, F11)."""
+    with _DETECTED_TIERS_LOCK:
+        _DETECTED_TIERS.clear()
 
 
 def parse_parameter_tier(parameter_size: str | int | float | None) -> int | None:
@@ -213,7 +218,7 @@ def parse_parameter_tier(parameter_size: str | int | float | None) -> int | None
     1 (medium): 10B .. < 50B
     2 (hard / large): >= 50B
     """
-    if parameter_size is None:
+    if parameter_size is None or isinstance(parameter_size, bool):
         return None
     if isinstance(parameter_size, (int, float)):
         billions = float(parameter_size) / 1e9 if parameter_size > 1e6 else float(parameter_size)
@@ -382,9 +387,10 @@ def _is_effort_unmet(
     candidate: Candidate | None = None,
 ) -> bool:
     """Whether the chosen model fails to honour the requested effort (#2126)."""
-    # A candidate with listed models whose selection found none is an effort failure (#2126 F5)
-    if model is None and candidate is not None and bool(candidate.models):
-        return True
+    # When no model was chosen: unmet if selection failed among listed models;
+    # unpinned/default engine without listed models has no basis to judge (#2126 F5).
+    if model is None:
+        return bool(candidate is not None and candidate.models)
     if level == "hard":
         return tier is None or tier < 2
     if level == "medium":
@@ -610,23 +616,30 @@ def _opencode_model(
         if tier == target_tier:
             return model
 
-    if level in ("hard", "easy"):
+    if level == "hard":
         return None
 
-    # For medium: if no model claimed tier 1:
-    # 2. Prefer an unmarked model (no claim)
-    for model in models:
-        tier, _ = _model_tier_info("opencode", model, cand)
-        if tier is None:
-            return model
+    if level == "medium":
+        # 2. Prefer a capable model with tier >= 1 before an unmarked model (#2126 F4)
+        for model in models:
+            tier, _ = _model_tier_info("opencode", model, cand)
+            if tier is not None and tier >= 1:
+                return model
+        # 3. Fall back to an unmarked model (no claim)
+        for model in models:
+            tier, _ = _model_tier_info("opencode", model, cand)
+            if tier is None:
+                return model
+        # If only tier 0 models are present, medium cannot be honoured
+        return None
 
-    # 3. Prefer a capable model with tier >= 1 (e.g. tier 2 pro, #2126 F4)
-    for model in models:
-        tier, _ = _model_tier_info("opencode", model, cand)
-        if tier is not None and tier >= 1:
-            return model
+    if level == "easy":
+        # A stronger model honours low effort; accept lowest-tier known model (#2126 F9)
+        known = [
+            (t, m) for m in models if (t := _model_tier_info("opencode", m, cand)[0]) is not None
+        ]
+        return min(known, key=lambda item: item[0])[1] if known else None
 
-    # If only tier 0 models are present, medium cannot be honoured
     return None
 
 

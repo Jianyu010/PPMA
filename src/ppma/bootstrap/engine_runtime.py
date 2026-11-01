@@ -1401,6 +1401,7 @@ class EngineManager:
                         kind=raw.get("kind"),
                         base_url=raw.get("base_url"),
                         model=raw.get("model"),
+                        tier=raw.get("tier"),
                         prices=_stored_prices(raw.get("prices")),
                         allow_insecure_http=raw.get("allow_insecure_http", False),
                         session=raw.get("session") if raw.get("kind") == "codex" else None,
@@ -3244,13 +3245,14 @@ class EngineManager:
             # saved-connection marker: pricing a provider does not make the slot stop running the
             # connection the owner picked (#1861).
             prices_changed = old.get("prices") != config.get("prices")
+            tier_changed = old.get("tier") != config.get("tier")
             trust_changed = (
                 old.get("trust") != config.get("trust")
                 or sorted(old.get("cleared", ())) != sorted(config.get("cleared", ()))
                 or old.get("trust_kept_from") != config.get("trust_kept_from")
             )
             revisions = dict(self._slot_revisions)
-            if settings_changed or trust_changed or prices_changed:
+            if settings_changed or trust_changed or prices_changed or tier_changed:
                 revisions[slot] = self._slot_revisions[slot] + 1
             active = dict(self._active)
             if settings_changed:
@@ -3425,16 +3427,16 @@ class EngineManager:
                 name = clean_name(change.name)
                 base_url = self._profile_url(change.base_url, change.allow_insecure_http)
                 model = self._profile_model(change.model)
-                fingerprint = self._fingerprint(
-                    {
-                        "name": name_key(name),
-                        "base_url": base_url,
-                        "model": model,
-                        "tier": change.tier,
-                        "allow_insecure_http": change.allow_insecure_http,
-                        "credential": self._credential_shape(change.credential),
-                    }
-                )
+                fingerprint_fields: dict[str, Any] = {
+                    "name": name_key(name),
+                    "base_url": base_url,
+                    "model": model,
+                    "allow_insecure_http": change.allow_insecure_http,
+                    "credential": self._credential_shape(change.credential),
+                }
+                if change.tier is not None:
+                    fingerprint_fields["tier"] = change.tier
+                fingerprint = self._fingerprint(fingerprint_fields)
                 # Replay first: the first call already took this name (#1464 §7).
                 replay = self._replay_create(idempotency_key, fingerprint, change.credential)
                 if replay is not None:
