@@ -92,17 +92,29 @@ def _pin_identity(pin: Any, sha: str) -> dict[str, str]:
     return identity
 
 
-def _attempts(row: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Project the three planned attempts of an active case."""
-    attempts = row.get("attempts")
-    if not isinstance(attempts, list) or not attempts:
-        raise MetricsError("active case has no attempt evidence")
+def _validated_attempts(row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Refuse unaccounted retries even in cases excluded from the baseline."""
+    attempts = row.get("attempts", [])
+    if not isinstance(attempts, list):
+        raise MetricsError("invalid attempt evidence in scenario report")
     if any(not isinstance(attempt, Mapping) for attempt in attempts):
         raise MetricsError("invalid attempt row in scenario report")
-    if any(attempt.get("retry") not in (0, 1) for attempt in attempts):
+    if any(
+        type(attempt.get("retry")) is not int or attempt["retry"] not in (0, 1)
+        for attempt in attempts
+    ):
         raise MetricsError("invalid retry marker in scenario report")
-    # A retry re-uses its repeat number, so only planned attempts are samples.
-    planned = [attempt for attempt in attempts if attempt.get("retry") == 0]
+    # Every physical attempt costs usage, including attempts of cases that
+    # are not eligible for the baseline. Never silently drop a retry.
+    if any(attempt["retry"] == 1 for attempt in attempts):
+        raise MetricsError("physical retry requires authenticated retry-inclusive usage")
+    return attempts
+
+
+def _attempts(planned: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Project the three planned attempts of an active case."""
+    if not planned:
+        raise MetricsError("active case has no attempt evidence")
     if any(type(attempt.get("repeat")) is not int for attempt in planned):
         raise MetricsError("invalid repeat number in scenario report")
     repeats = sorted(attempt["repeat"] for attempt in planned)
@@ -145,11 +157,15 @@ def _case_row(row: Any, base: Mapping[str, str], sha: str, revision: str | None)
     verdict = row.get("verdict")
     if verdict not in CASE_VERDICTS:
         raise MetricsError("unknown case verdict in scenario report")
+    # Validate all physical attempt markers before filtering non-active cases.
+    # A quarantined/probation/retired case is not baseline-eligible, but its
+    # retry costs must not disappear from an otherwise green report.
+    observed_attempts = _validated_attempts(row)
     attempts: list[dict[str, Any]] = []
     if status == "active":
         if verdict != "PASS":
             raise MetricsError("non-green active case in completed run")
-        attempts = _attempts(row)
+        attempts = _attempts(observed_attempts)
         if revision is None and any(
             attempt["metrics"]["cost_usd"] is not None for attempt in attempts
         ):

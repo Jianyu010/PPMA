@@ -16,8 +16,9 @@ renders one report per scenario. Given one or more rendered reports plus the
 trusted run identity, it joins them into the single envelope and refuses every
 input that cannot be baseline evidence: a nightly cadence (one planned repeat),
 an SHA or Actions run/attempt mismatch, a non-PASS scenario or active case, an
-active case without exactly three contiguous green repeats, a retry row counted
-as a fourth sample, a provider token count the runner never observed (it stays
+active case without exactly three contiguous green repeats, **any physical
+retry row** (until independently authenticated retry-inclusive cost and token
+accounting is available), a provider token count the runner never observed (it stays
 absent instead of becoming a zero), `cost_usd` without a cost-model revision, an
 environment fingerprint with an unexpected key, and a case pin that disagrees
 with its scenario report. A validated probation, quarantined or retired case is
@@ -26,7 +27,17 @@ that would exceed the publisher's 256-record cap is refused. It projects only
 allowlisted fields, so a private prompt or transcript in an input report cannot
 reach the output, and it runs the publisher's own `extract()` before writing: a
 successful exit means the publisher accepts the file. It cannot prove a genuine
-runner ran or that the provider reported the tokens.
+runner ran or that the provider reported the tokens. A retry is not a fourth
+statistical sample, but it is a real physical attempt: the old producer silently
+discarded retry=1 rows and could publish a deceptively cheap green cohort. It
+now refuses the entire run, including a retry that reports PASS, until #2052's
+trusted ledger can account for every retry/failure/repair attempt without
+changing the three-repeat sample count. Non-integer retry markers (including
+bools and floats) are also refused. This check runs on **all case rows**, including
+probation, quarantined and retired cases before they are excluded from the
+baseline; otherwise an excluded case's paid retry could be silently omitted.
+Non-active cases with zero attempts remain excluded without inventing usage. This is an offline refusal mechanism, not
+real physical cost evidence or a new release gate.
 
 The producer publishes `run.json` **atomically and create-only**: it writes a
 private, randomly named sibling `.run.json.*.tmp`, flushes and fsyncs the
