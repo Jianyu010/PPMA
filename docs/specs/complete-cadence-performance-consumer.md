@@ -36,7 +36,7 @@ is insufficient). The separate required `authenticate_ledger(case_id, case, meas
 callback must check an independently authenticated #2052 attempt inventory (including
 failures, retries and repairs) against this candidate run/attempt/case; merely checking
 `physical_ledger_complete` or re-hashing the same candidate payload is not proof.
-Missing, false or throwing ledger verification produces `BLOCKED` with no leaked details. Required metric values must be finite and cost/token projections
+Missing, false or throwing ledger verification produces `BLOCKED` with the fixed `unverified_physical_ledger` reason and no leaked exception details; a verifier outage must not be misreported as malformed candidate evidence. Required metric values must be finite and cost/token projections
 must agree with the physical totals. Missing values are never zero.
 
 For a **positive** best-verified reference, the consumer uses the pinned at-most-5%
