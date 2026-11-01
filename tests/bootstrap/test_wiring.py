@@ -877,17 +877,104 @@ def test_a_bad_surface_menu_setting_fails_before_serving(
         _wire(tmp_path / "wired")
 
 
-def test_delivery_promotion_reads_one_policy_per_scheme() -> None:
-    """Activation is per target scheme; an unnamed or mistyped setting never activates (#2211)."""
+def test_delivery_promotion_reads_one_policy_per_selector(tmp_path: Path) -> None:
+    """Activation is per target; an unnamed or mistyped setting never activates (#2211, #2227)."""
     from ppma.bootstrap.wiring import delivery_promotion
     from ppma.common.delivery import PromotionPolicy
 
-    assert delivery_promotion({}) == {}, "nothing activates on its own by default"
-    assert delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github=auto, mail=never"}) == {
+    absent = tmp_path / "promotion.json"
+    assert delivery_promotion({}, absent) == {}, "nothing activates on its own by default"
+    assert delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github=auto, mail=never"}, absent) == {
         "github": PromotionPolicy.AUTO,
         "mail": PromotionPolicy.NEVER,
     }
     with pytest.raises(ValueError, match="must be auto, ask or never"):
-        delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github=always"})
-    with pytest.raises(ValueError, match=r"<scheme>=<auto\|ask\|never>"):
-        delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github"})
+        delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github=always"}, absent)
+    with pytest.raises(ValueError, match=r"<selector>=<auto\|ask\|never>"):
+        delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github"}, absent)
+
+
+def _saved_promotion(tmp_path: Path, saved: object) -> Path:
+    """A ``promotion.json`` holding ``saved`` as its ``promotion`` map, or verbatim text."""
+    path = tmp_path / "promotion.json"
+    if isinstance(saved, str):
+        text = saved
+    else:
+        text = json.dumps({"schema_version": 1, "promotion": saved})
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_saved_promotion_file_names_a_scheme_or_a_whole_target(tmp_path: Path) -> None:
+    """The owner can save a coarse rule and a per-target exception beside it (#2227)."""
+    from ppma.bootstrap.wiring import delivery_promotion
+    from ppma.common.delivery import PromotionPolicy
+
+    saved = _saved_promotion(
+        tmp_path, {"github": "ask", "github://Owner/Repo": "auto", "mail": "never"}
+    )
+
+    assert delivery_promotion({}, saved) == {
+        "github": PromotionPolicy.ASK,
+        "github://owner/repo": PromotionPolicy.AUTO,
+        "mail": PromotionPolicy.NEVER,
+    }
+
+
+def test_the_environment_wins_for_the_selector_it_names_and_no_more(tmp_path: Path) -> None:
+    """An operator's act decides its own selector; a target's rule still beats a scheme's."""
+    from ppma.bootstrap.wiring import delivery_promotion
+    from ppma.common.delivery import PromotionPolicy
+
+    saved = _saved_promotion(tmp_path, {"github": "never", "github://owner/repo": "auto"})
+    environ = {"PPMA_DELIVERY_PROMOTION": "github=ask"}
+
+    assert delivery_promotion(environ, saved) == {
+        "github": PromotionPolicy.ASK,
+        "github://owner/repo": PromotionPolicy.AUTO,
+    }
+
+
+def test_a_missing_promotion_file_is_nothing_configured(tmp_path: Path) -> None:
+    from ppma.bootstrap.wiring import delivery_promotion
+
+    assert delivery_promotion({}, tmp_path / "absent.json") == {}
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ('{"schema_version": 1, "promotion": ', "is not a readable promotion file"),
+        ('["github"]', "must hold a JSON object"),
+        ('{"schema_version": 2, "promotion": {}}', "schema_version must be 1"),
+        ('{"promotions": {"github": "auto"}}', "does not know promotions"),
+        ('{"schema_version": 1, "promotion": {"github": "alway"}}', "auto, ask or never"),
+        ('{"schema_version": 1, "promotion": {"github": true}}', "auto, ask or never"),
+        ('{"schema_version": 1, "promotion": {"not a selector!": "auto"}}', "scheme or a target"),
+        ('{"schema_version": 1, "promotion": {"github://": "auto"}}', "names no target"),
+        (
+            '{"schema_version": 1, "promotion": {"github": "ask", "github": "auto"}}',
+            "the same key is written twice",
+        ),
+        (
+            '{"schema_version": 1, "promotion": {"github": "ask", "GitHub": "auto"}}',
+            "two promotion rules name one selector",
+        ),
+        (
+            '{"schema_version": 1, "promotion": '
+            '{"github://owner/repo": "ask", "GitHub://Owner/Repo": "auto"}}',
+            "two promotion rules name one selector",
+        ),
+    ],
+)
+def test_a_promotion_file_this_version_cannot_read_stops_serving(
+    tmp_path: Path, text: str, match: str
+) -> None:
+    """A mistyped file must never read as ``ask``: the owner would believe it is automatic."""
+    from ppma.bootstrap.wiring import delivery_promotion
+
+    saved = _saved_promotion(tmp_path, text)
+
+    with pytest.raises(ValueError, match=match) as raised:
+        delivery_promotion({}, saved)
+    assert str(saved) in str(raised.value), "the owner is told which file to fix"

@@ -27,7 +27,7 @@ from typing import Any, cast
 
 from ppma.api.auth import OWNER_TOKEN_PATH
 from ppma.bootstrap.trust import engine_trust
-from ppma.common.delivery import PromotionPolicy
+from ppma.common.delivery import PromotionPolicy, PromotionRules
 from ppma.common.profiling import NO_PROFILING, ProfilingWiring
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
@@ -631,35 +631,115 @@ def cache_price_ratio(environ: Mapping[str, str]) -> float:
 
 
 DELIVERY_PROMOTION_ENV = "PPMA_DELIVERY_PROMOTION"
-"""Which withheld publications PPMA activates by itself, per target scheme (#2211).
+"""Which withheld publications PPMA activates by itself (#2211, #2227).
 
-A comma-separated list of ``<scheme>=<auto|ask|never>``, e.g. ``github=auto``. A scheme the owner
-does not name asks: the delivery is recorded as pending and the owner promotes it explicitly.
+A comma- or space-separated list of ``<selector>=<auto|ask|never>``, e.g. ``github=auto``, where a
+selector is a target scheme (``github``) or a whole target (``github://owner/repo``). It overrides
+:data:`PROMOTION_FILE` for the same selector and leaves the file's other rules in force. A target
+no rule names asks: the delivery is recorded as pending and the owner promotes it explicitly.
 Unset is empty, so nothing is ever activated on its own until the owner says so.
 """
 
+PROMOTION_FILE = Path.home() / ".config" / "ppma" / "promotion.json"
+"""The owner's saved activation policy, beside ``engines.json`` (ADR-0053 §2).
 
-def delivery_promotion(environ: Mapping[str, str]) -> dict[str, PromotionPolicy]:
-    """The owner's promotion policy per target scheme, from ``PPMA_DELIVERY_PROMOTION``.
+``{"schema_version": 1, "promotion": {"<selector>": "<auto|ask|never>"}}``, where a selector is a
+target scheme (``github``) or a whole target (``github://owner/repo``). A whole target's rule wins
+over its scheme's. A missing file means nothing is configured, so every target asks.
+"""
 
-    A mistyped entry fails before serving starts, as ``PPMA_SURFACE_MENU`` does: an operator who
-    wrote ``github=alway`` must not believe activation is automatic.
+PROMOTION_SCHEMA_VERSION = 1
+"""The one file layout this version reads; any other is refused rather than guessed at."""
+
+
+def delivery_promotion(
+    environ: Mapping[str, str], path: Path | None = None
+) -> dict[str, PromotionPolicy]:
+    """The owner's promotion rules: the saved file, then the environment over it.
+
+    A target's own rule decides it, then its scheme's, else it asks (ADR-0053 §2). The file is the
+    setting the owner saved; the environment is an operator's act for this one run, so it wins for
+    the same selector while a more specific selector still beats a broader one. Anything mistyped
+    fails before serving starts, as ``PPMA_SURFACE_MENU`` does: an owner who wrote ``github=alway``
+    must not believe activation is automatic.
     """
-    entries = [
-        item for item in re.split(r"[,\s]+", environ.get(DELIVERY_PROMOTION_ENV, "")) if item
-    ]
-    policies: dict[str, PromotionPolicy] = {}
-    for entry in entries:
-        scheme, separator, value = entry.partition("=")
-        if not separator or not scheme.strip() or not value.strip():
-            raise ValueError(f"{DELIVERY_PROMOTION_ENV} entries are <scheme>=<auto|ask|never>")
+    saved = _promotion_file(PROMOTION_FILE if path is None else path)
+    operator = _promotion_environment(environ.get(DELIVERY_PROMOTION_ENV, ""))
+    combined = PromotionRules(
+        schemes={**saved.schemes, **operator.schemes},
+        targets={**saved.targets, **operator.targets},
+    )
+    return {**combined.targets, **combined.schemes}
+
+
+def _promotion_environment(raw: str) -> PromotionRules:
+    """``PPMA_DELIVERY_PROMOTION`` as rules; a mistyped entry fails naming the variable."""
+    entries: dict[str, PromotionPolicy] = {}
+    for entry in re.split(r"[,\s]+", raw):
+        if not entry:
+            continue
+        # The policy is the last field, so a target's own ``?base=`` query survives the split.
+        selector, separator, value = entry.rpartition("=")
+        if not separator or not selector.strip() or not value.strip():
+            raise ValueError(f"{DELIVERY_PROMOTION_ENV} entries are <selector>=<auto|ask|never>")
         try:
-            policies[scheme.strip().lower()] = PromotionPolicy(value.strip().lower())
+            entries[selector.strip()] = PromotionPolicy(value.strip().lower())
         except ValueError as exc:
             raise ValueError(
-                f"{DELIVERY_PROMOTION_ENV} policy for {scheme.strip()} must be auto, ask or never"
+                f"{DELIVERY_PROMOTION_ENV} policy for {selector.strip()} must be auto, ask or never"
             ) from exc
-    return policies
+    try:
+        return PromotionRules.of(entries)
+    except ValueError as exc:
+        raise ValueError(f"{DELIVERY_PROMOTION_ENV}: {exc}") from exc
+
+
+def _promotion_file(path: Path) -> PromotionRules:
+    """The saved rules; a missing file is empty, any other failure names the file and stops.
+
+    A mistyped policy must never read as ``ask``: the owner would then believe activation is
+    automatic when it is not, which is the same reason an environment entry fails. A key written
+    twice is refused too — the second copy would silently decide the first.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return PromotionRules(schemes={}, targets={})
+    except OSError as exc:
+        raise ValueError(f"{path} cannot be read: {exc}") from exc
+    try:
+        settings = json.loads(text, object_pairs_hook=_written_once)
+    except ValueError as exc:
+        raise ValueError(f"{path} is not a readable promotion file: {exc}") from exc
+    if not isinstance(settings, dict):
+        raise ValueError(f"{path} must hold a JSON object")
+    unknown = sorted(set(settings) - {"schema_version", "promotion"})
+    if unknown:
+        raise ValueError(f"{path} does not know {', '.join(unknown)}")
+    version = settings.get("schema_version")
+    if version != PROMOTION_SCHEMA_VERSION:
+        raise ValueError(
+            f"{path} schema_version must be {PROMOTION_SCHEMA_VERSION}, not {version!r}"
+        )
+    entries = settings.get("promotion", {})
+    if not isinstance(entries, dict) or not all(
+        isinstance(value, str) for value in entries.values()
+    ):
+        raise ValueError(f"{path} promotion must map each selector to auto, ask or never")
+    try:
+        return PromotionRules.of(cast(dict[str, Any], entries))
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+
+def _written_once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object, refusing a key the file wrote twice."""
+    built: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in built:
+            raise ValueError(f"the same key is written twice: {key!r}")
+        built[key] = value
+    return built
 
 
 ROTATION_GRACE_ENV = "PPMA_ROTATION_GRACE_SECONDS"
