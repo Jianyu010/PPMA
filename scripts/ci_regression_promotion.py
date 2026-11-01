@@ -125,6 +125,8 @@ def assess_complete_cadence(
         "critical_metrics": [],
         "completeness_warnings": [],
     }
+    critical: list[str] = []
+    completeness_warnings: list[str] = []
     try:
         if (
             not isinstance(candidate_sha, str)
@@ -142,7 +144,15 @@ def assess_complete_cadence(
             raise ValueError("missing_verified_evidence")
         for payload in (measurement, reference):
             source = payload.get("source")
-            if not _source(source) or authenticate(payload) is not True:
+            if not _source(source):
+                raise ValueError("unverified_provenance")
+            try:
+                authenticated = authenticate(payload)
+            except Exception:
+                # Authenticator outages are not malformed evidence.
+                # Do not disclose credentials or provider exception text.
+                raise ValueError("unverified_provenance") from None
+            if authenticated is not True:
                 raise ValueError("unverified_provenance")
         source = measurement["source"]
         if (source["sha"], source["run_id"], source["attempt"]) != (
@@ -166,8 +176,6 @@ def assess_complete_cadence(
             raise ValueError("missing_case")
         if not set(required).issubset(cases) or not set(required).issubset(best_cases):
             raise ValueError("missing_case")
-        critical: list[str] = []
-        completeness_warnings: list[str] = []
         breached = False
         for case_id, specification in required.items():
             if not isinstance(specification, Mapping):
@@ -283,6 +291,9 @@ def assess_complete_cadence(
             else "awaiting_activation_and_e2e"
         )
     except Exception as exc:
+        # Preserve already-detected warnings if a later required case fails.
+        result["critical_metrics"] = sorted(critical)
+        result["completeness_warnings"] = sorted(completeness_warnings)
         # No untrusted evidence text, credentials, or filesystem paths in the report.
         reason = str(exc)
         result["reason"] = (
