@@ -161,6 +161,11 @@ def _case_row(row: Any, base: Mapping[str, str], sha: str, revision: str | None)
     # A quarantined/probation/retired case is not baseline-eligible, but its
     # retry costs must not disappear from an otherwise green report.
     observed_attempts = _validated_attempts(row)
+    # A non-active case is omitted from the published envelope. Until the
+    # trusted all-attempt ledger exists, even its first physical attempt
+    # would silently disappear from total usage/cost, not only its retries.
+    if status != "active" and observed_attempts:
+        raise MetricsError("non-active physical attempts require authenticated all-attempt usage")
     attempts: list[dict[str, Any]] = []
     if status == "active":
         if verdict != "PASS":
