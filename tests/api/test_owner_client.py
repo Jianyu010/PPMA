@@ -5,12 +5,19 @@ paths, the bearer token, the record shape and every refusal go the way they do i
 No model call, and no network beyond the loopback socket.
 """
 
+import socket
 from pathlib import Path
 
 import pytest
 
 from ppma.api.auth import CredentialLookup, DevTokenAuth, Principal, Role, StrictAuth
-from ppma.api.owner_client import OwnerClient, OwnerRefused, OwnerUnreachable, server_url
+from ppma.api.owner_client import (
+    OwnerClient,
+    OwnerRefused,
+    OwnerTimedOut,
+    OwnerUnreachable,
+    server_url,
+)
 from ppma.core.delivery import PromotionState
 from tests.api import delivery_kit, helpers
 
@@ -123,9 +130,21 @@ async def test_an_app_token_may_not_reach_the_owner_routes(tmp_path: Path) -> No
 
 
 def test_no_server_is_unreachable() -> None:
-    client = OwnerClient(f"http://127.0.0.1:{helpers.free_port()}", "test-token", timeout=5)
-    with pytest.raises(OwnerUnreachable):
-        client.deliveries()
+    with helpers.unserved() as base:
+        client = OwnerClient(base, "test-token", timeout=5)
+        with pytest.raises(OwnerUnreachable):
+            client.deliveries()
+
+
+def test_a_slow_server_times_out_rather_than_looking_absent() -> None:
+    # A socket that accepts and never answers: the client must say "no answer in time", because
+    # a promotion may still be running there (#2231 F2).
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        client = OwnerClient(f"http://127.0.0.1:{held.getsockname()[1]}", "test-token", timeout=0.5)
+        with pytest.raises(OwnerTimedOut):
+            client.deliveries()
 
 
 @pytest.mark.anyio
@@ -158,6 +177,33 @@ def test_a_bare_host_port_names_an_http_server() -> None:
     assert server_url("127.0.0.1:8765") == "http://127.0.0.1:8765"
     assert server_url("http://127.0.0.1:9000/") == "http://127.0.0.1:9000"
     assert server_url(" https://ppma.example:443 ") == "https://ppma.example:443"
+
+
+@pytest.mark.parametrize("host", ["ppma.example", "10.0.0.7", "[2001:db8::1]"])
+def test_plain_http_carries_the_owner_token_to_this_machine_only(host: str) -> None:
+    # The token is the whole install; a non-loopback --server is a proxy in front of the server,
+    # and the token must not cross it in the clear (#2231 F1).
+    with pytest.raises(ValueError, match="not sent in the clear"):
+        OwnerClient(f"http://{host}:8765", "test-token")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:8765",
+        "http://127.0.0.1:8765",
+        "http://127.0.0.2:8765",
+        "http://[::1]:8765",
+    ],
+)
+def test_a_loopback_server_may_speak_plain_http(url: str) -> None:
+    assert OwnerClient(url, "test-token").base_url == url
+
+
+def test_a_remote_server_needs_https() -> None:
+    assert OwnerClient("https://ppma.example:8765", "test-token").base_url == (
+        "https://ppma.example:8765"
+    )
 
 
 @pytest.mark.parametrize(

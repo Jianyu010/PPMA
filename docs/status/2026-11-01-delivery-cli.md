@@ -5,8 +5,11 @@
   sends the owner route `POST /_local/deliveries/{id}/promote` once and prints the URL that is
   now active, reporting a target's refusal with its reason and exiting 1. Both go through
   `api/owner_client.OwnerClient`, a client of the running server's owner routes that never routes
-  a loopback request through an environment proxy and parses every answer into
-  `core.delivery.DeliveryRecord`, so version skew is reported rather than half-shown; the owner
-  token comes from `PPMA_OWNER_TOKEN` or `~/.config/ppma/setup-token`, never an argument, and
-  `--server`, `--space`, `--timeout` and `--json` cover scripting. Activation stays the server's
-  job — it owns the data directory and the wired target adapters (ADR-0053).
+  a loopback request through an environment proxy, refuses to send the owner token in the clear
+  to anything but this machine's loopback (a remote `--server` must be `https`), tells a slow
+  server apart from an absent one, folds control characters out of every title and target it
+  prints, and parses every answer into `core.delivery.DeliveryRecord`, so version skew is
+  reported rather than half-shown; the owner token comes from `PPMA_OWNER_TOKEN` or
+  `~/.config/ppma/setup-token`, never an argument, and `--server`, `--space`, `--timeout` and
+  `--json` cover scripting. Activation stays the server's job — it owns the data directory and
+  the wired target adapters (ADR-0053).

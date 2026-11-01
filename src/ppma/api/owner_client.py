@@ -5,15 +5,19 @@ answer loopback clients only and take the owner token the server was started wit
 the Feed call them over HTTP; ``ppma deliveries`` and ``ppma promote`` do too, through this
 client, instead of opening a data directory a running server owns.
 
-Three properties are deliberate:
+Four properties are deliberate:
 
 * It speaks the routes ``api.local`` serves and parses their answers into
   :class:`ppma.core.delivery.DeliveryRecord`, so a server whose reply no longer matches the
   record model is reported, never half-shown.
 * It never routes through an environment proxy: the server is on this machine, and an operator's
   ``HTTP_PROXY`` has no say in where an owner request goes.
-* A refusal keeps the server's own sentence and status, so a caller can say why rather than
-  guess.
+* It refuses to send the owner token in the clear to anything but this machine's loopback
+  (:func:`ppma.api.local.is_loopback`), the same rule the JiuwenSwarm transport follows: plain
+  ``http`` is for a loopback literal, anything else needs ``https``. The token is the whole
+  install.
+* A refusal keeps the server's own sentence and status, and a timeout is told apart from an
+  absent server, so a caller can say why rather than guess.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import ValidationError
 
+from ppma.api.local import is_loopback
 from ppma.core.delivery import DeliveryRecord
 from ppma.core.records import OWNER_SPACE
 
@@ -35,6 +40,7 @@ __all__ = [
     "PROMOTE_PATH",
     "OwnerClient",
     "OwnerRefused",
+    "OwnerTimedOut",
     "OwnerUnreachable",
     "OwnerUnreadable",
     "server_url",
@@ -54,7 +60,15 @@ PROMOTE_PATH = "/_local/deliveries/{delivery}/promote"
 
 
 class OwnerUnreachable(Exception):
-    """No PPMA server answered at the URL (nothing listening, a refused connection, a timeout)."""
+    """No PPMA server answered at the URL (nothing listening, a refused connection)."""
+
+
+class OwnerTimedOut(OwnerUnreachable):
+    """The server took longer than the wall limit to answer — it may still be working.
+
+    A subclass, so a caller that only knows "unreachable" still catches it; the difference
+    matters where the remedy does: an absent server needs starting, a slow one needs waiting.
+    """
 
 
 class OwnerRefused(Exception):
@@ -99,6 +113,14 @@ class OwnerClient:
             raise ValueError(f"the server URL must be http(s)://host:port, not {self.base_url!r}")
         if address.query or address.fragment:
             raise ValueError("the server URL cannot carry a query or a fragment")
+        # The owner routes answer loopback clients only, so a non-loopback --server is a proxy in
+        # front of the server; sending the install's owner token there in the clear would hand it
+        # to anyone on the path. Same rule the JiuwenSwarm transport follows.
+        if address.scheme == "http" and not is_loopback(address.host):
+            raise ValueError(
+                f"the owner token is not sent in the clear to {address.host!r}: use https, or "
+                "the loopback address the server listens on"
+            )
         if not self.token:
             raise ValueError("the owner token is empty")
         # `not (timeout > 0)` also refuses a NaN, which would time out at once and say nothing.
@@ -132,6 +154,10 @@ class OwnerClient:
                 headers={"authorization": f"Bearer {self.token}"},
             ) as http:
                 response = http.request(method, path, params={"space": space})
+        except httpx.TimeoutException as exc:
+            raise OwnerTimedOut(
+                f"no answer within {self.timeout:g}s ({type(exc).__name__})"
+            ) from exc
         except httpx.HTTPError as exc:
             raise OwnerUnreachable(str(exc) or type(exc).__name__) from exc
         if response.status_code >= 400:

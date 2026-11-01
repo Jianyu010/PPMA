@@ -16,6 +16,7 @@ import math
 import socket
 import sqlite3
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from ppma.api.owner_client import (
     DEFAULT_TIMEOUT,
     OwnerClient,
     OwnerRefused,
+    OwnerTimedOut,
     OwnerUnreachable,
     OwnerUnreadable,
 )
@@ -168,6 +170,12 @@ def _run_owner_command(args: argparse.Namespace) -> int:
         return _list_deliveries(client, args)
     except OwnerRefused as exc:
         print(f"{command}: {_refusal(exc)}", file=sys.stderr)
+    except OwnerTimedOut as exc:
+        print(
+            f"{command}: the server at {client.base_url} did not answer: {exc}. It may still be "
+            "working on it; `ppma deliveries` shows where it stands.",
+            file=sys.stderr,
+        )
     except OwnerUnreachable as exc:
         print(
             f"{command}: no PPMA server answered at {client.base_url} ({exc}). Start it with "
@@ -193,7 +201,10 @@ def _promote_delivery(client: OwnerClient, args: argparse.Namespace, *, command:
     # A target may refuse after the delivery succeeded; the record keeps why, and the owner
     # can retry the same command (`promotion: failed`).
     reason = record.promotion_error or f"the delivery stands at {record.promotion.value}"
-    print(f"{command}: {record.delivery_id} is not active: {reason}", file=sys.stderr)
+    print(
+        f"{command}: {_printable(record.delivery_id)} is not active: {_printable(reason)}",
+        file=sys.stderr,
+    )
     return 1
 
 
@@ -201,8 +212,8 @@ def _activated(record: DeliveryRecord) -> str:
     """What the owner reads after an activation: the record, where it is, how it was published."""
     url = record.promotion_url or record.url or "the target"
     kind = record.promotion_kind
-    return f"Activated {record.delivery_id}: {url} is now active" + (
-        f" (published as {kind})." if kind else "."
+    return f"Activated {_printable(record.delivery_id)}: {_printable(url)} is now active" + (
+        f" (published as {_printable(kind)})." if kind else "."
     )
 
 
@@ -216,13 +227,14 @@ def _list_deliveries(client: OwnerClient, args: argparse.Namespace) -> int:
         print(f"No deliveries in space {args.space!r}.")
         return 0
     standings = [_standing(record) for record in records]
-    id_width = max(len(record.delivery_id) for record in records)
+    ids = [_printable(record.delivery_id) for record in records]
+    id_width = max(len(delivery_id) for delivery_id in ids)
     standing_width = max(len(standing) for standing in standings)
     print(f"{'DELIVERY ID':<{id_width}}  {'STATUS':<{standing_width}}  TARGET  TITLE")
-    for record, standing in zip(records, standings, strict=True):
+    for record, standing, delivery_id in zip(records, standings, ids, strict=True):
         print(
-            f"{record.delivery_id:<{id_width}}  {standing:<{standing_width}}  "
-            f"{record.target}  {_one_line(record.title)}"
+            f"{delivery_id:<{id_width}}  {standing:<{standing_width}}  "
+            f"{_printable(record.target)}  {_one_line(record.title)}"
         )
     waiting = standings.count(PromotionState.PENDING.value)
     if waiting:
@@ -239,8 +251,19 @@ def _standing(record: DeliveryRecord) -> str:
 
 def _one_line(text: str, limit: int = 60) -> str:
     """A title on one row of the listing: whitespace folded, cut at ``limit`` characters."""
-    folded = " ".join(text.split())
+    folded = " ".join(_printable(text).split())
     return folded if len(folded) <= limit else folded[: limit - 1] + "…"
+
+
+def _printable(text: str) -> str:
+    """``text`` with every control or format character turned into a space, for a terminal.
+
+    A title or target is whatever a remote system or a model wrote: an escape sequence kept
+    verbatim can clear the owner's screen, hide the real rows, or drive a terminal feature. The
+    Unicode ``C`` categories are exactly those characters; nothing an owner reads is one. A space
+    rather than nothing, because a newline or a zero-width space still separates two words.
+    """
+    return "".join(" " if unicodedata.category(char)[0] == "C" else char for char in text)
 
 
 def _refusal(exc: OwnerRefused) -> str:

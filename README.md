@@ -164,8 +164,10 @@ ppma promote 01K8Z3Q4R5S6T7V8W9X0Y1Z2A4  # activate exactly that delivery
 Both use the owner token the server was started with (`PPMA_OWNER_TOKEN`, else
 `~/.config/ppma/setup-token`) and go through the running server's owner route, never to the data
 directory behind its back; the token is never a command-line argument. `--json` prints the
-records for a script, `--server` points them at another port, and `ppma promote` exits non-zero
-with the target's own reason when it refuses.
+records for a script, `--server` points them at another port or at a server behind a tunnel, and
+`ppma promote` exits non-zero with the target's own reason when it refuses. Because the token is
+the whole install, a plain `http://` server is accepted only on this machine's loopback
+(`localhost`, `127.0.0.0/8`, `::1`); any other host needs `https://`.
 
 ## Native Windows: Claude Code or Codex CLI (developer mode)
 

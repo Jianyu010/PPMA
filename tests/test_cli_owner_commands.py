@@ -7,6 +7,7 @@ test awaits its seeding and then calls it directly.
 """
 
 import json
+import socket
 from pathlib import Path
 
 import pytest
@@ -131,13 +132,30 @@ async def test_a_target_that_refuses_exits_one_with_its_reason(
 
 
 def test_no_server_says_how_to_start_one(capsys: pytest.CaptureFixture[str]) -> None:
-    base = f"http://127.0.0.1:{helpers.free_port()}"
-    code = cli.main(["deliveries", "--server", base, "--timeout", "5"])
+    with helpers.unserved() as base:
+        code = cli.main(["deliveries", "--server", base, "--timeout", "5"])
 
     out = capsys.readouterr()
     assert code == 1
     assert f"no PPMA server answered at {base}" in out.err
     assert "`ppma serve`" in out.err
+
+
+def test_a_slow_server_is_not_reported_as_an_absent_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A listening socket that never answers: the client times out, and the owner is told to wait,
+    # not to start a server that is already running (#2231 F2).
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        base = f"http://127.0.0.1:{held.getsockname()[1]}"
+        code = cli.main(["deliveries", "--server", base, "--timeout", "0.5"])
+
+    out = capsys.readouterr()
+    assert code == 1
+    assert "did not answer" in out.err
+    assert "`ppma serve`" not in out.err
 
 
 @pytest.mark.anyio
@@ -163,3 +181,10 @@ def test_a_title_stays_on_one_row() -> None:
     cut = cli._one_line("x" * 100)
     assert len(cut) == 60
     assert cut.endswith("…")
+
+
+def test_a_title_cannot_drive_the_terminal() -> None:
+    # A title is whatever a remote system or a model wrote; an escape sequence printed verbatim
+    # can clear the screen, hide the rows, or open the clipboard (#2231 F3).
+    hostile = "\x1b[2J\x1b]52;c;aGFjaw==\x07Fix\x00 the\x85 lock​"
+    assert cli._one_line(hostile) == "[2J ]52;c;aGFjaw== Fix the lock"
