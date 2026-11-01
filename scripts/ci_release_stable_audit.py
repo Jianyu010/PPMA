@@ -28,6 +28,46 @@ def _digest(refs: Mapping[str, str]) -> str:
     ).hexdigest()
 
 
+# GitHub's matching-refs endpoint does not expose a reliable pagination contract.
+# The REST tags listing does; a full final page is NOT proof of completeness.
+_PAGE_SIZE = 100
+_MAX_PAGES = 100  # explicit fail-closed bound, not a silently truncated snapshot
+
+
+def _scan_tags(gh: Any) -> tuple[dict[str, str], dict[str, str]]:
+    """Read every page, refusing duplicates, malformed entries or a hard page cap."""
+    all_tags: dict[str, str] = {}
+    stable: dict[str, str] = {}
+    for page in range(1, _MAX_PAGES + 1):
+        items = gh.call("GET", f"/tags?per_page={_PAGE_SIZE}&page={page}")
+        if not isinstance(items, list) or len(items) > _PAGE_SIZE:
+            raise ValueError("invalid tag page")
+        for item in items:
+            if not isinstance(item, Mapping):
+                raise ValueError("invalid tag")
+            name, obj = item.get("name"), item.get("commit")
+            if not isinstance(name, str) or not name or not isinstance(obj, Mapping):
+                raise ValueError("invalid tag entry")
+            commit = obj.get("sha")
+            if (
+                not isinstance(commit, str)
+                or _SHA.fullmatch(commit) is None
+                or obj.get("type", "commit") != "commit"
+                or name in all_tags
+            ):
+                raise ValueError("invalid or duplicate tag")
+            all_tags[name] = commit
+            if name.startswith("ppma-v"):
+                match = _TAG.fullmatch(name)
+                if match is None:
+                    raise ValueError("invalid PPMA version tag")
+                if match.group(3) == "0":
+                    stable[f"refs/tags/{name}"] = commit
+        if len(items) < _PAGE_SIZE:
+            return stable, all_tags
+    raise ValueError("tag listing exceeded explicit page cap")
+
+
 def inventory(gh: Any, *, run_id: int, attempt: int, sha: str) -> dict[str, Any]:
     """Require a complete well-shaped stable namespace; never infer PASS from tags."""
     result: dict[str, Any] = {
@@ -52,31 +92,12 @@ def inventory(gh: Any, *, run_id: int, attempt: int, sha: str) -> dict[str, Any]
         result["reason"] = "invalid source run identity"
         return result
     try:
-        refs = gh.call("GET", "/git/matching-refs/tags/ppma-v")
-        if not isinstance(refs, list) or len(refs) >= 1000:
-            raise ValueError("incomplete ref listing")
-        stable: dict[str, str] = {}
-        for ref in refs:
-            if not isinstance(ref, Mapping):
-                raise ValueError("malformed ref")
-            full = ref.get("ref")
-            obj = ref.get("object")
-            if not isinstance(full, str) or not full.startswith("refs/tags/ppma-v"):
-                raise ValueError("unexpected ref namespace")
-            match = _TAG.fullmatch(full.removeprefix("refs/tags/"))
-            if match is None or not isinstance(obj, Mapping):
-                raise ValueError("invalid version or ref object")
-            commit = obj.get("sha")
-            if (
-                obj.get("type") != "commit"
-                or not isinstance(commit, str)
-                or not _SHA.fullmatch(commit)
-            ):
-                raise ValueError("unsupported or invalid ref object")
-            if match.group(3) == "0":
-                if full in stable:
-                    raise ValueError("duplicate stable ref")
-                stable[full] = commit
+        # Two complete scans detect page shifts and ref drift during collection.
+        # They do not turn the REST listing into an atomic snapshot.
+        stable, all_tags = _scan_tags(gh)
+        stable_again, all_tags_again = _scan_tags(gh)
+        if stable != stable_again or all_tags != all_tags_again:
+            raise ValueError("tag namespace changed during observation")
         result.update(
             state="OBSERVED", reason="read-only namespace observation", stable_refs=stable
         )
