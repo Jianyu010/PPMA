@@ -284,6 +284,7 @@ def test_authenticator_error_is_redacted_and_blocks() -> None:
 
     result = evaluate(required, measurement, reference, authenticate=broken)
     assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "unverified_provenance"
     assert "private-provider-token" not in str(result)
 
 
@@ -428,3 +429,41 @@ def test_ledger_verifier_exception_is_redacted() -> None:
     assert result["complete_cadence"] == "BLOCKED"
     assert result["reason"] == "unverified_physical_ledger"
     assert "secret-ledger-credential" not in str(result)
+
+
+@pytest.mark.parametrize("failing_run_id", [10, 4])
+def test_provenance_authenticator_outage_is_not_invalid_evidence(
+    failing_run_id: int,
+) -> None:
+    required, measurement, reference = fixture()
+
+    def broken(payload: Mapping[str, Any]) -> bool:
+        if payload["source"]["run_id"] == failing_run_id:
+            raise RuntimeError("private-provenance-credential")
+        return True
+
+    result = evaluate(required, measurement, reference, authenticate=broken)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "unverified_provenance"
+    assert "private-provenance-credential" not in str(result)
+
+
+def test_token_warning_survives_a_later_required_case_failure() -> None:
+    required, measurement, reference = fixture()
+    other_case = "core-confidence/second-case"
+    required[other_case] = deepcopy(required[CASE])
+    measurement["cases"][other_case] = deepcopy(measurement["cases"][CASE])
+    reference["cases"][other_case] = deepcopy(reference["cases"][CASE])
+    measurement["cases"][other_case]["metrics"].pop("cost_usd")
+
+    row = measurement["cases"][CASE]
+    row["physical_attempts"][0]["output_tokens"] = 39
+    row["totals"]["output_tokens"] = 239
+    row["metrics"]["output_tokens"] = 239
+    reference["cases"][CASE]["metrics"]["output_tokens"] = 300
+
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "missing_metric"
+    assert result["completeness_warnings"] == [f"{CASE}:output_tokens:sharp_drop"]
+    assert result["promotion_authorized"] is False
