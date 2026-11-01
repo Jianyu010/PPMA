@@ -119,6 +119,12 @@ class PromotionPolicy(StrEnum):
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*")
 """An RFC 3986 scheme: the selector that names one target's whole scheme."""
 
+_QUERY_PAIR = re.compile(r"[^=&\s]+=[^=&\s]+")
+"""One ``name=value`` pair of a target's query: a bare name names nothing a record can hold."""
+
+_SPACE = re.compile(r"\s")
+"""A target is a URI, so no part of it carries a space; one would name nothing a record can."""
+
 
 def canonical_target(target: str) -> str:
     """The one spelling the owner's rules and the Runtime's lock compare a target by.
@@ -183,8 +189,15 @@ class PromotionRules:
                     raise ValueError(
                         f"a promotion selector must be a scheme or a target: {selector!r}"
                     )
-                if not location.partition("?")[0].strip():
+                path, has_query, query = location.partition("?")
+                if not path.strip():
                     raise ValueError(f"a promotion target selector names no target: {selector!r}")
+                if _SPACE.search(key):
+                    raise ValueError(f"a promotion target selector holds no space: {selector!r}")
+                if has_query and not all(_QUERY_PAIR.fullmatch(part) for part in query.split("&")):
+                    raise ValueError(
+                        f"a promotion target selector's query is name=value: {selector!r}"
+                    )
                 canonical = canonical_target(key)
                 if canonical in targets:
                     raise ValueError(f"two promotion rules name one selector: {selector!r}")

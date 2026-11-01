@@ -66,6 +66,22 @@ def test_rules_refuse_a_selector_that_names_nothing() -> None:
         PromotionRules.of({"github": "alway"})
 
 
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "github:// owner/repo",  # a URI carries no space
+        "github://owner /repo",  # nor one inside the path
+        "github://owner/repo?base",  # a bare query name names no revision
+        "github://owner/repo?base=",  # nor an empty one
+        "github://owner/repo?",
+    ],
+)
+def test_rules_refuse_a_target_no_record_can_have(selector: str) -> None:
+    """A rule that can never match would read as ``ask`` — the failure this validation prevents."""
+    with pytest.raises(ValueError, match=r"space|query is name=value"):
+        PromotionRules.of({selector: "auto"})
+
+
 def test_a_policy_reads_in_any_case() -> None:
     """A setting cannot be stricter in a file than in a variable (F4)."""
     rules = PromotionRules.of({"GitHub": "AUTO", "mail": " Never "})

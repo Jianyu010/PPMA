@@ -951,6 +951,17 @@ def test_the_environment_refuses_a_selector_it_names_twice(tmp_path: Path) -> No
         )
 
 
+def test_an_environment_target_whose_base_reads_as_a_policy_stops_serving(tmp_path: Path) -> None:
+    """`?base=auto` is a base, not a policy: the entry names no target, so it fails (F7)."""
+    from ppma.bootstrap.wiring import delivery_promotion
+
+    with pytest.raises(ValueError, match="query is name=value"):
+        delivery_promotion(
+            {"PPMA_DELIVERY_PROMOTION": "github://owner/repo?base=auto"},
+            tmp_path / "promotion.json",
+        )
+
+
 def test_a_policy_reads_in_any_case_wherever_it_is_written(tmp_path: Path) -> None:
     """The file and the variable are one setting, so neither may be stricter (F4)."""
     from ppma.bootstrap.wiring import delivery_promotion
@@ -1000,6 +1011,14 @@ def test_a_promotion_file_that_is_not_utf8_names_the_file(tmp_path: Path) -> Non
         (
             '{"schema_version": 1, "promotion": {"two words://owner/repo": "auto"}}',
             "scheme or a target",
+        ),
+        (
+            '{"schema_version": 1, "promotion": {"github:// owner/repo": "auto"}}',
+            "holds no space",
+        ),
+        (
+            '{"schema_version": 1, "promotion": {"github://owner/repo?base": "auto"}}',
+            "query is name=value",
         ),
         (
             '{"schema_version": 1, "promotion": {"github": "ask", "github": "auto"}}',
