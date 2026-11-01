@@ -25,8 +25,9 @@ refusal into the outcome it is instead of a mission failure, and a dispatch no c
 can serve is reported as ``BUDGET_EXCEEDED`` without being sent at all.
 """
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+import logging
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol, cast
@@ -52,6 +53,9 @@ from ppma.hyper_agent.ports.harness import (
 )
 from ppma.hyper_agent.ports.money import MoneyPolicy
 from ppma.hyper_agent.ports.trust import SENSITIVE, EngineTrust
+from ppma.hyper_agent.ports.types import EngineIdentity
+
+logger = logging.getLogger(__name__)
 
 CLI_KINDS = ("claude-code", "codex", "opencode")
 """The CLI kinds the roster may run; their ids are the kind names themselves."""
@@ -135,6 +139,14 @@ class Candidate:
     models: tuple[str, ...] = ()
     agent: Agent | None = None
     harness: Harness | None = None
+    tier: int | None = None
+    """Owner-declared capability tier (0=easy, 1=medium, 2=hard), or None if no claim (#2126)."""
+    detected_tier: int | None = None
+    """Runtime-detected tier (0=easy, 1=medium, 2=hard) from parameter size or geometry."""
+    model_tiers: Mapping[str, int] = field(default_factory=dict)
+    """Declared capability tiers per model name (for multi-model CLIs like opencode)."""
+    detected_model_tiers: Mapping[str, int] = field(default_factory=dict)
+    """Detected capability tiers per model name."""
 
     @property
     def bounds_one_attempt_cost(self) -> bool:
@@ -159,6 +171,72 @@ class Choice:
     effort: Effort | None
     trust_generation: int = 0
     """The chosen engine's trust generation (ADR-0041 point 7), recorded on the result."""
+    tier_source: str | None = None
+    """How the model tier was determined: 'declared', 'detected', 'name-guess', or None."""
+    effort_unmet: bool = False
+    """True when the chosen engine/model could not honour the requested difficulty (#2126)."""
+
+
+_DETECTED_TIERS: dict[str, int] = {}
+"""Runtime-detected tiers keyed by EngineIdentity.key, ensuring model swaps re-detect (#2126)."""
+
+
+def record_detected_tier(identity: EngineIdentity | str, tier: int | None) -> None:
+    """Record a detected tier for an engine identity."""
+    key = identity.key if isinstance(identity, EngineIdentity) else identity
+    if tier is not None:
+        _DETECTED_TIERS[key] = tier
+    else:
+        _DETECTED_TIERS.pop(key, None)
+
+
+def get_detected_tier(identity: EngineIdentity | str) -> int | None:
+    """Retrieve a previously detected tier for an engine identity."""
+    key = identity.key if isinstance(identity, EngineIdentity) else identity
+    return _DETECTED_TIERS.get(key)
+
+
+def parse_parameter_tier(parameter_size: str | int | float | None) -> int | None:
+    """Map a parameter size (e.g. '7B', '14B', '32B', '70B') to tier 0, 1, or 2 (#2126).
+
+    0 (easy / small): < 10B
+    1 (medium): 10B .. < 50B
+    2 (hard / large): >= 50B
+    """
+    if parameter_size is None:
+        return None
+    if isinstance(parameter_size, (int, float)):
+        billions = float(parameter_size) / 1e9 if parameter_size > 1e6 else float(parameter_size)
+    elif isinstance(parameter_size, str):
+        raw = parameter_size.strip().upper()
+        if not raw:
+            return None
+        multiplier = 1.0
+        if raw.endswith("B"):
+            multiplier = 1.0
+            val = raw[:-1].strip()
+        elif raw.endswith("M"):
+            multiplier = 0.001
+            val = raw[:-1].strip()
+        elif raw.endswith("K"):
+            multiplier = 0.000001
+            val = raw[:-1].strip()
+        else:
+            val = raw
+        try:
+            billions = float(val) * multiplier
+        except (ValueError, TypeError):
+            return None
+    else:
+        return None
+
+    if billions < 0:
+        return None
+    if billions < 10.0:
+        return 0
+    if billions >= 50.0:
+        return 2
+    return 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,13 +352,30 @@ def choose(
     if not ranked:
         return None
     picked = ranked[0]
+    model = _model_for(picked, level)
+    tier, tier_source = _model_tier_info(picked.kind, model, picked)
     return Choice(
         id=picked.id,
         kind=picked.kind,
-        model=_model_for(picked, level),
+        model=model,
         effort=_EFFORT[level],
         trust_generation=picked.trust.generation,
+        tier_source=tier_source if model is not None else None,
+        effort_unmet=_is_effort_unmet(level, model, tier),
     )
+
+
+def _is_effort_unmet(level: str, model: str | None, tier: int | None) -> bool:
+    """Whether the chosen model fails to honour the requested effort (#2126)."""
+    if model is None:
+        return True
+    if level == "hard":
+        return tier is None or tier < 2
+    if level == "medium":
+        return tier is not None and tier < 1
+    if level == "easy":
+        return tier is not None and tier > 0
+    return False
 
 
 def _preferred(
@@ -307,12 +402,15 @@ def _preferred(
             continue  # the engine's trust changed: its transcript must be re-checked, so reset
         if not _at_or_above(candidate, model, usable, level):
             return None
+        tier, tier_source = _model_tier_info(candidate.kind, model, candidate)
         return Choice(
             id=candidate.id,
             kind=kind,
             model=model,
             effort=_EFFORT[level],
             trust_generation=candidate.trust.generation,
+            tier_source=tier_source if model is not None else None,
+            effort_unmet=_is_effort_unmet(level, model, tier),
         )
     return None
 
@@ -346,25 +444,114 @@ def _at_or_above(
         )
         if candidate.kind in order and order.index(candidate.kind) > best:
             return False  # a hard dispatch is never downgraded to a lower kind
-    return _model_tier(candidate.kind, model) >= _LEVEL_TIER[level]
+
+    required_tier = _LEVEL_TIER[level]
+    cand_tier, _ = _model_tier_info(candidate.kind, model, candidate)
+
+    # 1. Known candidate tier:
+    if cand_tier is not None:
+        return cand_tier >= required_tier
+
+    # 2. Candidate tier is None ("no claim"):
+    # treats None as "no basis to compare" — must not force a model change,
+    # and must not claim a keep either (#2126).
+    for other in usable:
+        if other.id == candidate.id:
+            continue
+        if not other.workspace and any(item.workspace for item in usable):
+            continue
+        if level == "hard":
+            order = _CLI_ORDER["hard"]
+            best = min(
+                (order.index(item.kind) for item in usable if item.kind in order),
+                default=len(order),
+            )
+            if other.kind in order and order.index(other.kind) > best:
+                continue
+        other_model = _model_for(other, level)
+        other_tier, _ = _model_tier_info(other.kind, other_model, other)
+        if other_tier is not None and other_tier >= required_tier:
+            return False
+
+    return True
 
 
-def _model_tier(kind: str, model: str | None) -> int:
-    """A 0/1/2 tier (easy/medium/hard) for a model name in the roster's own tables."""
+def _model_tier_info(
+    kind: str,
+    model: str | None,
+    candidate: Candidate | None = None,
+) -> tuple[int | None, str]:
+    """Return (tier, source) where source is 'declared', 'detected', 'name-guess', or 'none'.
+
+    Precedence (#2126):
+    1. Declared tier (candidate.model_tiers, or candidate.tier)
+    2. Detected tier (candidate.detected_model_tiers, candidate.detected_tier,
+       or _DETECTED_TIERS cache keyed by EngineIdentity)
+    3. Name-based heuristic / known aliases ('name-guess'):
+       - claude-code: haiku=0, sonnet=1, opus=2
+       - others: _EASY_MODELS (0), _HARD_MODELS (2)
+       - if neither matches: (None, 'none') — 'no claim'.
+    """
+    # 1. Declared tier
+    if candidate is not None:
+        if model and model in candidate.model_tiers:
+            return candidate.model_tiers[model], "declared"
+        if candidate.tier is not None and (
+            model == candidate.model or candidate.model is None or not candidate.models
+        ):
+            return candidate.tier, "declared"
+
+    # 2. Detected tier
+    if candidate is not None:
+        if model and model in candidate.detected_model_tiers:
+            return candidate.detected_model_tiers[model], "detected"
+        if candidate.detected_tier is not None and (
+            model == candidate.model or candidate.model is None or not candidate.models
+        ):
+            return candidate.detected_tier, "detected"
+
+    identity_key = EngineIdentity(provider=kind, model=model).key
+    cached = get_detected_tier(identity_key)
+    if cached is not None:
+        return cached, "detected"
+
+    # 3. Guess / name table
     if kind == "claude-code":
         if model == "haiku":
-            return 0
+            return 0, "name-guess"
         if model == "opus":
-            return 2
-        return 1  # sonnet, a pinned name, or no model: medium
+            return 2, "name-guess"
+        if model == "sonnet":
+            return 1, "name-guess"
+        if model:
+            low = any(marker in model.lower() for marker in _EASY_MODELS)
+            high = any(marker in model.lower() for marker in _HARD_MODELS)
+            if high and not low:
+                return 2, "name-guess"
+            if low and not high:
+                return 0, "name-guess"
+            return 1, "name-guess"
+        return 1, "name-guess"
+
     if model:
         low = any(marker in model.lower() for marker in _EASY_MODELS)
         high = any(marker in model.lower() for marker in _HARD_MODELS)
         if high and not low:
-            return 2
+            return 2, "name-guess"
         if low and not high:
-            return 0
-    return 1
+            return 0, "name-guess"
+
+    return None, "none"
+
+
+def _model_tier(
+    kind: str,
+    model: str | None,
+    candidate: Candidate | None = None,
+) -> int | None:
+    """A 0/1/2 tier (easy/medium/hard) or None ('no claim') for a model name (#2126)."""
+    tier, _ = _model_tier_info(kind, model, candidate)
+    return tier
 
 
 def _kept_model(candidate: Candidate, preferred: str | None) -> str | None:
@@ -382,19 +569,38 @@ def _model_for(candidate: Candidate, level: str) -> str | None:
         # A model the owner pinned for this engine (``--agent-model``) wins over the alias.
         return candidate.model or _CLAUDE_MODELS[level]
     if candidate.kind == "opencode":
-        return _opencode_model(candidate.models, level)
+        return _opencode_model(candidate, level)
     return candidate.model
 
 
-def _opencode_model(models: tuple[str, ...], level: str) -> str | None:
-    """The model an opencode dispatch runs: preferred by name, else the first listed."""
+def _opencode_model(
+    candidate: Candidate | Sequence[str],
+    level: str,
+) -> str | None:
+    """The model an opencode dispatch runs: matching the difficulty tier (#2126).
+
+    Returns None when the candidate's models cannot honour the requested effort.
+    """
+    models = candidate.models if isinstance(candidate, Candidate) else tuple(candidate)
+    cand = candidate if isinstance(candidate, Candidate) else None
     if not models:
         return None
-    markers = _EASY_MODELS if level == "easy" else _HARD_MODELS if level == "hard" else ()
-    if markers:
-        for model in models:
-            if any(marker in model.lower() for marker in markers):
-                return model
+
+    target_tier = _LEVEL_TIER[level]
+    for model in models:
+        tier, _ = _model_tier_info("opencode", model, cand)
+        if tier == target_tier:
+            return model
+
+    if level in ("hard", "easy"):
+        return None
+
+    # For medium: if no model claimed tier 1, prefer an unmarked model
+    for model in models:
+        tier, _ = _model_tier_info("opencode", model, cand)
+        if tier is None:
+            return model
+
     return models[0]
 
 
@@ -746,6 +952,25 @@ class RosterHarness:
         candidate = next((item for item in servable if item.id == choice.id), None)
         if candidate is None:
             return await self._fallback_run(envelope)
+        if choice.effort_unmet:
+            logger.info(
+                "roster: dispatch %s requested %s effort but chosen engine %s (model=%s, "
+                "tier_source=%s) cannot honour it; effort unmet",
+                envelope.dispatch_id,
+                envelope.difficulty,
+                engine_of(choice),
+                choice.model,
+                choice.tier_source,
+            )
+        else:
+            logger.info(
+                "roster: dispatch %s engine %s (model=%s, tier_source=%s) chosen for %s effort",
+                envelope.dispatch_id,
+                engine_of(choice),
+                choice.model,
+                choice.tier_source,
+                envelope.difficulty,
+            )
         if envelope.progress is not None:
             envelope.progress.engine = engine_of(choice)
         result = await self._ran(self._harness_for(choice, candidate, envelope), envelope)

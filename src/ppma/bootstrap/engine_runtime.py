@@ -2938,6 +2938,7 @@ class EngineManager:
                     trust=self._trust(config),
                     model=config.get("model"),
                     agent=selected,
+                    tier=config.get("tier"),
                     # A JiuwenSwarm dispatch is one A2A ``SendMessage``, so it runs through its
                     # own harness, rebuilt with the slot's current trust on every read (#807).
                     harness=(
@@ -3434,6 +3435,7 @@ class EngineManager:
                     credential_ref=ref,
                     created_at=now.isoformat(),
                     updated_at=now.isoformat(),
+                    tier=change.tier,
                 )
                 book = self._book.copy()
                 book.items[identity] = record
@@ -3492,6 +3494,7 @@ class EngineManager:
                         "allow_insecure_http": change.allow_insecure_http,
                         "credential_ref": ref,
                         "updated_at": now.isoformat(),
+                        "tier": change.tier,
                     }
                 )
                 book.items[profile_id] = updated
