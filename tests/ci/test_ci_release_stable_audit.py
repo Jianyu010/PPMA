@@ -19,7 +19,9 @@ class FakeGH:
         refs: list[dict[str, object]] | None = None,
         *,
         rounds: list[list[dict[str, object]]] | None = None,
+        page_size: int = 100,
     ) -> None:
+        self.page_size = page_size
         default = refs if refs is not None else [self.tag(REF, A)]
         self.rounds = rounds if rounds is not None else [default]
         self.calls = 0
@@ -37,7 +39,7 @@ class FakeGH:
             self.round += 1
         self.calls += 1
         refs = self.rounds[min(self.round, len(self.rounds) - 1)]
-        chunk = refs[(page - 1) * 100 : page * 100]
+        chunk = refs[(page - 1) * self.page_size : page * self.page_size]
         return [
             {
                 "name": str(ref["ref"]).removeprefix("refs/tags/"),
@@ -206,7 +208,7 @@ def test_more_than_one_thousand_nightly_tags_remain_a_complete_observation() -> 
     result = sample(gh)
     assert result["state"] == "OBSERVED"
     assert result["stable_refs"] == {REF: A}
-    assert gh.calls == 24  # 12 pages, including short tail, in each complete scan
+    assert gh.calls == 26  # 12 data pages + explicit empty page, twice
 
 
 def test_exact_full_page_fetches_next_page_before_claiming_complete() -> None:
@@ -239,5 +241,32 @@ def test_malformed_second_page_blocks() -> None:
 
 
 def test_explicit_page_cap_blocks_instead_of_truncating() -> None:
-    refs = [FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 10001)]
+    refs = [FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 10002)]
     assert sample(FakeGH(refs))["state"] == "BLOCKED"
+
+
+def test_short_page_does_not_end_scan_when_server_clamps_page_size() -> None:
+    refs = [FakeGH.tag(REF, A)]
+    refs.extend(FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 130))
+    gh = FakeGH(refs, page_size=30)
+    result = sample(gh)
+    assert result["state"] == "OBSERVED"
+    assert result["stable_refs"] == {REF: A}
+    assert gh.calls == 12  # five data pages and one empty page, twice
+
+
+def test_unrelated_tag_drift_does_not_block_ppma_stable_audit() -> None:
+    first = [FakeGH.tag(REF, A), FakeGH.tag("refs/tags/unrelated-a", A)]
+    second = [FakeGH.tag(REF, A), FakeGH.tag("refs/tags/unrelated-b", B)]
+    result = sample(FakeGH(rounds=[first, second]))
+    assert result["state"] == "OBSERVED"
+    assert result["stable_refs"] == {REF: A}
+
+
+def test_exactly_ten_thousand_tags_allow_empty_confirmation_page() -> None:
+    refs = [FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 10001)]
+    gh = FakeGH(refs)
+    result = sample(gh)
+    assert result["state"] == "OBSERVED"
+    assert result["stable_refs"] == {}
+    assert gh.calls == 202  # 100 full pages + empty page, twice
