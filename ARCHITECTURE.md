@@ -868,11 +868,15 @@ enforces are:
   execution: a revoked task keeps its Worker's review while its execution, an unfenced attempt or
   its own binding names `starting`/`running`/`waiting`, and is exempt only once nothing says a
   process runs (§11). A binding whose attempt record was not read is not a stop either, for a
-  revoked task as much as for a settled one.
+  revoked task as much as for a settled one. The §11 exemption covers the binding rule only: a
+  revoked task's *unfenced* live attempt beside a final dispatch is reported like any other, since
+  the dispatch may not claim a stop the attempt denies; only a fenced attempt is retained evidence
+  of an older epoch whose dispatch may legitimately have closed (ADR-0044).
 - **A Worker's `running` is a review claim.** It names the dispatch under review, not a live
   process. A Worker still running a dispatch its mission closed has a review owed; while the
   linked attempt may be live, `Recovery.owed_worker_reviews` leaves it to mission recovery instead
-  of settling it.
+  of settling it. The dispatch record's own `mission_task_id` also names that review, so the claim
+  is found where the mission closed a dispatch no attempt read still names.
 - **Absence is not evidence.** A missing or unreadable attempt holds the task it is bound to; a
   missing dispatch record is reported without proving a stop; a dispatch record that cannot be
   read as a `DispatchStatus` is treated exactly like one that is not there; an attempt whose task
@@ -884,9 +888,11 @@ routes where they are: recovery refuses to resume or end it, states the reason i
 that could hide a live attempt — a holding one, an attempt whose task record is missing, or a live
 attempt whose dispatch record cannot be read — also withholds that task's owed START/RESUME, so a
 re-delivery cannot start it. The one intent exempted is the one whose own delivery explains the
-absence (the still-owed start that creates that dispatch record); every other start of the task is
-withheld. Recovery never invents a stop, a liveness time or a reconcile result from a record set
-that contradicts itself.
+absence (the still-owed start that creates that dispatch record), and only while that is the sole
+reason the task withholds starts: a task that still holds keeps every start. A start a restart
+blocked for this cause is re-armed once nothing withholds it any more, so repairing the records
+lifts the hold instead of stranding the mission; a deadline refusal is never lifted. Recovery never
+invents a stop, a liveness time or a reconcile result from a record set that contradicts itself.
 
 ### Storage — `src/ppma/storage/` (Built)
 
