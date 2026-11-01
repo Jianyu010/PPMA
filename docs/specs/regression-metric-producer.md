@@ -33,7 +33,10 @@ discarded retry=1 rows and could publish a deceptively cheap green cohort. It
 now refuses the entire run, including a retry that reports PASS, until #2052's
 trusted ledger can account for every retry/failure/repair attempt without
 changing the three-repeat sample count. Non-integer retry markers (including
-bools and floats) are also refused. This is an offline refusal mechanism, not
+bools and floats) are also refused. This check runs on **all case rows**, including
+probation, quarantined and retired cases before they are excluded from the
+baseline; otherwise an excluded case's paid retry could be silently omitted.
+Non-active cases with zero attempts remain excluded without inventing usage. This is an offline refusal mechanism, not
 real physical cost evidence or a new release gate.
 
 The producer publishes `run.json` **atomically and create-only**: it writes a
