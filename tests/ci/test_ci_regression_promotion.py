@@ -66,7 +66,12 @@ def fixture() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
                     "output_tokens": 300,
                     "cost_usd": 3.0,
                 },
-                "metrics": {"cost_usd": 3.0, "accuracy_score": 0.99},
+                "metrics": {
+                    "cost_usd": 3.0,
+                    "accuracy_score": 0.99,
+                    "input_tokens": 300,
+                    "output_tokens": 300,
+                },
             }
         },
     }
@@ -74,7 +79,17 @@ def fixture() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         "source": {**source, "sha": OLD_SHA, "run_id": 4, "artifact_id": 50},
         "state": "CONFIRMED",
         "cohort_count": 6,
-        "cases": {CASE: {"pins": PINS, "metrics": {"cost_usd": 3.0, "accuracy_score": 0.99}}},
+        "cases": {
+            CASE: {
+                "pins": PINS,
+                "metrics": {
+                    "cost_usd": 3.0,
+                    "accuracy_score": 0.99,
+                    "input_tokens": 300,
+                    "output_tokens": 300,
+                },
+            }
+        },
     }
     required = {
         CASE: {
@@ -122,6 +137,22 @@ def test_complete_synthetic_proof_is_not_release_authorization() -> None:
     assert result["promotion_authorized"] is False
     assert result["legacy_checkpoint"] == "UNCHANGED"
     assert result["rollout"] == "REPORT_ONLY"
+
+
+@pytest.mark.parametrize("token_name", ["input_tokens", "output_tokens"])
+@pytest.mark.parametrize("missing_from", ["candidate", "reference", "both"])
+def test_missing_token_pair_cannot_bypass_completeness_review(
+    token_name: str, missing_from: str
+) -> None:
+    required, measurement, reference = fixture()
+    if missing_from in ("candidate", "both"):
+        measurement["cases"][CASE]["metrics"].pop(token_name)
+    if missing_from in ("reference", "both"):
+        reference["cases"][CASE]["metrics"].pop(token_name)
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "missing_metric"
+    assert result["promotion_authorized"] is False
 
 
 def test_no_independent_authenticator_never_accepts_a_self_claim() -> None:
@@ -407,7 +438,7 @@ def test_sharp_token_drop_requires_completeness_review(name: str, tokens: int, w
 
 def test_unpaired_token_metric_is_not_silently_ignored() -> None:
     required, measurement, reference = fixture()
-    measurement["cases"][CASE]["metrics"]["output_tokens"] = 300
+    reference["cases"][CASE]["metrics"].pop("output_tokens")
     result = evaluate(required, measurement, reference, authenticate=lambda _: True)
     assert result["complete_cadence"] == "BLOCKED"
     assert result["reason"] == "missing_metric"
