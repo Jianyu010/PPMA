@@ -3,11 +3,13 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from ppma.api.inbox_delivery import DELIVER, LIST, InboxDelivery
-from ppma.common.delivery import DeliveryReceipt, DeliveryRequest
+from ppma.common.delivery import DeliveryReceipt, DeliveryRequest, Withheld
+from ppma.core.delivery import PromotionState
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma_contracts.envelope import Message
@@ -16,7 +18,99 @@ from ppma_contracts.standard import CommandOutcomePayload, OutcomeStatus
 from tests.api import helpers
 from tests.api import system_helpers as v0
 from tests.api.test_inbox import NOTES, _agent, _feed, _outcomes
-from tests.runtime.test_outbound import _BASE, _DISPATCH, _SPACE, _TARGET, _Wired
+from tests.runtime.test_outbound import _BASE, _DISPATCH, _SPACE, _TARGET, _Target, _Wired
+
+_DRAFT = Withheld(kind="draft", url="https://github.com/owner/repo/pull/7")
+
+
+async def _delivery_cards(wired: _Wired) -> list[dict[str, Any]]:
+    """The Feed's cards for one wired service's committed records, with no inbox around them."""
+
+    async def report(_command: Message, _outcome: CommandOutcomePayload) -> None:
+        raise AssertionError("listing deliveries never reports an outcome")
+
+    return await InboxDelivery(wired.service, _SPACE, report).items()
+
+
+@pytest.mark.anyio
+async def test_a_withheld_publication_waits_for_the_owner_in_the_feed() -> None:
+    """Policy ``ask`` records ``pending``: the card says so, and names what would activate it."""
+    wired = _Wired(target=_Target(withheld=_DRAFT))
+    record = await wired.request()
+    assert record.promotion is PromotionState.PENDING
+
+    assert await _delivery_cards(wired) == [
+        {
+            "id": "delivery." + record.delivery_id,
+            "kind": "notification",
+            "app": "inbox",
+            "tool": DELIVER,
+            "decision_id": record.decision_id,
+            "created_at": record.updated_at.isoformat(),
+            "status": "pending",
+            "severity": "info",
+            "title": "Publication waiting for you",
+            "body": record.url,
+            "delivery_url": record.url,
+            "delivery_id": record.delivery_id,
+            "target": _TARGET,
+            "promotion": "pending",
+            "promotion_kind": "draft",
+            "options": None,
+            "allow_free_text": False,
+            "link": None,
+            "answer": None,
+        }
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_withheld_publication_names_the_artifact_the_target_withheld() -> None:
+    """The receipt URL may name something else (ADR-0053 §1): the card shows what would be live."""
+    withheld = Withheld(kind="draft", url="https://github.com/owner/repo/pull/9")
+    wired = _Wired(target=_Target(withheld=withheld))
+    wired.target.receipt = DeliveryReceipt(
+        ok=True, url="https://github.com/owner/repo/commit/" + "b" * 40, commit="b" * 40
+    )
+    record = await wired.request()
+    assert record.url != withheld.url, "this target names the publication by its own URL"
+    assert record.promotion is PromotionState.PENDING
+
+    (card,) = await _delivery_cards(wired)
+    assert card["body"] == withheld.url, "the owner can read what they are asked to activate"
+    assert card["delivery_url"] == withheld.url
+    assert card["severity"] == "info"
+
+
+@pytest.mark.anyio
+async def test_a_settled_publication_reads_delivered_as_before() -> None:
+    """Nothing is waiting on a target that published active: the card keeps its old shape."""
+    wired = _Wired()
+    record = await wired.request()
+
+    (card,) = await _delivery_cards(wired)
+    assert card["status"] == "delivered"
+    assert card["title"] == "Mission publication"
+    assert card["body"] == record.url
+    assert card["promotion"] == "none"
+    assert card["delivery_id"] == record.delivery_id
+    assert card["delivery_url"] == record.url
+
+
+@pytest.mark.anyio
+async def test_a_failed_activation_is_shown_with_its_reason() -> None:
+    """A refusal is not hidden behind the pull-request URL the delivery already has."""
+    wired = _Wired(target=_Target(withheld=_DRAFT))
+    wired.target.promotion_error = RuntimeError("the pull request is locked")
+    record = await wired.request()
+    failed = await wired.service.promote(_SPACE, record.delivery_id)
+    assert failed.promotion is PromotionState.FAILED
+
+    (card,) = await _delivery_cards(wired)
+    assert card["status"] == "delivered", "nothing waits for the owner any more"
+    assert card["promotion"] == "failed"
+    assert "the pull request is locked" in card["body"]
+    assert card["delivery_url"] == record.url, "where the publication is stays readable"
 
 
 @pytest.mark.anyio
