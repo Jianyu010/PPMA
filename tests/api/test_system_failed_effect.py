@@ -128,5 +128,43 @@ async def test_a_failed_user_chosen_command_is_told_and_an_unchosen_one_is_not(
         assert [m.payload["title"] for m in notices] == [FAILED_EFFECT_TITLE]
 
 
+@pytest.mark.anyio
+async def test_failed_decide_on_outcome_wake_still_delivers_failure_notice(
+    tmp_path: Path,
+) -> None:
+    calls: list[AskRequest] = []
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        calls.append(request)
+        about = v0.external_ids(request)[:1]
+        if len(calls) == 1:
+            return v0.decide([_ask(about)], review="Ask the user.")
+        if len(calls) == 2:
+            return v0.decide([_effect(about)], review="Act on the answer.")
+        raise RuntimeError("decide ask failed: time budget exceeded")
+
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: decide}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Tennis"}))
+        ask = await v0.wait_for(lambda: _first_of(app, UI_ASK))
+        await v0.post(app, v0.outcome(ask, result={"answer": "Yes, clear it"}))
+        first = await v0.wait_for(lambda: _first_of(app, ADD_BLOCK))
+        assert await app.state.runtime.settle(10.0)
+
+        await v0.post(
+            app,
+            v0.outcome(first, status="failed", result={"error": "the calendar refused it"}),
+        )
+        await v0.wait_for(lambda: len(calls) >= 3)
+        await v0.wait_for(lambda: _notices(app))
+        assert await app.state.runtime.settle(10.0)
+        (notice,) = await _notices(app)
+        assert notice.target == "notes"
+        assert notice.payload["title"] == FAILED_EFFECT_TITLE
+        assert "Yes, clear it" in notice.payload["body"]
+        assert "did not confirm the change you chose" in notice.payload["body"]
+
+
 async def _blocks(app: Any, count: int) -> bool:
     return len(await v0.ledger_of_type(app, ADD_BLOCK)) >= count
