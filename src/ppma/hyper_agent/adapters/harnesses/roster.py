@@ -544,8 +544,6 @@ def _model_tier_info(
 
     identity_key = EngineIdentity(provider=kind, model=model).key
     cached = get_detected_tier(identity_key)
-    if cached is None and model:
-        cached = get_detected_tier(EngineIdentity(provider="ollama", model=model).key)
     if cached is not None:
         return cached, "detected"
 

@@ -756,3 +756,4 @@ def test_f7_models_and_read_media_record_detected_tier() -> None:
     )
     runtime_show.read_media("llama3:70b")
     assert get_detected_tier(EngineIdentity(provider="ollama", model="llama3:70b")) == 2
+    clear_detected_tiers()

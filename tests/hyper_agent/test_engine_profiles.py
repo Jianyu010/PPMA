@@ -1892,3 +1892,26 @@ def test_f16_invalid_stored_tier_ignored_without_aborting_slot_load(tmp_path: Pa
     assert views["main"].model == "model-1"
     assert views["system1"].tier is None
     assert views["system1"].model == "model-2"
+
+
+def test_f17_dispatch_base_populates_detected_tier_from_cache(tmp_path: Path) -> None:
+    """Finding F17: _dispatch_base populates detected_tier from detected cache."""
+    from ppma.hyper_agent.adapters.harnesses.roster import (
+        clear_detected_tiers,
+        record_detected_tier,
+    )
+    from ppma.hyper_agent.ports.types import EngineIdentity
+
+    clear_detected_tiers()
+    try:
+        record_detected_tier(EngineIdentity(provider="ollama", model="qwen2.5:72b"), 2)
+        instance = manager(tmp_path, MemorySecrets())
+        instance.update(
+            "main",
+            EngineUpdate(kind="openai", base_url="https://one.test/v1", model="qwen2.5:72b"),
+        )
+        candidates = instance._dispatch_base()
+        main_cand = next(c for c in candidates if c.id == "main")
+        assert main_cand.detected_tier == 2
+    finally:
+        clear_detected_tiers()

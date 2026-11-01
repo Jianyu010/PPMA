@@ -1271,6 +1271,7 @@ def test_model_tier_precedence_matrix(
     expected_tier: int | None,
     expected_source: str,
 ) -> None:
+    clear_detected_tiers()
     candidate = _cli(
         "opencode",
         tier=declared,
@@ -1564,25 +1565,21 @@ def test_f15_opencode_pinned_model_preferred_over_tier_scan() -> None:
     assert roster._opencode_model(cand, "hard") == "vendor/alpha"
 
 
-def test_f17_detected_tier_local_fallback_and_end_to_end_choose() -> None:
-    """Finding F17: Detected tier recorded under 'ollama' is resolved by choose()."""
-    clear_detected_tiers()
-    try:
-        record_detected_tier(EngineIdentity(provider="ollama", model="qwen2.5:72b"), 2)
-        cand = Candidate(
-            id="main",
-            kind="openai",
-            available=True,
-            checked_in=True,
-            workspace=False,
-            trust=LOCAL,
-            model="qwen2.5:72b",
-            agent=RecordingAgent("main"),
-        )
-        choice = choose([cand], "hard", frozenset())
-        assert choice is not None
-        assert choice.id == "main"
-        assert choice.tier_source == "detected"
-        assert choice.effort_unmet is False
-    finally:
-        clear_detected_tiers()
+def test_f17_detected_tier_honored_by_choose() -> None:
+    """Finding F17: Candidate with detected_tier is honored end-to-end by choose()."""
+    cand = Candidate(
+        id="main",
+        kind="openai",
+        available=True,
+        checked_in=True,
+        workspace=False,
+        trust=LOCAL,
+        model="qwen2.5:72b",
+        detected_tier=2,
+        agent=RecordingAgent("main"),
+    )
+    choice = choose([cand], "hard", frozenset())
+    assert choice is not None
+    assert choice.id == "main"
+    assert choice.tier_source == "detected"
+    assert choice.effort_unmet is False
