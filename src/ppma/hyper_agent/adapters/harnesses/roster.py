@@ -177,6 +177,7 @@ class Choice:
     """True when the chosen engine/model could not honour the requested difficulty (#2126)."""
 
 
+_MAX_DETECTED_TIERS = 100
 _DETECTED_TIERS: dict[str, int] = {}
 """Runtime-detected tiers keyed by EngineIdentity.key, ensuring model swaps re-detect (#2126)."""
 
@@ -185,6 +186,10 @@ def record_detected_tier(identity: EngineIdentity | str, tier: int | None) -> No
     """Record a detected tier for an engine identity."""
     key = identity.key if isinstance(identity, EngineIdentity) else identity
     if tier is not None:
+        if len(_DETECTED_TIERS) >= _MAX_DETECTED_TIERS and key not in _DETECTED_TIERS:
+            # Evict oldest entry to prevent unbounded memory growth (#2126 F8)
+            first_key = next(iter(_DETECTED_TIERS))
+            _DETECTED_TIERS.pop(first_key, None)
         _DETECTED_TIERS[key] = tier
     else:
         _DETECTED_TIERS.pop(key, None)
@@ -194,6 +199,11 @@ def get_detected_tier(identity: EngineIdentity | str) -> int | None:
     """Retrieve a previously detected tier for an engine identity."""
     key = identity.key if isinstance(identity, EngineIdentity) else identity
     return _DETECTED_TIERS.get(key)
+
+
+def clear_detected_tiers() -> None:
+    """Clear all detected tier entries (for testing and catalog resets, #2126 F8)."""
+    _DETECTED_TIERS.clear()
 
 
 def parse_parameter_tier(parameter_size: str | int | float | None) -> int | None:
@@ -361,20 +371,27 @@ def choose(
         effort=_EFFORT[level],
         trust_generation=picked.trust.generation,
         tier_source=tier_source if model is not None else None,
-        effort_unmet=_is_effort_unmet(level, model, tier),
+        effort_unmet=_is_effort_unmet(level, model, tier, picked),
     )
 
 
-def _is_effort_unmet(level: str, model: str | None, tier: int | None) -> bool:
+def _is_effort_unmet(
+    level: str,
+    model: str | None,
+    tier: int | None,
+    candidate: Candidate | None = None,
+) -> bool:
     """Whether the chosen model fails to honour the requested effort (#2126)."""
-    if model is None:
+    # A candidate with listed models whose selection found none is an effort failure (#2126 F5)
+    if model is None and candidate is not None and bool(candidate.models):
         return True
     if level == "hard":
         return tier is None or tier < 2
     if level == "medium":
         return tier is not None and tier < 1
     if level == "easy":
-        return tier is not None and tier > 0
+        # A stronger model honours low effort; only a selection failure is unmet (#2126 F2).
+        return False
     return False
 
 
@@ -410,7 +427,7 @@ def _preferred(
             effort=_EFFORT[level],
             trust_generation=candidate.trust.generation,
             tier_source=tier_source if model is not None else None,
-            effort_unmet=_is_effort_unmet(level, model, tier),
+            effort_unmet=_is_effort_unmet(level, model, tier, candidate),
         )
     return None
 
@@ -587,6 +604,7 @@ def _opencode_model(
         return None
 
     target_tier = _LEVEL_TIER[level]
+    # 1. Exact tier match
     for model in models:
         tier, _ = _model_tier_info("opencode", model, cand)
         if tier == target_tier:
@@ -595,13 +613,21 @@ def _opencode_model(
     if level in ("hard", "easy"):
         return None
 
-    # For medium: if no model claimed tier 1, prefer an unmarked model
+    # For medium: if no model claimed tier 1:
+    # 2. Prefer an unmarked model (no claim)
     for model in models:
         tier, _ = _model_tier_info("opencode", model, cand)
         if tier is None:
             return model
 
-    return models[0]
+    # 3. Prefer a capable model with tier >= 1 (e.g. tier 2 pro, #2126 F4)
+    for model in models:
+        tier, _ = _model_tier_info("opencode", model, cand)
+        if tier is not None and tier >= 1:
+            return model
+
+    # If only tier 0 models are present, medium cannot be honoured
+    return None
 
 
 def engine_of(choice: Choice) -> str:

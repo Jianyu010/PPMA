@@ -100,7 +100,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     LazyA2AHttpTransport,
     fetch_agent_card,
 )
-from ppma.hyper_agent.adapters.harnesses.roster import Candidate
+from ppma.hyper_agent.adapters.harnesses.roster import Candidate, get_detected_tier
 from ppma.hyper_agent.adapters.local.catalog import (
     MEMORY_HEADROOM,
     SHORT_DISK,
@@ -181,6 +181,7 @@ from ppma.hyper_agent.ports.settings import (
 )
 from ppma.hyper_agent.ports.tasks import check_route_key
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
+from ppma.hyper_agent.ports.types import EngineIdentity
 from ppma.runtime.local_install import InstallJobs
 from ppma.runtime.local_install_runner import InstallRunner, digest_key, tag_key
 from ppma_contracts.ids import new_ulid
@@ -1021,10 +1022,15 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
         if value.kind == "codex":
             # A codex Core ask resumes its task's session unless the owner chose fresh (#1199).
             return _priced(
-                {"kind": "codex", "model": model or None, "session": value.session or "same"},
+                {
+                    "kind": "codex",
+                    "model": model or None,
+                    "session": value.session or "same",
+                    "tier": value.tier,
+                },
                 prices,
             )
-        return _priced({"kind": value.kind, "model": model or None}, prices)
+        return _priced({"kind": value.kind, "model": model or None, "tier": value.tier}, prices)
     if value.kind == JIUWENSWARM_KIND:
         # A delegated agent names its own model, so the owner may leave that blank; what is
         # mandatory is the endpoint the owner pinned and the attestation of how it runs (#807).
@@ -1040,6 +1046,7 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
                 "kind": JIUWENSWARM_KIND,
                 "base_url": _a2a_url(value.base_url, allow_insecure_http=value.allow_insecure_http),
                 "model": value.model.strip() if value.model and value.model.strip() else None,
+                "tier": value.tier,
                 "allow_insecure_http": value.allow_insecure_http,
                 "a2a_attested": True,
             },
@@ -1052,6 +1059,7 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
             "kind": "openai",
             "base_url": _url(value.base_url, allow_insecure_http=value.allow_insecure_http),
             "model": value.model.strip(),
+            "tier": value.tier,
             "allow_insecure_http": value.allow_insecure_http,
         },
         prices,
@@ -1829,6 +1837,7 @@ class EngineManager:
             kind=current["kind"],
             base_url=current.get("base_url"),
             model=current.get("model"),
+            tier=current.get("tier"),
             prices=_stored_prices(current.get("prices")),
             has_api_key=self._has_key[slot] and current["kind"] in KEYED_KINDS,
             allow_insecure_http=current.get("allow_insecure_http", False),
@@ -2017,11 +2026,23 @@ class EngineManager:
         # model bound now — which may be the one installed before it.
         installed = self._installed()
         bound = self._bound_install()
+        model = binding.get("model")
+        tier = (
+            get_detected_tier(
+                EngineIdentity(
+                    provider=str(binding.get("provider") or LOCAL_PROVIDER),
+                    model=model,
+                )
+            )
+            if model
+            else None
+        )
         return LocalEngineView(
             deployment_mode=self._local_mode,
             provider=str(binding.get("provider") or LOCAL_PROVIDER),
             base_url=binding.get("base_url"),
-            model=binding.get("model"),
+            model=model,
+            tier=tier,
             status=self._local_status,
             detail=self._local_detail,
             trust=self._local_trust.level.value,
@@ -2921,6 +2942,7 @@ class EngineManager:
                         if config is not None and kind != "claude-code"
                         else None,
                     ),
+                    tier=config.get("tier") if config is not None else None,
                 )
             )
         for slot in SLOTS:
@@ -3408,6 +3430,7 @@ class EngineManager:
                         "name": name_key(name),
                         "base_url": base_url,
                         "model": model,
+                        "tier": change.tier,
                         "allow_insecure_http": change.allow_insecure_http,
                         "credential": self._credential_shape(change.credential),
                     }
@@ -3494,7 +3517,7 @@ class EngineManager:
                         "allow_insecure_http": change.allow_insecure_http,
                         "credential_ref": ref,
                         "updated_at": now.isoformat(),
-                        "tier": change.tier,
+                        "tier": change.tier if "tier" in change.model_fields_set else record.tier,
                     }
                 )
                 book.items[profile_id] = updated
@@ -3614,6 +3637,7 @@ class EngineManager:
                         kind="openai",
                         base_url=record.base_url,
                         model=record.model,
+                        tier=record.tier,
                         allow_insecure_http=record.allow_insecure_http,
                     ),
                 )

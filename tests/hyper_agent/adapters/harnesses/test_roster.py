@@ -22,6 +22,7 @@ from ppma.hyper_agent.adapters.harnesses.roster import (
     _model_tier_info,
     _preferred,
     choose,
+    clear_detected_tiers,
     engine_of,
     get_detected_tier,
     parse_parameter_tier,
@@ -1415,3 +1416,59 @@ async def test_roster_harness_logs_tier_source_and_effort_unmet(
     assert result.outcome is DispatchOutcome.COMPLETED
     assert any("effort unmet" in record.message for record in caplog.records)
     assert any("tier_source=none" in record.message for record in caplog.records)
+
+
+def test_f2_effort_unmet_false_for_easy_with_stronger_model() -> None:
+    """Finding F2: A stronger model honours low effort without unmet flag."""
+    choice2 = choose([_openai("s1", model="model-pro", tier=2)], "easy", frozenset())
+    assert choice2 is not None
+    assert choice2.effort_unmet is False
+
+    choice1 = choose([_openai("s1", model="model-mid", tier=1)], "easy", frozenset())
+    assert choice1 is not None
+    assert choice1.effort_unmet is False
+
+
+def test_f4_opencode_medium_prefers_capable_model_over_models_0() -> None:
+    """Finding F4: opencode medium does not pick models[0] when later models are capable."""
+    cand = _cli(
+        "opencode",
+        models=("vendor/mini", "vendor/pro"),
+        model_tiers={"vendor/mini": 0, "vendor/pro": 2},
+    )
+    assert _model_for(cand, "medium") == "vendor/pro"
+    choice = choose([cand], "medium", frozenset())
+    assert choice is not None
+    assert choice.model == "vendor/pro"
+    assert choice.effort_unmet is False
+
+    cand_small_only = _cli(
+        "opencode",
+        models=("vendor/mini-1", "vendor/mini-2"),
+        model_tiers={"vendor/mini-1": 0, "vendor/mini-2": 0},
+    )
+    assert _model_for(cand_small_only, "medium") is None
+    choice_small = choose([cand_small_only], "medium", frozenset())
+    assert choice_small is not None
+    assert choice_small.model is None
+    assert choice_small.effort_unmet is True
+
+
+def test_f5_codex_cli_without_pinned_model_does_not_fail_effort() -> None:
+    """Finding F5: codex CLI without pinned model does not falsely report effort unmet."""
+    cand = _cli("codex", model=None)
+    choice = choose([cand], "easy", frozenset())
+    assert choice is not None
+    assert choice.effort_unmet is False
+
+
+def test_f8_detected_tiers_cache_bounding_and_clear() -> None:
+    """Finding F8: _DETECTED_TIERS is bounded and evicts oldest, clear_detected_tiers resets."""
+    clear_detected_tiers()
+    for i in range(120):
+        record_detected_tier(f"test-engine-{i}", i % 3)
+    assert len(roster._DETECTED_TIERS) <= roster._MAX_DETECTED_TIERS
+    assert get_detected_tier("test-engine-0") is None  # Evicted
+    assert get_detected_tier("test-engine-119") is not None  # Retained
+    clear_detected_tiers()
+    assert len(roster._DETECTED_TIERS) == 0

@@ -714,3 +714,45 @@ def test_the_client_never_consults_an_environment_proxy() -> None:
     assert "ProxyHandler" not in source
     assert "getproxies" not in source
     assert "http.client.HTTPConnection(" in source
+
+
+def test_f7_models_and_read_media_record_detected_tier() -> None:
+    from ppma.hyper_agent.adapters.harnesses.roster import (
+        clear_detected_tiers,
+        get_detected_tier,
+    )
+    from ppma.hyper_agent.ports.types import EngineIdentity
+
+    clear_detected_tiers()
+    runtime, _ = _runtime(
+        FakeResponse(
+            body=json.dumps(
+                {
+                    "models": [
+                        {
+                            "model": "qwen2.5-coder:32b",
+                            "digest": "sha256:123456789012",
+                            "size": 1000,
+                            "details": {"parameter_size": "32B"},
+                        }
+                    ]
+                }
+            ).encode("utf-8")
+        )
+    )
+    models = runtime.models()
+    assert len(models) == 1
+    assert get_detected_tier(EngineIdentity(provider="ollama", model="qwen2.5-coder:32b")) == 1
+
+    runtime_show, _ = _runtime(
+        FakeResponse(
+            body=json.dumps(
+                {
+                    "capabilities": ["completion"],
+                    "details": {"parameter_size": "70B"},
+                }
+            ).encode("utf-8")
+        )
+    )
+    runtime_show.read_media("llama3:70b")
+    assert get_detected_tier(EngineIdentity(provider="ollama", model="llama3:70b")) == 2

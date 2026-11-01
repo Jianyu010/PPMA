@@ -98,12 +98,14 @@ def create(
     base_url: str = "https://one.test/v1",
     model: str = "model-a",
     credential: Any = None,
+    tier: int | None = None,
 ) -> ProfileCreate:
     return ProfileCreate(
         name=name,
         base_url=base_url,
         model=model,
         credential=credential if credential is not None else provided("key-1"),
+        tier=tier,
     )
 
 
@@ -1737,3 +1739,85 @@ def test_f46_a_save_on_a_file_that_did_not_load_is_a_503_on_the_route(tmp_path: 
     assert response.status_code == 503, response.text
     assert "could not be read" in response.json()["detail"]
     assert path.read_text(encoding="utf-8") == "{not json at all"
+
+
+def test_f1_tier_wired_end_to_end_through_engine_manager(tmp_path: Path) -> None:
+    """Finding F1: Declared tier flows through EngineUpdate, activate, and _dispatch_base."""
+    instance = manager(tmp_path, MemorySecrets())
+    view = instance.create_profile(create("Fast", tier=2))
+    assert view.tier == 2
+
+    # Activate profile onto main slot
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=view.id,
+            expected_profile_revision=view.revision,
+            expected_slot_revision=0,
+        ),
+    )
+    assert instance._view("main").tier == 2
+    cand = next(c for c in instance._dispatch_base() if c.id == "main")
+    assert cand.tier == 2
+
+    # Direct slot update with tier
+    instance.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://one.test/v1",
+            model="model-b",
+            tier=1,
+        ),
+    )
+    assert instance._view("main").tier == 1
+    cand = next(c for c in instance._dispatch_base() if c.id == "main")
+    assert cand.tier == 1
+
+
+def test_f3_update_profile_preserves_tier_when_omitted(tmp_path: Path) -> None:
+    """Finding F3: Updating a profile preserves record.tier when change.tier is omitted."""
+    instance = manager(tmp_path, MemorySecrets())
+    view = instance.create_profile(create("WithTier", tier=2))
+    assert view.tier == 2
+
+    # ProfileUpdate omitting tier (tier not in model_fields_set) preserves tier=2
+    updated = instance.update_profile(
+        view.id,
+        ProfileUpdate(
+            base_url="https://two.test/v1",
+            model="model-2",
+            credential=provided("key-2"),
+            expected_revision=view.revision,
+        ),
+    )
+    assert updated.tier == 2
+
+    # Explicit null tier clears it
+    cleared = instance.update_profile(
+        view.id,
+        ProfileUpdate(
+            base_url="https://two.test/v1",
+            model="model-2",
+            credential=provided("key-2"),
+            expected_revision=updated.revision,
+            tier=None,
+        ),
+    )
+    assert cleared.tier is None
+
+
+def test_f6_create_profile_fingerprint_includes_tier(tmp_path: Path) -> None:
+    """Finding F6: create_profile idempotency fingerprint includes tier."""
+    instance = manager(tmp_path, MemorySecrets())
+    key = "idem-tier-test"
+    v1 = instance.create_profile(create("Conn", tier=1), idempotency_key=key)
+    assert v1.tier == 1
+
+    # Same key with identical content replays cleanly
+    replay = instance.create_profile(create("Conn", tier=1), idempotency_key=key)
+    assert replay.id == v1.id
+
+    # Same key with different tier raises conflict
+    with pytest.raises(ProfileConflict):
+        instance.create_profile(create("Conn", tier=2), idempotency_key=key)
