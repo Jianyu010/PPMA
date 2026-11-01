@@ -80,6 +80,31 @@ def test_a_blank_environment_value_falls_through_to_the_saved_budget() -> None:
     assert seen == {"PPMA_MISSION_SECONDS": "1200"}
 
 
+def test_a_blank_variable_of_any_spelling_leaves_the_child_environment() -> None:
+    """Review F4: on Windows `process.env` finds any spelling; the copy is cleaned by spelling."""
+    insensitive = (
+        "const insensitive = (source) => new Proxy(source, {get(target, property) {"
+        "if (typeof property !== 'string' || Reflect.has(target, property)) "
+        "return Reflect.get(target, property);"
+        "const found = Object.keys(target).find("
+        "(name) => name.toUpperCase() === property.toUpperCase());"
+        "return found === undefined ? undefined : Reflect.get(target, found);}});"
+    )
+    seen = _node(
+        insensitive + " Object.defineProperty(process, 'platform', {value:'win32'}); "
+        "console.log(JSON.stringify(missionEnv({mission_code: true, mission_seconds: 900}, "
+        "insensitive({ppma_mission_code: '', ppma_mission_seconds: ' '}))));"
+    )
+    assert seen == {"PPMA_MISSION_CODE": "on", "PPMA_MISSION_SECONDS": "900"}
+
+
+def test_a_blank_variable_is_stripped_without_a_saved_setting_too() -> None:
+    """Review F4: a blank `PPMA_MISSION_CODE` the desktop leaves alone makes the backend refuse."""
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({}, {PPMA_MISSION_CODE: '', PATH: 'existing'})));"
+    ) == {"PATH": "existing"}
+
+
 def test_a_blank_code_override_falls_through_to_the_saved_setting() -> None:
     """Review F3: the blank rule is not the wall clock's own — every mission setting reads it."""
     assert _node(
