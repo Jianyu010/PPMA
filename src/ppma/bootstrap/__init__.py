@@ -302,6 +302,7 @@ def _wire(
     engine_ready: Callable[[], bool] | None = None,
     missions_inbox: MissionInbox | None = None,
     mission_repos: Mapping[str, Path] | None = None,
+    mission_budget: int | None = None,
     profiling: ProfilingWiring = NO_PROFILING,
     extra_close: tuple[Callable[[], Awaitable[None]], ...] = (),
     join_outcome: OutcomeJoin | None = None,
@@ -326,6 +327,10 @@ def _wire(
     menu_reading = surface_menu_enabled(os.environ)
     repositories = approved_repositories(os.environ) if mission_repos is None else mission_repos
     code_missions = mission_code_enabled(os.environ)
+    # #2239: a bad value refuses here, before any store is opened (review F2).
+    configured_mission_seconds = (
+        mission_seconds(os.environ) if mission_budget is None else mission_budget
+    )
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
     # The authorized-boundary capability (§12.3): the SQLite state store reads the ledger's head
@@ -392,7 +397,7 @@ def _wire(
         cache_price_ratio=cache_price_ratio(os.environ),
         rotation_grace=rotation_grace(os.environ),
         # #2239: the mission wall clock is a setting, and difficulty sizes it.
-        mission_seconds=mission_seconds(os.environ),
+        mission_seconds=configured_mission_seconds,
         missions_enabled=managed_missions,
         # #1767: off unless the owner opted in; off is today's decide ask, slice included.
         menu_reading=menu_reading,
@@ -779,6 +784,9 @@ def build(
             raise ValueError("fake_script applies to the fake profile's fake agent only")
         if inference == "replay":
             raise ValueError("replay inference never asks the fake agent; no fake_script applies")
+    # #2239: read the mission wall clock with the other settings, before the cassette, the
+    # data directory or any store is opened (review F2).
+    mission_budget = mission_seconds(os.environ)
     live = agent == "configured" or is_live(agent, inference)
 
     plugin_files = list(load_plugin_dir(plugins)) if plugins is not None else []
@@ -1132,6 +1140,7 @@ def build(
         engine_ready=(lambda: _engine_ready(manager)) if manager else None,
         missions_inbox=missions_inbox,
         mission_repos=repositories,
+        mission_budget=mission_budget,
         profiling=wiring,
         # The money ledger (#157) and the shadow record log (#160) close with the stores.
         extra_close=(

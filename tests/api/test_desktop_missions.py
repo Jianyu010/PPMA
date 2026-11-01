@@ -62,6 +62,24 @@ def test_a_saved_mission_budget_reaches_the_backend() -> None:
     ) == {"PPMA_MISSION_SECONDS": "900"}
 
 
+def test_a_blank_environment_value_falls_through_to_the_saved_budget() -> None:
+    """Review F1: a blank variable is unset, exactly as the backend reads it."""
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, "
+        "{PPMA_MISSION_SECONDS: ''})));"
+    ) == {"PPMA_MISSION_SECONDS": "1200"}
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, "
+        "{PPMA_MISSION_SECONDS: '  '})));"
+    ) == {"PPMA_MISSION_SECONDS": "1200"}
+    seen = _node(
+        "Object.defineProperty(process, 'platform', {value:'win32'}); "
+        "console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, "
+        "{ppma_mission_seconds:' '})));"
+    )
+    assert seen == {"PPMA_MISSION_SECONDS": "1200"}
+
+
 @pytest.mark.parametrize(
     "config",
     [
