@@ -139,7 +139,6 @@ def test_complete_synthetic_proof_is_not_release_authorization() -> None:
     assert result["rollout"] == "REPORT_ONLY"
 
 
-
 @pytest.mark.parametrize("token_name", ["input_tokens", "output_tokens"])
 @pytest.mark.parametrize("missing_from", ["candidate", "reference", "both"])
 def test_missing_token_pair_cannot_bypass_completeness_review(
