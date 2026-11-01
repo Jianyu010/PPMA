@@ -941,6 +941,41 @@ def test_a_missing_promotion_file_is_nothing_configured(tmp_path: Path) -> None:
     assert delivery_promotion({}, tmp_path / "absent.json") == {}
 
 
+def test_the_environment_refuses_a_selector_it_names_twice(tmp_path: Path) -> None:
+    """An appended entry must not silently decide activation by its position (F3)."""
+    from ppma.bootstrap.wiring import delivery_promotion
+
+    with pytest.raises(ValueError, match="names github twice"):
+        delivery_promotion(
+            {"PPMA_DELIVERY_PROMOTION": "github=ask,github=auto"}, tmp_path / "promotion.json"
+        )
+
+
+def test_a_policy_reads_in_any_case_wherever_it_is_written(tmp_path: Path) -> None:
+    """The file and the variable are one setting, so neither may be stricter (F4)."""
+    from ppma.bootstrap.wiring import delivery_promotion
+    from ppma.common.delivery import PromotionPolicy
+
+    saved = _saved_promotion(tmp_path, {"github": "AUTO", "mail": "Never"})
+
+    assert delivery_promotion({"PPMA_DELIVERY_PROMOTION": "github=ASK"}, saved) == {
+        "github": PromotionPolicy.ASK,
+        "mail": PromotionPolicy.NEVER,
+    }
+
+
+def test_a_promotion_file_that_is_not_utf8_names_the_file(tmp_path: Path) -> None:
+    """A decoding failure is reported like every other unreadable file (F2)."""
+    from ppma.bootstrap.wiring import delivery_promotion
+
+    saved = tmp_path / "promotion.json"
+    saved.write_bytes(b"\xff\xfe{\x00}\x00")
+
+    with pytest.raises(ValueError, match="cannot be read") as raised:
+        delivery_promotion({}, saved)
+    assert str(saved) in str(raised.value)
+
+
 @pytest.mark.parametrize(
     ("text", "match"),
     [
@@ -952,6 +987,18 @@ def test_a_missing_promotion_file_is_nothing_configured(tmp_path: Path) -> None:
         ('{"schema_version": 1, "promotion": {"github": true}}', "auto, ask or never"),
         ('{"schema_version": 1, "promotion": {"not a selector!": "auto"}}', "scheme or a target"),
         ('{"schema_version": 1, "promotion": {"github://": "auto"}}', "names no target"),
+        (
+            '{"schema_version": 1, "promotion": {"github://?base=main": "auto"}}',
+            "names no target",
+        ),
+        (
+            '{"schema_version": 1, "promotion": {"://owner/repo": "auto"}}',
+            "scheme or a target",
+        ),
+        (
+            '{"schema_version": 1, "promotion": {"two words://owner/repo": "auto"}}',
+            "scheme or a target",
+        ),
         (
             '{"schema_version": 1, "promotion": {"github": "ask", "github": "auto"}}',
             "the same key is written twice",

@@ -682,12 +682,10 @@ def _promotion_environment(raw: str) -> PromotionRules:
         selector, separator, value = entry.rpartition("=")
         if not separator or not selector.strip() or not value.strip():
             raise ValueError(f"{DELIVERY_PROMOTION_ENV} entries are <selector>=<auto|ask|never>")
-        try:
-            entries[selector.strip()] = PromotionPolicy(value.strip().lower())
-        except ValueError as exc:
-            raise ValueError(
-                f"{DELIVERY_PROMOTION_ENV} policy for {selector.strip()} must be auto, ask or never"
-            ) from exc
+        key = selector.strip()
+        if key in entries:
+            raise ValueError(f"{DELIVERY_PROMOTION_ENV} names {key} twice")
+        entries[key] = value.strip()
     try:
         return PromotionRules.of(entries)
     except ValueError as exc:
@@ -705,7 +703,7 @@ def _promotion_file(path: Path) -> PromotionRules:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return PromotionRules(schemes={}, targets={})
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise ValueError(f"{path} cannot be read: {exc}") from exc
     try:
         settings = json.loads(text, object_pairs_hook=_written_once)

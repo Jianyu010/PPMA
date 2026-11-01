@@ -159,8 +159,10 @@ class PromotionRules:
     def of(cls, entries: Mapping[str, PromotionPolicy | str]) -> "PromotionRules":
         """Rules from ``selector -> policy`` pairs, refusing a selector that names nothing.
 
-        Two selectors that fold into one are refused as well: the owner wrote two rules for one
-        publication, and letting the later one win would decide their activation by file order.
+        A policy is read in any case, so the same setting does not behave differently for being
+        written in a file or in a variable. Two selectors that fold into one are refused as well:
+        the owner wrote two rules for one publication, and letting the later one win would decide
+        their activation by file order.
         """
         schemes: dict[str, PromotionPolicy] = {}
         targets: dict[str, PromotionPolicy] = {}
@@ -170,14 +172,18 @@ class PromotionRules:
                 policy = raw
             else:
                 try:
-                    policy = PromotionPolicy(raw.strip())
+                    policy = PromotionPolicy(raw.strip().lower())
                 except ValueError as exc:
                     raise ValueError(
                         f"a promotion policy must be auto, ask or never: {raw!r}"
                     ) from exc
             scheme, mark, location = key.partition("://")
             if mark:
-                if not location.strip():
+                if not _SCHEME.fullmatch(scheme.casefold()):
+                    raise ValueError(
+                        f"a promotion selector must be a scheme or a target: {selector!r}"
+                    )
+                if not location.partition("?")[0].strip():
                     raise ValueError(f"a promotion target selector names no target: {selector!r}")
                 canonical = canonical_target(key)
                 if canonical in targets:

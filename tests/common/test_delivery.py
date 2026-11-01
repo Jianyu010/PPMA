@@ -39,8 +39,22 @@ def test_rules_refuse_a_selector_that_names_nothing() -> None:
         PromotionRules.of({"not a selector!": "auto"})
     with pytest.raises(ValueError, match="names no target"):
         PromotionRules.of({"github://": "auto"})
+    with pytest.raises(ValueError, match="names no target"):  # a query alone names no target
+        PromotionRules.of({"github://?base=main": "auto"})
+    with pytest.raises(ValueError, match="scheme or a target"):
+        PromotionRules.of({"://owner/repo": "auto"})
+    with pytest.raises(ValueError, match="scheme or a target"):
+        PromotionRules.of({"two words://owner/repo": "auto"})
     with pytest.raises(ValueError, match="must be auto, ask or never"):
         PromotionRules.of({"github": "alway"})
+
+
+def test_a_policy_reads_in_any_case() -> None:
+    """A setting cannot be stricter in a file than in a variable (F4)."""
+    rules = PromotionRules.of({"GitHub": "AUTO", "mail": " Never "})
+
+    assert rules.for_target("github://owner/repo") is PromotionPolicy.AUTO
+    assert rules.for_target("mail://owner/inbox") is PromotionPolicy.NEVER
 
 
 def test_rules_refuse_two_selectors_that_fold_into_one() -> None:
