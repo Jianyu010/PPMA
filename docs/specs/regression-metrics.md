@@ -429,3 +429,16 @@ For stronger hostile-writer isolation, use a protected artifact directory or
 descriptor-relative, no-follow file operations. None of this establishes a
 real three-repeat Nightly `run.json`, authenticated five-run baseline or
 release-blocking performance policy; metrics remain advisory.
+
+## #2054 complete-cadence token pair requirement (2026-11-01)
+
+The report-only `assess_complete_cadence` consumer requires independently
+verified **candidate and confirmed best-reference** input/output token metrics
+for every mandatory case. Omitting both sides cannot suppress the >20% token-drop
+completeness review; missing either side returns `BLOCKED: missing_metric`.
+The candidate token projections must also reconcile to its independently
+verified physical-attempt totals. Six synthetic missing-pair counterexamples
+are in `tests/ci/test_ci_regression_promotion.py`. This is a fail-closed
+consumer rule, **not** proof of a real #2052 ledger, #2053 baseline, #2061
+benchmark or #1288 physical E2E. `promotion_authorized` stays false and
+Nightly/Weekly, Gate Queue, #1557 soak and release tags are unchanged.
