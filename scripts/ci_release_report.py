@@ -35,6 +35,7 @@ SCHEMA = "ppma-release-matrix-evidence-v1"
 MAX_REASON = 400
 RUN_ID = re.compile(r"[1-9][0-9]{0,19}")
 SHA = re.compile(r"[0-9a-f]{40}")
+CANDIDATE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\\Z")
 
 
 def _clean(value: Any, *, limit: int = MAX_REASON) -> str:
@@ -59,7 +60,15 @@ def checkpoint_obligation(
     if candidate is None:
         return {"state": "NOT_DUE", "ref": None, "reason": "no frozen candidate"}
     day, sha = candidate.get("day"), candidate.get("sha")
-    if not isinstance(day, str) or not isinstance(sha, str) or not SHA.fullmatch(sha):
+    frozen_ref, digest = candidate.get("ref"), candidate.get("manifest_sha256")
+    if (
+        not isinstance(day, str)
+        or not isinstance(sha, str)
+        or not SHA.fullmatch(sha)
+        or frozen_ref != f"biweekly-candidate-{day}"
+        or not isinstance(digest, str)
+        or not CANDIDATE_DIGEST.fullmatch(digest)
+    ):
         return {"state": "BLOCKED", "ref": None, "reason": "invalid frozen candidate identity"}
     try:
         cutoff = date.fromisoformat(day)
