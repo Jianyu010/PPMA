@@ -674,7 +674,7 @@ def delivery_promotion(
 
 def _promotion_environment(raw: str) -> PromotionRules:
     """``PPMA_DELIVERY_PROMOTION`` as rules; a mistyped entry fails naming the variable."""
-    entries: dict[str, PromotionPolicy] = {}
+    entries: dict[str, str] = {}
     for entry in re.split(r"[,\s]+", raw):
         if not entry:
             continue
