@@ -23,9 +23,10 @@ import os
 import re
 import sys
 import tempfile
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from scripts import ci_release
 from scripts import ci_release_matrix as matrix
@@ -47,6 +48,9 @@ def checkpoint_obligation(
     candidate: dict[str, Any] | None,
     verdict: str,
     report: matrix.Report | None,
+    *,
+    candidate_known: bool = False,
+    observed_on: date | None = None,
 ) -> dict[str, str | None]:
     """Report D11's release-week rollback obligation; never authorize a ref write.
 
@@ -57,7 +61,13 @@ def checkpoint_obligation(
     runs and create that ref. A report-only release receipt cannot do so.
     """
     if candidate is None:
-        return {"state": "NOT_DUE", "ref": None, "reason": "no frozen candidate"}
+        if candidate_known:
+            return {"state": "NOT_DUE", "ref": None, "reason": "no frozen candidate"}
+        return {
+            "state": "BLOCKED",
+            "ref": None,
+            "reason": "frozen candidate existence could not be verified",
+        }
     day, sha = candidate.get("day"), candidate.get("sha")
     frozen_ref, digest = candidate.get("ref"), candidate.get("manifest_sha256")
     if (
@@ -75,6 +85,15 @@ def checkpoint_obligation(
         return {"state": "BLOCKED", "ref": None, "reason": "invalid frozen candidate date"}
     if cutoff.isoformat() != day or cutoff.weekday() != 1:
         return {"state": "BLOCKED", "ref": None, "reason": "candidate cutoff is not Tuesday"}
+    if observed_on is None:
+        return {"state": "BLOCKED", "ref": None, "reason": "release observation date is unknown"}
+    monday = observed_on - timedelta(days=observed_on.weekday())
+    if cutoff != monday + timedelta(days=1) or cutoff > observed_on:
+        return {
+            "state": "BLOCKED",
+            "ref": None,
+            "reason": "candidate Tuesday is stale or later than this release week",
+        }
     ref = f"weekly-{day}"
     if verdict != "PASS":
         return {
@@ -108,13 +127,18 @@ def envelope(
     verdict: str,
     reason: str,
     report: matrix.Report | None,
+    candidate_known: bool = False,
+    observed_on: date | None = None,
 ) -> dict[str, Any]:
     """Bind one verdict to the run and candidate that produced it; never authorizes."""
     return {
         "schema": SCHEMA,
         "report_only": True,
         "release_allowed": False,
-        "biweekly_weekly_checkpoint": checkpoint_obligation(candidate, verdict, report),
+        "biweekly_weekly_checkpoint": checkpoint_obligation(
+            candidate, verdict, report, candidate_known=candidate_known, observed_on=observed_on
+        ),
+        "observed_on_beijing": observed_on.isoformat() if observed_on is not None else None,
         "repository": _clean(repository, limit=120),
         "run": {"id": run_id, "attempt": attempt, "head_sha": head_sha},
         "candidate": candidate,
@@ -133,6 +157,7 @@ def build_report(
     head_sha: str,
 ) -> dict[str, Any]:
     """Evaluate the release evidence seam for the newest frozen candidate."""
+    observed_on = datetime.now(ZoneInfo("Asia/Shanghai")).date()
     if not RUN_ID.fullmatch(run_id) or not RUN_ID.fullmatch(attempt) or not SHA.fullmatch(head_sha):
         return envelope(
             repository=repository,
@@ -167,6 +192,7 @@ def build_report(
             verdict="BLOCKED",
             reason="no biweekly candidate tag has been frozen",
             report=None,
+            candidate_known=True,
         )
     candidate = {
         "ref": frozen.ref,
@@ -188,6 +214,7 @@ def build_report(
             verdict="BLOCKED",
             reason=f"the authenticated evidence is unavailable ({type(exc).__name__})",
             report=held[0] if held else None,
+            observed_on=observed_on,
         )
     return envelope(
         repository=repository,
@@ -198,6 +225,7 @@ def build_report(
         verdict=decision.state,
         reason=decision.reason,
         report=held[0] if held else None,
+        observed_on=observed_on,
     )
 
 
