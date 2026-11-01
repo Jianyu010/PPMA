@@ -14,7 +14,7 @@ from ppma.core.triggers import BACKGROUND
 from ppma.runtime.filter import IntakeFilters
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
-from ppma_contracts.manifest import AppManifest
+from ppma_contracts.manifest import AppManifest, EventTypeDecl
 
 _NOW = datetime(2026, 10, 21, 9, tzinfo=UTC)
 _BASE = "gmail:gmail.message_received"
@@ -487,7 +487,18 @@ def test_holds_nothing_reads_only_what_is_decidable() -> None:
 def test_app_filter_on_standard_only_manifest_refused_no_manifest_installs() -> None:
     """#1157: app:* on an app declaring only standard types holds nothing and is refused;
     an app without a manifest is undecidable and installs."""
-    standard_only = _code_manifest("user.request")
+    standard_only = AppManifest.model_construct(
+        app="code",
+        version="1",
+        display_name="Code",
+        emits=(
+            EventTypeDecl.model_construct(
+                type="user.request",
+                description="A user request.",
+                payload_schema={"type": "object"},
+            ),
+        ),
+    )
     answer = CommanderAnswer.model_validate({"filters": [_requested("code:*")]})
     ops, unmet = validate(
         answer.filters,
