@@ -35,7 +35,7 @@ SCHEMA = "ppma-release-matrix-evidence-v1"
 MAX_REASON = 400
 RUN_ID = re.compile(r"[1-9][0-9]{0,19}")
 SHA = re.compile(r"[0-9a-f]{40}")
-CANDIDATE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\\Z")
+CANDIDATE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 
 
 def _clean(value: Any, *, limit: int = MAX_REASON) -> str:
