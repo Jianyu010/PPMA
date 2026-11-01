@@ -204,6 +204,54 @@ def test_the_retained_fenced_attempt_of_a_revoked_task_is_not_a_disagreement() -
     assert findings == ()
 
 
+def test_a_final_dispatch_beside_a_revoked_tasks_live_attempt_is_reported() -> None:
+    """#2226 F13: §11 exempts the binding rule, not a dispatch record that denies the liveness."""
+    findings = diagnose(
+        tasks={
+            TASK: _task(
+                lifecycle=TaskLifecycle.REVOKED,
+                execution=ExecutionCondition.RUNNING,
+                binding=_binding(),
+            )
+        },
+        attempts={ATTEMPT: _attempt(condition=ExecutionCondition.RUNNING)},
+        dispatches={DISPATCH: DispatchStatus.COMPLETED},
+    )
+
+    assert _codes(findings) == ("dispatch_final_attempt_live",)
+    assert findings[0].holds is True
+
+
+def test_a_stale_worker_whose_dispatch_names_its_task_is_reported() -> None:
+    """#2226 F14: the dispatch's own task id links a Worker whose attempts are gone."""
+    findings = diagnose(
+        tasks={
+            TASK: _task(
+                execution=ExecutionCondition.UNKNOWN,
+                binding=_binding(
+                    attempt_id=ATTEMPT_2,
+                    dispatch_id=OTHER_DISPATCH,
+                    status=ExecutionCondition.UNKNOWN,
+                ),
+            )
+        },
+        attempts={
+            ATTEMPT_2: _attempt(
+                attempt_id=ATTEMPT_2,
+                dispatch_id=OTHER_DISPATCH,
+                condition=ExecutionCondition.UNKNOWN,
+            )
+        },
+        dispatches={DISPATCH: DispatchStatus.COMPLETED, OTHER_DISPATCH: DispatchStatus.RUNNING},
+        workers={WORKER: _worker()},
+        dispatch_tasks={DISPATCH: TASK},
+    )
+
+    stale = [finding for finding in findings if finding.code == "stale_worker"]
+    assert len(stale) == 1, "the dispatch's task id names the review the Worker is owed"
+    assert stale[0].holds is True, "recovery keeps this Worker, so the finding must say so"
+
+
 def test_a_final_dispatch_with_a_possibly_live_attempt_is_reported_never_read_as_stopped() -> None:
     findings = diagnose(
         tasks={

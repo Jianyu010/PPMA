@@ -20,4 +20,10 @@
   recorded cause — exempting only the intent whose own delivery explains the missing record — and
   reported attempts whose task record is missing or unreadable as `attempt_task_missing`. A
   `stale_worker` finding now asks that same predicate over everything the task records, so it never
-  calls a Worker's review merely owed while recovery keeps it running.
+  calls a Worker's review merely owed while recovery keeps it running. The fifth round (#2226
+  F11–F14) then kept the missing-dispatch exemption away from a task that still holds, re-armed a
+  start a previous restart blocked for disagreeing records once nothing withholds it any more
+  (a deadline refusal stays), reported a final dispatch beside a revoked task's own live attempt —
+  §11 exempts the binding rule, not a dispatch record that denies the liveness — and found a
+  Worker's owed review through the dispatch record's own `mission_task_id` when no attempt read
+  still names that dispatch.

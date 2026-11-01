@@ -90,14 +90,17 @@ def diagnose(
     attempts: Mapping[str, MissionAttempt],
     dispatches: Mapping[str, DispatchStatus | None] | None = None,
     workers: Mapping[str, WorkerRecord] | None = None,
+    dispatch_tasks: Mapping[str, str] | None = None,
 ) -> tuple[Inconsistency, ...]:
     """Every disagreement among the linked records handed in, in a deterministic order.
 
     ``dispatches`` maps a dispatch id to its status, or to ``None`` when the record an attempt
     names could not be read; an id absent from the mapping means the caller supplied no evidence
     for it, and is not reported. ``workers`` is keyed by Worker key and is matched through
-    ``MissionTask.worker_key``; a Worker whose ``running`` dispatch names no mission attempt is
-    left to the legacy review path.
+    ``MissionTask.worker_key``; a Worker whose ``running`` dispatch names no mission attempt and
+    no mission task is left to the legacy review path. ``dispatch_tasks`` maps a dispatch id to the
+    task its own record names, so a Worker's review is found even when no attempt the caller read
+    still names that dispatch (#2226 F14).
 
     ``tasks`` is the complete set of readable task records a caller read: an attempt whose task is
     absent from it (its record missing or unreadable) is reported, never dropped (#2226 F3).
@@ -135,7 +138,15 @@ def diagnose(
             _check_orphan(attempt, found)
 
     if live_workers:
-        _check_workers(tasks, by_dispatch, by_task, dispatch_status, live_workers, found)
+        _check_workers(
+            tasks,
+            by_dispatch,
+            by_task,
+            dispatch_status,
+            live_workers,
+            found,
+            dispatch_tasks or {},
+        )
 
     return tuple(sorted(found, key=lambda item: (item.task_id, item.code, item.reason)))
 
@@ -261,7 +272,11 @@ def _check_attempt(
                 holds=True,
             )
         )
-    if retained or attempt.dispatch_id not in dispatches:
+    # §11's exemption covers the binding rule, never a dispatch record that denies the liveness:
+    # a revoked task's own attempt may still be running, and a final dispatch beside it is exactly
+    # the disagreement this check reports. Only a fenced attempt is retained evidence of an older
+    # epoch whose dispatch may legitimately have closed (ADR-0044, #2226 F13).
+    if attempt.fenced or attempt.dispatch_id not in dispatches:
         return
     status = dispatches[attempt.dispatch_id]
     if status is None:
@@ -322,6 +337,7 @@ def _check_workers(
     dispatches: Mapping[str, DispatchStatus | None],
     workers: Mapping[str, WorkerRecord],
     found: list[Inconsistency],
+    dispatch_tasks: Mapping[str, str],
 ) -> None:
     """A Worker still ``running`` a dispatch its mission already closed has a review owed.
 
@@ -329,7 +345,10 @@ def _check_workers(
     the task records, not only the attempts naming the Worker's dispatch — so a Worker recovery
     will not settle is never reported as one whose review is merely owed (#2226 F10). An attempt
     whose task record is missing or unreadable still names the Worker's review: the finding is the
-    only place that says which attempt to inspect (#2226 F3).
+    only place that says which attempt to inspect (#2226 F3). A dispatch whose own record names its
+    mission task names the review even when every attempt on it is gone: the Worker is still
+    holding a dispatch the mission already closed, and that is the fact the review is about
+    (#2226 F14).
     """
     for worker in sorted(workers.values(), key=lambda item: item.key):
         if worker.status is WorkerStatus.IDLE or worker.running is None:
@@ -343,6 +362,9 @@ def _check_workers(
         related: dict[str, list[MissionAttempt]] = defaultdict(list)
         for attempt in by_dispatch.get(worker.running, ()):
             related[attempt.task_id].append(attempt)
+        named = dispatch_tasks.get(worker.running)
+        if named is not None:
+            related.setdefault(named, [])
         for task_id in sorted(related):
             task = tasks.get(task_id)
             every = by_task.get(task_id, related[task_id])

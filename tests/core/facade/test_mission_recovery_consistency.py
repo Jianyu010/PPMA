@@ -806,6 +806,147 @@ async def test_only_the_start_the_missing_dispatch_explains_is_delivered(tmp_pat
 
 
 @pytest.mark.anyio
+async def test_a_task_that_holds_withholds_the_start_its_missing_dispatch_explains(
+    tmp_path: Path,
+) -> None:
+    """#2226 F11: the F8 exemption repairs a record set; it never starts a task that still holds.
+
+    The same task also has a live attempt beside a final dispatch, so its records name a process
+    the survey refuses to start anything for. Missing *that* dispatch is the absence the owed start
+    explains; the task's own hold is not, and it must keep the start where it is.
+    """
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-explained-but-held")
+    explained = _attempt("attempt-explained-but-held", task_id, ExecutionCondition.STARTING)
+    final = _attempt("attempt-explained-but-held-final", task_id, ExecutionCondition.RUNNING)
+    message_id = "message-explained-but-held"
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.STARTING,
+                binding=_binding("attempt-explained-but-held", status=ExecutionCondition.STARTING),
+            ),
+            explained,
+            final,
+            _control("control-explained-but-held", message_id, task_id=task_id),
+            _outbox(
+                message_id,
+                task_id=task_id,
+                control_id="control-explained-but-held",
+                dispatch_id=explained.dispatch_id,
+                attempt_id=explained.attempt_id,
+            ),
+        ],
+        {
+            "dispatches/" + final.dispatch_id: {
+                "status": DispatchStatus.COMPLETED.value,
+                "mission_task_id": task_id,
+            }
+        },
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "dispatch_final_attempt_live"), "the task still holds"
+        assert survey.owed == (), "a start is never delivered for a task that still holds"
+
+        await recovery.resume(SPACE)
+
+        stored = await state.get(SPACE, keys.outbox_key(message_id))
+        assert stored is not None
+        assert stored.value["state"] == OutboxState.BLOCKED.value
+        assert stored.value["blocked_cause"] == mission_recovery.DISAGREEMENT_REASON
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_a_disagreement_blocked_start_is_re_armed_once_its_records_agree(
+    tmp_path: Path,
+) -> None:
+    """#2226 F12: the hold a restart recorded is lifted when the records no longer disagree.
+
+    ``blocked`` is not retryable in general, but this cause says only "inspect first": once the
+    task's records agree again, leaving its start blocked would strand a mission nothing is
+    inspecting. The deadline cause is untouched — that refusal outlives any repair.
+    """
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-blocked-disagreement")
+    message_id = "message-blocked-disagreement"
+    deadline_task = _uid("task-blocked-deadline")
+    deadline_message = "message-blocked-deadline"
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.PAUSED,
+                execution=ExecutionCondition.STOPPED,
+                binding=_binding("attempt-blocked-disagreement", status=ExecutionCondition.STOPPED),
+                checkpoint_ref="cp-blocked-disagreement",
+            ),
+            _attempt("attempt-blocked-disagreement", task_id, ExecutionCondition.STOPPED),
+            _control("control-blocked-disagreement", message_id, task_id=task_id),
+            _outbox(
+                message_id,
+                task_id=task_id,
+                control_id="control-blocked-disagreement",
+                state=OutboxState.BLOCKED,
+                blocked_cause=mission_recovery.DISAGREEMENT_REASON,
+            ),
+            _task(
+                deadline_task,
+                lifecycle=TaskLifecycle.PAUSED,
+                execution=ExecutionCondition.STOPPED,
+                binding=_binding("attempt-blocked-deadline", status=ExecutionCondition.STOPPED),
+                checkpoint_ref="cp-blocked-deadline",
+            ),
+            _attempt("attempt-blocked-deadline", deadline_task, ExecutionCondition.STOPPED),
+            _control("control-blocked-deadline", deadline_message, task_id=deadline_task),
+            _outbox(
+                deadline_message,
+                task_id=deadline_task,
+                control_id="control-blocked-deadline",
+                state=OutboxState.BLOCKED,
+                blocked_cause=mission_recovery.DEADLINE_REASON,
+            ),
+        ],
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert survey.inconsistent == (), "the records were repaired; nothing disagrees now"
+
+        await recovery.resume(SPACE)
+
+        stored = await state.get(SPACE, keys.outbox_key(message_id))
+        assert stored is not None
+        assert stored.value["state"] == OutboxState.PENDING.value, "the liftable hold is lifted"
+        assert stored.value["next_due_at"] is not None, "and the start is due now"
+        assert stored.value["blocked_cause"] is None
+
+        still = await state.get(SPACE, keys.outbox_key(deadline_message))
+        assert still is not None
+        assert still.value["state"] == OutboxState.BLOCKED.value, (
+            "a deadline refusal is not retried"
+        )
+        assert still.value["blocked_cause"] == mission_recovery.DEADLINE_REASON
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
 async def test_a_settled_dispatch_still_hands_its_worker_review_over(tmp_path: Path) -> None:
     """The guard is the attempt's liveness, not its dispatch: an ended attempt still settles."""
     path = tmp_path / "ppma.sqlite"
