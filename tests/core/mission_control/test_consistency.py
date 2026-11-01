@@ -421,6 +421,50 @@ def test_a_live_attempt_whose_dispatch_record_is_missing_withholds_its_start() -
     assert findings[0].withholds_start is True
 
 
+def test_may_still_run_reads_a_one_shot_iterator_once() -> None:
+    """#2226 F9: a generator is consumed by the first pass, not read as "no attempt recorded"."""
+    settled = _task(
+        lifecycle=TaskLifecycle.PAUSED,
+        execution=ExecutionCondition.STOPPED,
+        binding=_binding(status=ExecutionCondition.STOPPED),
+    )
+    attempts = iter([_attempt(condition=ExecutionCondition.STOPPED)])
+
+    assert may_still_run(settled, attempts) is False
+
+
+def test_a_stale_worker_finding_agrees_with_the_settlement_path() -> None:
+    """#2226 F10: the finding keeps the Worker while anything the task records may still run."""
+    findings = diagnose(
+        tasks={
+            TASK: _task(
+                execution=ExecutionCondition.UNKNOWN,
+                binding=_binding(
+                    attempt_id=ATTEMPT_2,
+                    dispatch_id=OTHER_DISPATCH,
+                    status=ExecutionCondition.UNKNOWN,
+                ),
+            )
+        },
+        attempts={
+            ATTEMPT: _attempt(condition=ExecutionCondition.STOPPED),
+            ATTEMPT_2: _attempt(
+                attempt_id=ATTEMPT_2,
+                dispatch_id=OTHER_DISPATCH,
+                condition=ExecutionCondition.UNKNOWN,
+            ),
+        },
+        dispatches={DISPATCH: DispatchStatus.COMPLETED, OTHER_DISPATCH: DispatchStatus.RUNNING},
+        workers={WORKER: _worker()},
+    )
+
+    stale = [finding for finding in findings if finding.code == "stale_worker"]
+    assert len(stale) == 1
+    assert "every recorded attempt already ended" not in stale[0].reason
+    assert ATTEMPT_2 in stale[0].reason, "the reason names the attempt that may still be live"
+    assert stale[0].holds is True, "recovery keeps this Worker, so the finding must say so"
+
+
 def test_the_same_records_always_produce_the_same_findings() -> None:
     tasks = {TASK: _task()}
     attempts = {

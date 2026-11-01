@@ -883,8 +883,10 @@ routes where they are: recovery refuses to resume or end it, states the reason i
 `MissionSurvey.held`, and names what to inspect in `MissionSurvey.inconsistent`. Any disagreement
 that could hide a live attempt — a holding one, an attempt whose task record is missing, or a live
 attempt whose dispatch record cannot be read — also withholds that task's owed START/RESUME, so a
-re-delivery cannot start it. Recovery never invents a stop, a liveness time or a reconcile result
-from a record set that contradicts itself.
+re-delivery cannot start it. The one intent exempted is the one whose own delivery explains the
+absence (the still-owed start that creates that dispatch record); every other start of the task is
+withheld. Recovery never invents a stop, a liveness time or a reconcile result from a record set
+that contradicts itself.
 
 ### Storage — `src/ppma/storage/` (Built)
 

@@ -488,7 +488,10 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     # (#2226 F2). The deadline reason wins where both apply, so the recorded cause stays specific.
     late = _late_starts(records, ended | set(blocked), cause=DEADLINE_REASON)
     for message_id, cause in _late_starts(
-        records, _withheld_starts(findings, records, ended), cause=DISAGREEMENT_REASON
+        records,
+        {finding.task_id for finding in findings if finding.withholds_start} - ended,
+        cause=DISAGREEMENT_REASON,
+        exempt=_explained_absences(findings, records),
     ).items():
         late.setdefault(message_id, cause)
     return _Plan(
@@ -507,16 +510,15 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     )
 
 
-def _withheld_starts(
-    findings: Sequence[Inconsistency], records: _Records, ended: Collection[str]
-) -> set[str]:
-    """The tasks whose owed START/RESUME this survey must not deliver (#2226 F2, F5, F7).
+def _explained_absences(
+    findings: Sequence[Inconsistency], records: _Records
+) -> set[tuple[str, str]]:
+    """The ``(task id, dispatch id)`` absences a still-owed start intent explains (#2226 F7, F8).
 
-    A disagreement withholds the start it names, with one exception that is not a disagreement at
-    all: a live attempt whose dispatch record is not there *because the intent that will create it
-    is still owed*. Withholding that one would block the very delivery that repairs the record set,
-    so no restart could ever start the mission — the check reports the absence and the intent goes
-    out as usual (#2226 F7).
+    A live attempt whose dispatch record is not there because the intent that will create it has
+    not been delivered is not a disagreement: withholding that intent would block the delivery that
+    repairs the record set, so no restart could ever start the mission. Only that one intent is
+    exempt — every other start the same task owes is withheld as usual.
     """
     awaiting = {
         (record.task_id, record.dispatch_id)
@@ -524,10 +526,12 @@ def _withheld_starts(
         if record.state is not OutboxState.DONE and record.dispatch_id is not None
     }
     return {
-        finding.task_id
+        (finding.task_id, finding.dispatch_id)
         for finding in findings
-        if finding.withholds_start and (finding.task_id, finding.dispatch_id) not in awaiting
-    } - set(ended)
+        if finding.withholds_start
+        and finding.dispatch_id is not None
+        and (finding.task_id, finding.dispatch_id) in awaiting
+    }
 
 
 def _diagnosed(records: _Records, tasks: Mapping[str, MissionTask]) -> tuple[Inconsistency, ...]:
@@ -1038,7 +1042,13 @@ def _body_operation(record: MissionOutbox) -> ControlOperation | None:
         return None
 
 
-def _late_starts(records: _Records, withheld: Collection[str], *, cause: str) -> dict[str, str]:
+def _late_starts(
+    records: _Records,
+    withheld: Collection[str],
+    *,
+    cause: str,
+    exempt: Collection[tuple[str, str | None]] = (),
+) -> dict[str, str]:
     """The owed start/resume intents of a task the restart must not start, with their cause.
 
     Only a start or resume is withheld: a stop or pause still reaches a task whose execution may
@@ -1049,12 +1059,17 @@ def _late_starts(records: _Records, withheld: Collection[str], *, cause: str) ->
     that record cannot be read. A control intent whose operation nothing proves is withheld too:
     an unreadable record is never read as absent, and this one could be the start of a mission
     past its deadline (#1761 review F7).
+
+    ``exempt`` names ``(task id, dispatch id)`` pairs whose absence the block itself explains: that
+    one intent is delivered, and every other start the task owes is withheld as usual (#2226 F8).
     """
     starts = {ControlOperation.START, ControlOperation.RESUME}
     operations = {control.control_id: control.operation for control in records.controls}
     late: dict[str, str] = {}
     for record in records.outbox:
         if record.task_id not in withheld or record.state is OutboxState.DONE:
+            continue
+        if (record.task_id, record.dispatch_id) in exempt:
             continue
         if record.kind is not OutboxKind.CONTROL:
             continue

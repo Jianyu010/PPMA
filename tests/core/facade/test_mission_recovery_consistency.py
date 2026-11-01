@@ -749,6 +749,63 @@ async def test_a_start_whose_dispatch_record_does_not_exist_yet_is_still_deliver
 
 
 @pytest.mark.anyio
+async def test_only_the_start_the_missing_dispatch_explains_is_delivered(tmp_path: Path) -> None:
+    """#2226 F8: the exemption is the intent that creates the record, never the whole task."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-partly-explained")
+    attempt = _attempt("attempt-partly-explained", task_id, ExecutionCondition.STARTING)
+    explained = "message-a-explained"
+    withheld = "message-b-other"
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.STARTING,
+                binding=_binding("attempt-partly-explained", status=ExecutionCondition.STARTING),
+            ),
+            attempt,
+            _control("control-partly-explained", explained, task_id=task_id),
+            _outbox(
+                explained,
+                task_id=task_id,
+                control_id="control-partly-explained",
+                dispatch_id=attempt.dispatch_id,
+                attempt_id=attempt.attempt_id,
+            ),
+            _control("control-partly-other", withheld, task_id=task_id),
+            _outbox(
+                withheld,
+                task_id=task_id,
+                control_id="control-partly-other",
+                dispatch_id=_uid("dispatch-attempt-partly-other"),
+                attempt_id=_uid("attempt-partly-other"),
+            ),
+        ],
+        {},
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "dispatch_missing_attempt_live")
+        assert survey.owed == (explained,), "only the start the absence explains goes out"
+
+        await recovery.resume(SPACE)
+
+        other = await state.get(SPACE, keys.outbox_key(withheld))
+        assert other is not None
+        assert other.value["state"] == OutboxState.BLOCKED.value
+        assert other.value["blocked_cause"] == mission_recovery.DISAGREEMENT_REASON
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
 async def test_a_settled_dispatch_still_hands_its_worker_review_over(tmp_path: Path) -> None:
     """The guard is the attempt's liveness, not its dispatch: an ended attempt still settles."""
     path = tmp_path / "ppma.sqlite"

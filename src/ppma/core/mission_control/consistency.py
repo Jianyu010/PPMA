@@ -19,7 +19,7 @@ pair that the inspection path already handles.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -135,7 +135,7 @@ def diagnose(
             _check_orphan(attempt, found)
 
     if live_workers:
-        _check_workers(tasks, by_dispatch, dispatch_status, live_workers, found)
+        _check_workers(tasks, by_dispatch, by_task, dispatch_status, live_workers, found)
 
     return tuple(sorted(found, key=lambda item: (item.task_id, item.code, item.reason)))
 
@@ -151,15 +151,17 @@ def may_still_run(task: MissionTask | None, attempts: Iterable[MissionAttempt] =
     execution or attempt still keeps the task's locks and the Worker's review (#2226 F4). The
     binding is read before that exemption too, whether it names a running condition or an attempt
     record that was not handed in (#2226 F6). A fenced attempt is retained evidence of an older
-    epoch (ADR-0044), not a process that may still run.
+    epoch (ADR-0044), not a process that may still run. The attempts are read once up front, so a
+    one-shot iterable answers exactly as a list does (#2226 F9).
     """
     if task is None:
         return True
-    live = [attempt for attempt in attempts if attempt.live and not attempt.fenced]
+    read = tuple(attempts)
+    live = [attempt for attempt in read if attempt.live and not attempt.fenced]
     if task.execution in _RUNNING or any(attempt.condition in _RUNNING for attempt in live):
         return True
     if task.binding is not None and not any(
-        attempt.attempt_id == task.binding.attempt_id for attempt in attempts
+        attempt.attempt_id == task.binding.attempt_id for attempt in read
     ):
         # The bound attempt's record was not handed in: absence is not a stop (#2226 F1, F6), and
         # revocation does not make it one — a revoked task whose evidence is unreadable cannot be
@@ -316,14 +318,18 @@ def _check_orphan(attempt: MissionAttempt, found: list[Inconsistency]) -> None:
 def _check_workers(
     tasks: Mapping[str, MissionTask],
     by_dispatch: Mapping[str, list[MissionAttempt]],
+    by_task: Mapping[str, list[MissionAttempt]],
     dispatches: Mapping[str, DispatchStatus | None],
     workers: Mapping[str, WorkerRecord],
     found: list[Inconsistency],
 ) -> None:
     """A Worker still ``running`` a dispatch its mission already closed has a review owed.
 
-    An attempt whose task record is missing or unreadable still names the Worker's review: the
-    finding is the only place that says which attempt to inspect (#2226 F3).
+    The finding answers the question the settlement path asks — ``may_still_run`` over everything
+    the task records, not only the attempts naming the Worker's dispatch — so a Worker recovery
+    will not settle is never reported as one whose review is merely owed (#2226 F10). An attempt
+    whose task record is missing or unreadable still names the Worker's review: the finding is the
+    only place that says which attempt to inspect (#2226 F3).
     """
     for worker in sorted(workers.values(), key=lambda item: item.key):
         if worker.status is WorkerStatus.IDLE or worker.running is None:
@@ -339,25 +345,18 @@ def _check_workers(
             related[attempt.task_id].append(attempt)
         for task_id in sorted(related):
             task = tasks.get(task_id)
-            live = [attempt for attempt in related[task_id] if _attempt_may_run(task, attempt)]
-            running = task is not None and task.execution in _RUNNING
-            binding = task.binding if task is not None else None
-            claims_run = binding is not None and binding.status in _RUNNING
+            every = by_task.get(task_id, related[task_id])
+            live = [attempt for attempt in every if _attempt_may_run(task, attempt)]
+            still = may_still_run(task, every)
             if live:
                 consequence = (
                     f"attempt {live[0].attempt_id} may still be live; inspect the attempt before "
                     "settling the Worker"
                 )
-            elif running and task is not None:
+            elif still:
                 consequence = (
-                    f"the task's execution is {task.execution.value}; inspect it before settling "
-                    "the Worker"
-                )
-            elif claims_run and binding is not None:
-                consequence = (
-                    f"the task's binding says {binding.status.value} while its execution is "
-                    f"{task.execution.value if task is not None else 'unknown'}; inspect the "
-                    "execution before settling the Worker"
+                    f"{_still_running_evidence(task, every)}; inspect the execution before "
+                    "settling the Worker"
                 )
             else:
                 consequence = "every recorded attempt already ended; its review is owed"
@@ -369,9 +368,29 @@ def _check_workers(
                         f"task {task_id}: worker {worker.key} is still running dispatch "
                         f"{worker.running}, which is {closing}; {consequence}"
                     ),
-                    holds=(bool(live) or running or claims_run) and task is not None,
+                    holds=still and task is not None,
                 )
             )
+
+
+def _still_running_evidence(task: MissionTask | None, every: Sequence[MissionAttempt]) -> str:
+    """The record that still allows a running process for a task whose attempts all ended."""
+    if task is None:
+        return "its task record cannot be read"
+    if task.lifecycle is not TaskLifecycle.REVOKED and task.execution in _LIVE:
+        return f"the task's execution is {task.execution.value}"
+    if task.binding is not None and not any(
+        attempt.attempt_id == task.binding.attempt_id for attempt in every
+    ):
+        return (
+            f"the task's binding names attempt {task.binding.attempt_id}, whose record was not read"
+        )
+    if task.binding is not None:
+        return (
+            f"the task's binding says {task.binding.status.value} while its execution is "
+            f"{task.execution.value}"
+        )
+    return f"the task's execution is {task.execution.value}"
 
 
 def _attempt_may_run(task: MissionTask | None, attempt: MissionAttempt) -> bool:
