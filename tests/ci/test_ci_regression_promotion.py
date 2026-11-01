@@ -557,7 +557,7 @@ def test_large_cost_cannot_hide_a_micro_usd_discrepancy(discrepancy: str) -> Non
 def test_large_cost_accepts_only_bounded_float_roundoff(where: str) -> None:
     required, measurement, reference = fixture()
     row = measurement["cases"][CASE]
-    for attempt, amount in zip(row["physical_attempts"], (2000.0, 2000.0, 1000.0)):
+    for attempt, amount in zip(row["physical_attempts"], (2000.0, 2000.0, 1000.0), strict=True):
         attempt["cost_usd"] = amount
     row["totals"]["cost_usd"] = 5000.0
     row["metrics"]["cost_usd"] = 5000.0
