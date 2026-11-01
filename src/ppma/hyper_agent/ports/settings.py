@@ -74,6 +74,7 @@ class EngineUpdate(BaseModel):
     kind: Kind | None
     base_url: str | None = None
     model: str | None = None
+    tier: int | None = Field(default=None, ge=0, le=2)
     prices: TokenPrices | None = None
     """The owner's own token prices (#1861) for estimating a cost the engine never reported.
     Omitted or empty clears them: a save replaces the slot's settings, as every other field does."""
@@ -103,6 +104,7 @@ class RememberedEngine(BaseModel):
 
     base_url: str | None = None
     model: str | None = None
+    tier: int | None = Field(default=None, ge=0, le=2)
     allow_insecure_http: bool = False
     has_api_key: bool = False
     session: Session | None = None
@@ -118,6 +120,7 @@ class EngineView(BaseModel):
     kind: Kind | None
     base_url: str | None = None
     model: str | None = None
+    tier: int | None = Field(default=None, ge=0, le=2)
     prices: TokenPrices | None = None
     """The owner's own token prices for this slot (#1861); ``None`` when none are set."""
     allow_insecure_http: bool = False
@@ -291,6 +294,7 @@ class LocalEngineView(BaseModel):
     provider: str = "ollama"
     base_url: str | None = None
     model: str | None = None
+    tier: int | None = Field(default=None, ge=0, le=2)
     status: Literal["not_installed", "untested", "works", "failing", "stopped"] = "not_installed"
     detail: str | None = None
     trust: Trust = "local"

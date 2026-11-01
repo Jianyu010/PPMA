@@ -1,5 +1,7 @@
 """The dispatch roster: ``choose`` and ``RosterHarness`` (#855) — fake agents only, no CLI run."""
 
+import logging
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,8 +16,17 @@ from ppma.hyper_agent.adapters.harnesses.roster import (
     Choice,
     FallbackEngine,
     RosterHarness,
+    _at_or_above,
+    _model_for,
+    _model_tier,
+    _model_tier_info,
+    _preferred,
     choose,
+    clear_detected_tiers,
     engine_of,
+    get_detected_tier,
+    parse_parameter_tier,
+    record_detected_tier,
 )
 from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
@@ -28,7 +39,7 @@ from ppma.hyper_agent.ports.harness import (
 )
 from ppma.hyper_agent.ports.money import MoneyPolicy
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
-from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma.hyper_agent.ports.types import EngineIdentity, ModelProvenance, Usage
 
 CLOUD = EngineTrust.of(TrustLevel.CLOUD)
 LOCAL = EngineTrust.of(TrustLevel.LOCAL)
@@ -42,6 +53,10 @@ def _cli(
     trust: EngineTrust = LOCAL,
     model: str | None = None,
     models: tuple[str, ...] = (),
+    tier: int | None = None,
+    detected_tier: int | None = None,
+    model_tiers: Mapping[str, int] | None = None,
+    detected_model_tiers: Mapping[str, int] | None = None,
 ) -> Candidate:
     return Candidate(
         id=kind,
@@ -52,6 +67,10 @@ def _cli(
         trust=trust,
         model=model,
         models=models,
+        tier=tier,
+        detected_tier=detected_tier,
+        model_tiers=model_tiers or {},
+        detected_model_tiers=detected_model_tiers or {},
     )
 
 
@@ -63,6 +82,8 @@ def _openai(
     trust: EngineTrust = CLOUD,
     model: str | None = "slot-model",
     agent: Agent | None = None,
+    tier: int | None = None,
+    detected_tier: int | None = None,
 ) -> Candidate:
     return Candidate(
         id=agent_id,
@@ -73,6 +94,8 @@ def _openai(
         trust=trust,
         model=model,
         agent=agent if agent is not None else RecordingAgent("unused"),
+        tier=tier,
+        detected_tier=detected_tier,
     )
 
 
@@ -292,8 +315,8 @@ def test_choose_keeps_the_configured_model_for_codex_and_openai() -> None:
         ("hard", ("vendor/flash-mini", "vendor/gpt-pro"), "vendor/gpt-pro"),
         ("hard", ("vendor/a", "vendor/b-max"), "vendor/b-max"),
         ("medium", ("vendor/pro", "vendor/mini"), "vendor/pro"),
-        ("easy", ("vendor/none-match",), "vendor/none-match"),
-        ("hard", ("vendor/none-match",), "vendor/none-match"),
+        ("easy", ("vendor/none-match",), None),
+        ("hard", ("vendor/none-match",), None),
         ("easy", (), None),
         ("hard", (), None),
     ],
@@ -304,6 +327,8 @@ def test_choose_picks_the_opencode_model_by_name(
     choice = choose([_cli("opencode", models=models)], difficulty, frozenset({"general"}))
     assert choice is not None
     assert choice.model == expected
+    if expected is None and models:
+        assert choice.effort_unmet is True
 
 
 def test_choose_reads_an_unreadable_difficulty_as_medium() -> None:
@@ -1216,3 +1241,345 @@ async def test_capabilities_name_the_ceiling_a_cli_roster_cannot_honour() -> Non
 
     mixed = _with_money(FixedSource([_cli("claude-code"), _openai()]))
     assert "No checked-in engine bounds" not in await mixed.capabilities(frozenset({"general"}))
+
+
+# ------------------------------------------------------------- Issue #2126 tier detection
+@pytest.mark.parametrize(
+    ("model", "markers_tier", "detected", "declared", "expected_tier", "expected_source"),
+    [
+        # Name-only: markers match
+        ("vendor/foo-mini", 0, None, None, 0, "name-guess"),
+        ("vendor/foo-pro", 2, None, None, 2, "name-guess"),
+        # Name-only: unmarked family has no claim (None)
+        ("qwen2.5-coder:32b", None, None, None, None, "none"),
+        ("deepseek-chat", None, None, None, None, "none"),
+        # Detected wins over name-guess
+        ("vendor/foo-mini", 0, 1, None, 1, "detected"),
+        ("vendor/foo-pro", 2, 0, None, 0, "detected"),
+        ("qwen2.5-coder:32b", None, 1, None, 1, "detected"),
+        # Declared wins over detected AND name-guess
+        ("vendor/foo-mini", 0, 0, 2, 2, "declared"),
+        ("vendor/foo-pro", 2, 2, 0, 0, "declared"),
+        ("qwen2.5-coder:32b", None, 1, 2, 2, "declared"),
+    ],
+)
+def test_model_tier_precedence_matrix(
+    model: str,
+    markers_tier: int | None,
+    detected: int | None,
+    declared: int | None,
+    expected_tier: int | None,
+    expected_source: str,
+) -> None:
+    clear_detected_tiers()
+    candidate = _cli(
+        "opencode",
+        tier=declared,
+        detected_tier=detected,
+        models=(model,),
+    )
+    tier, source = _model_tier_info("opencode", model, candidate)
+    assert tier == expected_tier
+    assert source == expected_source
+    assert _model_tier("opencode", model, candidate) == expected_tier
+
+
+def test_declared_tier_wins_over_claude_aliases() -> None:
+    """Claude Code's alias map is replaced by declared tier when one exists (#2126 §4)."""
+    assert _model_tier("claude-code", "haiku") == 0
+    assert _model_tier_info("claude-code", "haiku")[1] == "name-guess"
+
+    declared_candidate = _cli("claude-code", model="haiku", tier=2)
+    assert _model_tier("claude-code", "haiku", declared_candidate) == 2
+    assert _model_tier_info("claude-code", "haiku", declared_candidate) == (2, "declared")
+
+
+def test_declared_tier_wins_over_name_in_choose() -> None:
+    """Acceptance criterion: declared tier 2 wins over name table for hard dispatch."""
+    candidate = _cli(
+        "opencode",
+        models=("vendor/test-mini",),
+        model_tiers={"vendor/test-mini": 2},
+    )
+    choice = choose([candidate], "hard", frozenset({"general"}))
+    assert choice is not None
+    assert choice.model == "vendor/test-mini"
+    assert choice.tier_source == "declared"
+    assert choice.effort_unmet is False
+
+
+def test_unmarked_model_resolves_to_none_and_records_effort_unmet() -> None:
+    """Acceptance criterion: unmarked model does not resolve to models[0] for hard dispatch."""
+    candidate = _cli("opencode", models=("vendor/unmarked-model",))
+    assert _model_for(candidate, "hard") is None
+
+    choice = choose([candidate], "hard", frozenset({"general"}))
+    assert choice is not None
+    assert choice.model is None
+    assert choice.effort_unmet is True
+    assert choice.tier_source is None
+
+
+def test_parse_parameter_tier() -> None:
+    """Parameter size strings map to capability tiers 0 (<10B), 1 (10-50B), and 2 (>=50B)."""
+    assert parse_parameter_tier("500M") == 0
+    assert parse_parameter_tier("1.5B") == 0
+    assert parse_parameter_tier("7B") == 0
+    assert parse_parameter_tier("8B") == 0
+    assert parse_parameter_tier("14B") == 1
+    assert parse_parameter_tier("32.5B") == 1
+    assert parse_parameter_tier("70B") == 2
+    assert parse_parameter_tier("405B") == 2
+    assert parse_parameter_tier("671B") == 2
+    assert parse_parameter_tier(None) is None
+    assert parse_parameter_tier("") is None
+    assert parse_parameter_tier("unparseable") is None
+
+
+def test_detected_tier_is_keyed_to_engine_identity_so_swap_redetects() -> None:
+    """Acceptance criterion: detected tier keyed to EngineIdentity, swap re-detects."""
+    identity_a = EngineIdentity(provider="ollama", model="qwen2.5:72b")
+    record_detected_tier(identity_a, 2)
+    assert get_detected_tier(identity_a) == 2
+
+    # Query with identity A sees tier 2 detected
+    assert _model_tier_info("ollama", "qwen2.5:72b") == (2, "detected")
+
+    # Swapping model to llama3.2:3b uses a different identity; old tier is not leaked
+    identity_b = EngineIdentity(provider="ollama", model="llama3.2:3b")
+    assert get_detected_tier(identity_b) is None
+    assert _model_tier_info("ollama", "llama3.2:3b") == (None, "none")
+
+    # Clean up
+    record_detected_tier(identity_a, None)
+
+
+@pytest.mark.parametrize(
+    ("preferred_tier", "challenger_tier", "level", "expect_keep"),
+    [
+        # Both sides tier=None: does not force a model change
+        (None, None, "hard", True),
+        (None, None, "medium", True),
+        (None, None, "easy", True),
+        # Preferred tier=None, challenger meets required tier: changes (preferred cannot claim keep)
+        (None, 2, "hard", False),
+        (None, 1, "medium", False),
+        (None, 0, "easy", False),
+        # Preferred meets required tier, challenger tier=None: keeps
+        (2, None, "hard", True),
+        (1, None, "medium", True),
+        (0, None, "easy", True),
+        # Preferred is below required tier: downgrade refused, resets (changes)
+        (1, None, "hard", False),
+        (0, None, "hard", False),
+        (0, None, "medium", False),
+        # Preferred tier=None, challenger is below required tier for hard: keeps
+        (None, 1, "hard", True),
+    ],
+)
+def test_preferred_keep_change_matrix_with_tier_none_on_both_sides(
+    preferred_tier: int | None,
+    challenger_tier: int | None,
+    level: str,
+    expect_keep: bool,
+) -> None:
+    """Test plan: _preferred keep/change matrix with tier=None on both sides (#2126)."""
+    pref_candidate = _openai("slot-a", model="model-a", tier=preferred_tier)
+    challenger_candidate = _openai("slot-b", model="model-b", tier=challenger_tier)
+    usable = [pref_candidate, challenger_candidate]
+
+    assert _at_or_above(pref_candidate, "model-a", usable, level) is expect_keep
+
+    preferred_engine_str = "openai@slot-a:model-a"
+    choice = _preferred(usable, level, preferred_engine_str, CLOUD.generation)
+    if expect_keep:
+        assert choice is not None
+        assert choice.id == "slot-a"
+        assert choice.model == "model-a"
+    else:
+        assert choice is None
+
+
+@pytest.mark.anyio
+async def test_roster_harness_logs_tier_source_and_effort_unmet(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Acceptance criterion: decision source is visible per dispatch in log (#2126)."""
+    caplog.set_level(logging.INFO)
+    candidate = _openai(
+        agent_id="slot-unmarked",
+        model="unmarked-model",
+        agent=RecordingAgent("openai"),
+    )
+    harness, _ = _harness(FixedSource([candidate]))
+    result = await harness.run(_envelope(difficulty="hard"))
+
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert any("effort unmet" in record.message for record in caplog.records)
+    assert any("tier_source=none" in record.message for record in caplog.records)
+
+
+def test_f2_effort_unmet_false_for_easy_with_stronger_model() -> None:
+    """Finding F2: A stronger model honours low effort without unmet flag."""
+    choice2 = choose([_openai("s1", model="model-pro", tier=2)], "easy", frozenset())
+    assert choice2 is not None
+    assert choice2.effort_unmet is False
+
+    choice1 = choose([_openai("s1", model="model-mid", tier=1)], "easy", frozenset())
+    assert choice1 is not None
+    assert choice1.effort_unmet is False
+
+
+def test_f4_opencode_medium_prefers_capable_model_over_models_0() -> None:
+    """Finding F4: opencode medium prefers capable model before unmarked and models[0]."""
+    cand = _cli(
+        "opencode",
+        models=("vendor/mini", "vendor/pro"),
+        model_tiers={"vendor/mini": 0, "vendor/pro": 2},
+    )
+    assert _model_for(cand, "medium") == "vendor/pro"
+    choice = choose([cand], "medium", frozenset())
+    assert choice is not None
+    assert choice.model == "vendor/pro"
+    assert choice.effort_unmet is False
+
+    # Also prefers capable tier 2 over unmarked listed first
+    cand_unmarked_first = _cli(
+        "opencode",
+        models=("vendor/unmarked", "vendor/pro"),
+        model_tiers={"vendor/pro": 2},
+    )
+    assert _model_for(cand_unmarked_first, "medium") == "vendor/pro"
+
+    cand_small_only = _cli(
+        "opencode",
+        models=("vendor/mini-1", "vendor/mini-2"),
+        model_tiers={"vendor/mini-1": 0, "vendor/mini-2": 0},
+    )
+    assert _model_for(cand_small_only, "medium") is None
+    choice_small = choose([cand_small_only], "medium", frozenset())
+    assert choice_small is not None
+    assert choice_small.model is None
+    assert choice_small.effort_unmet is True
+
+
+def test_f5_codex_cli_without_pinned_model_does_not_fail_effort() -> None:
+    """Finding F5: codex CLI without pinned model does not falsely report effort unmet."""
+    cand = _cli("codex", model=None)
+    choice_easy = choose([cand], "easy", frozenset())
+    assert choice_easy is not None
+    assert choice_easy.effort_unmet is False
+
+    choice_hard = choose([cand], "hard", frozenset())
+    assert choice_hard is not None
+    assert choice_hard.effort_unmet is False
+
+
+def test_f9_easy_accepts_stronger_opencode_model() -> None:
+    """Finding F9: An easy opencode dispatch accepts the lowest-tier known model."""
+    cand = _cli(
+        "opencode",
+        models=("vendor/pro",),
+        model_tiers={"vendor/pro": 2},
+    )
+    assert _model_for(cand, "easy") == "vendor/pro"
+    choice = choose([cand], "easy", frozenset())
+    assert choice is not None
+    assert choice.model == "vendor/pro"
+    assert choice.effort_unmet is False
+
+    cand_two = _cli(
+        "opencode",
+        models=("vendor/pro", "vendor/mid"),
+        model_tiers={"vendor/pro": 2, "vendor/mid": 1},
+    )
+    # Picks lowest-tier known (tier 1 over tier 2)
+    assert _model_for(cand_two, "easy") == "vendor/mid"
+
+
+def test_f11_record_detected_tier_thread_safety() -> None:
+    """Finding F11: Concurrent access to detected tiers cache does not raise."""
+    import concurrent.futures
+
+    clear_detected_tiers()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [
+            pool.submit(record_detected_tier, f"engine-{i % 150}", i % 3) for i in range(500)
+        ]
+        for f in concurrent.futures.as_completed(futures):
+            f.result()
+    assert len(roster._DETECTED_TIERS) <= roster._MAX_DETECTED_TIERS
+    clear_detected_tiers()
+
+
+def test_f12_parse_parameter_tier_rejects_booleans() -> None:
+    """Finding F12: Booleans are rejected by parse_parameter_tier."""
+    assert parse_parameter_tier(True) is None
+    assert parse_parameter_tier(False) is None
+    assert parse_parameter_tier("7B") == 0
+    assert parse_parameter_tier(7_000_000_000) == 0
+
+
+def test_f8_detected_tiers_cache_bounding_and_clear() -> None:
+    """Finding F8: _DETECTED_TIERS is bounded and evicts oldest, clear_detected_tiers resets."""
+    clear_detected_tiers()
+    for i in range(120):
+        record_detected_tier(f"test-engine-{i}", i % 3)
+    assert len(roster._DETECTED_TIERS) <= roster._MAX_DETECTED_TIERS
+    assert get_detected_tier("test-engine-0") is None  # Evicted
+    assert get_detected_tier("test-engine-119") is not None  # Retained
+    clear_detected_tiers()
+    assert len(roster._DETECTED_TIERS) == 0
+
+
+def test_f14_candidate_tier_not_applied_to_unpinned_models_in_multi_model_cli() -> None:
+    """Finding F14: Candidate.tier is not smeared to all models in multi-model CLI."""
+    cand = Candidate(
+        id="opencode",
+        kind="opencode",
+        available=True,
+        checked_in=True,
+        workspace=True,
+        trust=LOCAL,
+        models=("vendor/alpha", "vendor/beta"),
+        tier=2,
+        model=None,
+    )
+    tier_info = _model_tier_info("opencode", "vendor/alpha", cand)
+    assert tier_info != (2, "declared")
+    assert roster._opencode_model(cand, "hard") is None
+
+
+def test_f15_opencode_pinned_model_preferred_over_tier_scan() -> None:
+    """Finding F15: An explicit model pinned for opencode is preferred over tier-based scan."""
+    cand = Candidate(
+        id="opencode",
+        kind="opencode",
+        available=True,
+        checked_in=True,
+        workspace=True,
+        trust=LOCAL,
+        models=("vendor/alpha", "vendor/beta"),
+        model="vendor/alpha",
+    )
+    assert roster._opencode_model(cand, "hard") == "vendor/alpha"
+
+
+def test_f17_detected_tier_honored_by_choose() -> None:
+    """Finding F17: Candidate with detected_tier is honored end-to-end by choose()."""
+    cand = Candidate(
+        id="main",
+        kind="openai",
+        available=True,
+        checked_in=True,
+        workspace=False,
+        trust=LOCAL,
+        model="qwen2.5:72b",
+        detected_tier=2,
+        agent=RecordingAgent("main"),
+    )
+    choice = choose([cand], "hard", frozenset())
+    assert choice is not None
+    assert choice.id == "main"
+    assert choice.tier_source == "detected"
+    assert choice.effort_unmet is False

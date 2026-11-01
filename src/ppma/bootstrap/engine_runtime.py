@@ -100,7 +100,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     LazyA2AHttpTransport,
     fetch_agent_card,
 )
-from ppma.hyper_agent.adapters.harnesses.roster import Candidate
+from ppma.hyper_agent.adapters.harnesses.roster import Candidate, get_detected_tier
 from ppma.hyper_agent.adapters.local.catalog import (
     MEMORY_HEADROOM,
     SHORT_DISK,
@@ -181,6 +181,7 @@ from ppma.hyper_agent.ports.settings import (
 )
 from ppma.hyper_agent.ports.tasks import check_route_key
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
+from ppma.hyper_agent.ports.types import EngineIdentity
 from ppma.runtime.local_install import InstallJobs
 from ppma.runtime.local_install_runner import InstallRunner, digest_key, tag_key
 from ppma_contracts.ids import new_ulid
@@ -967,7 +968,22 @@ def _engine_settings(config: dict[str, Any]) -> dict[str, Any]:
             settings.pop("prices")
         else:
             settings["prices"] = priced.model_dump(exclude_none=True)
+    if "tier" in settings:
+        tier = _stored_tier(settings["tier"])
+        if tier is None:
+            settings.pop("tier")
+        else:
+            settings["tier"] = tier
     return settings
+
+
+def _stored_tier(raw: object) -> int | None:
+    """A slot's stored tier, or ``None`` when unreadable (#2126 F16)."""
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    if 0 <= raw <= 2:
+        return raw
+    return None
 
 
 def _retire_sessions(agent: Agent | None) -> None:
@@ -1021,10 +1037,15 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
         if value.kind == "codex":
             # A codex Core ask resumes its task's session unless the owner chose fresh (#1199).
             return _priced(
-                {"kind": "codex", "model": model or None, "session": value.session or "same"},
+                {
+                    "kind": "codex",
+                    "model": model or None,
+                    "session": value.session or "same",
+                    "tier": value.tier,
+                },
                 prices,
             )
-        return _priced({"kind": value.kind, "model": model or None}, prices)
+        return _priced({"kind": value.kind, "model": model or None, "tier": value.tier}, prices)
     if value.kind == JIUWENSWARM_KIND:
         # A delegated agent names its own model, so the owner may leave that blank; what is
         # mandatory is the endpoint the owner pinned and the attestation of how it runs (#807).
@@ -1040,6 +1061,7 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
                 "kind": JIUWENSWARM_KIND,
                 "base_url": _a2a_url(value.base_url, allow_insecure_http=value.allow_insecure_http),
                 "model": value.model.strip() if value.model and value.model.strip() else None,
+                "tier": value.tier,
                 "allow_insecure_http": value.allow_insecure_http,
                 "a2a_attested": True,
             },
@@ -1052,6 +1074,7 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
             "kind": "openai",
             "base_url": _url(value.base_url, allow_insecure_http=value.allow_insecure_http),
             "model": value.model.strip(),
+            "tier": value.tier,
             "allow_insecure_http": value.allow_insecure_http,
         },
         prices,
@@ -1393,6 +1416,7 @@ class EngineManager:
                         kind=raw.get("kind"),
                         base_url=raw.get("base_url"),
                         model=raw.get("model"),
+                        tier=_stored_tier(raw.get("tier")),
                         prices=_stored_prices(raw.get("prices")),
                         allow_insecure_http=raw.get("allow_insecure_http", False),
                         session=raw.get("session") if raw.get("kind") == "codex" else None,
@@ -1829,6 +1853,7 @@ class EngineManager:
             kind=current["kind"],
             base_url=current.get("base_url"),
             model=current.get("model"),
+            tier=current.get("tier"),
             prices=_stored_prices(current.get("prices")),
             has_api_key=self._has_key[slot] and current["kind"] in KEYED_KINDS,
             allow_insecure_http=current.get("allow_insecure_http", False),
@@ -2017,11 +2042,23 @@ class EngineManager:
         # model bound now — which may be the one installed before it.
         installed = self._installed()
         bound = self._bound_install()
+        model = binding.get("model")
+        tier = (
+            get_detected_tier(
+                EngineIdentity(
+                    provider=str(binding.get("provider") or LOCAL_PROVIDER),
+                    model=model,
+                )
+            )
+            if model
+            else None
+        )
         return LocalEngineView(
             deployment_mode=self._local_mode,
             provider=str(binding.get("provider") or LOCAL_PROVIDER),
             base_url=binding.get("base_url"),
-            model=binding.get("model"),
+            model=model,
+            tier=tier,
             status=self._local_status,
             detail=self._local_detail,
             trust=self._local_trust.level.value,
@@ -2899,6 +2936,16 @@ class EngineManager:
                 continue
             named = next((slot for slot in SLOTS if self._config[slot]["kind"] == kind), None)
             config = self._config[named] if named is not None else None
+            cli_model = self._dispatch_models.get(
+                kind,
+                config.get("model") if config is not None and kind != "claude-code" else None,
+            )
+            detected_tier = (
+                get_detected_tier(EngineIdentity(provider=kind, model=cli_model))
+                or get_detected_tier(EngineIdentity(provider=LOCAL_PROVIDER, model=cli_model))
+                if cli_model
+                else None
+            )
             entries.append(
                 Candidate(
                     id=kind,
@@ -2915,12 +2962,9 @@ class EngineManager:
                     ),
                     # An explicit mission model wins, including on custom gateways.
                     # Otherwise Claude uses tier aliases and other CLIs keep their slot model.
-                    model=self._dispatch_models.get(
-                        kind,
-                        config.get("model")
-                        if config is not None and kind != "claude-code"
-                        else None,
-                    ),
+                    model=cli_model,
+                    tier=config.get("tier") if config is not None else None,
+                    detected_tier=detected_tier,
                 )
             )
         for slot in SLOTS:
@@ -2928,6 +2972,13 @@ class EngineManager:
             if config["kind"] not in KEYED_KINDS:
                 continue
             selected = self.agent.selected(slot)
+            slot_model = config.get("model")
+            detected_tier = (
+                get_detected_tier(EngineIdentity(provider=config["kind"], model=slot_model))
+                or get_detected_tier(EngineIdentity(provider=LOCAL_PROVIDER, model=slot_model))
+                if slot_model
+                else None
+            )
             entries.append(
                 Candidate(
                     id=slot,
@@ -2936,8 +2987,10 @@ class EngineManager:
                     checked_in=self._dispatch.get(slot, False),
                     workspace=False,
                     trust=self._trust(config),
-                    model=config.get("model"),
+                    model=slot_model,
                     agent=selected,
+                    tier=config.get("tier"),
+                    detected_tier=detected_tier,
                     # A JiuwenSwarm dispatch is one A2A ``SendMessage``, so it runs through its
                     # own harness, rebuilt with the slot's current trust on every read (#807).
                     harness=(
@@ -3221,13 +3274,14 @@ class EngineManager:
             # saved-connection marker: pricing a provider does not make the slot stop running the
             # connection the owner picked (#1861).
             prices_changed = old.get("prices") != config.get("prices")
+            tier_changed = old.get("tier") != config.get("tier")
             trust_changed = (
                 old.get("trust") != config.get("trust")
                 or sorted(old.get("cleared", ())) != sorted(config.get("cleared", ()))
                 or old.get("trust_kept_from") != config.get("trust_kept_from")
             )
             revisions = dict(self._slot_revisions)
-            if settings_changed or trust_changed or prices_changed:
+            if settings_changed or trust_changed or prices_changed or tier_changed:
                 revisions[slot] = self._slot_revisions[slot] + 1
             active = dict(self._active)
             if settings_changed:
@@ -3402,15 +3456,16 @@ class EngineManager:
                 name = clean_name(change.name)
                 base_url = self._profile_url(change.base_url, change.allow_insecure_http)
                 model = self._profile_model(change.model)
-                fingerprint = self._fingerprint(
-                    {
-                        "name": name_key(name),
-                        "base_url": base_url,
-                        "model": model,
-                        "allow_insecure_http": change.allow_insecure_http,
-                        "credential": self._credential_shape(change.credential),
-                    }
-                )
+                fingerprint_fields: dict[str, Any] = {
+                    "name": name_key(name),
+                    "base_url": base_url,
+                    "model": model,
+                    "allow_insecure_http": change.allow_insecure_http,
+                    "credential": self._credential_shape(change.credential),
+                }
+                if change.tier is not None:
+                    fingerprint_fields["tier"] = change.tier
+                fingerprint = self._fingerprint(fingerprint_fields)
                 # Replay first: the first call already took this name (#1464 §7).
                 replay = self._replay_create(idempotency_key, fingerprint, change.credential)
                 if replay is not None:
@@ -3434,6 +3489,7 @@ class EngineManager:
                     credential_ref=ref,
                     created_at=now.isoformat(),
                     updated_at=now.isoformat(),
+                    tier=change.tier,
                 )
                 book = self._book.copy()
                 book.items[identity] = record
@@ -3492,6 +3548,7 @@ class EngineManager:
                         "allow_insecure_http": change.allow_insecure_http,
                         "credential_ref": ref,
                         "updated_at": now.isoformat(),
+                        "tier": change.tier if "tier" in change.model_fields_set else record.tier,
                     }
                 )
                 book.items[profile_id] = updated
@@ -3611,6 +3668,7 @@ class EngineManager:
                         kind="openai",
                         base_url=record.base_url,
                         model=record.model,
+                        tier=record.tier,
                         allow_insecure_http=record.allow_insecure_http,
                     ),
                 )

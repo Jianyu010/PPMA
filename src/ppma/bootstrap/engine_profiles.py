@@ -109,6 +109,7 @@ class ProfileRecord(BaseModel):
     credential_ref: str | None = None
     created_at: str
     updated_at: str
+    tier: int | None = Field(default=None, ge=0, le=2)
 
     @field_validator("created_at", "updated_at")
     @classmethod
@@ -133,6 +134,7 @@ class ProfileRecord(BaseModel):
             "allow_insecure_http": self.allow_insecure_http,
             "created_at": datetime.fromisoformat(self.created_at),
             "updated_at": datetime.fromisoformat(self.updated_at),
+            "tier": self.tier,
         }
 
 

@@ -73,6 +73,7 @@ class ProfileCreate(_Closed):
     model: str = Field(min_length=1, max_length=256)
     allow_insecure_http: bool = False
     credential: CredentialSource
+    tier: int | None = Field(default=None, ge=0, le=2)
 
 
 class ProfileUpdate(_Closed):
@@ -83,6 +84,7 @@ class ProfileUpdate(_Closed):
     model: str = Field(min_length=1, max_length=256)
     allow_insecure_http: bool = False
     credential: CredentialSource
+    tier: int | None = Field(default=None, ge=0, le=2)
     expected_revision: int = Field(ge=0)
 
 
@@ -118,6 +120,7 @@ class ProfileView(BaseModel):
     credential_checked_at: datetime | None = None
     used_by: list[Slot] = Field(default_factory=list)
     """The slots currently running this profile; a delete while any names it is refused."""
+    tier: int | None = Field(default=None, ge=0, le=2)
 
 
 class ActiveProfileView(BaseModel):

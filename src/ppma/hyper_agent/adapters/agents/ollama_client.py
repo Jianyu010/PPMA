@@ -29,12 +29,14 @@ from ppma.hyper_agent.adapters.agents.llm_client import (
     LLMTransientError,
 )
 from ppma.hyper_agent.adapters.agents.local_policy import LocalRoutingDisabled
+from ppma.hyper_agent.adapters.harnesses.roster import parse_parameter_tier, record_detected_tier
 from ppma.hyper_agent.adapters.local.catalog import CATALOG, MEMORY_HEADROOM
 from ppma.hyper_agent.adapters.local.hardware import total_memory
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
 from ppma.hyper_agent.adapters.local.performance import PerformanceObserver
 from ppma.hyper_agent.adapters.local.slot import LocalInferenceSlot
 from ppma.hyper_agent.ports import Usage
+from ppma.hyper_agent.ports.types import EngineIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +227,12 @@ class OllamaClient(LLMClient):
             document = response.json()
         except (httpx.HTTPError, ValueError, RecursionError):
             return None
+        if isinstance(document, Mapping):
+            details = document.get("details")
+            if isinstance(details, Mapping):
+                tier = parse_parameter_tier(details.get("parameter_size"))
+                if tier is not None:
+                    record_detected_tier(EngineIdentity(provider="ollama", model=self._model), tier)
         info = document.get("model_info") if isinstance(document, Mapping) else None
         if not isinstance(info, Mapping):
             return None

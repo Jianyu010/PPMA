@@ -28,12 +28,14 @@ from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from ppma.hyper_agent.adapters.agents._media import IMAGE, TEXT
+from ppma.hyper_agent.adapters.harnesses.roster import parse_parameter_tier, record_detected_tier
 from ppma.hyper_agent.ports.local_benchmark import Measurement, SyntheticAsk
 from ppma.hyper_agent.ports.local_runtime import (
     LocalRuntimeError,
     PulledModel,
     PullProgress,
 )
+from ppma.hyper_agent.ports.types import EngineIdentity
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
 """Where Ollama listens by default; the owner's own service, never a remote host."""
@@ -127,6 +129,11 @@ class OllamaRuntime:
             model, digest, size = entry.get("model"), entry.get("digest"), entry.get("size")
             if not isinstance(model, str) or not isinstance(digest, str) or not digest:
                 continue
+            details = entry.get("details")
+            if isinstance(details, dict):
+                tier = parse_parameter_tier(details.get("parameter_size"))
+                if tier is not None:
+                    record_detected_tier(EngineIdentity(provider="ollama", model=model), tier)
             models.append(
                 PulledModel(
                     model=model,
@@ -154,7 +161,13 @@ class OllamaRuntime:
         """
         if not model.strip():
             raise ValueError("a model tag cannot be blank")
-        listed = self._json("POST", "/api/show", {"model": model}).get("capabilities")
+        document = self._json("POST", "/api/show", {"model": model})
+        details = document.get("details") if isinstance(document, dict) else None
+        if isinstance(details, dict):
+            tier = parse_parameter_tier(details.get("parameter_size"))
+            if tier is not None:
+                record_detected_tier(EngineIdentity(provider="ollama", model=model), tier)
+        listed = document.get("capabilities")
         if not isinstance(listed, list):
             return None
         named = {

@@ -98,12 +98,14 @@ def create(
     base_url: str = "https://one.test/v1",
     model: str = "model-a",
     credential: Any = None,
+    tier: int | None = None,
 ) -> ProfileCreate:
     return ProfileCreate(
         name=name,
         base_url=base_url,
         model=model,
         credential=credential if credential is not None else provided("key-1"),
+        tier=tier,
     )
 
 
@@ -1737,3 +1739,179 @@ def test_f46_a_save_on_a_file_that_did_not_load_is_a_503_on_the_route(tmp_path: 
     assert response.status_code == 503, response.text
     assert "could not be read" in response.json()["detail"]
     assert path.read_text(encoding="utf-8") == "{not json at all"
+
+
+def test_f1_tier_wired_end_to_end_through_engine_manager(tmp_path: Path) -> None:
+    """Finding F1: Declared tier flows through EngineUpdate, activate, and _dispatch_base."""
+    instance = manager(tmp_path, MemorySecrets())
+    view = instance.create_profile(create("Fast", tier=2))
+    assert view.tier == 2
+
+    # Activate profile onto main slot
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=view.id,
+            expected_profile_revision=view.revision,
+            expected_slot_revision=0,
+        ),
+    )
+    assert instance._view("main").tier == 2
+    cand = next(c for c in instance._dispatch_base() if c.id == "main")
+    assert cand.tier == 2
+
+    # Direct slot update with tier
+    instance.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://one.test/v1",
+            model="model-b",
+            tier=1,
+        ),
+    )
+    assert instance._view("main").tier == 1
+    cand = next(c for c in instance._dispatch_base() if c.id == "main")
+    assert cand.tier == 1
+
+    # Reload from disk preserves tier in config and candidate
+    restarted = manager(tmp_path, MemorySecrets())
+    assert restarted._view("main").tier == 1
+    reloaded_cand = next(c for c in restarted._dispatch_base() if c.id == "main")
+    assert reloaded_cand.tier == 1
+
+
+def test_f10_tier_changed_moves_settings_revision(tmp_path: Path) -> None:
+    """Finding F10: Changing tier moves slot revision without clearing saved marker."""
+    instance = manager(tmp_path, MemorySecrets())
+    instance.update(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://one.test/v1", model="m", tier=1),
+    )
+    rev1 = instance._view("main").settings_revision
+    # Save with different tier
+    instance.update(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://one.test/v1", model="m", tier=2),
+    )
+    assert instance._view("main").settings_revision == rev1 + 1
+    assert instance._view("main").tier == 2
+
+
+def test_f13_create_profile_omitted_tier_matches_legacy_fingerprint(tmp_path: Path) -> None:
+    """Finding F13: Omitted tier produces legacy fingerprint without 'tier' key."""
+    instance = manager(tmp_path, MemorySecrets())
+    raw_fingerprint = instance._fingerprint(
+        {
+            "name": "a",
+            "base_url": "https://one.test/v1",
+            "model": "model-a",
+            "allow_insecure_http": False,
+            "credential": instance._credential_shape(provided("key-1")),
+        }
+    )
+    # create with tier=None should match raw_fingerprint
+    v = instance.create_profile(create("a", tier=None), idempotency_key="legacy-key")
+    replay = instance._replay_create("legacy-key", raw_fingerprint, provided("key-1"))
+    assert replay is not None
+    assert replay.id == v.id
+
+
+def test_f3_update_profile_preserves_tier_when_omitted(tmp_path: Path) -> None:
+    """Finding F3: Updating a profile preserves record.tier when change.tier is omitted."""
+    instance = manager(tmp_path, MemorySecrets())
+    view = instance.create_profile(create("WithTier", tier=2))
+    assert view.tier == 2
+
+    # ProfileUpdate omitting tier (tier not in model_fields_set) preserves tier=2
+    updated = instance.update_profile(
+        view.id,
+        ProfileUpdate(
+            base_url="https://two.test/v1",
+            model="model-2",
+            credential=provided("key-2"),
+            expected_revision=view.revision,
+        ),
+    )
+    assert updated.tier == 2
+
+    # Explicit null tier clears it
+    cleared = instance.update_profile(
+        view.id,
+        ProfileUpdate(
+            base_url="https://two.test/v1",
+            model="model-2",
+            credential=provided("key-2"),
+            expected_revision=updated.revision,
+            tier=None,
+        ),
+    )
+    assert cleared.tier is None
+
+
+def test_f6_create_profile_fingerprint_includes_tier(tmp_path: Path) -> None:
+    """Finding F6: create_profile idempotency fingerprint includes tier."""
+    instance = manager(tmp_path, MemorySecrets())
+    key = "idem-tier-test"
+    v1 = instance.create_profile(create("Conn", tier=1), idempotency_key=key)
+    assert v1.tier == 1
+
+    # Same key with identical content replays cleanly
+    replay = instance.create_profile(create("Conn", tier=1), idempotency_key=key)
+    assert replay.id == v1.id
+
+    # Same key with different tier raises conflict
+    with pytest.raises(ProfileConflict):
+        instance.create_profile(create("Conn", tier=2), idempotency_key=key)
+
+
+def test_f16_invalid_stored_tier_ignored_without_aborting_slot_load(tmp_path: Path) -> None:
+    """Finding F16: Invalid stored tier values do not abort slot loading."""
+    path = tmp_path / "engines.json"
+    document = {
+        "version": 1,
+        "slots": {
+            "main": {
+                "kind": "openai",
+                "base_url": "https://one.test/v1",
+                "model": "model-1",
+                "tier": 5,
+            },
+            "system1": {
+                "kind": "openai",
+                "base_url": "https://two.test/v1",
+                "model": "model-2",
+                "tier": "invalid-str",
+            },
+        },
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    instance = EngineManager(path=path, secrets=MemorySecrets())
+    views = {v.slot: v for v in instance.views()}
+    assert views["main"].tier is None
+    assert views["main"].model == "model-1"
+    assert views["system1"].tier is None
+    assert views["system1"].model == "model-2"
+
+
+def test_f17_dispatch_base_populates_detected_tier_from_cache(tmp_path: Path) -> None:
+    """Finding F17: _dispatch_base populates detected_tier from detected cache."""
+    from ppma.hyper_agent.adapters.harnesses.roster import (
+        clear_detected_tiers,
+        record_detected_tier,
+    )
+    from ppma.hyper_agent.ports.types import EngineIdentity
+
+    clear_detected_tiers()
+    try:
+        record_detected_tier(EngineIdentity(provider="ollama", model="qwen2.5:72b"), 2)
+        instance = manager(tmp_path, MemorySecrets())
+        instance.update(
+            "main",
+            EngineUpdate(kind="openai", base_url="https://one.test/v1", model="qwen2.5:72b"),
+        )
+        candidates = instance._dispatch_base()
+        main_cand = next(c for c in candidates if c.id == "main")
+        assert main_cand.detected_tier == 2
+    finally:
+        clear_detected_tiers()
