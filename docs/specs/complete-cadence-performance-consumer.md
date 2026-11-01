@@ -43,10 +43,14 @@ Missing, false or throwing ledger verification produces `BLOCKED` with the fixed
 must agree with the physical totals. Usage counters (model calls, input and
 output tokens) are reconciled as **exact integers**, including against every
 physical attempt; a relative tolerance would hide one omitted retry at large
-volumes. USD totals and their metric projections use only a fixed absolute
-1e-12 tolerance for binary floating-point addition, never a tolerance that
-grows with total spend. This is arithmetic reconciliation, **not** independent
-ledger authentication. Missing values are never zero.
+volumes. Projected counters with a non-integer, negative or non-finite value
+are rejected as `invalid_measurement`, not mislabeled as omitted retries.
+USD totals and their metric projections permit at most four float64 ULPs
+(or 1e-12, whichever is larger) of addition roundoff, with zero relative
+tolerance. This narrow arithmetic allowance scales with floating-point
+precision, not a percentage of spend; micro-USD omissions remain BLOCKED.
+This is arithmetic reconciliation, **not** independent ledger authentication.
+Missing values are never zero.
 
 For a **positive** best-verified reference, the consumer uses the pinned at-most-5%
 tolerance and an independent absolute cap/floor. A worse-than-limit observation is
