@@ -211,9 +211,7 @@ def test_retry_marker_requires_exact_integer_type(marker: Any) -> None:
 
 @pytest.mark.parametrize("status", ["probation", "quarantined", "retired"])
 @pytest.mark.parametrize("retry_verdict", ["PASS", "FAIL"])
-def test_non_active_case_retry_blocks_the_entire_run(
-    status: str, retry_verdict: str
-) -> None:
+def test_non_active_case_retry_blocks_the_entire_run(status: str, retry_verdict: str) -> None:
     # Non-active cases are omitted from the baseline, but their physical
     # attempts still consume resources and cannot be silently discarded.
     excluded = case(
@@ -227,9 +225,7 @@ def test_non_active_case_retry_blocks_the_entire_run(
 
 @pytest.mark.parametrize("status", ["probation", "quarantined", "retired"])
 @pytest.mark.parametrize("marker", [None, False, True, 0.0, 1.0, "0"])
-def test_non_active_case_malformed_retry_marker_blocks_run(
-    status: str, marker: Any
-) -> None:
+def test_non_active_case_malformed_retry_marker_blocks_run(status: str, marker: Any) -> None:
     attempts = [attempt(1, verdict="FAIL")]
     attempts[0]["retry"] = marker
     excluded = case("shadow-case", status=status, attempts=attempts)
