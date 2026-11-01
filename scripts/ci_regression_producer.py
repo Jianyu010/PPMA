@@ -165,9 +165,7 @@ def _case_row(row: Any, base: Mapping[str, str], sha: str, revision: str | None)
     # trusted all-attempt ledger exists, even its first physical attempt
     # would silently disappear from total usage/cost, not only its retries.
     if status != "active" and observed_attempts:
-        raise MetricsError(
-            "non-active physical attempts require authenticated all-attempt usage"
-        )
+        raise MetricsError("non-active physical attempts require authenticated all-attempt usage")
     attempts: list[dict[str, Any]] = []
     if status == "active":
         if verdict != "PASS":
