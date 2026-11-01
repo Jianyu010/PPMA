@@ -304,7 +304,26 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert result["candidate"]["state"] == "BLOCKED", result
         assert self.gh.posts == []
 
-    def test_a_not_due_receipt_is_a_benign_skip(self) -> None:
+    def test_release_week_not_due_receipt_is_blocked_not_skipped(self) -> None:
+        # The authenticated scheduled run is biweekly; a NOT_DUE artifact is
+        # contradictory, even if its digest and all other fields are valid.
+        self.gh.republish(lambda receipt: receipt.update(state="NOT_DUE"))
+        result = self.assess()
+        assert result["candidate"]["state"] == "BLOCKED", result
+        assert "contradicts scheduled tier" in result["candidate"]["reason"]
+        assert result["candidate"]["ref"] is None
+        assert result["created"] is False
+        assert self.gh.posts == []
+
+    def test_not_due_receipt_on_a_weekly_tuesday_is_a_benign_skip(self) -> None:
+        self.gh.run["created_at"] = "2026-10-27T15:00:00Z"
+        self.gh.republish(lambda receipt: receipt.update(state="NOT_DUE"))
+        result = self.assess()
+        assert result["candidate"]["state"] == "SKIPPED", result
+        assert self.gh.posts == []
+
+    def test_not_due_receipt_on_manual_dispatch_is_a_benign_skip(self) -> None:
+        self.gh.run["event"] = "workflow_dispatch"
         self.gh.republish(lambda receipt: receipt.update(state="NOT_DUE"))
         result = self.assess()
         assert result["candidate"]["state"] == "SKIPPED", result
