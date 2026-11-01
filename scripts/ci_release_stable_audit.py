@@ -176,7 +176,12 @@ def compare(
         )
     elif publish_outcome == "success":
         report.update(
-            state="OBSERVED", reason="tag difference observed; release proof assessed elsewhere"
+            state="OBSERVED",
+            reason=(
+                "stable ref added; release proof assessed elsewhere"
+                if added
+                else "no stable ref changed during this run"
+            ),
         )
     else:
         report.update(state="BLOCKED", reason="publish outcome unavailable")
