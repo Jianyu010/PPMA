@@ -9,6 +9,7 @@ export default {
   "Publish mission as draft PR?": "将此任务成果发布为草稿 PR？",
   "Mission publication": "任务成果发布",
   "Publication waiting for you": "有一份发布在等你",
+  "Publication could not be activated": "有一份发布未能激活",
   "Activate": "激活",
   "Activating…": "正在激活…",
   "Not activated: {error}": "未能激活：{error}",

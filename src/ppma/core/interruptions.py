@@ -6,7 +6,7 @@ and quiet-hour boundaries use the owner's zone, including DST gaps and repeated 
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
@@ -15,6 +15,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 SETTING = "settings/interruptions"
 RECEIPTS = "interruptions/reserved/"
 DEFAULT_CAPS = {"off": 0, "quiet": 3, "balanced": 10, "active": 15, "eager": 20}
+
+Needs = Callable[[str], Awaitable[Sequence[dict[str, Any]]]]
+"""Feed items that ask the owner for something and are not commands (#2232).
+
+The budget is about contact, not about commands: a publication waiting for the owner, or a thing
+that failed and needs retrying, deserves the same quiet hours and the same daily cap. A source
+answers with the same item dict the Feed already serves, so a new one needs no new record type —
+and the source lives where the records it reads live, injected from the composition point so this
+policy never learns where they are kept.
+"""
 
 
 class QuietHours(BaseModel):

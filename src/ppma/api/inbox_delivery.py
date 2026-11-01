@@ -20,6 +20,9 @@ from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeS
 LIST = "inbox.list_deliverable_missions"
 DELIVER = "inbox.deliver_mission"
 
+NEEDS_OWNER = (PromotionState.PENDING, PromotionState.FAILED)
+"""A promotion the owner still decides or retries: what a delivery waits on a person for."""
+
 
 class DeliveryArgs(BaseModel):
     """Exactly the publication proposed by the Commander; credentials are never arguments."""
@@ -144,6 +147,38 @@ class InboxDelivery:
             for record in await self.outbound.recent(self.space):
                 items.append(_record_card(record))
         return items
+
+    async def waiting(self, space: str | None = None) -> list[dict[str, Any]]:
+        """The deliveries that ask the owner for something, for the release timer (#2232).
+
+        A publication the owner's policy withheld, or one PPMA could not activate, is the one
+        thing a delivery waits on a person for; everything else it records is already settled.
+        One it is activating at this moment is not waiting for anyone, even though ``auto``
+        commits it ``pending`` before the target is called (review F3) — and that has to be
+        judged on the record as it stands after the read, because a promotion can commit while
+        the Feed's snapshot is being read (review F5).
+
+        Every committed delivery is read, not the Feed's newest twenty (review F6): a proposal
+        held through quiet hours or a full day's budget drops out of that window as newer
+        publications commit, and the release timer would then prune its hold and never announce
+        it, which is the opposite of what a waiting publication is for. Only the two states that
+        ask are confirmed one by one, so the extra reads stay with the rare candidates.
+        """
+        if self.outbound is None:
+            return []
+        scope = space or self.space
+        asking: list[dict[str, Any]] = []
+        for record in await self.outbound.list(scope):
+            if record.promotion not in NEEDS_OWNER:
+                continue
+            current = await self.outbound.committed(scope, record.delivery_id)
+            if (
+                current is not None
+                and current.promotion in NEEDS_OWNER
+                and not self.outbound.activating(current)
+            ):
+                asking.append(_record_card(current))
+        return asking
 
     async def expire(self, command_id: str) -> None:
         """Settle an expired proposal even when no owner is watching the Feed."""
@@ -291,10 +326,21 @@ def _record_card(record: DeliveryRecord) -> dict[str, Any]:
     location the target named for it, and a receipt URL may name something else entirely — a commit,
     or nothing the owner can open (ADR-0053 §1). Where such a location exists it comes first, so the
     card never asks the owner to activate something it will not show them.
+
+    A card that waits on a person says so at announcement weight (#2232 review F1): a withheld or
+    refused publication is ``warning`` and names the wait in its title, because the desktop turns a
+    released item into a notification and an ``info`` notice reads as news, not as a request. A
+    delivery that succeeded and was published active keeps the quiet shape it always had.
     """
     waiting = record.promotion is PromotionState.PENDING
     failed = record.promotion is PromotionState.FAILED
     where = record.promotion_url or record.url
+    if waiting:
+        title = "Publication waiting for you"
+    elif failed:
+        title = "Publication could not be activated"
+    else:
+        title = "Mission publication"
     return {
         "id": "delivery." + record.delivery_id,
         "kind": "notification",
@@ -303,8 +349,8 @@ def _record_card(record: DeliveryRecord) -> dict[str, Any]:
         "decision_id": record.decision_id,
         "created_at": record.updated_at.isoformat(),
         "status": "pending" if waiting else "delivered",
-        "severity": "warning" if failed or not where else "info",
-        "title": "Publication waiting for you" if waiting else "Mission publication",
+        "severity": "warning" if waiting or failed or not where else "info",
+        "title": title,
         "body": record.promotion_error or where or record.error or "Publishing…",
         "delivery_url": where,
         "delivery_id": record.delivery_id,
