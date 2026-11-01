@@ -33,6 +33,14 @@ class FakeGH:
 
     def call(self, method: str, path: str) -> object:
         assert method == "GET"
+        if path.startswith("/git/ref/tags/"):
+            self.calls += 1
+            name = path.removeprefix("/git/ref/tags/")
+            refs = self.rounds[min(self.round, len(self.rounds) - 1)]
+            for ref in refs:
+                if ref["ref"] == f"refs/tags/{name}":
+                    return {"ref": ref["ref"], "object": ref["object"]}
+            return {}
         assert path.startswith("/tags?per_page=100&page=")
         page = int(path.rsplit("=", 1)[-1])
         if page == 1:
@@ -43,7 +51,8 @@ class FakeGH:
         return [
             {
                 "name": str(ref["ref"]).removeprefix("refs/tags/"),
-                "commit": ref["object"],
+                # Real REST /tags commit entries have sha/url, not type.
+                "commit": {"sha": ref["object"]["sha"]},
             }
             for ref in chunk
         ]
@@ -208,14 +217,14 @@ def test_more_than_one_thousand_nightly_tags_remain_a_complete_observation() -> 
     result = sample(gh)
     assert result["state"] == "OBSERVED"
     assert result["stable_refs"] == {REF: A}
-    assert gh.calls == 26  # 12 data pages + explicit empty page, twice
+    assert gh.calls == 28  # 12 data pages + empty page, twice; 2 stable ref reads
 
 
 def test_exact_full_page_fetches_next_page_before_claiming_complete() -> None:
     refs = [FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 100)]
     gh = FakeGH([FakeGH.tag(REF, A), *refs])
     assert sample(gh)["state"] == "OBSERVED"
-    assert gh.calls == 4  # full page + empty page, repeated
+    assert gh.calls == 6  # full page + empty page twice; 2 stable ref reads
 
 
 def test_drift_between_scans_blocks_even_when_stable_tags_are_unchanged() -> None:
@@ -252,7 +261,7 @@ def test_short_page_does_not_end_scan_when_server_clamps_page_size() -> None:
     result = sample(gh)
     assert result["state"] == "OBSERVED"
     assert result["stable_refs"] == {REF: A}
-    assert gh.calls == 12  # five data pages and one empty page, twice
+    assert gh.calls == 14  # five data pages + empty page twice; 2 stable ref reads
 
 
 def test_unrelated_tag_drift_does_not_block_ppma_stable_audit() -> None:
@@ -281,4 +290,34 @@ def test_clamped_pages_above_one_hundred_still_reach_complete_inventory() -> Non
     result = sample(gh)
     assert result["state"] == "OBSERVED"
     assert result["stable_refs"] == {REF: A}
-    assert gh.calls == 204  # 101 data pages + explicit empty page, twice
+    assert gh.calls == 206  # 101 data pages + empty page twice; 2 stable ref reads
+
+
+def test_real_tag_listing_shape_has_no_type_field() -> None:
+    gh = FakeGH()
+    assert gh.call("GET", "/tags?per_page=100&page=1") == [
+        {"name": "ppma-v0.1.0", "commit": {"sha": A}}
+    ]
+
+
+def test_stable_git_ref_mismatch_or_annotated_tag_blocks() -> None:
+    class BadStableRefGH(FakeGH):
+        def __init__(self, bad_ref: object) -> None:
+            super().__init__()
+            self.bad_ref = bad_ref
+
+        def call(self, method: str, path: str) -> object:
+            response = super().call(method, path)
+            if path.startswith("/git/ref/tags/"):
+                return self.bad_ref
+            return response
+
+    for bad_ref in (
+        {"ref": REF, "object": {"type": "tag", "sha": B}},
+        {"ref": REF, "object": {"type": "commit", "sha": B}},
+        {"ref": NEXT, "object": {"type": "commit", "sha": A}},
+        {"ref": REF, "object": {"sha": A}},
+        {"ref": REF, "object": None},
+        {},
+    ):
+        assert sample(BadStableRefGH(bad_ref))["state"] == "BLOCKED"
