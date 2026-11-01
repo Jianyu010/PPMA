@@ -10,5 +10,7 @@
   mission patch digest `108d6404…` (one file, one insertion). The Commander's
   `code.ready_for_review` command `01M68FK7F57TA4MEEDXDYSR7X2` bound `expected_head` to that SHA
   and read GitHub back as non-draft; `check` passed on that head, and `hygiene` passed once the
-  owner added the missing `Part of #2106` link, which no connector tool can edit. This is the
-  live trace ADR-0051's verification boundary asked for; the PR-metadata gap stays open.
+  owner added the missing `Part of #2106` link, which no connector tool can edit. The gate then
+  went green on that head and the tier-4 merger merged the PR at 11:18:43Z (`5b907229`), putting
+  the mission's note on main. This is the live trace ADR-0051's verification boundary asked for;
+  the PR-metadata gap it exposed stays open as #2237.

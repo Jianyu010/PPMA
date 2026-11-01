@@ -58,8 +58,8 @@ mission → publication → required CI is now recorded as a live, SHA-bound tra
 mission `01M68EXB4ESBMQTM4387J0QNXF` → the owner's Feed confirmation → delivery
 `01M68EXB4EKJG30CXXJW60Y4NR` publishing PR #2188 at `844c2a8b` → `code.ready_for_review` bound to
 that head → `check`/`hygiene` on it (`docs/status/2026-11-01-live-mission-publication-trace.md`).
-The trace exposed one gap that stays open: the mission wrote a PR body with no issue link, so
-`hygiene` failed until the owner edited the body, because no connector tool edits a PR's title or
-body. That correction is outside the reviewed repair loop. An external agent calling the owner API
-is explicitly not such a trace. No PR CI model calls, automatic merges or changes to existing
-workflow gates are introduced.
+The trace exposed one gap that stays open (#2237): the mission wrote a PR body with no issue
+link, so `hygiene` failed until the owner edited the body, because no connector tool edits a PR's
+title or body. That correction is outside the reviewed repair loop. An external agent calling the
+owner API is explicitly not such a trace. No PR CI model calls, automatic merges or changes to
+existing workflow gates are introduced.
