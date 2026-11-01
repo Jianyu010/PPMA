@@ -308,10 +308,21 @@ def _record_card(record: DeliveryRecord) -> dict[str, Any]:
     location the target named for it, and a receipt URL may name something else entirely — a commit,
     or nothing the owner can open (ADR-0053 §1). Where such a location exists it comes first, so the
     card never asks the owner to activate something it will not show them.
+
+    A card that waits on a person says so at announcement weight (#2232 review F1): a withheld or
+    refused publication is ``warning`` and names the wait in its title, because the desktop turns a
+    released item into a notification and an ``info`` notice reads as news, not as a request. A
+    delivery that succeeded and was published active keeps the quiet shape it always had.
     """
     waiting = record.promotion is PromotionState.PENDING
     failed = record.promotion is PromotionState.FAILED
     where = record.promotion_url or record.url
+    if waiting:
+        title = "Publication waiting for you"
+    elif failed:
+        title = "Publication could not be activated"
+    else:
+        title = "Mission publication"
     return {
         "id": "delivery." + record.delivery_id,
         "kind": "notification",
@@ -320,8 +331,8 @@ def _record_card(record: DeliveryRecord) -> dict[str, Any]:
         "decision_id": record.decision_id,
         "created_at": record.updated_at.isoformat(),
         "status": "pending" if waiting else "delivered",
-        "severity": "warning" if failed or not where else "info",
-        "title": "Publication waiting for you" if waiting else "Mission publication",
+        "severity": "warning" if waiting or failed or not where else "info",
+        "title": title,
         "body": record.promotion_error or where or record.error or "Publishing…",
         "delivery_url": where,
         "delivery_id": record.delivery_id,

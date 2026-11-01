@@ -48,7 +48,7 @@ async def test_a_withheld_publication_waits_for_the_owner_in_the_feed() -> None:
             "decision_id": record.decision_id,
             "created_at": record.updated_at.isoformat(),
             "status": "pending",
-            "severity": "info",
+            "severity": "warning",
             "title": "Publication waiting for you",
             "body": record.url,
             "delivery_url": record.url,
@@ -79,7 +79,7 @@ async def test_a_withheld_publication_names_the_artifact_the_target_withheld() -
     (card,) = await _delivery_cards(wired)
     assert card["body"] == withheld.url, "the owner can read what they are asked to activate"
     assert card["delivery_url"] == withheld.url
-    assert card["severity"] == "info"
+    assert card["severity"] == "warning", "a request for the owner, not news"
 
 
 @pytest.mark.anyio
@@ -109,6 +109,8 @@ async def test_a_failed_activation_is_shown_with_its_reason() -> None:
     (card,) = await _delivery_cards(wired)
     assert card["status"] == "delivered", "nothing waits for the owner any more"
     assert card["promotion"] == "failed"
+    assert card["title"] == "Publication could not be activated", "it names the wait (#2232 F1)"
+    assert card["severity"] == "warning"
     assert "the pull request is locked" in card["body"]
     assert card["delivery_url"] == record.url, "where the publication is stays readable"
 

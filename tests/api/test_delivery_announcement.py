@@ -57,8 +57,8 @@ def waiting_item(**fields: Any) -> dict[str, Any]:
     return item | fields
 
 
-def source(*items: dict[str, Any]) -> Needs:
-    """A needs-source answering with ``items``."""
+def source(*items: Any) -> Needs:
+    """A needs-source answering with ``items`` (anything, so a malformed one can be tested)."""
 
     async def needs(_space: str) -> list[dict[str, Any]]:
         return list(items)
@@ -174,6 +174,25 @@ async def test_a_source_that_fails_changes_nothing(tmp_path: Path) -> None:
         "waiting": [],
     }
     assert (await built.core.interruption_budget(SPACE))["used"] == 0
+
+
+@pytest.mark.anyio
+async def test_a_malformed_item_does_not_silence_the_others(tmp_path: Path) -> None:
+    # Review F2: the port is open to sources that do not build a whole Feed item, so what a source
+    # reports is checked before the budget reads it; one bad item must not fail every poll.
+    built = build_runtime(tmp_path, clock=Clock())
+    await built.core.pin_timezone(SPACE, "UTC")
+    await built.core.pin_interruptions(
+        SPACE, OwnerSetting(pinned_quiet_hours={"start": "00:00", "end": "00:00"})
+    )
+    broken = {"id": "delivery.note", "title": "no kind, no status"}  # what a lax source returns
+
+    released = await built.core.release_interruptions(
+        SPACE, needs=source(broken, waiting_item(), "not a mapping")
+    )
+
+    assert released["ready"] == [WAITING]
+    assert [item["id"] for item in released["items"]] == [WAITING]
 
 
 @pytest.mark.anyio

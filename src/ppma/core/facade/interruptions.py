@@ -247,18 +247,30 @@ class Interruptions:
         return result
 
 
+_SHAPE = frozenset({"id", "created_at", "kind", "status"})
+"""The keys the release loop reads from any item, command or foreign one (review F2)."""
+
+
 async def _asked(needs: policy.Needs | None, space: str) -> list[dict[str, Any]]:
     """The items a source reports as asking the owner for something (#2232).
 
     A source is a convenience, never a dependency of the release timer: an install with none, or
-    a source that cannot answer, releases exactly the commands it released before.
+    a source that cannot answer, releases exactly the commands it released before. What it answers
+    is checked before the budget reads it (review F2): the loop below indexes ``created_at``,
+    ``kind`` and ``status``, so an item missing any of them — or anything that is not a mapping —
+    is dropped here rather than raising its way out of ``/poll`` and silencing every other item.
     """
     if needs is None:
         return []
     try:
-        return [item for item in await needs(space) if item.get("id")]
+        reported = await needs(space)
     except Exception:  # an announcement must never stop the budget
         return []
+    return [
+        item
+        for item in reported
+        if isinstance(item, dict) and item.get("id") and item.keys() >= _SHAPE
+    ]
 
 
 def _reserved_on(value: Any, zone: tzinfo, day: str) -> bool:
