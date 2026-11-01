@@ -2783,7 +2783,7 @@ def assemble_failed_outcome(
         basis.append(BasisRef("refusal", refusal.engine, refusal.note()))
     basis.extend(work.unmet_refs)
     basis.extend(Cost().refs())
-    review = f"{reason} [{'; '.join(work.notes)}]" if work.notes else reason
+    review = f"failed decide notice [{'; '.join(work.notes)}]" if work.notes else ""
     return CommandProposal(
         review=review,
         commands=tuple(work.commands),
@@ -2792,7 +2792,7 @@ def assemble_failed_outcome(
         plugin_refs=space_view.plugin_refs,
         about=tuple(work.about),
         work=tuple(space_view.work.values()),
-        relied_on=work.relied_on(reason),
+        relied_on=work.relied_on(""),
         refusal=refusal,
         flow_pending=tuple(work.flow_pending),
         holds=tuple(work.holds),

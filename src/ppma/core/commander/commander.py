@@ -228,13 +228,17 @@ class Commander:
                 fast=fast,
                 model_version=None,
             )
-            failed_outcome = assemble.assemble_failed_outcome(
-                space_view,
-                woke_by,
-                settings=settings,
-                reason=reason,
-                refusal=refusal,
-            )
+            failed_outcome: CommandProposal | None = None
+            try:
+                failed_outcome = assemble.assemble_failed_outcome(
+                    space_view,
+                    woke_by,
+                    settings=settings,
+                    reason=reason,
+                    refusal=refusal,
+                )
+            except Exception:
+                logger.exception("Could not assemble failure notice on failed decide in %s", space)
             if failed_outcome is not None:
                 return failed_outcome
             basis = (*(BasisRef("plugin", ref) for ref in space_view.plugin_refs), *Cost().refs())
