@@ -2514,3 +2514,79 @@ def test_an_ask_admitted_statically_is_filtered_as_too_large_after_engine_report
     # Next ask on the new build: ratio is reset to 1.0, so the 1500 token prompt fits again!
     ans_new = _run(router, request)
     assert (ans_new.provenance.adapter, ans_new.text) == ("local", "from local")
+
+
+def test_estimate_ratio_constructor_validation() -> None:
+    """EstimateRatio validates window, min_samples, ceiling, and min_estimate (F3)."""
+    with pytest.raises(ValueError, match="at least one observation"):
+        EstimateRatio(window=0)
+    with pytest.raises(ValueError, match="min_samples"):
+        EstimateRatio(min_samples=0)
+    with pytest.raises(ValueError, match="min_samples"):
+        EstimateRatio(window=10, min_samples=11)
+    with pytest.raises(ValueError, match="ceiling"):
+        EstimateRatio(ceiling=0.9)
+    with pytest.raises(ValueError, match="min_estimate"):
+        EstimateRatio(min_estimate=0)
+
+
+def test_estimate_ratio_drops_trivial_small_estimates() -> None:
+    """Trivial estimates (< min_estimate) dropped so template overhead is not amplified (F1)."""
+    ratio = EstimateRatio(min_estimate=64)
+    # A tiny ask (e.g. 10 prompt tokens with 40 template tokens = actual 50) is dropped
+    ratio.record(estimate=10, actual=50)
+    assert len(ratio) == 0
+
+    # Adequate ask is recorded
+    ratio.record(estimate=100, actual=150)
+    assert len(ratio) == 1
+
+
+def test_estimate_ratio_ignores_in_flight_send_after_retarget() -> None:
+    """An in-flight answer completing after retarget is ignored and does not pollute window (F2)."""
+    id1 = EngineIdentity(provider="ollama", model="llama3.2:3b")
+    id2 = EngineIdentity(provider="ollama", model="qwen3:4b")
+
+    ratio = EstimateRatio(identity=id1, build="1.0.0")
+    ratio.record(estimate=500, actual=800, identity=id1, build="1.0.0")
+    assert len(ratio) == 1
+
+    # Retarget to new engine clears the window
+    assert ratio.retarget(id2, "1.0.0")
+    assert len(ratio) == 0
+
+    # In-flight send from old engine completes now
+    ratio.record(estimate=500, actual=800, identity=id1, build="1.0.0")
+    assert len(ratio) == 0, "late-arriving sample from old engine was safely ignored"
+
+    # Send from new engine is accepted
+    ratio.record(estimate=500, actual=800, identity=id2, build="1.0.0")
+    assert len(ratio) == 1
+
+
+def test_estimate_ratio_logs_once_per_identity_when_ratio_exceeds_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Router logs INFO 'charges X.XXx the token estimate' once when ratio > 1.0 (F4)."""
+    import logging
+
+    api, local = ApiLeg("api"), Leg("local")
+    view = _view(room=8000)
+    router = _router(api, local, view)
+
+    request = _long_ask(500)
+    local.usage = Usage(input_tokens=800, output_tokens=20)
+
+    with caplog.at_level(logging.INFO):
+        # 5 asks to reach MIN_ESTIMATE_SAMPLES
+        for _ in range(5):
+            _run(router, request)
+
+        matches = [r for r in caplog.records if "the token estimate" in r.message]
+        assert len(matches) == 1, "logged exactly once when multiplier adjusted above 1.0"
+        assert "charges " in matches[0].message
+
+        # Subsequent ask does not log again
+        _run(router, request)
+        matches2 = [r for r in caplog.records if "the token estimate" in r.message]
+        assert len(matches2) == 1

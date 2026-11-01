@@ -77,6 +77,9 @@ ESTIMATE_WINDOW = 32
 ESTIMATE_CEILING = 3.0
 """The maximum correction multiplier applied to static estimates (#2121)."""
 
+MIN_SAMPLE_ESTIMATE_TOKENS = 64
+"""Below this many estimated tokens a sample is dropped so template overhead is not amplified."""
+
 Target = RouteTarget
 
 
@@ -458,6 +461,12 @@ class EstimateRatio:
     tokenizer is denser than the fitted one, the static estimate under-counts the prompt, which
     can hand the engine a prompt that exceeds its room and is cut in the middle.
 
+    Bias note (#2121 §4): ``prompt_eval_count`` counts the whole prompt the engine read (its chat
+    template and system text included), so raw ``actual`` overstates the text's cost. This
+    calibration accepts that the correction is an upper bound rather than claiming precision the
+    measurement does not have. To avoid letting constant template overhead on short replies
+    inflate the ratio onto large asks (F1), samples with ``estimate < min_estimate`` are dropped.
+
     This class maintains a sliding window of recent ``(estimate, actual)`` pairs for one
     :class:`EngineIdentity` and runtime build. When at least :data:`MIN_ESTIMATE_SAMPLES` pairs have
     been recorded, :meth:`ratio` returns ``min(max(1.0, median(pairs)), ESTIMATE_CEILING)``.
@@ -473,12 +482,20 @@ class EstimateRatio:
         build: str | None = None,
         ceiling: float = ESTIMATE_CEILING,
         min_samples: int = MIN_ESTIMATE_SAMPLES,
+        min_estimate: int = MIN_SAMPLE_ESTIMATE_TOKENS,
     ) -> None:
         if window < 1:
             raise ValueError("the estimate window holds at least one observation")
+        if not 1 <= min_samples <= window:
+            raise ValueError("min_samples must be between 1 and window")
+        if ceiling < 1.0:
+            raise ValueError("ceiling must be at least 1.0")
+        if min_estimate < 1:
+            raise ValueError("min_estimate must be at least 1")
         self._window = window
         self._ceiling = ceiling
         self._min_samples = min_samples
+        self._min_estimate = min_estimate
         self._identity = identity
         self._build = build
         self._pairs: deque[tuple[int, int]] = deque(maxlen=window)
@@ -516,14 +533,23 @@ class EstimateRatio:
         self._build = build
         return emptied
 
-    def record(self, estimate: int, actual: int | None) -> None:
-        """Keep one ask's actual prompt count; zero or negative is dropped (#2121).
+    def record(
+        self,
+        estimate: int,
+        actual: int | None,
+        *,
+        identity: EngineIdentity | None = None,
+        build: str | None = None,
+    ) -> None:
+        """Keep one ask's actual prompt count; zero, negative or trivial estimates dropped (#2121).
 
         A prompt count of 0 (from a cached reply or a client that does not report usage) is not
-        evidence that the engine read the prompt for free, and a non-positive estimate has nothing
-        to scale.
+        evidence that the engine read the prompt for free. If ``identity`` is given, it must match
+        this window's current target so an in-flight send across an engine change is dropped (F2).
         """
-        if actual is None or actual <= 0 or estimate <= 0:
+        if actual is None or actual <= 0 or estimate < self._min_estimate:
+            return
+        if identity is not None and (identity, build) != (self._identity, self._build):
             return
         self._pairs.append((estimate, actual))
 
@@ -534,7 +560,7 @@ class EstimateRatio:
         Downward correction is deliberately not implemented: the static estimate already errs
         generously for prose and the failure mode is asymmetric.
         """
-        if len(self._pairs) < self._min_samples:
+        if len(self._pairs) < self._min_samples or not self._pairs:
             return 1.0
         ratios = [actual / estimate for estimate, actual in self._pairs]
         med = statistics.median(ratios)
@@ -613,6 +639,8 @@ class LocalRouterAgent:
         # Measured prompt count versus static estimate for the local engine (#2121). Empty on a
         # fresh process, retargeted on identity/build change, and only applied above 1.0.
         self._ratio = ratio if ratio is not None else EstimateRatio()
+        # Whether the ratio above 1.0 has been logged for the current identity (#2121 Point 5).
+        self._ratio_logged = False
         # Whether the B12 filter is keeping the local leg out, so the exclusion and the admission
         # each leave one line in the log rather than one per ask (#2116).
         self._slow_excluded = False
@@ -692,7 +720,15 @@ class LocalRouterAgent:
                 latency_ms=latency_ms,
             )
 
-    async def _send(self, target: Target, agent: Agent, request: AskRequest) -> AskAnswer:
+    async def _send(
+        self,
+        target: Target,
+        agent: Agent,
+        request: AskRequest,
+        *,
+        identity: EngineIdentity | None = None,
+        build: str | None = None,
+    ) -> AskAnswer:
         """Ask one target, timing a local send and counting it so an uninstall can wait (§8.2, D15).
 
         The timing is this process's own observation of the local leg, and a failed or timed-out
@@ -719,7 +755,16 @@ class LocalRouterAgent:
                 self._ratio.record(
                     estimate=_ask_tokens(request),
                     actual=answer.usage.input_tokens,
+                    identity=identity,
+                    build=build,
                 )
+                if not self._ratio_logged and self._ratio.ratio() > 1.0 and identity is not None:
+                    logger.info(
+                        "routing: %s charges %.2fx the token estimate",
+                        identity.key,
+                        self._ratio.ratio(),
+                    )
+                    self._ratio_logged = True
             return answer
         finally:
             if self._sends is not None:
@@ -950,8 +995,11 @@ class LocalRouterAgent:
             # below answers or says why, exactly as it did before this module existed.
             answer = await (api if api is not None else self._inner).ask(request)
             return answer
+        local_id = _local_identity(view)
+        local_build = view.local.runtime_version
         # The estimate ratio belongs to this engine and runtime build; a change resets it (#2121).
-        self._ratio.retarget(_local_identity(view), view.local.runtime_version)
+        if self._ratio.retarget(local_id, local_build):
+            self._ratio_logged = False
         if (
             api is None
             and request.task.partition("@")[0] in BACKGROUND_TASKS
@@ -970,7 +1018,7 @@ class LocalRouterAgent:
         # measured under the old one is a measurement of software that is no longer answering. Said
         # here, once routing is committed to two engines, so the feature-off and non-interactive
         # paths above stay exactly as they were (§17.1).
-        self._spans.retarget(_local_identity(view), view.local.runtime_version)
+        self._spans.retarget(local_id, local_build)
         first = order[0][0]
         dropped: SwitchReason | None = None
         if api is not None and self._over_window(request, view):
@@ -1116,7 +1164,13 @@ class LocalRouterAgent:
             try:
                 if target == "local" and not local_allowed(self._state()):
                     raise LocalRoutingDisabled("local inference is disabled by the owner's mode")
-                answer = await self._send(target, self._attempt(target, agent, bounded), bounded)
+                answer = await self._send(
+                    target,
+                    self._attempt(target, agent, bounded),
+                    bounded,
+                    identity=local_id if target == "local" else None,
+                    build=local_build if target == "local" else None,
+                )
             except (InferenceError, TimeoutError, OSError) as exc:
                 slice_spent = (local_deadline - self._clock()).total_seconds() < MIN_SLICE_SECONDS
                 if isinstance(exc, InferenceError) and not _survivable(
