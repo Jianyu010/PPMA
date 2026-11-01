@@ -39,6 +39,18 @@ def _number(value: Any, *, nonnegative: bool = True) -> float:
     return float(value)
 
 
+def _same_total(name: str, declared: Any, observed: Any) -> bool:
+    """Reconcile integer usage exactly; allow only USD addition roundoff.
+
+    Relative tolerance on large token/call totals can silently forgive a
+    missing physical retry. USD is a float in the current report contract,
+    so it gets a fixed, sub-microcent absolute allowance instead.
+    """
+    if name != "cost_usd":
+        return type(declared) is int and type(observed) is int and declared == observed
+    return math.isclose(_number(declared), _number(observed), rel_tol=0.0, abs_tol=1e-12)
+
+
 def _source(source: Any) -> bool:
     return (
         isinstance(source, Mapping)
@@ -62,7 +74,7 @@ def _physical_attempts(case: Mapping[str, Any], pins: Mapping[str, Any]) -> None
         raise ValueError("incomplete_physical_attempts")
     first: set[int] = set()
     identities: set[tuple[int, int]] = set()
-    totals = {name: 0.0 for name in _COUNTERS}
+    totals = {name: 0.0 if name == "cost_usd" else 0 for name in _COUNTERS}
     for attempt in attempts:
         if not isinstance(attempt, Mapping):
             raise ValueError("incomplete_physical_attempts")
@@ -84,7 +96,7 @@ def _physical_attempts(case: Mapping[str, Any], pins: Mapping[str, Any]) -> None
             value = attempt.get(name)
             if name != "cost_usd" and (type(value) is not int or value < 0):
                 raise ValueError("invalid_measurement")
-            totals[name] += _number(value)
+            totals[name] += _number(value) if name == "cost_usd" else value
     if first != {1, 2, 3} or case.get("physical_ledger_complete") is not True:
         raise ValueError("incomplete_physical_attempts")
     declared = case.get("totals")
@@ -93,7 +105,7 @@ def _physical_attempts(case: Mapping[str, Any], pins: Mapping[str, Any]) -> None
     for name in _COUNTERS:
         if name != "cost_usd" and type(declared.get(name)) is not int:
             raise ValueError("invalid_measurement")
-        if not math.isclose(_number(declared.get(name)), totals[name], rel_tol=1e-9, abs_tol=1e-9):
+        if not _same_total(name, declared.get(name), totals[name]):
             raise ValueError("retry_cost_omitted")
 
 
@@ -223,11 +235,8 @@ def assess_complete_cadence(
             baselines = cast(Mapping[str, Any], baselines)
             required_metrics = cast(Mapping[str, Any], required_metrics)
             for name in _COUNTERS:
-                if name in metrics and not math.isclose(
-                    _number(metrics[name]),
-                    _number(observed["totals"][name]),
-                    rel_tol=1e-9,
-                    abs_tol=1e-9,
+                if name in metrics and not _same_total(
+                    name, metrics[name], observed["totals"][name]
                 ):
                     raise ValueError("retry_cost_omitted")
             # A sudden token decrease may mean truncation, even when a
