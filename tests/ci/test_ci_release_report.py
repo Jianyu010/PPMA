@@ -99,6 +99,7 @@ def test_an_invalid_run_identity_is_blocked_before_the_api(
     )
     assert document["verdict"]["state"] == "BLOCKED"
     assert document["release_allowed"] is False
+    assert document["biweekly_weekly_checkpoint"]["state"] == "BLOCKED"
 
 
 def test_no_frozen_candidate_is_blocked_not_invented() -> None:
@@ -106,12 +107,14 @@ def test_no_frozen_candidate_is_blocked_not_invented() -> None:
     assert document["verdict"]["state"] == "BLOCKED"
     assert document["candidate"] is None
     assert document["matrix"] is None
+    assert document["biweekly_weekly_checkpoint"]["state"] == "NOT_DUE"
 
 
 def test_an_unreadable_candidate_is_blocked_with_its_error_class() -> None:
     document = _build(_Release(None, error=ValueError("tag is absent")))
     assert document["verdict"]["state"] == "BLOCKED"
     assert "ValueError" in document["verdict"]["reason"]
+    assert document["biweekly_weekly_checkpoint"]["state"] == "BLOCKED"
 
 
 def test_main_writes_a_blocked_document_without_credentials(
@@ -125,6 +128,7 @@ def test_main_writes_a_blocked_document_without_credentials(
     assert document["verdict"]["state"] == "BLOCKED"
     assert document["report_only"] is True
     assert document["release_allowed"] is False
+    assert document["biweekly_weekly_checkpoint"]["state"] == "BLOCKED"
 
 
 def test_the_workflow_keeps_the_verdict_without_gating_on_it() -> None:
@@ -169,6 +173,7 @@ def test_a_full_biweekly_pass_only_defers_its_weekly_checkpoint() -> None:
         verdict="PASS",
         reason="complete",
         report=report,
+        observed_on=date(2026, 11, 5),
     )
     assert document["biweekly_weekly_checkpoint"] == {
         "state": "AWAITING_TRUSTED_OBSERVER",
@@ -182,7 +187,7 @@ def test_a_full_biweekly_pass_only_defers_its_weekly_checkpoint() -> None:
 @pytest.mark.parametrize(
     ("candidate", "verdict", "report", "state"),
     [
-        (None, "BLOCKED", None, "NOT_DUE"),
+        (None, "BLOCKED", None, "BLOCKED"),
         (BIWEEKLY, "BLOCKED", None, "BLOCKED"),
         (BIWEEKLY, "FAIL", None, "BLOCKED"),
         (BIWEEKLY, "PASS", None, "BLOCKED"),
@@ -234,6 +239,70 @@ def test_unproven_or_stale_biweekly_never_earns_a_checkpoint(
     report: matrix.Report | None,
     state: str,
 ) -> None:
-    result = ci_release_report.checkpoint_obligation(candidate, verdict, report)
+    result = ci_release_report.checkpoint_obligation(
+        candidate, verdict, report, observed_on=date(2026, 11, 5)
+    )
     assert result["state"] == state
     assert result["state"] != "PASS"
+
+
+def test_only_explicitly_verified_absence_is_not_due() -> None:
+    unknown = ci_release_report.checkpoint_obligation(None, "BLOCKED", None)
+    known_absent = ci_release_report.checkpoint_obligation(
+        None, "BLOCKED", None, candidate_known=True
+    )
+    assert unknown["state"] == "BLOCKED"
+    assert known_absent["state"] == "NOT_DUE"
+
+
+@pytest.mark.parametrize(
+    ("observed_on", "expected"),
+    [
+        (None, "BLOCKED"),
+        (date(2026, 11, 2), "BLOCKED"),  # Monday: candidate is in the future
+        (date(2026, 11, 3), "AWAITING_TRUSTED_OBSERVER"),
+        (date(2026, 11, 5), "AWAITING_TRUSTED_OBSERVER"),
+        (date(2026, 11, 8), "AWAITING_TRUSTED_OBSERVER"),
+        (date(2026, 11, 9), "BLOCKED"),  # following week is stale
+        (date(2026, 10, 30), "BLOCKED"),  # previous release week
+    ],
+)
+def test_biweekly_obligation_is_bounded_to_the_observed_release_week(
+    observed_on: date | None, expected: str
+) -> None:
+    report = matrix.Report(
+        SHA,
+        "r1",
+        "b" * 64,
+        "PASS",
+        "complete",
+        rows=(matrix.RowResult("windows-desktop", True, "PASS", "verified"),),
+    )
+    decision = ci_release_report.checkpoint_obligation(
+        BIWEEKLY, "PASS", report, observed_on=observed_on
+    )
+    assert decision["state"] == expected
+    assert decision["state"] != "PASS"
+    if expected == "BLOCKED":
+        assert decision["ref"] is None
+
+
+def test_previous_tuesday_candidate_is_stale_even_with_green_matrix() -> None:
+    candidate = {
+        **BIWEEKLY,
+        "day": "2026-10-27",
+        "ref": "biweekly-candidate-2026-10-27",
+    }
+    report = matrix.Report(
+        SHA,
+        "r1",
+        "b" * 64,
+        "PASS",
+        "complete",
+        rows=(matrix.RowResult("windows-desktop", True, "PASS", "verified"),),
+    )
+    decision = ci_release_report.checkpoint_obligation(
+        candidate, "PASS", report, observed_on=date(2026, 11, 5)
+    )
+    assert decision["state"] == "BLOCKED"
+    assert decision["ref"] is None
