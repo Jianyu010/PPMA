@@ -862,19 +862,22 @@ enforces are:
 - **A dispatch status is never a physical stop.** A final dispatch (`completed`, `failed`,
   `cancelled`) beside a possibly live attempt is reported as a disagreement. Recovery does not end
   the task, does not release its locks and does not settle its Worker from that dispatch status;
-  the attempt is inspected first.
+  the attempt is inspected first. `Recovery.owed_worker_reviews` asks the same predicate the check
+  uses, over the task row, its binding and the attempts that name the dispatch.
 - **A Worker's `running` is a review claim.** It names the dispatch under review, not a live
   process. A Worker still running a dispatch its mission closed has a review owed; while the
   linked attempt may be live, `Recovery.owed_worker_reviews` leaves it to mission recovery instead
   of settling it.
 - **Absence is not evidence.** A missing or unreadable attempt holds the task it is bound to; a
   missing dispatch record is reported without proving a stop; a dispatch record that cannot be
-  read as a `DispatchStatus` is treated exactly like one that is not there.
+  read as a `DispatchStatus` is treated exactly like one that is not there; an attempt whose task
+  record is missing or unreadable is reported (`attempt_task_missing`) instead of being dropped.
 
 A disagreement that may hide a live attempt (`holds`) keeps the task, its locks, its budget and its
-routes where they are: recovery refuses to resume or end it, states the reason in
-`MissionSurvey.held`, and names what to inspect in `MissionSurvey.inconsistent`. Recovery never
-invents a stop, a liveness time or a reconcile result from a record set that contradicts itself.
+routes where they are: recovery refuses to resume or end it, withholds any owed START/RESUME for
+it, states the reason in `MissionSurvey.held`, and names what to inspect in
+`MissionSurvey.inconsistent`. Recovery never invents a stop, a liveness time or a reconcile result
+from a record set that contradicts itself.
 
 ### Storage — `src/ppma/storage/` (Built)
 

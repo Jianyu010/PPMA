@@ -19,7 +19,7 @@ pair that the inspection path already handles.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
 
@@ -28,7 +28,7 @@ from ppma.core.mission_control.models import MissionAttempt, MissionTask
 from ppma.core.workers.model import WorkerRecord, WorkerStatus
 from ppma_contracts.dispatches import DispatchStatus
 
-__all__ = ["Inconsistency", "diagnose"]
+__all__ = ["Inconsistency", "diagnose", "may_still_run"]
 
 _LIVE: Final[frozenset[ExecutionCondition]] = frozenset(
     {
@@ -53,8 +53,8 @@ class Inconsistency:
     """The task whose records disagree (the check is grouped by task)."""
     code: str
     """Stable machine-readable kind: ``binding_attempt_missing``, ``binding_mismatch``,
-    ``live_execution_unbound``, ``attempt_not_bound``, ``dispatch_final_attempt_live``,
-    ``dispatch_missing_attempt_live`` or ``stale_worker``."""
+    ``live_execution_unbound``, ``attempt_not_bound``, ``attempt_task_missing``,
+    ``dispatch_final_attempt_live``, ``dispatch_missing_attempt_live`` or ``stale_worker``."""
     reason: str
     """An actionable sentence naming the task, the records and what to inspect."""
     holds: bool
@@ -76,6 +76,9 @@ def diagnose(
     for it, and is not reported. ``workers`` is keyed by Worker key and is matched through
     ``MissionTask.worker_key``; a Worker whose ``running`` dispatch names no mission attempt is
     left to the legacy review path.
+
+    ``tasks`` is the complete set of readable task records a caller read: an attempt whose task is
+    absent from it (its record missing or unreadable) is reported, never dropped (#2226 F3).
     """
     dispatch_status = dispatches or {}
     live_workers = workers or {}
@@ -105,10 +108,35 @@ def diagnose(
         for attempt in by_task.get(task.task_id, ()):
             _check_attempt(task, attempt, dispatch_status, found)
 
+    for task_id in sorted(set(by_task) - set(tasks)):
+        for attempt in by_task[task_id]:
+            _check_orphan(attempt, found)
+
     if live_workers:
         _check_workers(tasks, by_dispatch, dispatch_status, live_workers, found)
 
     return tuple(sorted(found, key=lambda item: (item.task_id, item.code, item.reason)))
+
+
+def may_still_run(task: MissionTask | None, attempts: Iterable[MissionAttempt] = ()) -> bool:
+    """Whether anything handed in still allows a running process for one managed task.
+
+    The one predicate recovery and the check share, so a Worker review and a consistency finding
+    cannot disagree about liveness (#2226 F1). ``None`` for ``task`` means its record is missing
+    or unreadable, and absence is not evidence of a stop. A revoked task is the documented
+    exception (§11): its unconfirmed stop is a legal pair, and its retained attempts belong to the
+    inspection path. A fenced attempt is retained evidence of an older epoch (ADR-0044), not a
+    process that may still run.
+    """
+    if task is None:
+        return True
+    if task.lifecycle is TaskLifecycle.REVOKED:
+        return False
+    if task.execution in _LIVE:
+        return True
+    if task.binding is not None and task.binding.status in _LIVE:
+        return True
+    return any(attempt.live and not attempt.fenced for attempt in attempts)
 
 
 def _live_task(task: MissionTask) -> bool:
@@ -229,6 +257,25 @@ def _check_attempt(
         )
 
 
+def _check_orphan(attempt: MissionAttempt, found: list[Inconsistency]) -> None:
+    """An attempt whose task record is missing or unreadable is a fault worth naming (#2226 F3)."""
+    state = "may still be live" if attempt.live else "has ended"
+    found.append(
+        Inconsistency(
+            task_id=attempt.task_id,
+            code="attempt_task_missing",
+            reason=(
+                f"task {attempt.task_id}: attempt {attempt.attempt_id} {state} but no readable "
+                "task record was read; inspect the execution and repair the task record"
+            ),
+            # A live orphan may hide a running process, but there is no task record to keep a
+            # lock for: the missing record already holds everything that names the task, and this
+            # finding is the diagnostic naming the attempt to inspect (#2226 F3).
+            holds=False,
+        )
+    )
+
+
 def _check_workers(
     tasks: Mapping[str, MissionTask],
     by_dispatch: Mapping[str, list[MissionAttempt]],
@@ -236,7 +283,11 @@ def _check_workers(
     workers: Mapping[str, WorkerRecord],
     found: list[Inconsistency],
 ) -> None:
-    """A Worker still ``running`` a dispatch its mission already closed has a review owed."""
+    """A Worker still ``running`` a dispatch its mission already closed has a review owed.
+
+    An attempt whose task record is missing or unreadable still names the Worker's review: the
+    finding is the only place that says which attempt to inspect (#2226 F3).
+    """
     for worker in sorted(workers.values(), key=lambda item: item.key):
         if worker.status is WorkerStatus.IDLE or worker.running is None:
             continue
@@ -248,16 +299,15 @@ def _check_workers(
         closing = "missing" if status is None else status.value
         related: dict[str, list[MissionAttempt]] = defaultdict(list)
         for attempt in by_dispatch.get(worker.running, ()):
-            if attempt.task_id in tasks:
-                related[attempt.task_id].append(attempt)
+            related[attempt.task_id].append(attempt)
         for task_id in sorted(related):
-            task = tasks[task_id]
+            task = tasks.get(task_id)
             live = [
                 attempt
                 for attempt in related[task_id]
                 if attempt.live
                 and not attempt.fenced
-                and task.lifecycle is not TaskLifecycle.REVOKED
+                and (task is None or task.lifecycle is not TaskLifecycle.REVOKED)
             ]
             if live:
                 consequence = (
@@ -268,12 +318,12 @@ def _check_workers(
                 consequence = "every recorded attempt already ended; its review is owed"
             found.append(
                 Inconsistency(
-                    task_id=task.task_id,
+                    task_id=task_id,
                     code="stale_worker",
                     reason=(
-                        f"task {task.task_id}: worker {worker.key} is still running dispatch "
+                        f"task {task_id}: worker {worker.key} is still running dispatch "
                         f"{worker.running}, which is {closing}; {consequence}"
                     ),
-                    holds=bool(live),
+                    holds=bool(live) and task is not None,
                 )
             )

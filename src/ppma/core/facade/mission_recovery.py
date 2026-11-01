@@ -27,7 +27,7 @@ boundary exists to prevent.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
@@ -86,6 +86,9 @@ HELD_SEPARATOR = ": "
 
 DEADLINE_REASON = "mission deadline expired"
 """The cause a restart records when it ends a task whose committed lifetime ran out (PPMA#171)."""
+
+DISAGREEMENT_REASON = "mission records disagree; its start is withheld until they are inspected"
+"""The cause a restart records when it withholds a start whose records disagree (#2226 F2)."""
 
 _ACTIVE = frozenset(
     {
@@ -195,10 +198,11 @@ class _Plan:
     """The lock keys an ended task releases, so a dead mission holds no business mutex."""
     inconsistent: tuple[Inconsistency, ...] = ()
     """Every disagreement among the linked records observed by this survey (#1518)."""
-    late_starts: frozenset[str] = frozenset()
-    """Owed START/RESUME intents of tasks whose lifetime ran out, ended or held: the commit
-    blocks each of them, and the survey does not hand one over, so a mission past its deadline
-    is never started by a re-delivery (PPMA#171, #1761 review F6)."""
+    late_starts: Mapping[str, str] = field(default_factory=dict)
+    """Owed START/RESUME intents of tasks whose lifetime ran out, ended or held, mapped to the
+    reason the commit records when it blocks them: the commit blocks each of them, and the survey
+    does not hand one over, so a mission past its deadline — or one whose records disagree — is
+    never started by a re-delivery (PPMA#171, #1761 review F6, #2226 F2)."""
 
 
 class MissionRecovery:
@@ -479,6 +483,14 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
                 f"mission records disagree ({finding.code}); keep the task's locks and inspect "
                 "its execution"
             )
+    # A task whose records disagree withholds its start exactly as a task past its deadline does:
+    # a re-delivered START would begin a mission the survey just said must not be started
+    # (#2226 F2). The deadline reason wins where both apply, so the recorded cause stays specific.
+    late = _late_starts(records, ended | set(blocked), cause=DEADLINE_REASON)
+    for message_id, cause in _late_starts(
+        records, set(holds) - ended, cause=DISAGREEMENT_REASON
+    ).items():
+        late.setdefault(message_id, cause)
     return _Plan(
         inspect=_inspections(records, tasks, now=now),
         resume=_resumes(records, tasks, held, ended),
@@ -491,8 +503,7 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
         end_records=_retired_routes(records, ended, now=now),
         end_deletes=_held_locks(records, ended),
         inconsistent=findings,
-        # Every task whose lifetime ran out, ended or held: a start owed for either is never sent.
-        late_starts=_late_starts(records, ended | set(blocked)),
+        late_starts=late,
     )
 
 
@@ -1004,8 +1015,8 @@ def _body_operation(record: MissionOutbox) -> ControlOperation | None:
         return None
 
 
-def _late_starts(records: _Records, expired: Collection[str]) -> frozenset[str]:
-    """The owed start/resume intents of a task whose lifetime ran out (§17.5, PPMA#171).
+def _late_starts(records: _Records, withheld: Collection[str], *, cause: str) -> dict[str, str]:
+    """The owed start/resume intents of a task the restart must not start, with their cause.
 
     Only a start or resume is withheld: a stop or pause still reaches a task whose execution may
     be live, because the restart must still be able to stop it (§18). An intent that is no control
@@ -1018,9 +1029,9 @@ def _late_starts(records: _Records, expired: Collection[str]) -> frozenset[str]:
     """
     starts = {ControlOperation.START, ControlOperation.RESUME}
     operations = {control.control_id: control.operation for control in records.controls}
-    late: list[str] = []
+    late: dict[str, str] = {}
     for record in records.outbox:
-        if record.task_id not in expired or record.state is OutboxState.DONE:
+        if record.task_id not in withheld or record.state is OutboxState.DONE:
             continue
         if record.kind is not OutboxKind.CONTROL:
             continue
@@ -1028,8 +1039,8 @@ def _late_starts(records: _Records, expired: Collection[str]) -> frozenset[str]:
         if operation is None:
             operation = _body_operation(record)
         if operation is None or operation in starts:
-            late.append(record.message_id)
-    return frozenset(late)
+            late[record.message_id] = cause
+    return late
 
 
 def _rearmed_owed(
@@ -1037,7 +1048,7 @@ def _rearmed_owed(
     *,
     now: datetime,
     ended: Collection[str] = (),
-    late: Collection[str] = (),
+    late: Mapping[str, str],
 ) -> tuple[MissionOutbox, ...]:
     """The owed intents a restart re-arms NOW, under their own message id (§17 step 5, R02).
 
@@ -1047,17 +1058,20 @@ def _rearmed_owed(
     same restart ends is blocked instead of re-armed, and so is a start or resume owed by a task
     whose lifetime ran out but that the restart must hold — a mission past its lifetime is never
     started by a re-delivery, whether the restart ended it or only could not (§18, PPMA#171).
+    ``late`` names the rest, with the cause the block records: a start withheld because the task's
+    records disagree says so, instead of blaming a deadline that never passed (#2226 F2).
     """
     rearmed: list[MissionOutbox] = []
     for record in owed:
         if record.state is OutboxState.BLOCKED:
             continue
-        if record.task_id in ended or record.message_id in late:
+        cause = DEADLINE_REASON if record.task_id in ended else late.get(record.message_id)
+        if cause is not None:
             rearmed.append(
                 record.model_copy(
                     update={
                         "state": OutboxState.BLOCKED,
-                        "blocked_cause": DEADLINE_REASON,
+                        "blocked_cause": cause,
                         "updated_at": now,
                     }
                 )

@@ -28,7 +28,6 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from ppma.common.mission_protocol import ExecutionCondition, TaskLifecycle
 from ppma.core import records
 from ppma.core.commit import CONVERSE_TURN, Committer
 from ppma.core.core import ResumedDispatch
@@ -39,7 +38,8 @@ from ppma.core.ingestor.progress import INGEST_PREFIX, parse
 from ppma.core.ingestor.progress import resumable as progress_resumable
 from ppma.core.liveness import STREAM_STATUS
 from ppma.core.mission_control import keys as mission_keys
-from ppma.core.mission_control.models import MissionTask, parse_mission_record
+from ppma.core.mission_control.consistency import may_still_run
+from ppma.core.mission_control.models import MissionAttempt, MissionTask, parse_mission_record
 from ppma.core.triggers import ContinuationTrigger
 from ppma.core.workers.keys import LIVE_PREFIX, parse_worker, worker_of
 from ppma.core.workers.model import WorkerStatus
@@ -173,9 +173,11 @@ class Recovery:
         flight keeps running, its dispatch re-queued by ``resume_dispatches``.
 
         A final dispatch is not a stop (#1518): when the dispatch names a managed task whose
-        record still says its execution may be live, the Worker is left ``running`` so mission
-        recovery can report the disagreement and inspect the attempt first."""
+        records still allow a running process — its task row, its binding, or an attempt for this
+        dispatch — the Worker is left ``running`` so mission recovery can report the disagreement
+        and inspect the attempt first (#2226 F1)."""
         found: list[tuple[str, str]] = []
+        attempts: dict[str, list[MissionAttempt]] | None = None
         for record in await self._state.list(space, prefix=LIVE_PREFIX):
             key = worker_of(record.key)
             if key is None:
@@ -189,7 +191,11 @@ class Recovery:
                 continue
             dispatch = await self._state.get(space, records.dispatch_key(worker.running))
             if dispatch is not None and dispatch.value.get("status") in FINAL:
-                if await self._mission_may_still_run(space, dispatch.value):
+                if attempts is None:
+                    attempts = await self._attempts_by_dispatch(space)
+                if await self._mission_may_still_run(
+                    space, dispatch.value, attempts.get(worker.running, ())
+                ):
                     logger.warning(
                         "recovery: dispatch %s is %s but its mission still records a possibly "
                         "live execution; leaving Worker %s's review to mission recovery (#1518)",
@@ -201,15 +207,31 @@ class Recovery:
                 found.append((key, worker.running))
         return found
 
-    async def _mission_may_still_run(self, space: str, dispatch: Mapping[str, Any]) -> bool:
+    async def _attempts_by_dispatch(self, space: str) -> dict[str, list[MissionAttempt]]:
+        """Every committed attempt, grouped by dispatch: read once per review scan (#2226 F1)."""
+        by_dispatch: dict[str, list[MissionAttempt]] = {}
+        for record in await self._state.list(space, prefix=mission_keys.ATTEMPTS_PREFIX):
+            try:
+                parsed = parse_mission_record(record.key, record.value)
+            except ValueError:
+                continue
+            if isinstance(parsed, MissionAttempt):
+                by_dispatch.setdefault(parsed.dispatch_id, []).append(parsed)
+        return by_dispatch
+
+    async def _mission_may_still_run(
+        self, space: str, dispatch: Mapping[str, Any], attempts: Sequence[MissionAttempt]
+    ) -> bool:
         """Whether the mission a dispatch belongs to still records a possibly live execution.
 
         A dispatch's final status is scheduling and review evidence, never a physical stop: a
-        managed dispatch (one carrying ``mission_task_id``) is settled only when the task record it
-        names says the execution ended. A task record that is missing or unreadable is not read as
-        absence — it keeps the Worker's review for mission recovery to report and inspect (#1518).
-        A revoked task is the documented exception: ``revoked`` with an unconfirmed stop is a legal
-        pair (§11), and its retained attempts are already the mission recovery path's business.
+        managed dispatch (one carrying ``mission_task_id``) is settled only when nothing the
+        mission recorded still allows a running process — the task row, its binding, or an
+        attempt for this dispatch (``consistency.may_still_run``). A task record that is missing
+        or unreadable is not read as absence — it keeps the Worker's review for mission recovery
+        to report and inspect (#1518, #2226 F1). A revoked task is the documented exception:
+        ``revoked`` with an unconfirmed stop is a legal pair (§11), and its retained attempts are
+        already the mission recovery path's business.
         """
         task_id = dispatch.get("mission_task_id")
         if not isinstance(task_id, str) or not task_id:
@@ -221,18 +243,9 @@ class Recovery:
             parsed = parse_mission_record(record.key, record.value)
         except ValueError:
             return True
-        if not isinstance(parsed, MissionTask) or parsed.lifecycle is TaskLifecycle.REVOKED:
+        if not isinstance(parsed, MissionTask):
             return False
-        possibly_live = {
-            ExecutionCondition.STARTING,
-            ExecutionCondition.RUNNING,
-            ExecutionCondition.WAITING,
-            ExecutionCondition.UNKNOWN,
-        }
-        if parsed.execution in possibly_live:
-            return True
-        binding = parsed.binding
-        return binding is not None and binding.status in possibly_live
+        return may_still_run(parsed, attempts)
 
     async def _resume(
         self, space: str, dispatch_id: str, value: Mapping[str, Any]

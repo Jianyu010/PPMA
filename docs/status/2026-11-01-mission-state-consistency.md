@@ -12,4 +12,7 @@
   no longer settles such a Worker. ADR-0054 records the companion decision that `MissionTask` owns
   mission status while `DispatchStatus` stays the dispatch's own, with no record migration. Offline
   SQLite restart regressions cover a missing and a mismatched binding, a stale `Worker.running`, and
-  a terminal dispatch with a possibly live attempt.
+  a terminal dispatch with a possibly live attempt. The review round (#2226 F1–F3) also made the
+  Worker guard read attempts through one predicate shared with the check, withheld a held task's
+  owed START/RESUME with its own recorded cause, and reported attempts whose task record is missing
+  or unreadable as `attempt_task_missing`.

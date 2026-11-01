@@ -276,6 +276,47 @@ def test_a_worker_running_a_dispatch_the_mission_records_do_not_name_is_not_repo
     assert findings == ()
 
 
+def test_a_live_attempt_whose_task_record_is_missing_is_reported() -> None:
+    """A task record lost under a surviving attempt is a diagnostic, not silence (#2226 F3)."""
+    findings = diagnose(
+        tasks={},
+        attempts={ATTEMPT: _attempt()},
+        dispatches={DISPATCH: DispatchStatus.RUNNING},
+    )
+
+    assert _codes(findings) == ("attempt_task_missing",)
+    assert findings[0].task_id == TASK
+    assert ATTEMPT in findings[0].reason
+    assert findings[0].holds is False, "the missing task record already holds what names it"
+
+
+def test_a_settled_attempt_whose_task_record_is_missing_is_reported_without_a_hold() -> None:
+    """The record fault is still reported; an ended attempt hides no running process."""
+    findings = diagnose(
+        tasks={},
+        attempts={ATTEMPT: _attempt(condition=ExecutionCondition.STOPPED)},
+        dispatches={DISPATCH: DispatchStatus.COMPLETED},
+    )
+
+    assert _codes(findings) == ("attempt_task_missing",)
+    assert findings[0].holds is False
+
+
+def test_a_worker_closed_dispatch_with_an_orphan_live_attempt_names_the_attempt() -> None:
+    """Without a task record the Worker is still reported, with the attempt to inspect."""
+    findings = diagnose(
+        tasks={},
+        attempts={ATTEMPT: _attempt()},
+        dispatches={DISPATCH: DispatchStatus.COMPLETED},
+        workers={WORKER: _worker()},
+    )
+
+    stale = [finding for finding in findings if finding.code == "stale_worker"]
+    assert len(stale) == 1
+    assert ATTEMPT in stale[0].reason
+    assert stale[0].holds is False, "no task record is left to keep a lock for"
+
+
 def test_the_same_records_always_produce_the_same_findings() -> None:
     tasks = {TASK: _task()}
     attempts = {
