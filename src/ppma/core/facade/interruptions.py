@@ -256,20 +256,27 @@ async def _asked(needs: policy.Needs | None, space: str) -> list[dict[str, Any]]
 
     A source is a convenience, never a dependency of the release timer: an install with none, or
     a source that cannot answer, releases exactly the commands it released before. What it answers
-    is checked before the budget reads it (review F2): the loop below indexes ``created_at``,
-    ``kind`` and ``status``, so an item missing any of them — or anything that is not a mapping —
-    is dropped here rather than raising its way out of ``/poll`` and silencing every other item.
+    is checked before the budget reads it (reviews F2, F4): the loop below indexes ``created_at``,
+    ``kind`` and ``status`` and sorts on the first two as strings, so an item without them, one
+    whose ``id`` or ``created_at`` is not text, and anything that is not a mapping are dropped
+    here. Materialising the answer inside the guard also covers a source that returns ``None`` or
+    an iterator that raises while it is drained — either would otherwise leave ``release()``, and
+    ``/poll`` with it, instead of costing only the items that source could not vouch for.
     """
     if needs is None:
         return []
     try:
-        reported = await needs(space)
+        reported = list(await needs(space))
     except Exception:  # an announcement must never stop the budget
         return []
     return [
         item
         for item in reported
-        if isinstance(item, dict) and item.get("id") and item.keys() >= _SHAPE
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and item["id"]
+        and isinstance(item.get("created_at"), str)
+        and item.keys() >= _SHAPE
     ]
 
 

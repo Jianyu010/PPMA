@@ -153,13 +153,15 @@ class InboxDelivery:
 
         A publication the owner's policy withheld, or one PPMA could not activate, is the one
         thing a delivery waits on a person for; everything else it records is already settled.
+        One it is activating at this moment is not waiting for anyone, even though ``auto``
+        commits it ``pending`` before the target is called (review F3).
         """
         if self.outbound is None:
             return []
         return [
             _record_card(record)
             for record in await self.outbound.recent(space or self.space)
-            if record.promotion in NEEDS_OWNER
+            if record.promotion in NEEDS_OWNER and not self.outbound.activating(record)
         ]
 
     async def expire(self, command_id: str) -> None:

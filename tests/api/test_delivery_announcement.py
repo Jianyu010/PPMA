@@ -6,6 +6,7 @@ publication, a refused activation — could never be announced. The Core now tak
 with a fake clock and no network.
 """
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ from ppma.api.auth import DevTokenAuth
 from ppma.api.inbox import Inbox
 from ppma.api.interruptions import interruptions_router
 from ppma.api.local import LOCAL_SPACE
+from ppma.common.delivery import PromotionReceipt, PromotionRequest
 from ppma.core.delivery import PromotionState
 from ppma.core.interruptions import Needs, OwnerSetting
 from ppma.runtime.outbound import OutboundDelivery
@@ -193,6 +195,71 @@ async def test_a_malformed_item_does_not_silence_the_others(tmp_path: Path) -> N
 
     assert released["ready"] == [WAITING]
     assert [item["id"] for item in released["items"]] == [WAITING]
+
+
+@pytest.mark.anyio
+async def test_a_source_that_answers_nothing_usable_changes_nothing(tmp_path: Path) -> None:
+    # Review F4: the guard covers materialising the answer — a source returning ``None``, or one
+    # whose items raise while they are drained, costs its items and nothing else — and what the
+    # loop sorts and compares has to be the text the Feed writes, not whatever a source sent.
+    built = build_runtime(tmp_path, clock=Clock())
+    await built.core.pin_timezone(SPACE, "UTC")
+    await built.core.pin_interruptions(
+        SPACE, OwnerSetting(pinned_quiet_hours={"start": "00:00", "end": "00:00"})
+    )
+
+    async def nothing(_space: str) -> Any:
+        return None
+
+    async def raising(_space: str) -> Any:
+        async def items() -> Any:
+            yield waiting_item()
+            raise RuntimeError("the store closed mid-read")
+
+        return items()
+
+    assert (await built.core.release_interruptions(SPACE, needs=nothing))["ready"] == []
+    assert (await built.core.release_interruptions(SPACE, needs=raising))["ready"] == []
+
+    released = await built.core.release_interruptions(
+        SPACE, needs=source(waiting_item(created_at=20261101), waiting_item(id=7), waiting_item())
+    )
+
+    assert released["ready"] == [WAITING]
+    assert (await built.core.interruption_budget(SPACE))["used"] == 1
+
+
+@pytest.mark.anyio
+async def test_a_publication_being_activated_is_not_announced(tmp_path: Path) -> None:
+    # Review F3: under ``auto`` the record is committed ``pending`` before the target is called,
+    # so for the length of that call a publication nobody waits on reads like one that waits for
+    # the owner. The lock the promotion takes is what tells them apart.
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    class Slow(DraftTarget):
+        async def promote(self, request: PromotionRequest) -> PromotionReceipt:
+            started.set()
+            await finish.wait()
+            return await super().promote(request)
+
+    built = build_runtime(tmp_path, clock=Clock())
+    outbound = OutboundDelivery(
+        built.state, InMemoryFileStore(), Committer(built.state), {"github": Slow()}, clock=Clock()
+    )
+    built.runtime.outbound = outbound
+    delivery = "01K8Z3Q4R5S6T7V8W9X0Y1Z2A4"
+    await seed(built.state, delivered(delivery, promotion=PromotionState.PENDING))
+    waiting = Inbox(built.core, built.runtime, built.views).deliveries.waiting
+
+    assert [item["id"] for item in await waiting(LOCAL_SPACE)] == [f"delivery.{delivery}"]
+    activating = asyncio.create_task(outbound.promote(LOCAL_SPACE, delivery))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        assert await waiting(LOCAL_SPACE) == [], "PPMA is activating it; nobody is waiting"
+    finally:
+        finish.set()
+        assert (await activating).promotion is PromotionState.PROMOTED
+    assert await waiting(LOCAL_SPACE) == [], "settled publications ask for nothing"
 
 
 @pytest.mark.anyio

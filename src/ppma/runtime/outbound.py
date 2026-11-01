@@ -572,6 +572,19 @@ class OutboundDelivery:
             self._recent[space] = (time.monotonic() + 30, epoch, tuple(records))
         return records
 
+    def activating(self, record: DeliveryRecord) -> bool:
+        """Whether this process is activating ``record`` right now (#2232 review F3).
+
+        Under ``auto`` the record is committed ``pending`` *before* the target is called, so for
+        the length of that call a publication nobody is waiting on reads exactly like one that
+        waits for the owner. The lock ``promote`` and the delivery itself both take is derived
+        from the record, so a held lock means an activation is in flight here: the Feed should
+        not hand it to the release timer as something that needs a person. A promotion that
+        crashed or was refused leaves the record ``failed``, which still asks for the owner.
+        """
+        lock = self._locks.get(make_delivery_id(record.dispatch_id, _lock_target(record.target)))
+        return lock is not None and lock.locked()
+
     def _adapter(self, target: str) -> DeliveryTarget:
         """The adapter for ``target``'s scheme, or a refusal naming the supported schemes."""
         scheme, separator, location = target.partition("://")
