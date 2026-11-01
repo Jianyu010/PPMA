@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.money import REASK_RESERVE, MoneyAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent
 from ppma.hyper_agent.adapters.replay.cassette import ReplayMiss
@@ -414,7 +416,7 @@ async def test_concurrent_reasking_asks_refused_when_exceeding_budget() -> None:
 
 @pytest.mark.parametrize("max_calls", [0, -1])
 def test_constructor_rejects_max_calls_below_one(max_calls: int) -> None:
-    with pytest.raises(ValueError, match=">= 1"):
+    with pytest.raises(ValueError, match="between 1 and 2"):
         MoneyAgent(
             _Engine(),
             _Ledger(),
@@ -424,13 +426,31 @@ def test_constructor_rejects_max_calls_below_one(max_calls: int) -> None:
         )
 
 
-def test_max_calls_per_attempt_bounded_by_reask_reserve() -> None:
-    # max_calls exceeding REASK_RESERVE is clamped to REASK_RESERVE
-    gate = MoneyAgent(
-        _Engine(),
-        _Ledger(),
-        attempt_ceiling_micro_usd=CEILING,
-        clock=lambda: AT,
-        max_calls_per_attempt=5,
-    )
-    assert gate._max_calls_per_attempt == REASK_RESERVE
+@pytest.mark.parametrize("max_calls", [3, 5])
+def test_constructor_rejects_max_calls_above_reask_reserve(max_calls: int) -> None:
+    with pytest.raises(ValueError, match="between 1 and 2"):
+        MoneyAgent(
+            _Engine(),
+            _Ledger(),
+            attempt_ceiling_micro_usd=CEILING,
+            clock=lambda: AT,
+            max_calls_per_attempt=max_calls,
+        )
+
+
+def test_cli_adapters_declare_one_call_per_attempt() -> None:
+    assert CliAgent.max_calls_per_attempt == 1
+    assert ClaudeCodeAgent.max_calls_per_attempt == 1
+
+
+@pytest.mark.anyio
+async def test_json_shape_cli_agent_reserves_one_ceiling() -> None:
+    ledger = _Ledger()
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=1)
+    gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
+    assert gate._max_calls_per_attempt == 1
+
+    await gate.ask(_request(money=_terms(), shape=JsonShape(schema={"type": "object"})))
+    # Single-call CLI adapter reserves only 1x CEILING even with JsonShape
+    ((_attempt, amount),) = ledger.reserved
+    assert amount == CEILING

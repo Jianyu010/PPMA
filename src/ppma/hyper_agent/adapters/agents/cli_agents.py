@@ -377,7 +377,7 @@ def _empty_dir(path: Path) -> None:
 class CliAgent:
     """A sandboxed, one-shot non-interactive CLI model provider."""
 
-    max_calls_per_attempt: int = 2
+    max_calls_per_attempt: int = 1
 
     def __init__(
         self,

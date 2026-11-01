@@ -7,12 +7,11 @@ reserves nothing.
 
 The reservation is an attempt's declared ceiling multiplied by the calls it may make. The upper
 bound is ``REASK_RESERVE = 2``: one admitted attempt may make one shape re-ask inside the adapter
-(spec §15), and the same conservative bound is what ``CallCap`` counts against. When the ask
-provably cannot make a second call — text or ``OptionsShape``, or through an adapter that makes
-only one provider call — the reservation is tuned down to ``1 * ceiling`` (#2122). The invariant
-``1 <= reserve <= CallCap`` holds across both shapes and caps. While a reservation is pending a
-concurrent ask can be refused even though the finished attempt proves cheaper; that is the price
-of reserving before egress rather than after.
+(spec §15). When the ask provably cannot make a second call — text or ``OptionsShape``, or through
+an adapter that makes only one provider call — the reservation is tuned down to ``1 * ceiling``
+(#2122). The invariant ``1 <= calls <= REASK_RESERVE`` holds across both shapes and adapters.
+While a reservation is pending a concurrent ask can be refused even though the finished attempt
+proves cheaper; that is the price of reserving before egress rather than after.
 
 Settlement follows what is actually known. A reported cost — an explicit zero included — settles
 the attempt with it. An attempt that failed with ``calls = 0`` (a preflight refusal, a replay miss)
@@ -84,10 +83,10 @@ class MoneyAgent:
             raise ValueError("MoneyAgent.attempt_ceiling_micro_usd must be positive")
         if max_calls_per_attempt is None:
             max_calls_per_attempt = _detect_max_calls_per_attempt(inner)
-        max_calls_per_attempt = min(max_calls_per_attempt, REASK_RESERVE)
-        if max_calls_per_attempt < 1:
+        if max_calls_per_attempt < 1 or max_calls_per_attempt > REASK_RESERVE:
             raise ValueError(
-                f"MoneyAgent.max_calls_per_attempt must be >= 1, got {max_calls_per_attempt}"
+                f"MoneyAgent.max_calls_per_attempt must be between 1 and {REASK_RESERVE}, "
+                f"got {max_calls_per_attempt}"
             )
         self._inner = inner
         self._ledger = ledger
