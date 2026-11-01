@@ -586,3 +586,52 @@ def test_malformed_projected_counter_is_invalid_measurement(name: str, bad: Any)
     assert result["complete_cadence"] == "BLOCKED"
     assert result["reason"] == "invalid_measurement"
     assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize("name", ["model_calls", "input_tokens", "output_tokens"])
+def test_negative_declared_integer_total_is_invalid_measurement(name: str) -> None:
+    required, measurement, reference = fixture()
+    measurement["cases"][CASE]["totals"][name] = -1
+
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "invalid_measurement"
+    assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize("amount", [0.1, 1000.1])
+@pytest.mark.parametrize("omission", [0.0, 0.000002])
+def test_many_paid_attempts_allow_roundoff_but_reject_omissions(
+    amount: float, omission: float
+) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    base = row["physical_attempts"][0]
+    attempts = [{**base, "repeat": i, "retry": 0, "cost_usd": amount} for i in (1, 2, 3)]
+    attempts.extend(
+        {**base, "repeat": 1, "retry": i, "state": "FAIL", "cost_usd": amount}
+        for i in range(1, 98)
+    )
+    row["physical_attempts"] = attempts
+    for name in ("model_calls", "input_tokens", "output_tokens"):
+        total = sum(attempt[name] for attempt in attempts)
+        row["totals"][name] = total
+        row["metrics"][name] = total
+        if name != "model_calls":
+            reference["cases"][CASE]["metrics"][name] = total
+
+    # Deliberately reproduce a producer's left-to-right float accumulation.
+    naive_cost = 0.0
+    for attempt in attempts:
+        naive_cost += attempt["cost_usd"]
+    accurate_cost = math.fsum(attempt["cost_usd"] for attempt in attempts)
+    row["totals"]["cost_usd"] = naive_cost - omission
+    row["metrics"]["cost_usd"] = accurate_cost - omission
+    reference["cases"][CASE]["metrics"]["cost_usd"] = accurate_cost
+    required[CASE]["metrics"]["cost_usd"]["absolute_limit"] = accurate_cost * 1.1
+
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == ("BLOCKED" if omission else "EVIDENCE_COMPLETE")
+    if omission:
+        assert result["reason"] == "retry_cost_omitted"
+    assert result["promotion_authorized"] is False
