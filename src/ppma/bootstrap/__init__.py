@@ -960,7 +960,13 @@ def build(
     def per_call(engine: Agent) -> Agent:
         # Under the call policy, so every attempt counts, a failed one or a retry included, and
         # under the money reservation, so every attempt is admitted before it is sent (#157).
-        return retry(reserved(CappedAgent(engine, cap) if cap is not None else engine))
+        wrapped = CappedAgent(engine, cap) if cap is not None else engine
+        return retry(
+            reserved(
+                wrapped,
+                max_calls_per_attempt=getattr(engine, "max_calls_per_attempt", None),
+            )
+        )
 
     def test_retry(engine: Agent) -> Agent:
         # The owner's connection test rides out one blip (a 429), then answers within seconds.
@@ -1039,7 +1045,14 @@ def build(
         # waits like every other real call (#1667 F33).
         def mission_wrap(agent: Agent) -> Agent:
             return built_agent.over(
-                CallPolicyAgent(reserved(agent), clock=_utcnow, profiling=wiring)
+                CallPolicyAgent(
+                    reserved(
+                        agent,
+                        max_calls_per_attempt=getattr(agent, "max_calls_per_attempt", None),
+                    ),
+                    clock=_utcnow,
+                    profiling=wiring,
+                )
             )
 
         engine_home = mission_engine_home(sandbox_root)

@@ -438,19 +438,20 @@ def test_constructor_rejects_max_calls_above_reask_reserve(max_calls: int) -> No
         )
 
 
-def test_cli_adapters_declare_one_call_per_attempt() -> None:
-    assert CliAgent.max_calls_per_attempt == 1
-    assert ClaudeCodeAgent.max_calls_per_attempt == 1
+def test_cli_adapters_declare_reask_capability() -> None:
+    # CLI adapters run answer_with_reask so their per-attempt capability is 2
+    assert CliAgent.max_calls_per_attempt == 2
+    assert ClaudeCodeAgent.max_calls_per_attempt == 2
 
 
 @pytest.mark.anyio
-async def test_json_shape_cli_agent_reserves_one_ceiling() -> None:
+async def test_single_call_adapter_reserves_one_ceiling_for_json_shape() -> None:
     ledger = _Ledger()
     engine = _Engine(ledger=ledger, max_calls_per_attempt=1)
     gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
     assert gate._max_calls_per_attempt == 1
 
     await gate.ask(_request(money=_terms(), shape=JsonShape(schema={"type": "object"})))
-    # Single-call CLI adapter reserves only 1x CEILING even with JsonShape
+    # Single-call adapter reserves only 1x CEILING even with JsonShape
     ((_attempt, amount),) = ledger.reserved
     assert amount == CEILING
