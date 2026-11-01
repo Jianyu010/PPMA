@@ -61,7 +61,6 @@ def _scan_tags(gh: Any) -> tuple[dict[str, str], dict[str, str]]:
             if (
                 not isinstance(commit, str)
                 or _SHA.fullmatch(commit) is None
-                or obj.get("type", "commit") != "commit"
                 or name in all_tags
             ):
                 raise ValueError("invalid or duplicate tag")
@@ -72,6 +71,19 @@ def _scan_tags(gh: Any) -> tuple[dict[str, str], dict[str, str]]:
                 if match is None:
                     raise ValueError("invalid PPMA version tag")
                 if match.group(3) == "0":
+                    # REST /tags dereferences annotated tags to commits and has no
+                    # object.type. Check the exact Git ref before accepting a
+                    # stable tag; an annotated or moved ref must fail closed.
+                    ref = gh.call("GET", f"/git/ref/tags/{name}")
+                    target = ref.get("object") if isinstance(ref, Mapping) else None
+                    if (
+                        not isinstance(ref, Mapping)
+                        or ref.get("ref") != f"refs/tags/{name}"
+                        or not isinstance(target, Mapping)
+                        or target.get("type") != "commit"
+                        or target.get("sha") != commit
+                    ):
+                        raise ValueError("invalid stable tag ref")
                     stable[f"refs/tags/{name}"] = commit
     raise ValueError("tag listing exceeded explicit tag cap")
 
