@@ -101,6 +101,14 @@ refusing a nightly cadence, a foreign SHA or Actions run, a non-green scenario o
 a repeat set that is not exactly 1–3, and a required metric the runner never observed. The
 sandboxed `scenario-execution.json` is not this envelope and is never imported as one.
 
+Until #2052 provides an authenticated all-attempt ledger, the producer refuses any
+physical attempt from a probation, quarantined or retired case, including a first
+attempt with `retry=0` and `PASS`. Those cases are excluded from the published
+`run.json`; silently dropping their paid usage would understate run-wide tokens
+and cost even when all active cases pass. A non-active case with no attempts may
+still be excluded. This is fail-closed accounting, **not** a trusted physical
+ledger or authorization to publish a complete performance baseline.
+
 `scripts/ci_regression_metrics.py` consumes the scenario runner's `run.json`. The runner should
 write `schema_version: 1`, the full 40-character lowercase `sha`, `run_id`, UTC `started_at` and
 `finished_at`, `platform`, `backend`, `agent`, `model`, `judge: {model, rubric_version}` (values
