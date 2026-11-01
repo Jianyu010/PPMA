@@ -1,0 +1,372 @@
+"""Recovery holds a task whose linked records disagree (#1518).
+
+The #1477 architecture review asked for one model-free consistency check at recovery: a dispatch
+status says how scheduling and the staged review went, a Worker record says which checkpoint and
+transcript the next turn starts from, a MissionTask owns lifecycle/epoch/binding and a
+MissionAttempt owns physical-attempt evidence. When they disagree, recovery must keep unknown
+execution and locks, report what to inspect, and never turn "the dispatch is final" into "the
+attempt stopped".
+
+These tests seed already-committed records — some straight into a real SQLite file, then reopen
+it, so the check runs on exactly what a restart would read — and assert the survey, the single
+recovery commit, and the restart's Worker-review hand-over.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.common.mission_protocol import ExecutionCondition, TaskLifecycle
+from ppma.core.commit import Committer
+from ppma.core.facade import mission_recovery
+from ppma.core.facade.mission_recovery import MissionRecovery, MissionSurvey
+from ppma.core.facade.recovery import Recovery
+from ppma.core.mission_control import keys
+from ppma.core.mission_control.models import MissionRecord, key_of
+from ppma.core.workers.keys import worker_record_key
+from ppma.core.workers.model import Partition, WorkerRecord, WorkerStatus
+from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
+from ppma_contracts.dispatches import DispatchStatus
+from tests.core.facade.test_mission_recovery import (
+    NOW,
+    SPACE,
+    _attempt,
+    _binding,
+    _harness,
+    _Ids,
+    _lock,
+    _Seam,
+    _task,
+    _uid,
+)
+
+_AN_HOUR_AGO = NOW - timedelta(hours=1)
+WORK = "code://repo/A/pull/1"
+"""A Worker key is a work URI (or ``entry:<id>``), never a fixture label."""
+
+
+def _provenance() -> CommitProvenance:
+    return CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW)
+
+
+def _worker(running: str) -> WorkerRecord:
+    return WorkerRecord(
+        key=WORK,
+        partition=Partition(space=SPACE, engine="codex"),
+        status=WorkerStatus.RUNNING,
+        running=running,
+        watermark=1,
+        created_at=NOW,
+        last_input_at=NOW,
+    )
+
+
+async def _seed(
+    state: SqliteStateStore,
+    records: Sequence[MissionRecord],
+    raw: Mapping[str, Mapping[str, Any]] | None = None,
+) -> None:
+    """Commit mission records and raw dispatch/Worker records as an authorized Core commit would."""
+    changes = [
+        StateChange(key=key_of(record), value=record.model_dump(mode="json")) for record in records
+    ]
+    changes.extend(StateChange(key=key, value=dict(value)) for key, value in (raw or {}).items())
+    await state.commit(SPACE, changes, _provenance())
+
+
+async def _restart(
+    path: Path,
+) -> tuple[MissionRecovery, SqliteStateStore, SqliteEventLedger, _Seam]:
+    """Reopen the SQLite file exactly as a process restart would and wire recovery over it."""
+    ledger = SqliteEventLedger(path, clock=lambda: NOW)
+    state = SqliteStateStore(path, clock=lambda: NOW)
+    seam = _Seam(Committer(ledger, state, clock=lambda: NOW))
+    recovery = MissionRecovery(seam, state, seam, ids=_Ids(), clock=lambda: NOW)
+    return recovery, state, ledger, seam
+
+
+def _held_reasons(survey: MissionSurvey, task_id: str) -> tuple[str, ...]:
+    prefix = f"{task_id}{mission_recovery.HELD_SEPARATOR}"
+    return tuple(item[len(prefix) :] for item in survey.held if item.startswith(prefix))
+
+
+def _inconsistent(survey: MissionSurvey, code: str) -> tuple[str, ...]:
+    return tuple(item for item in survey.inconsistent if item.startswith(f"{code}:"))
+
+
+@pytest.mark.anyio
+async def test_a_live_execution_whose_bound_attempt_is_missing_is_held_and_reported() -> None:
+    """The binding is the only record that names the attempt; without it recovery must not start."""
+    task_id = _uid("task-unbound")
+    attempt_id = _uid("attempt-unbound")
+    recovery, _state, seam = await _harness(
+        _task(
+            task_id,
+            lifecycle=TaskLifecycle.RUNNING,
+            execution=ExecutionCondition.RUNNING,
+            binding=_binding("attempt-unbound"),
+        )
+    )
+
+    survey = await recovery.survey(SPACE)
+
+    reasons = _held_reasons(survey, task_id)
+    assert any("binding_attempt_missing" in reason for reason in reasons)
+    assert any("inspect" in reason for reason in reasons)
+    reported = _inconsistent(survey, "binding_attempt_missing")
+    assert len(reported) == 1
+    assert task_id in reported[0]
+    assert attempt_id in reported[0]
+    assert survey.resume == ()
+
+    await recovery.resume(SPACE)
+    assert seam.plans == [], "nothing may be committed from disagreeing records alone"
+
+
+@pytest.mark.anyio
+async def test_an_expired_task_whose_records_disagree_is_not_ended_and_keeps_its_lock() -> None:
+    """The differential: the agreeing twin ends and releases, the disagreeing task holds."""
+    agreeing = _uid("task-expiring-agreeing")
+    disagreeing = _uid("task-expiring-disagreeing")
+    recovery, state, seam = await _harness(
+        _task(
+            agreeing,
+            lifecycle=TaskLifecycle.READY,
+            execution=ExecutionCondition.STOPPED,
+            binding=_binding("attempt-expiring-agreeing", status=ExecutionCondition.STOPPED),
+        ),
+        _attempt("attempt-expiring-agreeing", agreeing, ExecutionCondition.STOPPED),
+        _task(
+            disagreeing,
+            lifecycle=TaskLifecycle.READY,
+            execution=ExecutionCondition.STOPPED,
+            binding=_binding("attempt-expiring-disagreeing", status=ExecutionCondition.STOPPED),
+        ),
+        _lock("code://repo/A/pull/agreeing", agreeing),
+        _lock("code://repo/A/pull/disagreeing", disagreeing),
+    )
+    # The deadline is the only thing that separates the twins: both ran out an hour ago.
+    for task_id in (agreeing, disagreeing):
+        stored = await state.get(SPACE, keys.task_key(task_id))
+        assert stored is not None
+        expired = dict(stored.value)
+        expired.update(deadline_at=_AN_HOUR_AGO.isoformat(), created_at=_AN_HOUR_AGO.isoformat())
+        await state.commit(
+            SPACE, [StateChange(key=keys.task_key(task_id), value=expired)], _provenance()
+        )
+
+    survey = await recovery.survey(SPACE)
+
+    assert survey.ended == (agreeing,)
+    assert disagreeing not in survey.ended
+    assert any("binding_attempt_missing" in reason for reason in _held_reasons(survey, disagreeing))
+    await recovery.resume(SPACE)
+
+    assert seam.plans, "the agreeing twin still ends in the one recovery commit"
+    survivor = await state.get(SPACE, keys.task_key(disagreeing))
+    assert survivor is not None, "the disagreeing task is not ended"
+    assert survivor.value["lifecycle"] == TaskLifecycle.READY.value
+    assert (
+        await state.get(SPACE, key_of(_lock("code://repo/A/pull/disagreeing", disagreeing)))
+        is not None
+    )
+    assert await state.get(SPACE, key_of(_lock("code://repo/A/pull/agreeing", agreeing))) is None
+
+
+@pytest.mark.anyio
+async def test_a_restart_reports_a_binding_whose_attempt_never_reached_sqlite(
+    tmp_path: Path,
+) -> None:
+    """Offline restart: a task committed without its attempt is held, not silently resumed."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-restart-missing")
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.RUNNING,
+                binding=_binding("attempt-restart-missing"),
+            )
+        ],
+    )
+    await writer.close()
+
+    recovery, state, ledger, seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "binding_attempt_missing")
+        assert any("binding_attempt_missing" in reason for reason in _held_reasons(survey, task_id))
+        await recovery.resume(SPACE)
+        assert seam.plans == []
+        stored = await state.get(SPACE, keys.task_key(task_id))
+        assert stored is not None
+        assert stored.value["execution"] == ExecutionCondition.RUNNING.value, (
+            "recovery invented no stop"
+        )
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_a_restart_reports_a_binding_that_disagrees_with_its_attempt(
+    tmp_path: Path,
+) -> None:
+    """Offline restart: both records exist, so the disagreement is reported as a mismatch."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-restart-mismatch")
+    attempt = _attempt("attempt-restart-mismatch", task_id, ExecutionCondition.RUNNING)
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.RUNNING,
+                binding=_binding("attempt-restart-mismatch").model_copy(
+                    update={"dispatch_id": _uid("another-dispatch")}
+                ),
+            ),
+            attempt,
+        ],
+        {
+            "dispatches/" + attempt.dispatch_id: {
+                "status": DispatchStatus.RUNNING.value,
+                "mission_task_id": task_id,
+            }
+        },
+    )
+    await writer.close()
+
+    recovery, state, ledger, seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        reported = _inconsistent(survey, "binding_mismatch")
+        assert len(reported) == 1
+        assert "dispatch" in reported[0]
+        assert any("binding_mismatch" in reason for reason in _held_reasons(survey, task_id))
+        await recovery.resume(SPACE)
+        assert seam.plans == []
+        stored = await state.get(SPACE, keys.task_key(task_id))
+        assert stored is not None
+        assert stored.value["execution"] == ExecutionCondition.RUNNING.value
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_a_restart_neither_ends_nor_settles_a_final_dispatch_whose_attempt_may_be_live(
+    tmp_path: Path,
+) -> None:
+    """Offline restart: a final dispatch plus a running Worker is not evidence of a stop."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-restart-final")
+    attempt = _attempt("attempt-restart-final", task_id, ExecutionCondition.RUNNING)
+    worker = _worker(attempt.dispatch_id)
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.RUNNING,
+                binding=_binding("attempt-restart-final"),
+                deadline_at=_AN_HOUR_AGO,
+            ).model_copy(update={"worker_key": WORK}),
+            attempt,
+        ],
+        {
+            "dispatches/" + attempt.dispatch_id: {
+                "status": DispatchStatus.COMPLETED.value,
+                "mission_task_id": task_id,
+            },
+            worker_record_key(worker.key): worker.model_dump(mode="json"),
+        },
+    )
+    await writer.close()
+
+    recovery, state, ledger, seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "dispatch_final_attempt_live"), (
+            "a final dispatch is not a stop"
+        )
+        assert _inconsistent(survey, "stale_worker"), "the Worker's review is still owed"
+        assert any(
+            "dispatch_final_attempt_live" in reason for reason in _held_reasons(survey, task_id)
+        )
+
+        owed = await Recovery(
+            Committer(ledger, state, clock=lambda: NOW), state, ledger
+        ).owed_worker_reviews(SPACE)
+        assert owed == [], "a possibly live attempt keeps its Worker review for mission recovery"
+
+        await recovery.resume(SPACE)
+        assert seam.plans == [], "no stop is invented from the dispatch or the Worker"
+        stored = await state.get(SPACE, keys.task_key(task_id))
+        assert stored is not None
+        assert stored.value["execution"] == ExecutionCondition.RUNNING.value
+        assert stored.value["lifecycle"] == TaskLifecycle.RUNNING.value
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_a_settled_dispatch_still_hands_its_worker_review_over(tmp_path: Path) -> None:
+    """The guard is the attempt's liveness, not its dispatch: an ended attempt still settles."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-restart-settled")
+    attempt = _attempt("attempt-restart-settled", task_id, ExecutionCondition.STOPPED)
+    worker = _worker(attempt.dispatch_id)
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.PAUSED,
+                execution=ExecutionCondition.STOPPED,
+                binding=_binding("attempt-restart-settled", status=ExecutionCondition.STOPPED),
+            ).model_copy(update={"worker_key": WORK}),
+            attempt,
+        ],
+        {
+            "dispatches/" + attempt.dispatch_id: {
+                "status": DispatchStatus.COMPLETED.value,
+                "mission_task_id": task_id,
+            },
+            worker_record_key(worker.key): worker.model_dump(mode="json"),
+        },
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        stale = _inconsistent(survey, "stale_worker")
+        assert len(stale) == 1, "the owed review is still reported"
+        assert not any("disagree" in reason for reason in _held_reasons(survey, task_id)), (
+            "an ended attempt adds no consistency hold"
+        )
+
+        owed = await Recovery(
+            Committer(ledger, state, clock=lambda: NOW), state, ledger
+        ).owed_worker_reviews(SPACE)
+        assert owed == [(WORK, attempt.dispatch_id)]
+    finally:
+        await state.close()
+        await ledger.close()

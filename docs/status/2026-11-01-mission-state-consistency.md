@@ -1,0 +1,15 @@
+- 2026-11-01 — **Recovery refuses to end, resume or settle a mission whose linked records
+  disagree (#1518)**: `core.mission_control.consistency.diagnose` is a model-free check over the
+  exact mission records `MissionRecovery` reads — tasks, attempts, and the dispatch statuses and
+  live Worker records those name. It enforces the linking invariants now documented in
+  ARCHITECTURE.md's managed-work authority section: a binding must name an attempt that exists,
+  belongs to the same task, names the binding's dispatch and agrees with the attempt condition and
+  the task execution; a possibly live execution or unfenced attempt must be the current binding; a
+  final dispatch beside a possibly live attempt is a disagreement, never a stop; and a Worker still
+  `running` a closed dispatch has an owed review. Findings that may hide a live attempt keep the
+  task, its locks, its budget and its routes in place, appear in `MissionSurvey.held`, and are
+  reported for inspection in the new `MissionSurvey.inconsistent`; `Recovery.owed_worker_reviews`
+  no longer settles such a Worker. ADR-0054 records the companion decision that `MissionTask` owns
+  mission status while `DispatchStatus` stays the dispatch's own, with no record migration. Offline
+  SQLite restart regressions cover a missing and a mismatched binding, a stale `Worker.running`, and
+  a terminal dispatch with a possibly live attempt.

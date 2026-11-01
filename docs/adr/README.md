@@ -58,3 +58,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0051](0051-reviewed-mission-pr-progression.md) | Reviewed repairs advance the same PR with current-head evidence | Proposed |
 | [0052](0052-optional-local-model-task-routing.md) | Optional local models, task admission, API-only control and measured performance | Proposed; owner-confirmed operating requirements recorded |
 | [0053](0053-withheld-publications-activate-by-owner-policy.md) | A withheld publication is activated by the owner's policy, per target scheme | Proposed |
+| [0054](0054-mission-task-owns-status-dispatch-stays.md) | MissionTask owns mission status; DispatchStatus stays the dispatch's own | Proposed (owner decision requested by #1518) |

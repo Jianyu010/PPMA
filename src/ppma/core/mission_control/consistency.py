@@ -1,0 +1,279 @@
+"""Model-free consistency checks over linked mission records (#1518).
+
+Each fact has exactly one owner: the DispatchStatus owns scheduling and the staged review, the
+Worker record owns the checkpoint/transcript the next turn starts from, the MissionTask owns
+lifecycle/epoch/binding, and the MissionAttempt owns physical-attempt evidence (ARCHITECTURE.md,
+"Managed-work authority"). This module never reads storage, a clock or a model: it is handed the
+records a caller already read and reports every way in which they disagree.
+
+A disagreement is a record-keeping fault, never a licence to pick one record over another. The
+``holds`` finding therefore keeps the task's locks and blocks recovery's resume/end paths; no
+finding ever converts "the dispatch said final" into "the attempt stopped", because a final
+dispatch is scheduling/review evidence and nothing more.
+
+Revoked tasks and fenced attempts are exempt from the "possibly live but unbound" rules: ADR-0044
+keeps their old attempts deliberately, and an ``unknown`` execution there is a documented legal
+pair that the inspection path already handles.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Final
+
+from ppma.common.mission_protocol import ExecutionCondition, TaskLifecycle
+from ppma.core.mission_control.models import MissionAttempt, MissionTask
+from ppma.core.workers.model import WorkerRecord, WorkerStatus
+from ppma_contracts.dispatches import DispatchStatus
+
+__all__ = ["Inconsistency", "diagnose"]
+
+_LIVE: Final[frozenset[ExecutionCondition]] = frozenset(
+    {
+        ExecutionCondition.STARTING,
+        ExecutionCondition.RUNNING,
+        ExecutionCondition.WAITING,
+        ExecutionCondition.UNKNOWN,
+    }
+)
+"""Conditions that may still name a running process; ``unknown`` counts as possibly live."""
+
+_FINAL: Final[frozenset[DispatchStatus]] = frozenset(
+    {DispatchStatus.COMPLETED, DispatchStatus.FAILED, DispatchStatus.CANCELLED}
+)
+
+
+@dataclass(frozen=True)
+class Inconsistency:
+    """One disagreement between linked records, with the recovery action it demands."""
+
+    task_id: str
+    """The task whose records disagree (the check is grouped by task)."""
+    code: str
+    """Stable machine-readable kind: ``binding_attempt_missing``, ``binding_mismatch``,
+    ``live_execution_unbound``, ``attempt_not_bound``, ``dispatch_final_attempt_live``,
+    ``dispatch_missing_attempt_live`` or ``stale_worker``."""
+    reason: str
+    """An actionable sentence naming the task, the records and what to inspect."""
+    holds: bool
+    """Whether the disagreement may hide a live attempt: recovery keeps the task's locks and
+    refuses to resume, end or settle it from the disagreement's own records."""
+
+
+def diagnose(
+    *,
+    tasks: Mapping[str, MissionTask],
+    attempts: Mapping[str, MissionAttempt],
+    dispatches: Mapping[str, DispatchStatus | None] | None = None,
+    workers: Mapping[str, WorkerRecord] | None = None,
+) -> tuple[Inconsistency, ...]:
+    """Every disagreement among the linked records handed in, in a deterministic order.
+
+    ``dispatches`` maps a dispatch id to its status, or to ``None`` when the record an attempt
+    names could not be read; an id absent from the mapping means the caller supplied no evidence
+    for it, and is not reported. ``workers`` is keyed by Worker key and is matched through
+    ``MissionTask.worker_key``; a Worker whose ``running`` dispatch names no mission attempt is
+    left to the legacy review path.
+    """
+    dispatch_status = dispatches or {}
+    live_workers = workers or {}
+    by_task: dict[str, list[MissionAttempt]] = defaultdict(list)
+    by_dispatch: dict[str, list[MissionAttempt]] = defaultdict(list)
+    for attempt in sorted(attempts.values(), key=lambda item: item.attempt_id):
+        by_task[attempt.task_id].append(attempt)
+        by_dispatch[attempt.dispatch_id].append(attempt)
+
+    found: list[Inconsistency] = []
+    for task in sorted(tasks.values(), key=lambda item: item.task_id):
+        bound = attempts.get(task.binding.attempt_id) if task.binding is not None else None
+        _check_binding(task, bound, found)
+        if task.binding is None and _live_task(task):
+            found.append(
+                Inconsistency(
+                    task_id=task.task_id,
+                    code="live_execution_unbound",
+                    reason=(
+                        f"task {task.task_id}: execution is {task.execution.value} but no current "
+                        "binding names the attempt; keep the task's locks and inspect the "
+                        "execution before resuming"
+                    ),
+                    holds=True,
+                )
+            )
+        for attempt in by_task.get(task.task_id, ()):
+            _check_attempt(task, attempt, dispatch_status, found)
+
+    if live_workers:
+        _check_workers(tasks, by_dispatch, dispatch_status, live_workers, found)
+
+    return tuple(sorted(found, key=lambda item: (item.task_id, item.code, item.reason)))
+
+
+def _live_task(task: MissionTask) -> bool:
+    """Whether the task's own execution column may still name a running process."""
+    if task.lifecycle is TaskLifecycle.REVOKED:
+        # Revoked with an unconfirmed stop is a legal pair (§11); nothing is left to resume.
+        return False
+    return task.execution in _LIVE
+
+
+def _check_binding(
+    task: MissionTask, bound: MissionAttempt | None, found: list[Inconsistency]
+) -> None:
+    """The binding names exactly one attempt, and both agree with the task's execution."""
+    binding = task.binding
+    if binding is None:
+        return
+    if bound is None:
+        found.append(
+            Inconsistency(
+                task_id=task.task_id,
+                code="binding_attempt_missing",
+                reason=(
+                    f"task {task.task_id}: binding names attempt {binding.attempt_id} but no "
+                    "attempt record was read; keep the task's locks and inspect the execution "
+                    "before resuming"
+                ),
+                holds=True,
+            )
+        )
+        return
+    disagreements: list[str] = []
+    if bound.task_id != task.task_id:
+        disagreements.append(f"attempt {bound.attempt_id} belongs to task {bound.task_id}")
+    if bound.dispatch_id != binding.dispatch_id:
+        disagreements.append(
+            f"binding names dispatch {binding.dispatch_id}, "
+            f"attempt names dispatch {bound.dispatch_id}"
+        )
+    if bound.condition is not binding.status:
+        disagreements.append(
+            f"binding status {binding.status.value} vs attempt condition {bound.condition.value}"
+        )
+    if binding.status is not task.execution:
+        disagreements.append(
+            f"binding status {binding.status.value} vs task execution {task.execution.value}"
+        )
+    if disagreements:
+        found.append(
+            Inconsistency(
+                task_id=task.task_id,
+                code="binding_mismatch",
+                reason=(
+                    f"task {task.task_id}: binding and attempt record disagree "
+                    f"({'; '.join(disagreements)}); keep the task's locks and inspect the "
+                    "execution before resuming"
+                ),
+                holds=True,
+            )
+        )
+
+
+def _check_attempt(
+    task: MissionTask,
+    attempt: MissionAttempt,
+    dispatches: Mapping[str, DispatchStatus | None],
+    found: list[Inconsistency],
+) -> None:
+    """A possibly live attempt needs a binding, and a dispatch status that does not deny it."""
+    if not attempt.live:
+        return
+    retained = attempt.fenced or task.lifecycle is TaskLifecycle.REVOKED
+    bound = task.binding is not None and task.binding.attempt_id == attempt.attempt_id
+    if not bound and not retained:
+        found.append(
+            Inconsistency(
+                task_id=task.task_id,
+                code="attempt_not_bound",
+                reason=(
+                    f"task {task.task_id}: attempt {attempt.attempt_id} may still be live but is "
+                    "not the current binding; keep the task's locks and inspect the execution "
+                    "before resuming"
+                ),
+                holds=True,
+            )
+        )
+    if retained or attempt.dispatch_id not in dispatches:
+        return
+    status = dispatches[attempt.dispatch_id]
+    if status is None:
+        # A missing dispatch record proves nothing either way, but it does not add a hold: the
+        # attempt itself already says it may be live, so every rule that keeps its locks has
+        # fired. Report it so the record set can be repaired, without duplicating that hold.
+        found.append(
+            Inconsistency(
+                task_id=task.task_id,
+                code="dispatch_missing_attempt_live",
+                reason=(
+                    f"task {task.task_id}: attempt {attempt.attempt_id} may still be live but its "
+                    f"dispatch {attempt.dispatch_id} cannot be read; inspect the execution before "
+                    "releasing its locks"
+                ),
+                holds=False,
+            )
+        )
+    elif status in _FINAL:
+        found.append(
+            Inconsistency(
+                task_id=task.task_id,
+                code="dispatch_final_attempt_live",
+                reason=(
+                    f"task {task.task_id}: dispatch {attempt.dispatch_id} is {status.value} while "
+                    f"attempt {attempt.attempt_id} may still be live; a final dispatch is not a "
+                    "stop, inspect the execution before ending the task"
+                ),
+                holds=True,
+            )
+        )
+
+
+def _check_workers(
+    tasks: Mapping[str, MissionTask],
+    by_dispatch: Mapping[str, list[MissionAttempt]],
+    dispatches: Mapping[str, DispatchStatus | None],
+    workers: Mapping[str, WorkerRecord],
+    found: list[Inconsistency],
+) -> None:
+    """A Worker still ``running`` a dispatch its mission already closed has a review owed."""
+    for worker in sorted(workers.values(), key=lambda item: item.key):
+        if worker.status is WorkerStatus.IDLE or worker.running is None:
+            continue
+        if worker.running not in dispatches:
+            continue
+        status = dispatches[worker.running]
+        if status is not None and status not in _FINAL:
+            continue
+        closing = "missing" if status is None else status.value
+        related: dict[str, list[MissionAttempt]] = defaultdict(list)
+        for attempt in by_dispatch.get(worker.running, ()):
+            if attempt.task_id in tasks:
+                related[attempt.task_id].append(attempt)
+        for task_id in sorted(related):
+            task = tasks[task_id]
+            live = [
+                attempt
+                for attempt in related[task_id]
+                if attempt.live
+                and not attempt.fenced
+                and task.lifecycle is not TaskLifecycle.REVOKED
+            ]
+            if live:
+                consequence = (
+                    f"attempt {live[0].attempt_id} may still be live; inspect the attempt before "
+                    "settling the Worker"
+                )
+            else:
+                consequence = "every recorded attempt already ended; its review is owed"
+            found.append(
+                Inconsistency(
+                    task_id=task.task_id,
+                    code="stale_worker",
+                    reason=(
+                        f"task {task.task_id}: worker {worker.key} is still running dispatch "
+                        f"{worker.running}, which is {closing}; {consequence}"
+                    ),
+                    holds=bool(live),
+                )
+            )

@@ -45,6 +45,7 @@ from ppma.core.commit import Applied, MissionCommitted
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind
 from ppma.core.mission_control import inputs, keys, lifecycle
+from ppma.core.mission_control.consistency import Inconsistency, diagnose
 from ppma.core.mission_control.lifecycle import LifecycleAction
 from ppma.core.mission_control.locks import LockHolder, plan_locks
 from ppma.core.mission_control.models import (
@@ -66,7 +67,11 @@ from ppma.core.mission_control.models import (
 )
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.core.mission_control.survey import MissionResumption, MissionSurvey
+from ppma.core.records import dispatch_key
+from ppma.core.workers.keys import parse_worker, worker_record_key
+from ppma.core.workers.model import WorkerRecord
 from ppma.storage.ports.read import StateReader
+from ppma_contracts.dispatches import DispatchStatus
 
 __all__ = ["MissionRecovery", "MissionSurvey"]
 
@@ -93,6 +98,9 @@ _ACTIVE = frozenset(
 
 _SETTLED = frozenset({ExecutionCondition.STOPPED, ExecutionCondition.FAILED})
 """Conditions that say the execution is provably over; nothing is inspected for them."""
+
+_POSSIBLY_LIVE = _ACTIVE | {ExecutionCondition.UNKNOWN}
+"""Conditions that may still name a running process (``unknown`` is not a stop, §18)."""
 
 _DELIVERING = frozenset({RouteState.COMMITTED, RouteState.INSTALLED, RouteState.ACTIVE})
 """Route states whose durable scan must still be re-armed after a restart (§17 step 4)."""
@@ -137,6 +145,11 @@ class _Records:
     locks: tuple[MissionResourceLock, ...]
     unreadable: tuple[tuple[str, str | None], ...]
     """``(state key, task id or None)`` of records that must not be read as absent (§18)."""
+    dispatches: tuple[tuple[str, DispatchStatus | None], ...] = ()
+    """``(dispatch id, status)`` for every dispatch the live work links to; ``None`` means the
+    record could not be read, which the consistency check must not read as a stop (#1518)."""
+    workers: tuple[tuple[str, WorkerRecord], ...] = ()
+    """``(worker key, record)`` for every Worker a task names, when it has a live record."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +193,8 @@ class _Plan:
     """What ending them writes besides the task: the routes it may no longer deliver on."""
     end_deletes: tuple[str, ...] = ()
     """The lock keys an ended task releases, so a dead mission holds no business mutex."""
+    inconsistent: tuple[Inconsistency, ...] = ()
+    """Every disagreement among the linked records observed by this survey (#1518)."""
     late_starts: frozenset[str] = frozenset()
     """Owed START/RESUME intents of tasks whose lifetime ran out, ended or held: the commit
     blocks each of them, and the survey does not hand one over, so a mission past its deadline
@@ -229,6 +244,9 @@ class MissionRecovery:
             scans=plan.scans,
             held=tuple(f"{task_id}{HELD_SEPARATOR}{reason}" for task_id, reason in plan.held),
             ended=tuple(task.task_id for task in plan.ends),
+            inconsistent=tuple(
+                f"{finding.code}: {finding.reason}" for finding in plan.inconsistent
+            ),
         )
 
     async def resume(self, space: str) -> Handled:
@@ -318,6 +336,7 @@ class MissionRecovery:
                 unreadable.append((record.key, _raw_task_id(record.value)))
                 continue
             _bucket(parsed, tasks, scopes, routes, attempts, controls, outbox, scans, locks)
+        workers = await self._worker_records(space, tasks)
         return _Records(
             tasks=tuple(tasks),
             scopes=tuple(scopes),
@@ -328,7 +347,57 @@ class MissionRecovery:
             scans=tuple(scans),
             locks=tuple(locks),
             unreadable=tuple(unreadable),
+            dispatches=await self._dispatch_statuses(space, tasks, attempts, workers),
+            workers=workers,
         )
+
+    async def _dispatch_statuses(
+        self,
+        space: str,
+        tasks: Sequence[MissionTask],
+        attempts: Sequence[MissionAttempt],
+        workers: Sequence[tuple[str, WorkerRecord]],
+    ) -> tuple[tuple[str, DispatchStatus | None], ...]:
+        """The status of every dispatch the live work links to, and ``None`` if unreadable.
+
+        Only dispatches a possibly live attempt, a current binding or a live Worker names are read:
+        those are the only ones the check asks about, and reading every dispatch of a long-lived
+        space on each restart would turn recovery into a full scan of historical work (#1518).
+        """
+        named = {attempt.dispatch_id for attempt in attempts if attempt.live}
+        named.update(
+            task.binding.dispatch_id
+            for task in tasks
+            if task.binding is not None
+            and (task.execution in _POSSIBLY_LIVE or task.binding.status in _POSSIBLY_LIVE)
+        )
+        named.update(worker.running for _, worker in workers if worker.running is not None)
+        found: list[tuple[str, DispatchStatus | None]] = []
+        for dispatch_id in sorted(named):
+            record = await self._state.get(space, dispatch_key(dispatch_id))
+            found.append((dispatch_id, None if record is None else _dispatch_status(record.value)))
+        return tuple(found)
+
+    async def _worker_records(
+        self, space: str, tasks: Sequence[MissionTask]
+    ) -> tuple[tuple[str, WorkerRecord], ...]:
+        """The live Worker record of every task that names one, for the stale-``running`` check."""
+        found: list[tuple[str, WorkerRecord]] = []
+        for key in sorted({task.worker_key for task in tasks}):
+            try:
+                record = await self._state.get(space, worker_record_key(key))
+            except ValueError:
+                # A task whose worker_key is not a Worker key can never have a live record.
+                continue
+            if record is None:
+                continue
+            try:
+                found.append((key, parse_worker(record.value)))
+            except ValueError:
+                # An unreadable Worker record is the Worker path's business, not recovery's: the
+                # mission check only needs to know whether a settled dispatch is still claimed.
+                continue
+        return tuple(found)
 
 
 def _seam(first: MissionCommitSeam | None, second: MissionCommitSeam) -> MissionCommitSeam:
@@ -387,9 +456,13 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     could still deliver and releases the locks it held.
     """
     tasks = {task.task_id: task for task in records.tasks}
+    # The check runs first: a disagreement may hide a live attempt, so it must be able to stop
+    # the expiry below before any lock is released on the strength of one of the records (#1518).
+    findings = _diagnosed(records, tasks)
+    holds = {finding.task_id for finding in findings if finding.holds}
     # The expiry is decided first so the holds it clears are not read as holds: a task this commit
     # ends no longer keeps a lock or a plan another task is waiting for (#1761 review F3).
-    ends, blocked = _expired(records, tasks, now=now)
+    ends, blocked = _expired(records, tasks, now=now, holds=holds)
     ended = {task.task_id for task in ends}
     held = _held(records, tasks, now=now, ended=ended)
     for task_id in ended:
@@ -398,6 +471,14 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     # recorded, so the survey says why it is really still held (#1761 review F4).
     for task_id, reasons in blocked.items():
         held.setdefault(task_id, set()).update(reasons)
+    # A disagreement that may hide a live attempt keeps the task, its locks and its budget where
+    # they are, and the survey names what to inspect instead of picking one record over another.
+    for finding in findings:
+        if finding.holds and finding.task_id not in ended:
+            held.setdefault(finding.task_id, set()).add(
+                f"mission records disagree ({finding.code}); keep the task's locks and inspect "
+                "its execution"
+            )
     return _Plan(
         inspect=_inspections(records, tasks, now=now),
         resume=_resumes(records, tasks, held, ended),
@@ -409,9 +490,35 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
         ends=ends,
         end_records=_retired_routes(records, ended, now=now),
         end_deletes=_held_locks(records, ended),
+        inconsistent=findings,
         # Every task whose lifetime ran out, ended or held: a start owed for either is never sent.
         late_starts=_late_starts(records, ended | set(blocked)),
     )
+
+
+def _diagnosed(records: _Records, tasks: Mapping[str, MissionTask]) -> tuple[Inconsistency, ...]:
+    """The model-free cross-record check over exactly the records this survey read (#1518)."""
+    return diagnose(
+        tasks=tasks,
+        attempts={attempt.attempt_id: attempt for attempt in records.attempts},
+        dispatches=dict(records.dispatches),
+        workers=dict(records.workers),
+    )
+
+
+def _dispatch_status(value: Mapping[str, Any]) -> DispatchStatus | None:
+    """The status a dispatch record carries, or ``None`` when it cannot be read as one.
+
+    A record whose ``status`` is missing or unknown is treated exactly like a record that is not
+    there: a dispatch that cannot prove what it is has proved nothing about the attempt.
+    """
+    found = value.get("status")
+    if not isinstance(found, str):
+        return None
+    try:
+        return DispatchStatus(found)
+    except ValueError:
+        return None
 
 
 def _inspections(
@@ -514,7 +621,11 @@ def _targets(control: MissionControl) -> tuple[str, ...]:
 
 
 def _expired(
-    records: _Records, tasks: Mapping[str, MissionTask], *, now: datetime
+    records: _Records,
+    tasks: Mapping[str, MissionTask],
+    *,
+    now: datetime,
+    holds: Collection[str] = (),
 ) -> tuple[tuple[MissionTask, ...], dict[str, set[str]]]:
     """The terminal records of tasks whose committed lifetime ran out, and the ones still held.
 
@@ -528,6 +639,11 @@ def _expired(
     The step itself comes from the lifecycle module, never from this module's own guess (§13.2),
     and a step the lifecycle refuses leaves the task held with its reason rather than dropped: an
     expired task that is neither ended nor held would otherwise still be eligible for a resume.
+
+    ``holds`` names the tasks the cross-record check found disagreeing in a way that may hide a
+    live attempt (#1518). Such a task is not ended no matter how settled its own columns look:
+    ending it would release locks and retire routes on the strength of records that contradict
+    each other, and the survey reports the disagreement for inspection instead.
     """
     ends: list[MissionTask] = []
     blocked: dict[str, set[str]] = {}
@@ -543,6 +659,11 @@ def _expired(
         if task.task_id in named or unknown:
             blocked.setdefault(task.task_id, set()).add(
                 "mission deadline expired but a mission record is unreadable"
+            )
+            continue
+        if task.task_id in holds:
+            blocked.setdefault(task.task_id, set()).add(
+                "mission deadline expired while its mission records disagree"
             )
             continue
         unproven = (
