@@ -162,11 +162,13 @@ def compare(
         new_stable_tags=added,
         removed_or_moved_tags=changed,
     )
-    if changed or ((publish_outcome == "failure" or prepare_outcome == "failure") and added):
+    if changed:
+        report.update(state="ALERT", reason="stable ref removed or moved; investigate")
+    elif added and publish_outcome != "success":
         report.update(
-            state="ALERT", reason="stable namespace changed during failed step; investigate"
+            state="ALERT", reason="stable ref added without successful publish; investigate"
         )
-    elif publish_outcome == "failure" or prepare_outcome == "failure":
+    elif publish_outcome == "failure" or (prepare_outcome == "failure" and not added):
         report.update(
             state="NO_NEW_STABLE_TAGS_OBSERVED",
             reason=(
@@ -175,6 +177,8 @@ def compare(
             ),
         )
     elif publish_outcome == "success":
+        # Only publish writes stable tags; a failed prepare cannot make an
+        # observed addition anomalous. Two reads do not establish authorship.
         report.update(
             state="OBSERVED",
             reason=(
