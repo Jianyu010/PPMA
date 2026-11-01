@@ -15,6 +15,12 @@ from scripts import ci_release_matrix as matrix
 SHA = "a" * 40
 DIGEST = "sha256:" + "b" * 64
 FROZEN = ci_release.Frozen("biweekly-candidate-2026-10-27", SHA, DIGEST, date(2026, 10, 27))
+BIWEEKLY = {
+    "ref": "biweekly-candidate-2026-11-03",
+    "sha": SHA,
+    "day": "2026-11-03",
+    "manifest_sha256": DIGEST,
+}
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release-ppma.yml"
 
 
@@ -142,7 +148,7 @@ def test_the_workflow_keeps_the_verdict_without_gating_on_it() -> None:
 
 def test_a_full_biweekly_pass_only_defers_its_weekly_checkpoint() -> None:
     """D11: release-week biweekly earns a rollback point, not an immediate ref write."""
-    candidate = {"day": "2026-11-03", "sha": SHA}
+    candidate = BIWEEKLY
     report = matrix.Report(
         SHA,
         "r1",
@@ -177,23 +183,23 @@ def test_a_full_biweekly_pass_only_defers_its_weekly_checkpoint() -> None:
     ("candidate", "verdict", "report", "state"),
     [
         (None, "BLOCKED", None, "NOT_DUE"),
-        ({"day": "2026-11-03", "sha": SHA}, "BLOCKED", None, "BLOCKED"),
-        ({"day": "2026-11-03", "sha": SHA}, "FAIL", None, "BLOCKED"),
-        ({"day": "2026-11-03", "sha": SHA}, "PASS", None, "BLOCKED"),
+        (BIWEEKLY, "BLOCKED", None, "BLOCKED"),
+        (BIWEEKLY, "FAIL", None, "BLOCKED"),
+        (BIWEEKLY, "PASS", None, "BLOCKED"),
         (
-            {"day": "2026-11-03", "sha": SHA},
+            BIWEEKLY,
             "PASS",
             matrix.Report("c" * 40, "r1", "b" * 64, "PASS", "wrong SHA"),
             "BLOCKED",
         ),
         (
-            {"day": "2026-11-03", "sha": SHA},
+            BIWEEKLY,
             "PASS",
             matrix.Report(SHA, "r1", "b" * 64, "PASS", "no required rows"),
             "BLOCKED",
         ),
         (
-            {"day": "2026-11-03", "sha": SHA},
+            BIWEEKLY,
             "PASS",
             matrix.Report(
                 SHA,
@@ -205,9 +211,11 @@ def test_a_full_biweekly_pass_only_defers_its_weekly_checkpoint() -> None:
             ),
             "BLOCKED",
         ),
-        ({"day": "2026-11-04", "sha": SHA}, "PASS", None, "BLOCKED"),
-        ({"day": "2026-11-31", "sha": SHA}, "PASS", None, "BLOCKED"),
-        ({"day": "2026-11-03", "sha": "bad"}, "PASS", None, "BLOCKED"),
+        ({**BIWEEKLY, "day": "2026-11-04", "ref": "biweekly-candidate-2026-11-04"}, "PASS", None, "BLOCKED"),
+        ({**BIWEEKLY, "day": "2026-11-31", "ref": "biweekly-candidate-2026-11-31"}, "PASS", None, "BLOCKED"),
+        ({**BIWEEKLY, "sha": "bad"}, "PASS", None, "BLOCKED"),
+        ({**BIWEEKLY, "manifest_sha256": "bad"}, "PASS", None, "BLOCKED"),
+        ({**BIWEEKLY, "ref": "biweekly-candidate-2026-10-27"}, "PASS", None, "BLOCKED"),
     ],
 )
 def test_unproven_or_stale_biweekly_never_earns_a_checkpoint(
