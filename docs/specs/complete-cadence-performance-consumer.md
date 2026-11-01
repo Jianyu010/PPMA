@@ -20,6 +20,9 @@ and reference revision. It must not trust a self-asserted `authenticated` flag.
 There is deliberately **no production authenticator or workflow call site** in
 this slice: #2052 and #2053 must supply those proofs first. A callback that
 returns true without checking the API is test-only and never valid for production.
+An exception from either source's provenance authenticator is classified as
+`BLOCKED` / `unverified_provenance`, not `invalid_evidence`, with no exception
+text or credentials included in the report.
 
 Each required case pins the exact eight-key set: case_hash (SHA-256), backend,
 model, environment, price_revision, measurement_source, rubric_revision and
@@ -46,7 +49,10 @@ A greater-than-20% drop in comparable input/output tokens is listed in
 `completeness_warnings` and yields `BLOCKED` (`token_completeness_review`) even if
 other metrics pass; exact 20% is not flagged. A token metric present on only one
 side is `BLOCKED` as missing comparison. This is a conservative truncation signal,
-not a claim that all shorter responses are incorrect. Missing
+not a claim that all shorter responses are incorrect. Already detected
+`completeness_warnings` and `critical_metrics` remain visible even if a later
+required case fails provenance, ledger, metric or pin validation; the final
+verdict remains `BLOCKED`. Missing
 case/metric, stale candidate, wrong pins, unknown costs, incomplete retry ledger,
 NO_BASELINE, unconfirmed history (fewer than six cohorts), hard failure and forged
 provenance are `BLOCKED`. Zero/signed references and noise-adjusted limits are
