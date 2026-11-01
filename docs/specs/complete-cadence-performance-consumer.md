@@ -40,7 +40,21 @@ callback must check an independently authenticated #2052 attempt inventory (incl
 failures, retries and repairs) against this candidate run/attempt/case; merely checking
 `physical_ledger_complete` or re-hashing the same candidate payload is not proof.
 Missing, false or throwing ledger verification produces `BLOCKED` with the fixed `unverified_physical_ledger` reason and no leaked exception details; a verifier outage must not be misreported as malformed candidate evidence. Required metric values must be finite and cost/token projections
-must agree with the physical totals. Missing values are never zero.
+must agree with the physical totals. Usage counters (model calls, input and
+output tokens) are reconciled as **exact integers**, including against every
+physical attempt; a relative tolerance would hide one omitted retry at large
+volumes. Projected and declared counters with a non-integer, negative or non-finite value
+are rejected as `invalid_measurement`, not mislabeled as omitted retries.
+USD physical attempts are summed using `math.fsum`. Declared totals and metric
+projections permit only a bounded absolute addition-roundoff allowance of
+`max(1e-12, (physical_attempt_count + 1) * ULP(max(total_values)))`, with
+zero relative tolerance and at most 200 attempts. This accommodates producers
+that sum float64 addends in a different order, without treating missing paid
+attempts as acceptable. Offline tests reject 2e-6 USD omissions even with 100
+paid attempts. The tolerance is not a currency-grade precision guarantee;
+independent authenticated cost/price evidence remains mandatory.
+This is arithmetic reconciliation, **not** independent ledger authentication.
+Missing values are never zero.
 
 For a **positive** best-verified reference, the consumer uses the pinned at-most-5%
 tolerance and an independent absolute cap/floor. A worse-than-limit observation is

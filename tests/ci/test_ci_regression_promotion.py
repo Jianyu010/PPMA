@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from typing import Any
@@ -497,4 +498,141 @@ def test_token_warning_survives_a_later_required_case_failure() -> None:
     assert result["complete_cadence"] == "BLOCKED"
     assert result["reason"] == "missing_metric"
     assert result["completeness_warnings"] == [f"{CASE}:output_tokens:sharp_drop"]
+    assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize("name", ["model_calls", "input_tokens", "output_tokens"])
+def test_one_missing_physical_counter_is_not_hidden_by_relative_tolerance(name: str) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    for attempt in row["physical_attempts"]:
+        attempt[name] = 1_000_000_000
+    row["totals"][name] = 2_999_999_999
+    row["metrics"][name] = 2_999_999_999
+    if name != "model_calls":
+        reference["cases"][CASE]["metrics"][name] = 3_000_000_000
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "retry_cost_omitted"
+
+
+@pytest.mark.parametrize("name", ["model_calls", "input_tokens", "output_tokens"])
+def test_one_missing_projected_counter_is_not_hidden_by_relative_tolerance(
+    name: str,
+) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    for attempt in row["physical_attempts"]:
+        attempt[name] = 1_000_000_000
+    row["totals"][name] = 3_000_000_000
+    row["metrics"][name] = 2_999_999_999
+    if name != "model_calls":
+        reference["cases"][CASE]["metrics"][name] = 3_000_000_000
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "retry_cost_omitted"
+
+
+@pytest.mark.parametrize("discrepancy", ["physical_totals", "metric_projection"])
+def test_large_cost_cannot_hide_a_micro_usd_discrepancy(discrepancy: str) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    for attempt in row["physical_attempts"]:
+        attempt["cost_usd"] = 1000.0
+    row["totals"]["cost_usd"] = 3000.0
+    row["metrics"]["cost_usd"] = 3000.0
+    if discrepancy == "physical_totals":
+        row["totals"]["cost_usd"] -= 0.000002
+        row["metrics"]["cost_usd"] -= 0.000002
+    else:
+        row["metrics"]["cost_usd"] -= 0.000002
+    reference["cases"][CASE]["metrics"]["cost_usd"] = 3000.0
+    required[CASE]["metrics"]["cost_usd"]["absolute_limit"] = 4000.0
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "retry_cost_omitted"
+
+
+@pytest.mark.parametrize("where", ["physical_totals", "metric_projection"])
+def test_large_cost_accepts_only_bounded_float_roundoff(where: str) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    for attempt, amount in zip(row["physical_attempts"], (2000.0, 2000.0, 1000.0), strict=True):
+        attempt["cost_usd"] = amount
+    row["totals"]["cost_usd"] = 5000.0
+    row["metrics"]["cost_usd"] = 5000.0
+    # Three float64 ULPs exceed the former fixed 1e-12 tolerance.
+    if where == "physical_totals":
+        row["totals"]["cost_usd"] += 3 * math.ulp(5000.0)
+        row["metrics"]["cost_usd"] = row["totals"]["cost_usd"]
+    else:
+        row["metrics"]["cost_usd"] += 3 * math.ulp(5000.0)
+    reference["cases"][CASE]["metrics"]["cost_usd"] = 5000.0
+    required[CASE]["metrics"]["cost_usd"]["absolute_limit"] = 6000.0
+
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+    assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize("name", ["model_calls", "input_tokens", "output_tokens"])
+@pytest.mark.parametrize("bad", [300.0, 300.5, float("nan"), "300", True, -1])
+def test_malformed_projected_counter_is_invalid_measurement(name: str, bad: Any) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    row["metrics"][name] = bad
+
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "invalid_measurement"
+    assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize("name", ["model_calls", "input_tokens", "output_tokens"])
+def test_negative_declared_integer_total_is_invalid_measurement(name: str) -> None:
+    required, measurement, reference = fixture()
+    measurement["cases"][CASE]["totals"][name] = -1
+
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "invalid_measurement"
+    assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize("attempt_count", [100, 200])
+@pytest.mark.parametrize("amount", [0.1, 1000.1])
+@pytest.mark.parametrize("omission", [0.0, 0.000002])
+def test_many_paid_attempts_allow_roundoff_but_reject_omissions(
+    attempt_count: int, amount: float, omission: float
+) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    base = row["physical_attempts"][0]
+    attempts = [{**base, "repeat": i, "retry": 0, "cost_usd": amount} for i in (1, 2, 3)]
+    attempts.extend(
+        {**base, "repeat": 1, "retry": i, "state": "FAIL", "cost_usd": amount}
+        for i in range(1, attempt_count - 2)
+    )
+    row["physical_attempts"] = attempts
+    for name in ("model_calls", "input_tokens", "output_tokens"):
+        total = sum(attempt[name] for attempt in attempts)
+        row["totals"][name] = total
+        row["metrics"][name] = total
+        if name != "model_calls":
+            reference["cases"][CASE]["metrics"][name] = total
+
+    # Deliberately reproduce a producer's left-to-right float accumulation.
+    naive_cost = 0.0
+    for attempt in attempts:
+        naive_cost += attempt["cost_usd"]
+    accurate_cost = math.fsum(attempt["cost_usd"] for attempt in attempts)
+    row["totals"]["cost_usd"] = naive_cost - omission
+    row["metrics"]["cost_usd"] = accurate_cost - omission
+    reference["cases"][CASE]["metrics"]["cost_usd"] = accurate_cost
+    required[CASE]["metrics"]["cost_usd"]["absolute_limit"] = accurate_cost * 1.1
+
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == ("BLOCKED" if omission else "EVIDENCE_COMPLETE")
+    if omission:
+        assert result["reason"] == "retry_cost_omitted"
     assert result["promotion_authorized"] is False
