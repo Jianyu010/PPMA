@@ -599,10 +599,11 @@ def test_negative_declared_integer_total_is_invalid_measurement(name: str) -> No
     assert result["promotion_authorized"] is False
 
 
+@pytest.mark.parametrize("attempt_count", [100, 200])
 @pytest.mark.parametrize("amount", [0.1, 1000.1])
 @pytest.mark.parametrize("omission", [0.0, 0.000002])
 def test_many_paid_attempts_allow_roundoff_but_reject_omissions(
-    amount: float, omission: float
+    attempt_count: int, amount: float, omission: float
 ) -> None:
     required, measurement, reference = fixture()
     row = measurement["cases"][CASE]
@@ -610,7 +611,7 @@ def test_many_paid_attempts_allow_roundoff_but_reject_omissions(
     attempts = [{**base, "repeat": i, "retry": 0, "cost_usd": amount} for i in (1, 2, 3)]
     attempts.extend(
         {**base, "repeat": 1, "retry": i, "state": "FAIL", "cost_usd": amount}
-        for i in range(1, 98)
+        for i in range(1, attempt_count - 2)
     )
     row["physical_attempts"] = attempts
     for name in ("model_calls", "input_tokens", "output_tokens"):
