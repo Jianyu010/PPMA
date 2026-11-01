@@ -295,16 +295,23 @@ def test_duplicate_scenario_identities_are_refused() -> None:
 
 
 def test_a_green_scenario_without_an_active_case_is_refused() -> None:
-    probation = case(status="probation", attempts=[attempt(1, verdict="FAIL")])
+    probation = case(status="probation", attempts=[])
     with pytest.raises(MetricsError, match="no active case metrics"):
         build([("core-confidence", report(cases=[probation]))])
 
 
-def test_a_non_active_case_is_validated_but_never_emitted() -> None:
-    probation = case("shadow-case", status="probation", attempts=[attempt(1, verdict="FAIL")])
-    run, records = build([("core-confidence", report(cases=[case(), probation]))])
-    assert records == 1
-    assert [row["id"] for row in run["scenarios"][0]["cases"]] == ["weekly-trace"]
+@pytest.mark.parametrize("status", ["probation", "quarantined", "retired"])
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL", "BLOCKED"])
+def test_non_active_first_physical_attempt_blocks_unaccounted_usage(
+    status: str, verdict: str
+) -> None:
+    # Even a first attempt (retry=0) consumes usage. The producer omits
+    # non-active cases, so a green envelope cannot silently drop that cost.
+    excluded = case(
+        "shadow-case", status=status, verdict=verdict, attempts=[attempt(1, verdict=verdict)]
+    )
+    with pytest.raises(MetricsError, match="non-active physical attempts require authenticated"):
+        build([("core-confidence", report(cases=[case(), excluded]))])
 
 
 def test_the_publisher_record_cap_is_enforced() -> None:
