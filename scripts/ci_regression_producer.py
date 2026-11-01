@@ -99,10 +99,17 @@ def _attempts(row: Mapping[str, Any]) -> list[dict[str, Any]]:
         raise MetricsError("active case has no attempt evidence")
     if any(not isinstance(attempt, Mapping) for attempt in attempts):
         raise MetricsError("invalid attempt row in scenario report")
-    if any(attempt.get("retry") not in (0, 1) for attempt in attempts):
+    if any(
+        type(attempt.get("retry")) is not int or attempt["retry"] not in (0, 1)
+        for attempt in attempts
+    ):
         raise MetricsError("invalid retry marker in scenario report")
-    # A retry re-uses its repeat number, so only planned attempts are samples.
-    planned = [attempt for attempt in attempts if attempt.get("retry") == 0]
+    # The envelope contains only the three planned samples. Until a separately
+    # authenticated physical-attempt ledger accounts for retry/failure cost and
+    # tokens, silently dropping even one retry would publish an incomplete best.
+    if any(attempt["retry"] == 1 for attempt in attempts):
+        raise MetricsError("physical retry requires authenticated retry-inclusive usage")
+    planned = [attempt for attempt in attempts if attempt["retry"] == 0]
     if any(type(attempt.get("repeat")) is not int for attempt in planned):
         raise MetricsError("invalid repeat number in scenario report")
     repeats = sorted(attempt["repeat"] for attempt in planned)
