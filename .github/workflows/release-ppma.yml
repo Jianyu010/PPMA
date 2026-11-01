@@ -49,7 +49,7 @@ jobs:
   release:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 46 # includes twelve-minute fetch and two-version upgrade
+    timeout-minutes: 50 # includes fourteen-minute fetch, two-version upgrade and audit upload
     permissions:
       actions: read # the Nightly runs that prove a candidate
       contents: write # the tag and the GitHub Release
@@ -58,7 +58,7 @@ jobs:
     steps:
       - name: Fetch main's release scripts (contents API, not git)
         id: fetch
-        timeout-minutes: 12 # ten files; retries can take about 66 s each
+        timeout-minutes: 14 # eleven files; worst-case retries need headroom
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }} # main's commit this run belongs to: one tree for every file
@@ -70,7 +70,7 @@ jobs:
           # tests/ci/test_ci_release_fetch.py walks the closure.
           for f in ci_gate.py ci_release.py ci_upgrade.py ci_connectors.py \
             ci_cadence.py ci_cadence_refs.py ci_release_evidence.py ci_release_matrix.py \
-            ci_capability_probe.py ci_release_report.py; do
+            ci_capability_probe.py ci_release_report.py ci_release_stable_audit.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/release/scripts/$f" \
@@ -105,7 +105,19 @@ jobs:
           if-no-files-found: error
           retention-days: 365
 
+      # Observational only: neither this inventory nor its diff grants a release.
+      # A failed publish can be compared against the same run/attempt baseline,
+      # but that comparison alone does not prove a failing candidate was exercised.
+      - name: Snapshot stable tags before publish (read-only)
+        id: stable-before
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci_release_stable_audit before --out "$RUNNER_TEMP/release/stable-before.json"
       - name: Publish a merged release
+        id: publish
         working-directory: ${{ runner.temp }}/release
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -123,6 +135,7 @@ jobs:
         run: uv run --no-project --python 3.12 --with 'cryptography>=44' python -m scripts.ci_connectors
 
       - name: Prepare the release PR
+        id: prepare
         # Also after a failed publish (an inconsistent version on main): a release still owed is
         # prepared, and the publish error stays on the run.
         if: ${{ !cancelled() && steps.fetch.outcome == 'success' && github.event_name != 'push' }}
@@ -136,3 +149,33 @@ jobs:
             exit 1
           fi
           python3 -m scripts.ci_release prepare $FORCE
+
+      # This runs after BOTH publish and prepare, including their failure paths.
+      # A two-read difference cannot prove which actor wrote a ref or that a
+      # failing candidate was physically exercised. Never feed it into a gate.
+      - name: Compare stable tags after release preparation (read-only)
+        if: ${{ always() && steps.fetch.outcome == 'success' }}
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+        run: |
+          python3 -m scripts.ci_release_stable_audit after \
+            --before "$RUNNER_TEMP/release/stable-before.json" \
+            --publish-outcome "$PUBLISH_OUTCOME" \
+            --prepare-outcome "$PREPARE_OUTCOME" \
+            --out "$RUNNER_TEMP/release/stable-ref-audit.json"
+
+      - name: Keep redacted stable ref audit with this run
+        if: ${{ always() && steps.fetch.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-stable-ref-audit-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/release/stable-before.json
+            ${{ runner.temp }}/release/stable-ref-audit.json
+          if-no-files-found: warn
+          retention-days: 365
