@@ -64,6 +64,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
   const reinserted = new Set(); // cards absent on wire, briefly retained during submission
   const answerTimers = new Map(); // id -> bounded wait for the asynchronous command outcome
   const errors = new Map(); // id -> why the last answer/dismiss failed
+  const activationNoted = new Set(); // ids whose error is the activation's own, not another action's
   const detached = new Map(); // id -> title for a timed-out card omitted from the server Feed
   const shownDismissed = new Set(); // delivered notices/briefs taken off the Feed before a read confirms it (#647)
   const posted = new Map(); // request id -> its card, shown before the feed lists it (#739)
@@ -766,6 +767,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     } catch (error) {
       if (submitting.get(item.id) !== pending) return;
       clearSubmitting(item.id);
+      activationNoted.add(item.id); // the record, not this reply, says whether it happened
       errors.set(item.id, t("Not activated: {error}", { error: error?.message ?? error }));
     }
     render();
@@ -815,6 +817,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       const oldest = detached.keys().next().value;
       detached.delete(oldest);
       errors.delete(oldest);
+      activationNoted.delete(oldest);
       drafts.delete(oldest);
     }
   };
@@ -837,9 +840,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       if (pending.answer?.option_index == null && pending.answer) {
         drafts.set(id, pending.answer.answer);
       }
+      const activating = pending.state === "activating" || pending.state === "activated";
+      if (activating) activationNoted.add(id); // the record, not this line, decides what is true
       errors.set(id, pending.state === "dismissing" || pending.state === "dismissed"
         ? t("Could not confirm dismissal. Check before trying again.")
-        : pending.state === "activating" || pending.state === "activated"
+        : activating
           ? t("PPMA did not confirm the activation. Check the card before trying again.")
           : pending.state === "accepted"
             ? t("PPMA accepted your reply but has not confirmed it. Check before sending again.")
@@ -852,6 +857,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
   const beginPending = (id, state, answer = null) => {
     if (submitting.has(id) || confirmed.has(id)) return null;
     errors.delete(id);
+    activationNoted.delete(id); // a deliberate new click supersedes the error of the last one
     detached.delete(id); // a deliberate new submission supersedes its earlier warning
     const pending = { answer, state };
     submitting.set(id, pending);
@@ -906,6 +912,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     if (shownDismissed.has(id)) return;
     shownDismissed.add(id);
     errors.delete(id);
+    activationNoted.delete(id);
     render();
     try {
       await feed.dismiss(id);
@@ -995,9 +1002,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     for (const item of next) {
       if (item.promotion === undefined || item.promotion === "pending") continue;
       const current = submitting.get(item.id);
-      if (current?.state !== "activating" && current?.state !== "activated") continue;
-      clearSubmitting(item.id);
-      errors.delete(item.id);
+      if (current?.state === "activating" || current?.state === "activated") clearSubmitting(item.id);
+      if (activationNoted.delete(item.id)) errors.delete(item.id);
     }
     for (const kept of posted.values()) displayed.push(kept.item);
     for (const item of next) {

@@ -980,6 +980,7 @@ def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -
       let upstream = [settled, waiting];
       let posts = [];
       let refuse = false;
+      let drop = false;
       let release = null;
       let gate = Promise.resolve();
       globalThis.fetch = async (url, init = {}) => {
@@ -992,6 +993,7 @@ def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -
             return Response.json({detail:"this delivery's target is set to never promote"},
               {status:409});
           }
+          if (drop) throw new TypeError("fetch failed"); // the server may still have promoted
           await gate;
           upstream = [{...waiting, status:"delivered", title:"Mission publication",
             promotion:"promoted"}];
@@ -1076,6 +1078,24 @@ def test_a_withheld_publication_waits_in_the_feed_and_one_click_activates_it() -
       await flush(); await flush();
       assert.ok(root2.textContent.includes("Not dismissed: the inbox is unavailable"),
         "a later read does not erase a reason the settle path does not own");
+
+      // The reply can be lost while the target did activate it (#2223 F4): once the record says
+      // so, the page's own "not activated" guess has to go.
+      refuse = false; drop = true;
+      upstream = [waiting];
+      again.focus("delivery.01ABC");
+      await flush(); await flush();
+      button2(card2("delivery.01ABC"), "Activate").events.click();
+      await flush(); await flush();
+      assert.ok(root2.textContent.includes("Not activated:"), "a lost reply says so at once");
+      drop = false;
+      upstream = [{...waiting, status:"delivered", title:"Mission publication",
+        promotion:"promoted"}];
+      again.focus("delivery.01ABC");
+      await flush(); await flush();
+      assert.ok(!root2.textContent.includes("Not activated:"),
+        "the committed record takes the page's guess away");
+      assert.equal(button2(card2("delivery.01ABC"), "Activate"), undefined);
       again.dispose(); console.log("ok");
     """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
     result = subprocess.run(
