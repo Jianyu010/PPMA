@@ -192,9 +192,11 @@ def freeze(
     if not isinstance(receipt, Mapping):
         return block("the published candidate receipt is missing or not the exact attempt's")
     state = receipt.get("state")
+    # The authenticated source run was already classified as a release-week Tuesday.
+    # A NOT_DUE receipt contradicts that tier; treating it as a benign skip would
+    # hide a broken Tuesday freeze instead of exposing the missing candidate.
     if state == "NOT_DUE":
-        result["candidate"] = {"state": "SKIPPED", "reason": NO_CANDIDATE_DUE, "ref": None}
-        return result
+        return block("release-week candidate receipt contradicts scheduled tier")
     if state != OBSERVED:
         return block(f"candidate inputs were not observed ({_flat(state)})")
     candidate = receipt.get("candidate_sha")
