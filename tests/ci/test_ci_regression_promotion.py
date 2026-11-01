@@ -438,7 +438,7 @@ def test_sharp_token_drop_requires_completeness_review(name: str, tokens: int, w
 
 def test_unpaired_token_metric_is_not_silently_ignored() -> None:
     required, measurement, reference = fixture()
-    measurement["cases"][CASE]["metrics"]["output_tokens"] = 300
+    reference["cases"][CASE]["metrics"].pop("output_tokens")
     result = evaluate(required, measurement, reference, authenticate=lambda _: True)
     assert result["complete_cadence"] == "BLOCKED"
     assert result["reason"] == "missing_metric"
