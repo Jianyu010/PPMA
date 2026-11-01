@@ -968,7 +968,22 @@ def _engine_settings(config: dict[str, Any]) -> dict[str, Any]:
             settings.pop("prices")
         else:
             settings["prices"] = priced.model_dump(exclude_none=True)
+    if "tier" in settings:
+        tier = _stored_tier(settings["tier"])
+        if tier is None:
+            settings.pop("tier")
+        else:
+            settings["tier"] = tier
     return settings
+
+
+def _stored_tier(raw: object) -> int | None:
+    """A slot's stored tier, or ``None`` when unreadable (#2126 F16)."""
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    if 0 <= raw <= 2:
+        return raw
+    return None
 
 
 def _retire_sessions(agent: Agent | None) -> None:
@@ -1401,7 +1416,7 @@ class EngineManager:
                         kind=raw.get("kind"),
                         base_url=raw.get("base_url"),
                         model=raw.get("model"),
-                        tier=raw.get("tier"),
+                        tier=_stored_tier(raw.get("tier")),
                         prices=_stored_prices(raw.get("prices")),
                         allow_insecure_http=raw.get("allow_insecure_http", False),
                         session=raw.get("session") if raw.get("kind") == "codex" else None,
@@ -2921,6 +2936,16 @@ class EngineManager:
                 continue
             named = next((slot for slot in SLOTS if self._config[slot]["kind"] == kind), None)
             config = self._config[named] if named is not None else None
+            cli_model = self._dispatch_models.get(
+                kind,
+                config.get("model") if config is not None and kind != "claude-code" else None,
+            )
+            detected_tier = (
+                get_detected_tier(EngineIdentity(provider=kind, model=cli_model))
+                or get_detected_tier(EngineIdentity(provider=LOCAL_PROVIDER, model=cli_model))
+                if cli_model
+                else None
+            )
             entries.append(
                 Candidate(
                     id=kind,
@@ -2937,13 +2962,9 @@ class EngineManager:
                     ),
                     # An explicit mission model wins, including on custom gateways.
                     # Otherwise Claude uses tier aliases and other CLIs keep their slot model.
-                    model=self._dispatch_models.get(
-                        kind,
-                        config.get("model")
-                        if config is not None and kind != "claude-code"
-                        else None,
-                    ),
+                    model=cli_model,
                     tier=config.get("tier") if config is not None else None,
+                    detected_tier=detected_tier,
                 )
             )
         for slot in SLOTS:
@@ -2951,6 +2972,13 @@ class EngineManager:
             if config["kind"] not in KEYED_KINDS:
                 continue
             selected = self.agent.selected(slot)
+            slot_model = config.get("model")
+            detected_tier = (
+                get_detected_tier(EngineIdentity(provider=config["kind"], model=slot_model))
+                or get_detected_tier(EngineIdentity(provider=LOCAL_PROVIDER, model=slot_model))
+                if slot_model
+                else None
+            )
             entries.append(
                 Candidate(
                     id=slot,
@@ -2959,9 +2987,10 @@ class EngineManager:
                     checked_in=self._dispatch.get(slot, False),
                     workspace=False,
                     trust=self._trust(config),
-                    model=config.get("model"),
+                    model=slot_model,
                     agent=selected,
                     tier=config.get("tier"),
+                    detected_tier=detected_tier,
                     # A JiuwenSwarm dispatch is one A2A ``SendMessage``, so it runs through its
                     # own harness, rebuilt with the slot's current trust on every read (#807).
                     harness=(

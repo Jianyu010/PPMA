@@ -1529,3 +1529,60 @@ def test_f8_detected_tiers_cache_bounding_and_clear() -> None:
     assert get_detected_tier("test-engine-119") is not None  # Retained
     clear_detected_tiers()
     assert len(roster._DETECTED_TIERS) == 0
+
+
+def test_f14_candidate_tier_not_applied_to_unpinned_models_in_multi_model_cli() -> None:
+    """Finding F14: Candidate.tier is not smeared to all models in multi-model CLI."""
+    cand = Candidate(
+        id="opencode",
+        kind="opencode",
+        available=True,
+        checked_in=True,
+        workspace=True,
+        trust=LOCAL,
+        models=("vendor/alpha", "vendor/beta"),
+        tier=2,
+        model=None,
+    )
+    tier_info = _model_tier_info("opencode", "vendor/alpha", cand)
+    assert tier_info != (2, "declared")
+    assert roster._opencode_model(cand, "hard") is None
+
+
+def test_f15_opencode_pinned_model_preferred_over_tier_scan() -> None:
+    """Finding F15: An explicit model pinned for opencode is preferred over tier-based scan."""
+    cand = Candidate(
+        id="opencode",
+        kind="opencode",
+        available=True,
+        checked_in=True,
+        workspace=True,
+        trust=LOCAL,
+        models=("vendor/alpha", "vendor/beta"),
+        model="vendor/alpha",
+    )
+    assert roster._opencode_model(cand, "hard") == "vendor/alpha"
+
+
+def test_f17_detected_tier_local_fallback_and_end_to_end_choose() -> None:
+    """Finding F17: Detected tier recorded under 'ollama' is resolved by choose()."""
+    clear_detected_tiers()
+    try:
+        record_detected_tier(EngineIdentity(provider="ollama", model="qwen2.5:72b"), 2)
+        cand = Candidate(
+            id="main",
+            kind="openai",
+            available=True,
+            checked_in=True,
+            workspace=False,
+            trust=LOCAL,
+            model="qwen2.5:72b",
+            agent=RecordingAgent("main"),
+        )
+        choice = choose([cand], "hard", frozenset())
+        assert choice is not None
+        assert choice.id == "main"
+        assert choice.tier_source == "detected"
+        assert choice.effort_unmet is False
+    finally:
+        clear_detected_tiers()

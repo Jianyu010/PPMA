@@ -499,6 +499,19 @@ def _at_or_above(
     return True
 
 
+def _matches_candidate_tier(candidate: Candidate, model: str | None) -> bool:
+    """Whether candidate-level tier applies to model (#2126 F14).
+
+    When a candidate lists multiple models, candidate-level tier only describes candidate.model;
+    it must not smear across arbitrary unpinned models.
+    """
+    if not candidate.models:
+        return model == candidate.model or candidate.model is None
+    if len(candidate.models) == 1:
+        return model == candidate.models[0] or model == candidate.model or candidate.model is None
+    return model == candidate.model
+
+
 def _model_tier_info(
     kind: str,
     model: str | None,
@@ -519,22 +532,20 @@ def _model_tier_info(
     if candidate is not None:
         if model and model in candidate.model_tiers:
             return candidate.model_tiers[model], "declared"
-        if candidate.tier is not None and (
-            model == candidate.model or candidate.model is None or not candidate.models
-        ):
+        if candidate.tier is not None and _matches_candidate_tier(candidate, model):
             return candidate.tier, "declared"
 
     # 2. Detected tier
     if candidate is not None:
         if model and model in candidate.detected_model_tiers:
             return candidate.detected_model_tiers[model], "detected"
-        if candidate.detected_tier is not None and (
-            model == candidate.model or candidate.model is None or not candidate.models
-        ):
+        if candidate.detected_tier is not None and _matches_candidate_tier(candidate, model):
             return candidate.detected_tier, "detected"
 
     identity_key = EngineIdentity(provider=kind, model=model).key
     cached = get_detected_tier(identity_key)
+    if cached is None and model:
+        cached = get_detected_tier(EngineIdentity(provider="ollama", model=model).key)
     if cached is not None:
         return cached, "detected"
 
@@ -608,6 +619,10 @@ def _opencode_model(
     cand = candidate if isinstance(candidate, Candidate) else None
     if not models:
         return None
+
+    # An explicit CLI mission model overrides tier-based selection (#2126 F15)
+    if cand is not None and cand.model and cand.model in models:
+        return cand.model
 
     target_tier = _LEVEL_TIER[level]
     # 1. Exact tier match

@@ -1863,3 +1863,32 @@ def test_f6_create_profile_fingerprint_includes_tier(tmp_path: Path) -> None:
     # Same key with different tier raises conflict
     with pytest.raises(ProfileConflict):
         instance.create_profile(create("Conn", tier=2), idempotency_key=key)
+
+
+def test_f16_invalid_stored_tier_ignored_without_aborting_slot_load(tmp_path: Path) -> None:
+    """Finding F16: Invalid stored tier values do not abort slot loading."""
+    path = tmp_path / "engines.json"
+    document = {
+        "version": 1,
+        "slots": {
+            "main": {
+                "kind": "openai",
+                "base_url": "https://one.test/v1",
+                "model": "model-1",
+                "tier": 5,
+            },
+            "system1": {
+                "kind": "openai",
+                "base_url": "https://two.test/v1",
+                "model": "model-2",
+                "tier": "invalid-str",
+            },
+        },
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    instance = EngineManager(path=path, secrets=MemorySecrets())
+    views = {v.slot: v for v in instance.views()}
+    assert views["main"].tier is None
+    assert views["main"].model == "model-1"
+    assert views["system1"].tier is None
+    assert views["system1"].model == "model-2"
