@@ -17,6 +17,8 @@ import asyncio
 import json
 import logging
 import math
+import statistics
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -65,6 +67,15 @@ FINALIZE_RESERVE_SECONDS = 5.0
 """Time kept back from the local wait for the checks and the final answer."""
 MIN_SLICE_SECONDS = 2.0
 """Below this an attempt cannot answer, so it is not started at all."""
+
+MIN_ESTIMATE_SAMPLES = 5
+"""Below this many observations the multiplier is exactly 1.0 (no behaviour change, #2121)."""
+
+ESTIMATE_WINDOW = 32
+"""How many recent actual/estimate observations one process remembers (#2121)."""
+
+ESTIMATE_CEILING = 3.0
+"""The maximum correction multiplier applied to static estimates (#2121)."""
 
 Target = RouteTarget
 
@@ -439,6 +450,97 @@ def _local_identity(view: RoutingView) -> EngineIdentity:
     )
 
 
+class EstimateRatio:
+    """A bounded window of observed actual-to-estimate token ratios for one local engine (#2121).
+
+    The router's static token estimate is a fitted table for one tokenizer; the local engine
+    reports its real prompt count on every answer (:attr:`Usage.input_tokens`). When a model's
+    tokenizer is denser than the fitted one, the static estimate under-counts the prompt, which
+    can hand the engine a prompt that exceeds its room and is cut in the middle.
+
+    This class maintains a sliding window of recent ``(estimate, actual)`` pairs for one
+    :class:`EngineIdentity` and runtime build. When at least :data:`MIN_ESTIMATE_SAMPLES` pairs have
+    been recorded, :meth:`ratio` returns ``min(max(1.0, median(pairs)), ESTIMATE_CEILING)``.
+    Downward correction is deliberately not implemented: the static estimate already errs generously
+    for prose and the failure mode is asymmetric.
+    """
+
+    def __init__(
+        self,
+        window: int = ESTIMATE_WINDOW,
+        *,
+        identity: EngineIdentity | None = None,
+        build: str | None = None,
+        ceiling: float = ESTIMATE_CEILING,
+        min_samples: int = MIN_ESTIMATE_SAMPLES,
+    ) -> None:
+        if window < 1:
+            raise ValueError("the estimate window holds at least one observation")
+        self._window = window
+        self._ceiling = ceiling
+        self._min_samples = min_samples
+        self._identity = identity
+        self._build = build
+        self._pairs: deque[tuple[int, int]] = deque(maxlen=window)
+
+    def __len__(self) -> int:
+        return len(self._pairs)
+
+    @property
+    def identity(self) -> EngineIdentity | None:
+        """The engine these samples were measured on, when that is known."""
+        return self._identity
+
+    @property
+    def build(self) -> str | None:
+        """The serving runtime's build these samples were measured under, when known."""
+        return self._build
+
+    @property
+    def pairs(self) -> tuple[tuple[int, int], ...]:
+        """The (estimate, actual) pairs currently in the window, oldest first."""
+        return tuple(self._pairs)
+
+    def retarget(self, identity: EngineIdentity, build: str | None = None) -> bool:
+        """Say which engine the ratio is about, emptying it when that engine has changed (#2121).
+
+        A change of model or runtime build empties the window: §20 E04 lists runtime beside model
+        and quantization, and an estimate ratio for one model does not decide for the next.
+        Returns whether the window was emptied.
+        """
+        if self._identity == identity and self._build == build:
+            return False
+        emptied = bool(self._pairs)
+        self._pairs.clear()
+        self._identity = identity
+        self._build = build
+        return emptied
+
+    def record(self, estimate: int, actual: int | None) -> None:
+        """Keep one ask's actual prompt count; zero or negative is dropped (#2121).
+
+        A prompt count of 0 (from a cached reply or a client that does not report usage) is not
+        evidence that the engine read the prompt for free, and a non-positive estimate has nothing
+        to scale.
+        """
+        if actual is None or actual <= 0 or estimate <= 0:
+            return
+        self._pairs.append((estimate, actual))
+
+    def ratio(self) -> float:
+        """The multiplier for token estimates: max(1.0, median(actual/estimate)), clamped to max.
+
+        Below :data:`MIN_ESTIMATE_SAMPLES` observations the multiplier is exactly 1.0 (no change).
+        Downward correction is deliberately not implemented: the static estimate already errs
+        generously for prose and the failure mode is asymmetric.
+        """
+        if len(self._pairs) < self._min_samples:
+            return 1.0
+        ratios = [actual / estimate for estimate, actual in self._pairs]
+        med = statistics.median(ratios)
+        return min(max(1.0, float(med)), self._ceiling)
+
+
 class _TimedSend:
     """One local attempt, timed as a single span unless its client reported the inference (#2125).
 
@@ -487,6 +589,7 @@ class LocalRouterAgent:
         sends: LocalSends | None = None,
         api_peer: Callable[[], Agent | None] | None = None,
         spans: LocalSpans | None = None,
+        ratio: EstimateRatio | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         # Named ``_inner`` like every other decorator here, so the chain walks through to the
@@ -507,6 +610,9 @@ class LocalRouterAgent:
         # a caller can inspect it, and empty on a fresh process: nothing is remembered across
         # restarts, and no measurement means no candidate is filtered on speed.
         self._spans = spans if spans is not None else LocalSpans(clock=clock)
+        # Measured prompt count versus static estimate for the local engine (#2121). Empty on a
+        # fresh process, retargeted on identity/build change, and only applied above 1.0.
+        self._ratio = ratio if ratio is not None else EstimateRatio()
         # Whether the B12 filter is keeping the local leg out, so the exclusion and the admission
         # each leave one line in the log rather than one per ask (#2116).
         self._slow_excluded = False
@@ -521,6 +627,11 @@ class LocalRouterAgent:
     def name(self) -> str:
         """A stable adapter name for provenance and logs."""
         return "local-router"
+
+    @property
+    def ratio(self) -> EstimateRatio:
+        """The sliding window of actual-to-estimate token ratios for the local engine (#2121)."""
+        return self._ratio
 
     def _api_peer(self) -> Agent | None:
         """The API target as its own binding, or ``None`` when the install has no API peer.
@@ -598,11 +709,18 @@ class LocalRouterAgent:
             self._sends.begin()
         try:
             if not _is_interactive(request.task):
-                return await agent.ask(request)
-            # The scope lets the local client report the inference it measured; ``_TimedSend``
-            # below records one span per attempt when it reports nothing (#2116, #2125).
-            with observing(self._spans):
-                return await agent.ask(request)
+                answer = await agent.ask(request)
+            else:
+                # The scope lets the local client report the inference it measured; ``_TimedSend``
+                # below records one span per attempt when it reports nothing (#2116, #2125).
+                with observing(self._spans):
+                    answer = await agent.ask(request)
+            if answer.usage is not None and answer.usage.input_tokens is not None:
+                self._ratio.record(
+                    estimate=_ask_tokens(request),
+                    actual=answer.usage.input_tokens,
+                )
+            return answer
         finally:
             if self._sends is not None:
                 self._sends.end()
@@ -692,7 +810,7 @@ class LocalRouterAgent:
             return False
         if request.task.partition("@")[0] in BACKGROUND_TASKS and room < 8192:
             return True
-        needed = _ask_tokens(request)
+        needed = math.ceil(_ask_tokens(request) * self._ratio.ratio())
         if native_window is not None or (
             request.task.partition("@")[0] in BACKGROUND_TASKS
             and view.local.context_room_tokens is None
@@ -832,6 +950,8 @@ class LocalRouterAgent:
             # below answers or says why, exactly as it did before this module existed.
             answer = await (api if api is not None else self._inner).ask(request)
             return answer
+        # The estimate ratio belongs to this engine and runtime build; a change resets it (#2121).
+        self._ratio.retarget(_local_identity(view), view.local.runtime_version)
         if (
             api is None
             and request.task.partition("@")[0] in BACKGROUND_TASKS
