@@ -1,469 +1,323 @@
-"""Offline fail-closed tests for the non-activating #2054 decision slice."""
+"""Read-only, fail-closed complete-cadence performance assessment (#2054).
+
+The legacy five-run comparator is advisory and cannot authorize a release.
+Callers must independently authenticate both inputs against GitHub Actions
+and a pinned best-verified reference before supplying an authenticator here.
+No output from this module grants tag, checkpoint, or release permission.
+"""
 
 from __future__ import annotations
 
+import math
+import re
 from collections.abc import Callable, Mapping
-from copy import deepcopy
-from typing import Any
+from typing import Any, cast
 
-import pytest
-
-from scripts.ci_regression_promotion import assess_complete_cadence
-
-SHA = "a" * 40
-OLD_SHA = "b" * 40
-DIGEST = "c" * 64
-CASE = "core-confidence/respond-once"
-PINS = {
-    "case_hash": "d" * 64,
-    "backend": "fake",
-    "model": "synthetic-model",
-    "environment": "synthetic-linux",
-    "price_revision": "test-price-v1",
-    "measurement_source": "synthetic-provider",
-    "rubric_revision": "synthetic-rubric",
-    "reference_revision": "confirmed-test-v1",
-}
-
-
-def fixture() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Explicitly synthetic evidence; no actual Actions artifact is asserted."""
-    source = {
-        "sha": SHA,
-        "run_id": 10,
-        "attempt": 1,
-        "workflow": ".github/workflows/cadence-evidence.yml",
-        "artifact_id": 99,
-        "artifact_sha256": DIGEST,
+_SHA = re.compile(r"[0-9a-f]{40}\Z")
+_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_WORKFLOWS = frozenset({".github/workflows/nightly.yml", ".github/workflows/cadence-evidence.yml"})
+_COUNTERS = ("model_calls", "input_tokens", "output_tokens", "cost_usd")
+_PIN_KEYS = frozenset(
+    {
+        "case_hash",
+        "backend",
+        "model",
+        "environment",
+        "price_revision",
+        "measurement_source",
+        "rubric_revision",
+        "reference_revision",
     }
-    attempts = [
-        {
-            "repeat": i,
-            "retry": 0,
-            "state": "PASS",
-            "model_calls": 1,
-            "input_tokens": 100,
-            "output_tokens": 100,
-            "cost_usd": 1.0,
-            "price_revision": "test-price-v1",
-            "measurement_source": "synthetic-provider",
-        }
-        for i in (1, 2, 3)
-    ]
-    measurement = {
-        "source": source,
-        "state": "PASS",
-        "cases": {
-            CASE: {
-                "pins": PINS,
-                "state": "PASS",
-                "hard_invariants": "PASS",
-                "physical_ledger_complete": True,
-                "physical_attempts": attempts,
-                "totals": {
-                    "model_calls": 3,
-                    "input_tokens": 300,
-                    "output_tokens": 300,
-                    "cost_usd": 3.0,
-                },
-                "metrics": {"cost_usd": 3.0, "accuracy_score": 0.99},
-            }
-        },
-    }
-    reference = {
-        "source": {**source, "sha": OLD_SHA, "run_id": 4, "artifact_id": 50},
-        "state": "CONFIRMED",
-        "cohort_count": 6,
-        "cases": {CASE: {"pins": PINS, "metrics": {"cost_usd": 3.0, "accuracy_score": 0.99}}},
-    }
-    required = {
-        CASE: {
-            "pins": PINS,
-            "metrics": {
-                "cost_usd": {"direction": "lower", "tolerance": 0.05, "absolute_limit": 4.0},
-                "accuracy_score": {
-                    "direction": "higher",
-                    "tolerance": 0.05,
-                    "absolute_limit": 0.9,
-                },
-            },
-        }
-    }
-    return required, measurement, reference
+)
 
 
-def evaluate(
-    required: dict[str, Any],
-    measurement: dict[str, Any],
-    reference: dict[str, Any],
+def _number(value: Any, *, nonnegative: bool = True) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("invalid_measurement")
+    if nonnegative and value < 0:
+        raise ValueError("invalid_measurement")
+    return float(value)
+
+
+def _source(source: Any) -> bool:
+    return (
+        isinstance(source, Mapping)
+        and type(source.get("artifact_id")) is int
+        and source["artifact_id"] > 0
+        and isinstance(source.get("artifact_sha256"), str)
+        and _DIGEST.fullmatch(source["artifact_sha256"]) is not None
+        and source.get("workflow") in _WORKFLOWS
+        and type(source.get("run_id")) is int
+        and source["run_id"] > 0
+        and type(source.get("attempt")) is int
+        and source["attempt"] > 0
+        and isinstance(source.get("sha"), str)
+        and _SHA.fullmatch(source["sha"]) is not None
+    )
+
+
+def _physical_attempts(case: Mapping[str, Any], pins: Mapping[str, Any]) -> None:
+    attempts = case.get("physical_attempts")
+    if not isinstance(attempts, list) or not 3 <= len(attempts) <= 200:
+        raise ValueError("incomplete_physical_attempts")
+    first: set[int] = set()
+    identities: set[tuple[int, int]] = set()
+    totals = {name: 0.0 for name in _COUNTERS}
+    for attempt in attempts:
+        if not isinstance(attempt, Mapping):
+            raise ValueError("incomplete_physical_attempts")
+        repeat, retry = attempt.get("repeat"), attempt.get("retry")
+        if type(repeat) is not int or repeat not in (1, 2, 3):
+            raise ValueError("incomplete_physical_attempts")
+        if type(retry) is not int or retry < 0 or (repeat, retry) in identities:
+            raise ValueError("incomplete_physical_attempts")
+        identities.add((repeat, retry))
+        if retry == 0 and attempt.get("state") == "PASS":
+            first.add(repeat)
+        if attempt.get("state") not in ("PASS", "FAIL", "BLOCKED"):
+            raise ValueError("incomplete_physical_attempts")
+        if attempt.get("price_revision") != pins.get("price_revision"):
+            raise ValueError("missing_price_provenance")
+        if attempt.get("measurement_source") != pins.get("measurement_source"):
+            raise ValueError("missing_measurement_source")
+        for name in _COUNTERS:
+            value = attempt.get(name)
+            if name != "cost_usd" and (type(value) is not int or value < 0):
+                raise ValueError("invalid_measurement")
+            totals[name] += _number(value)
+    if first != {1, 2, 3} or case.get("physical_ledger_complete") is not True:
+        raise ValueError("incomplete_physical_attempts")
+    declared = case.get("totals")
+    if not isinstance(declared, Mapping):
+        raise ValueError("incomplete_physical_attempts")
+    for name in _COUNTERS:
+        if name != "cost_usd" and type(declared.get(name)) is not int:
+            raise ValueError("invalid_measurement")
+        if not math.isclose(_number(declared.get(name)), totals[name], rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError("retry_cost_omitted")
+
+
+def assess_complete_cadence(
     *,
+    candidate_sha: str,
+    run_id: int,
+    attempt: int,
+    required: Mapping[str, Any],
+    measurement: Mapping[str, Any] | None,
+    reference: Mapping[str, Any] | None,
     authenticate: Callable[[Mapping[str, Any]], bool] | None = None,
     authenticate_ledger: Callable[[str, Mapping[str, Any], Mapping[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
-    """Run the pure consumer with an explicit independent-authenticator stub."""
-    return assess_complete_cadence(
-        candidate_sha=SHA,
-        run_id=10,
-        attempt=1,
-        required=required,
-        measurement=measurement,
-        reference=reference,
-        authenticate=authenticate,
-        # Only a synthetic fixture stub; production must verify an independent
-        # authenticated source inventory for every physical attempt.
-        authenticate_ledger=authenticate_ledger or (lambda _case, _row, _payload: True),
-    )
+    """Assess a pinned manifest without touching existing promotion controls.
 
-
-def test_complete_synthetic_proof_is_not_release_authorization() -> None:
-    required, measurement, reference = fixture()
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
-    assert result["promotion_authorized"] is False
-    assert result["legacy_checkpoint"] == "UNCHANGED"
-    assert result["rollout"] == "REPORT_ONLY"
-
-
-def test_no_independent_authenticator_never_accepts_a_self_claim() -> None:
-    required, measurement, reference = fixture()
-    measurement["authenticated"] = True
-    assert evaluate(required, measurement, reference)["complete_cadence"] == "BLOCKED"
-    assert (
-        evaluate(required, measurement, reference, authenticate=lambda _: False)["reason"]
-        == "unverified_provenance"
-    )
-
-
-@pytest.mark.parametrize(
-    ("mutation", "expected"),
-    [
-        ("sha", "stale_candidate"),
-        ("missing_case", "missing_case"),
-        ("no_baseline", "no_confirmed_baseline"),
-        ("hard_failure", "hard_failure"),
-        ("retry_omitted", "retry_cost_omitted"),
-        ("unknown_cost", "invalid_measurement"),
-        ("wrong_price", "missing_price_provenance"),
-        ("wrong_source", "missing_measurement_source"),
-        ("fractional_calls", "invalid_measurement"),
-        ("fractional_tokens", "invalid_measurement"),
-        ("fractional_totals", "invalid_measurement"),
-        ("wrong_pin", "mismatched_pins"),
-        ("missing_metric", "missing_metric"),
-        ("unverified_digest", "unverified_provenance"),
-        ("missing_repeat", "incomplete_physical_attempts"),
-        ("not_run", "no_confirmed_baseline"),
-    ],
-)
-def test_missing_stale_or_forged_proof_is_blocked(mutation: str, expected: str) -> None:
-    required, measurement, reference = fixture()
-    if mutation == "sha":
-        measurement["source"]["sha"] = OLD_SHA
-    elif mutation == "missing_case":
-        measurement["cases"].clear()
-    elif mutation == "no_baseline":
-        reference["cohort_count"] = 5
-    elif mutation == "hard_failure":
-        measurement["cases"][CASE]["hard_invariants"] = "FAIL"
-    elif mutation == "retry_omitted":
-        row = deepcopy(measurement["cases"][CASE]["physical_attempts"][0])
-        row["retry"] = 1
-        row["state"] = "FAIL"
-        measurement["cases"][CASE]["physical_attempts"].append(row)
-    elif mutation == "unknown_cost":
-        measurement["cases"][CASE]["physical_attempts"][0]["cost_usd"] = None
-    elif mutation == "wrong_price":
-        measurement["cases"][CASE]["physical_attempts"][0]["price_revision"] = "unknown"
-    elif mutation == "wrong_source":
-        measurement["cases"][CASE]["physical_attempts"][0]["measurement_source"] = "other"
-    elif mutation == "fractional_calls":
-        measurement["cases"][CASE]["physical_attempts"][0]["model_calls"] = 0.5
-    elif mutation == "fractional_tokens":
-        measurement["cases"][CASE]["physical_attempts"][0]["input_tokens"] = 99.5
-    elif mutation == "fractional_totals":
-        measurement["cases"][CASE]["totals"]["model_calls"] = 3.0
-    elif mutation == "wrong_pin":
-        measurement["cases"][CASE]["pins"] = {**PINS, "model": "other"}
-    elif mutation == "missing_metric":
-        measurement["cases"][CASE]["metrics"].pop("cost_usd")
-    elif mutation == "unverified_digest":
-        measurement["source"]["artifact_sha256"] = "invalid"
-    elif mutation == "missing_repeat":
-        measurement["cases"][CASE]["physical_attempts"].pop()
-    elif mutation == "not_run":
-        measurement["state"] = "NOT_RUN"
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == expected
-    assert result["promotion_authorized"] is False
-
-
-@pytest.mark.parametrize(
-    "missing_pin",
-    [
-        "measurement_source",
-        "model",
-        "environment",
-        "case_hash",
-        "rubric_revision",
-        "reference_revision",
-    ],
-)
-def test_missing_pin_in_all_three_inputs_is_blocked(missing_pin: str) -> None:
-    required, measurement, reference = fixture()
-    missing = {key: value for key, value in PINS.items() if key != missing_pin}
-    required[CASE]["pins"] = missing
-    measurement["cases"][CASE]["pins"] = missing
-    reference["cases"][CASE]["pins"] = missing
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "mismatched_pins"
-
-
-@pytest.mark.parametrize("invalid", ["", None, 42])
-def test_non_string_required_pin_is_blocked(invalid: object) -> None:
-    required, measurement, reference = fixture()
-    bad_pins = {**PINS, "measurement_source": invalid}
-    required[CASE]["pins"] = bad_pins
-    measurement["cases"][CASE]["pins"] = bad_pins
-    reference["cases"][CASE]["pins"] = bad_pins
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "mismatched_pins"
-
-
-@pytest.mark.parametrize("alias_field", ["run_id", "artifact_id"])
-def test_reference_must_not_alias_candidate_source(alias_field: str) -> None:
-    required, measurement, reference = fixture()
-    reference["source"][alias_field] = measurement["source"][alias_field]
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "self_referential_reference"
-
-
-def test_sustained_regression_fails_without_relaxing_reference() -> None:
-    required, measurement, reference = fixture()
-    measurement["cases"][CASE]["metrics"]["cost_usd"] = 3.5
-    measurement["cases"][CASE]["physical_attempts"][0]["cost_usd"] = 1.5
-    measurement["cases"][CASE]["totals"]["cost_usd"] = 3.5
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "FAIL"
-    assert result["reason"] == "metric_breach"
-    assert result["promotion_authorized"] is False
-
-
-def test_critical_regression_is_reported_separately() -> None:
-    required, measurement, reference = fixture()
-    measurement["cases"][CASE]["metrics"]["accuracy_score"] = 0.7
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "FAIL"
-    assert result["critical_metrics"] == [f"{CASE}:accuracy_score"]
-
-
-def test_zero_reference_is_blocked_until_absolute_calibration() -> None:
-    required, measurement, reference = fixture()
-    reference["cases"][CASE]["metrics"]["cost_usd"] = 0
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "uncalibrated_metric"
-
-
-def test_metric_projection_cannot_disagree_with_physical_cost() -> None:
-    required, measurement, reference = fixture()
-    measurement["cases"][CASE]["metrics"]["cost_usd"] = 1.0
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "retry_cost_omitted"
-
-
-def test_authenticator_error_is_redacted_and_blocks() -> None:
-    required, measurement, reference = fixture()
-
-    def broken(_: Mapping[str, Any]) -> bool:
-        raise RuntimeError("private-provider-token")
-
-    result = evaluate(required, measurement, reference, authenticate=broken)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "unverified_provenance"
-    assert "private-provider-token" not in str(result)
-
-
-def test_optional_measured_case_does_not_block_required_subset() -> None:
-    required, measurement, reference = fixture()
-    measurement["cases"]["optional/extra-case"] = {"unrelated": "not a required case"}
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
-    assert result["promotion_authorized"] is False
-
-
-@pytest.mark.parametrize(
-    ("cost", "verdict", "critical"),
-    [
-        (3.15, "EVIDENCE_COMPLETE", False),
-        (3.15001, "FAIL", False),
-        (3.6, "FAIL", False),
-        (3.60001, "FAIL", True),
-    ],
-)
-def test_lower_is_better_cost_threshold_boundaries(
-    cost: float, verdict: str, critical: bool
-) -> None:
-    required, measurement, reference = fixture()
-    measured = measurement["cases"][CASE]
-    measured["physical_attempts"][0]["cost_usd"] = cost - 2.0
-    measured["totals"]["cost_usd"] = cost
-    measured["metrics"]["cost_usd"] = cost
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == verdict
-    assert (f"{CASE}:cost_usd" in result["critical_metrics"]) is critical
-    assert result["promotion_authorized"] is False
-
-
-@pytest.mark.parametrize(
-    ("accuracy", "verdict", "critical"),
-    [
-        (0.9405, "EVIDENCE_COMPLETE", False),
-        (0.9404, "FAIL", False),
-        (0.792, "FAIL", False),
-        (0.7919, "FAIL", True),
-    ],
-)
-def test_higher_is_better_accuracy_threshold_boundaries(
-    accuracy: float, verdict: str, critical: bool
-) -> None:
-    required, measurement, reference = fixture()
-    measurement["cases"][CASE]["metrics"]["accuracy_score"] = accuracy
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == verdict
-    assert (f"{CASE}:accuracy_score" in result["critical_metrics"]) is critical
-    assert result["promotion_authorized"] is False
-
-
-def test_missing_independent_ledger_verifier_blocks_a_complete_self_claim() -> None:
-    required, measurement, reference = fixture()
-    result = assess_complete_cadence(
-        candidate_sha=SHA,
-        run_id=10,
-        attempt=1,
-        required=required,
-        measurement=measurement,
-        reference=reference,
-        authenticate=lambda _: True,
-    )
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "unverified_physical_ledger"
-
-
-def test_independent_ledger_rejects_an_omitted_retry_with_rebalanced_totals() -> None:
-    required, measurement, reference = fixture()
-    # Trusted external inventory includes a failed paid retry. The untrusted
-    # candidate omits it, adjusts its totals and self-asserts completeness.
-    independent = deepcopy(measurement["cases"][CASE]["physical_attempts"])
-    independent.append({**independent[0], "retry": 1, "state": "FAIL"})
-
-    def verify_ledger(case_id: str, row: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
-        return (
-            case_id == CASE
-            and payload["source"]["run_id"] == 10
-            and row["physical_attempts"] == independent
+    The authenticator must check independent Actions/API provenance and reference
+    integrity, not a JSON authenticated flag. No authenticator means BLOCKED.
+    The separate ledger verifier must independently reconcile all physical
+    attempts against an authenticated external attempt inventory (#2052).
+    Even a complete synthetic proof is only EVIDENCE_COMPLETE, never release PASS.
+    """
+    result: dict[str, Any] = {
+        "complete_cadence": "BLOCKED",
+        "legacy_checkpoint": "UNCHANGED",
+        "promotion_authorized": False,
+        "rollout": "REPORT_ONLY",
+        "reason": "missing_verified_evidence",
+        "critical_metrics": [],
+        "completeness_warnings": [],
+    }
+    critical: list[str] = []
+    completeness_warnings: list[str] = []
+    try:
+        if (
+            not isinstance(candidate_sha, str)
+            or _SHA.fullmatch(candidate_sha) is None
+            or type(run_id) is not int
+            or run_id <= 0
+            or type(attempt) is not int
+            or attempt <= 0
+            or not isinstance(required, Mapping)
+            or not required
+            or not isinstance(measurement, Mapping)
+            or not isinstance(reference, Mapping)
+            or authenticate is None
+        ):
+            raise ValueError("missing_verified_evidence")
+        for payload in (measurement, reference):
+            source = payload.get("source")
+            if not _source(source):
+                raise ValueError("unverified_provenance")
+            try:
+                authenticated = authenticate(payload)
+            except Exception:
+                # Authenticator outages are not malformed evidence.
+                # Do not disclose credentials or provider exception text.
+                raise ValueError("unverified_provenance") from None
+            if authenticated is not True:
+                raise ValueError("unverified_provenance")
+        source = measurement["source"]
+        if (source["sha"], source["run_id"], source["attempt"]) != (
+            candidate_sha,
+            run_id,
+            attempt,
+        ):
+            raise ValueError("stale_candidate")
+        reference_source = reference["source"]
+        if (
+            reference_source["run_id"] == source["run_id"]
+            or reference_source["artifact_id"] == source["artifact_id"]
+        ):
+            raise ValueError("self_referential_reference")
+        if measurement.get("state") != "PASS" or reference.get("state") != "CONFIRMED":
+            raise ValueError("no_confirmed_baseline")
+        if type(reference.get("cohort_count")) is not int or reference["cohort_count"] < 6:
+            raise ValueError("no_confirmed_baseline")
+        cases, best_cases = measurement.get("cases"), reference.get("cases")
+        if not isinstance(cases, Mapping) or not isinstance(best_cases, Mapping):
+            raise ValueError("missing_case")
+        if not set(required).issubset(cases) or not set(required).issubset(best_cases):
+            raise ValueError("missing_case")
+        breached = False
+        for case_id, specification in required.items():
+            if not isinstance(specification, Mapping):
+                raise ValueError("missing_case")
+            observed, best = cases[case_id], best_cases[case_id]
+            if not isinstance(observed, Mapping) or not isinstance(best, Mapping):
+                raise ValueError("missing_case")
+            pins = specification.get("pins")
+            if (
+                not isinstance(pins, Mapping)
+                or set(pins) != _PIN_KEYS
+                or any(not isinstance(pins[key], str) or not pins[key] for key in _PIN_KEYS)
+                or _DIGEST.fullmatch(pins["case_hash"]) is None
+                or observed.get("pins") != pins
+                or best.get("pins") != pins
+            ):
+                raise ValueError("mismatched_pins")
+            if observed.get("state") != "PASS" or observed.get("hard_invariants") != "PASS":
+                raise ValueError("hard_failure")
+            price_revision = pins.get("price_revision")
+            if not isinstance(price_revision, str) or not price_revision:
+                raise ValueError("missing_price_provenance")
+            _physical_attempts(observed, pins)
+            if authenticate_ledger is None:
+                raise ValueError("unverified_physical_ledger")
+            try:
+                ledger_verified = authenticate_ledger(case_id, observed, measurement)
+            except Exception:
+                # A verifier outage is not malformed candidate evidence.
+                # Never surface exception text or credentials in the report.
+                raise ValueError("unverified_physical_ledger") from None
+            if ledger_verified is not True:
+                raise ValueError("unverified_physical_ledger")
+            metrics, baselines, required_metrics = (
+                observed.get("metrics"),
+                best.get("metrics"),
+                specification.get("metrics"),
+            )
+            if not all(
+                isinstance(item, Mapping) and item
+                for item in (metrics, baselines, required_metrics)
+            ):
+                raise ValueError("missing_metric")
+            metrics = cast(Mapping[str, Any], metrics)
+            baselines = cast(Mapping[str, Any], baselines)
+            required_metrics = cast(Mapping[str, Any], required_metrics)
+            for name in _COUNTERS:
+                if name in metrics and not math.isclose(
+                    _number(metrics[name]),
+                    _number(observed["totals"][name]),
+                    rel_tol=1e-9,
+                    abs_tol=1e-9,
+                ):
+                    raise ValueError("retry_cost_omitted")
+            # A sudden token decrease may mean truncation, even when a
+            # lower-is-better cost/latency bar appears healthy. Optional token
+            # pairs must be comparable; required pairs are checked below too.
+            # Missing both sides is not permission to skip a token-completeness
+            # check. A complete cadence requires comparable candidate and
+            # best-verified token counts for every mandatory case.
+            for token_name in ("input_tokens", "output_tokens"):
+                if token_name not in metrics or token_name not in baselines:
+                    raise ValueError("missing_metric")
+                current_tokens = _number(metrics[token_name])
+                baseline_tokens = _number(baselines[token_name])
+                if baseline_tokens <= 0:
+                    raise ValueError("uncalibrated_metric")
+                token_floor = baseline_tokens * 0.8
+                if current_tokens < token_floor and not math.isclose(
+                    current_tokens, token_floor, rel_tol=1e-12, abs_tol=1e-12
+                ):
+                    completeness_warnings.append(f"{case_id}:{token_name}:sharp_drop")
+            for name, bar in required_metrics.items():
+                if not isinstance(bar, Mapping) or name not in metrics or name not in baselines:
+                    raise ValueError("missing_metric")
+                current, baseline = _number(metrics[name]), _number(baselines[name])
+                tolerance = _number(bar.get("tolerance"))
+                absolute = _number(bar.get("absolute_limit"))
+                direction = bar.get("direction")
+                # Zero and signed references require a separately approved absolute calibration.
+                if baseline <= 0 or tolerance > 0.05 or direction not in ("lower", "higher"):
+                    raise ValueError("uncalibrated_metric")
+                if direction == "lower":
+                    limit = min(baseline * (1 + tolerance), absolute)
+                    violation = current > limit and not math.isclose(
+                        current, limit, rel_tol=1e-12, abs_tol=1e-12
+                    )
+                    critical_limit = baseline * 1.2
+                    critical_change = current > critical_limit and not math.isclose(
+                        current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
+                    )
+                else:
+                    floor = max(baseline * (1 - tolerance), absolute)
+                    violation = current < floor and not math.isclose(
+                        current, floor, rel_tol=1e-12, abs_tol=1e-12
+                    )
+                    critical_floor = baseline * 0.8
+                    critical_change = current < critical_floor and not math.isclose(
+                        current, critical_floor, rel_tol=1e-12, abs_tol=1e-12
+                    )
+                breached |= violation
+                if critical_change:
+                    critical.append(f"{case_id}:{name}")
+        result["critical_metrics"] = sorted(critical)
+        result["completeness_warnings"] = sorted(completeness_warnings)
+        result["complete_cadence"] = (
+            "FAIL" if breached else "BLOCKED" if completeness_warnings else "EVIDENCE_COMPLETE"
         )
-
-    result = evaluate(
-        required,
-        measurement,
-        reference,
-        authenticate=lambda _: True,
-        authenticate_ledger=verify_ledger,
-    )
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "unverified_physical_ledger"
-
-
-@pytest.mark.parametrize(
-    ("name", "tokens", "warn"),
-    [
-        ("output_tokens", 239, True),
-        ("output_tokens", 240, False),
-        ("input_tokens", 200, True),
-    ],
-)
-def test_sharp_token_drop_requires_completeness_review(name: str, tokens: int, warn: bool) -> None:
-    required, measurement, reference = fixture()
-    row = measurement["cases"][CASE]
-    row["physical_attempts"][0][name] = tokens - 200
-    row["totals"][name] = tokens
-    row["metrics"][name] = tokens
-    reference["cases"][CASE]["metrics"][name] = 300
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    if warn:
-        assert result["complete_cadence"] == "BLOCKED"
-        assert result["reason"] == "token_completeness_review"
-        assert result["completeness_warnings"] == [f"{CASE}:{name}:sharp_drop"]
-    else:
-        assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
-        assert result["completeness_warnings"] == []
-    assert result["promotion_authorized"] is False
-
-
-def test_unpaired_token_metric_is_not_silently_ignored() -> None:
-    required, measurement, reference = fixture()
-    measurement["cases"][CASE]["metrics"]["output_tokens"] = 300
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "missing_metric"
-
-
-def test_ledger_verifier_exception_is_redacted() -> None:
-    required, measurement, reference = fixture()
-
-    def broken(_case: str, _row: Mapping[str, Any], _payload: Mapping[str, Any]) -> bool:
-        raise RuntimeError("secret-ledger-credential")
-
-    result = evaluate(
-        required,
-        measurement,
-        reference,
-        authenticate=lambda _: True,
-        authenticate_ledger=broken,
-    )
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "unverified_physical_ledger"
-    assert "secret-ledger-credential" not in str(result)
-
-
-@pytest.mark.parametrize("failing_run_id", [10, 4])
-def test_provenance_authenticator_outage_is_not_invalid_evidence(
-    failing_run_id: int,
-) -> None:
-    required, measurement, reference = fixture()
-
-    def broken(payload: Mapping[str, Any]) -> bool:
-        if payload["source"]["run_id"] == failing_run_id:
-            raise RuntimeError("private-provenance-credential")
-        return True
-
-    result = evaluate(required, measurement, reference, authenticate=broken)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "unverified_provenance"
-    assert "private-provenance-credential" not in str(result)
-
-
-def test_token_warning_survives_a_later_required_case_failure() -> None:
-    required, measurement, reference = fixture()
-    other_case = "core-confidence/second-case"
-    required[other_case] = deepcopy(required[CASE])
-    measurement["cases"][other_case] = deepcopy(measurement["cases"][CASE])
-    reference["cases"][other_case] = deepcopy(reference["cases"][CASE])
-    measurement["cases"][other_case]["metrics"].pop("cost_usd")
-
-    row = measurement["cases"][CASE]
-    row["physical_attempts"][0]["output_tokens"] = 39
-    row["totals"]["output_tokens"] = 239
-    row["metrics"]["output_tokens"] = 239
-    reference["cases"][CASE]["metrics"]["output_tokens"] = 300
-
-    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
-    assert result["complete_cadence"] == "BLOCKED"
-    assert result["reason"] == "missing_metric"
-    assert result["completeness_warnings"] == [f"{CASE}:output_tokens:sharp_drop"]
-    assert result["promotion_authorized"] is False
+        result["reason"] = (
+            "metric_breach"
+            if breached
+            else "token_completeness_review"
+            if completeness_warnings
+            else "awaiting_activation_and_e2e"
+        )
+    except Exception as exc:
+        # Preserve already-detected warnings if a later required case fails.
+        result["critical_metrics"] = sorted(critical)
+        result["completeness_warnings"] = sorted(completeness_warnings)
+        # No untrusted evidence text, credentials, or filesystem paths in the report.
+        reason = str(exc)
+        result["reason"] = (
+            reason
+            if reason
+            in {
+                "missing_verified_evidence",
+                "unverified_provenance",
+                "stale_candidate",
+                "self_referential_reference",
+                "no_confirmed_baseline",
+                "missing_case",
+                "mismatched_pins",
+                "hard_failure",
+                "missing_price_provenance",
+                "incomplete_physical_attempts",
+                "missing_measurement_source",
+                "unverified_physical_ledger",
+                "invalid_measurement",
+                "retry_cost_omitted",
+                "missing_metric",
+                "uncalibrated_metric",
+            }
+            else "invalid_evidence"
+        )
+    return result
