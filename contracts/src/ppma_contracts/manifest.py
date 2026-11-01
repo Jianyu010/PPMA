@@ -26,6 +26,7 @@ from ppma_contracts.base import (
     enum_fallback,
 )
 from ppma_contracts.flow import Sensitivity
+from ppma_contracts.standard import STANDARD_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -247,7 +248,7 @@ class AppManifest(ContractModel):
         if self.app in RESERVED_NAMESPACES:
             raise ValueError(f"app '{self.app}' is a reserved namespace")
         for event in self.emits:
-            if not event.type.startswith(f"{self.app}."):
+            if not (event.type.startswith(f"{self.app}.") or event.type in STANDARD_TYPES):
                 raise ValueError(f"event type '{event.type}' is outside app namespace '{self.app}'")
         for tool in self.tools:
             if not tool.name.startswith(f"{self.app}."):

@@ -480,3 +480,36 @@ def test_holds_nothing_reads_only_what_is_decidable() -> None:
     assert filters.holds_nothing(
         "code:*", ["code:code.pr_updated"], ("code.pr_updated", "user.request")
     )
+    assert filters.holds_nothing("code:*", (), ("user.request",))
+    assert not filters.holds_nothing("code:*", (), ())
+
+
+def test_app_filter_on_standard_only_manifest_refused_no_manifest_installs() -> None:
+    """#1157: app:* on an app declaring only standard types holds nothing and is refused;
+    an app without a manifest is undecidable and installs."""
+    standard_only = _code_manifest("user.request")
+    answer = CommanderAnswer.model_validate({"filters": [_requested("code:*")]})
+    ops, unmet = validate(
+        answer.filters,
+        FilterView(),
+        ids=lambda: "generated",
+        by_user=True,
+        manifests={"code": standard_only},
+    )
+    assert ops == ()
+    assert len(unmet) == 1
+    assert "code declares no filterable event types (code declares only user.request)" in str(
+        unmet[0].note
+    )
+
+    # An app with no manifest at all still installs
+    ops_no_manifest, unmet_no_manifest = validate(
+        answer.filters,
+        FilterView(),
+        ids=lambda: "generated",
+        by_user=True,
+        manifests={},
+    )
+    assert unmet_no_manifest == ()
+    assert len(ops_no_manifest) == 1
+    assert ops_no_manifest[0].match == "code:*"

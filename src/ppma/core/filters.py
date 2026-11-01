@@ -383,19 +383,26 @@ def holds_all(match: str, exceptions: Iterable[str], pattern: str) -> bool:
 
 def holds_nothing(match: str, exceptions: Sequence[str], declared: Iterable[str]) -> bool:
     """Whether the ``exceptions`` together keep every event an ``app:*`` ``match`` could hold,
-    given the app's ``declared`` event types (#1138). Decided per declared type: ``code:*`` minus
-    one exception per type holds nothing. Without declared types, or for a match naming one type
-    (field values are open-ended), it is not decidable: ``False``."""
+    given the app's ``declared`` event types (#1138, #1157). Decided per declared type: ``code:*``
+    minus one exception per type holds nothing. If the app declares a manifest with only standard
+    or ``user.*`` types, it emits no filterable types at all, so an ``app:*`` match holds nothing
+    (#1157). Without declared types, or for a match naming one type (field values are open-ended),
+    it is not decidable: ``False``."""
     app, _, rest = match.partition(":")
     type_, bar, field = rest.partition("|")
     if type_ != ANY_TYPE:
         return False
+    dec_list = list(dict.fromkeys(declared))
+    if not dec_list:
+        return False
     held = [
         f"{app}:{name}{bar}{field}"
-        for name in dict.fromkeys(declared)
+        for name in dec_list
         if name not in STANDARD_TYPES and name.partition(".")[0] != "user"
     ]
-    return bool(held) and all(
+    if not held:
+        return True
+    return all(
         any(holds_all(exception, (), pattern) for exception in exceptions) for pattern in held
     )
 

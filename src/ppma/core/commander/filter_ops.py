@@ -33,6 +33,7 @@ from ppma.core.decisions import BasisRef, Delta
 from ppma.core.surface.entry import EventSource
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.manifest import AppManifest
+from ppma_contracts.standard import STANDARD_TYPES
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,6 +322,16 @@ def _user_install_problem(
     manifest = manifests.get(app)
     declared = [event.type for event in manifest.emits] if manifest is not None else []
     if intake.holds_nothing(item.match, item.except_, declared):
+        filterable = [
+            name
+            for name in declared
+            if name not in STANDARD_TYPES and name.partition(".")[0] != "user"
+        ]
+        if not filterable:
+            return (
+                f"{app} declares no filterable event types "
+                f"({app} declares only {', '.join(sorted(set(declared)))})"
+            )
         return (
             f"the exceptions together cover every event of {item.match!r} "
             f"({app} declares only {', '.join(sorted(set(declared)))})"
