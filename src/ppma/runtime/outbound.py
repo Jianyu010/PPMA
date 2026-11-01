@@ -40,7 +40,9 @@ from ppma.common.delivery import (
     PromotionPolicy,
     PromotionReceipt,
     PromotionRequest,
+    PromotionRules,
     Withheld,
+    canonical_target,
 )
 from ppma.core import records
 from ppma.core.artifacts import MissionArtifacts
@@ -108,16 +110,14 @@ class OutboundDelivery:
         committer: DeliveryCommitter,
         targets: Mapping[str, DeliveryTarget],
         *,
-        promotions: Mapping[str, PromotionPolicy] | None = None,
+        promotions: Mapping[str, PromotionPolicy | str] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._state = state
         self._committer = committer
         self._targets = dict(targets)
-        # Every scheme the owner did not name asks; activation is outward-facing by default.
-        self._promotions = {
-            scheme: PromotionPolicy(policy) for scheme, policy in (promotions or {}).items()
-        }
+        # Every selector the owner did not name asks; activation is outward-facing by default.
+        self._promotions = PromotionRules.of(promotions or {})
         self._artifacts = MissionArtifacts(state, files)
         self._clock = clock
         self._locks: dict[str, asyncio.Lock] = {}
@@ -144,7 +144,7 @@ class OutboundDelivery:
         """
         # One spelling per publication: the scheme and a GitHub repository's case are the
         # adapter's business, not the record's (#2211 review F8).
-        target = _canonical_target(target)
+        target = canonical_target(target)
         adapter = self._adapter(target)
         delivery = make_delivery_id(dispatch_id, target)
         async with self._lock(make_delivery_id(dispatch_id, _lock_target(target))):
@@ -377,7 +377,7 @@ class OutboundDelivery:
         """Read the concrete publication without committing or invoking the target."""
         # A preview names the record `request` would create, so it reads the same one spelling
         # (#2211 review F9).
-        target = _canonical_target(target)
+        target = canonical_target(target)
         adapter = self._adapter(target)
         existing = await self._existing(space, dispatch_id, target, receipts=receipt_snapshot)
         if existing is not None and existing.update_of != update_of:
@@ -540,8 +540,8 @@ class OutboundDelivery:
             and target.startswith("github://")
             and any(
                 r.dispatch_id == dispatch_id
-                and _canonical_target(r.target).partition("?")[0]
-                == _canonical_target(target).partition("?")[0]
+                and canonical_target(r.target).partition("?")[0]
+                == canonical_target(target).partition("?")[0]
                 for r in receipts
             )
         ):
@@ -582,12 +582,12 @@ class OutboundDelivery:
         return adapter
 
     def _promotion_policy(self, target: str) -> PromotionPolicy:
-        """The owner's policy for the target's scheme; an unnamed scheme asks.
+        """The owner's policy for this exact target, else its scheme's; otherwise asks.
 
-        The scheme is case-folded the way ``bootstrap.delivery_promotion`` folds the owner's
-        entries, so ``github=auto`` is not silently ignored (#2211 review F7).
+        A target is matched the way the committed record spells it, so ``github=auto`` and an
+        entry for one repository both address the publication they name (#2211 review F7, #2227).
         """
-        return self._promotions.get(target.partition("://")[0].casefold(), PromotionPolicy.ASK)
+        return self._promotions.for_target(target)
 
     async def _dispatch_repository(
         self, space: str, dispatch_id: str, adapter: DeliveryTarget, target: str
@@ -740,36 +740,16 @@ def _lock_target(target: str) -> str:
     scheme's case and the repository's case are dropped before the lock key is derived
     (#2211 review F1, F8).
     """
-    canonical = _canonical_target(target)
+    canonical = canonical_target(target)
     return canonical.partition("?")[0] if canonical.startswith("github://") else canonical
-
-
-def _canonical_target(target: str) -> str:
-    """The one spelling ``request``, the lock and ``_matches_target`` compare.
-
-    A scheme is case-insensitive for every target (RFC 3986), so ``Mail://me`` and ``mail://me``
-    name one publication, exactly as the adapter lookup and the owner's policy already read it.
-    Below the scheme, case is folded only where the scheme says it carries no meaning: GitHub
-    repository names ignore case (#2211 review F8); a base query never is.
-    """
-    location, separator, query = target.partition("?")
-    scheme, mark, rest = location.partition("://")
-    if not mark:
-        return target
-    folded = scheme.casefold()
-    if folded == "github":
-        return f"github://{rest.casefold()}{separator}{query}"
-    if scheme != folded:
-        return f"{folded}://{rest}{separator}{query}"
-    return target
 
 
 def _matches_target(recorded: str, requested: str) -> bool:
     """An unqualified inbox target may inherit one recorded base; explicit bases stay exact."""
-    if _canonical_target(recorded) == _canonical_target(requested):
+    if canonical_target(recorded) == canonical_target(requested):
         return True
     return (
         requested.startswith("github://")
         and "?" not in requested
-        and _canonical_target(recorded).partition("?")[0] == _canonical_target(requested)
+        and canonical_target(recorded).partition("?")[0] == canonical_target(requested)
     )

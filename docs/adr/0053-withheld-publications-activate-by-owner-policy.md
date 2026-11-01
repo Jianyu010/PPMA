@@ -36,12 +36,24 @@ policy and record).
    nothing else. `PromotableDelivery.promote(PromotionRequest) -> PromotionReceipt` is the one
    extra method a withholding target implements. Neither names a pull request.
 
-2. **The owner sets one policy per target scheme.** `PromotionPolicy` is `auto | ask | never`;
-   `PPMA_DELIVERY_PROMOTION` carries `<scheme>=<policy>` pairs (e.g. `github=auto`) and is read
-   in `bootstrap`. A scheme the owner did not name asks. A mistyped entry fails before serving
-   starts. The scheme is matched case-insensitively on both sides, so `github=auto` is not
-   silently ignored for a target written `GitHub://`. The policy is never chosen by a model, a
-   mission, or a connector.
+2. **The owner sets one policy per target.** `PromotionPolicy` is `auto | ask | never`, and
+   `PromotionRules` resolves it for a whole target: its own rule decides, otherwise its scheme's,
+   else it asks. The rules come from `~/.config/ppma/promotion.json` — beside `engines.json`,
+   `{"schema_version": 1, "promotion": {"<selector>": "<policy>"}}` — and from
+   `PPMA_DELIVERY_PROMOTION` (`<selector>=<policy>` pairs, e.g. `github=auto`), both read in
+   `bootstrap`. A selector is a scheme (`github`) or a whole target (`github://owner/repo`), so
+   one repository can be activated while the rest of its scheme keeps asking. A rule that names a
+   GitHub repository decides that repository's deliveries whatever base they name — a base query
+   refines the revision, not the destination, exactly as the Runtime locks and adopts the two
+   spellings as one publication — and a rule that names the base itself is more specific, so it
+   wins. The environment overrides the file for the same selector — an operator's act for one run
+   must not be silently defeated by a saved setting — while a more specific selector still beats a
+   broader one. A selector folds exactly like the record's target, so `GitHub://Owner/Repo` and
+   `github://owner/repo` are one rule and a rule can never name a publication the record does not
+   have. A mistyped entry, a selector that names nothing, a file of another schema version and
+   two rules that fold into one each fail before serving starts; a missing file means nothing is
+   configured, so every target asks. The policy is never chosen by a model, a mission, or a
+   connector.
 
 3. **Activation is committed state, separate from the delivery.**
    `DeliveryRecord` gains `promotion` (`none | pending | promoted | failed | skipped`),
@@ -95,9 +107,11 @@ policy and record).
 
 ## Consequences
 
-- A repository that skips draft PRs can now be wired with `PPMA_DELIVERY_PROMOTION=github=auto`,
-  and a delivered patch starts CI without a model asking. Left unset, behaviour is exactly what
-  it was: the PR stays a draft, recorded as `pending`, and the owner promotes it explicitly.
+- A repository that skips draft PRs can be wired with `PPMA_DELIVERY_PROMOTION=github=auto`, or
+  saved as `"promotion": {"github": "ask", "github://owner/repo": "auto"}` in `promotion.json`
+  when only that repository should activate on its own. A delivered patch starts CI without a
+  model asking. Left unset, behaviour is exactly what it was: the PR stays a draft, recorded as
+  `pending`, and the owner promotes it explicitly.
 - Every scenario that wants activation shares the receipt field, the record, the policy map and
   the owner route; it implements one method and reports its own `kind`.
 - The Feed can show a publication that is waiting for the owner (`pending`) or one PPMA could

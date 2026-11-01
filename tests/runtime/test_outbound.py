@@ -518,6 +518,31 @@ async def test_auto_promotion_activates_the_published_head_once() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_per_target_rule_decides_which_publication_activates_itself() -> None:
+    """One target may activate on its own while the rest of its scheme keeps asking (#2227)."""
+    mail = _MailTarget()
+    mail.withheld = _WITHHELD
+    wired = _Wired(adapters={"mail": mail}, promotions={"mail://owner/inbox": PromotionPolicy.AUTO})
+    auto = await wired.request(target="mail://owner/inbox")
+    asked = await wired.request(target="mail://owner/archive")
+
+    assert auto.promotion is PromotionState.PROMOTED
+    assert asked.promotion is PromotionState.PENDING, "a target its rule does not name asks"
+    assert [request.delivery_id for request in mail.promotions] == [auto.delivery_id]
+
+
+@pytest.mark.anyio
+async def test_a_repository_rule_activates_a_delivery_that_names_a_base() -> None:
+    """A base refines the revision, so the repository's own rule still decides it (#2227 F5)."""
+    target = _Target(withheld=_WITHHELD)
+    wired = _Wired(target=target, promotions={"github://owner/repo": PromotionPolicy.AUTO})
+    record = await wired.request(target="github://owner/repo?base=release")
+
+    assert record.promotion is PromotionState.PROMOTED
+    assert len(target.promotions) == 1
+
+
+@pytest.mark.anyio
 async def test_never_records_skipped_and_refuses_promotion() -> None:
     target = _Target(withheld=_WITHHELD)
     wired = _Wired(target=target, promotions={"github": PromotionPolicy.NEVER})
