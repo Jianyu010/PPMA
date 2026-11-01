@@ -40,7 +40,13 @@ callback must check an independently authenticated #2052 attempt inventory (incl
 failures, retries and repairs) against this candidate run/attempt/case; merely checking
 `physical_ledger_complete` or re-hashing the same candidate payload is not proof.
 Missing, false or throwing ledger verification produces `BLOCKED` with the fixed `unverified_physical_ledger` reason and no leaked exception details; a verifier outage must not be misreported as malformed candidate evidence. Required metric values must be finite and cost/token projections
-must agree with the physical totals. Missing values are never zero.
+must agree with the physical totals. Usage counters (model calls, input and
+output tokens) are reconciled as **exact integers**, including against every
+physical attempt; a relative tolerance would hide one omitted retry at large
+volumes. USD totals and their metric projections use only a fixed absolute
+1e-12 tolerance for binary floating-point addition, never a tolerance that
+grows with total spend. This is arithmetic reconciliation, **not** independent
+ledger authentication. Missing values are never zero.
 
 For a **positive** best-verified reference, the consumer uses the pinned at-most-5%
 tolerance and an independent absolute cap/floor. A worse-than-limit observation is
