@@ -45,6 +45,11 @@ _FINAL: Final[frozenset[DispatchStatus]] = frozenset(
     {DispatchStatus.COMPLETED, DispatchStatus.FAILED, DispatchStatus.CANCELLED}
 )
 
+_WITHHOLDS_START: Final[frozenset[str]] = frozenset(
+    {"attempt_task_missing", "dispatch_missing_attempt_live"}
+)
+"""Codes that keep no lock of their own but still name a task no owed start may reach."""
+
 
 @dataclass(frozen=True)
 class Inconsistency:
@@ -61,16 +66,22 @@ class Inconsistency:
     holds: bool
     """Whether the disagreement may hide a live attempt: recovery keeps the task's locks and
     refuses to resume, end or settle it from the disagreement's own records."""
+    dispatch_id: str | None = None
+    """The dispatch the disagreement is about, when it names one: a start whose dispatch record is
+    missing is the absence a still-owed intent explains (#2226 F7)."""
 
     @property
     def withholds_start(self) -> bool:
         """Whether recovery also withholds an owed START/RESUME that names this task.
 
-        A holding disagreement and an attempt whose task record is missing both may hide a live
-        attempt, and neither may be started by a re-delivery — even though the orphan finding keeps
-        no lock, because there is no task record left to keep one for (#2226 F2, F5).
+        Every disagreement that could hide a live attempt does: a holding one, an attempt whose
+        task record is missing, and a live attempt whose dispatch record cannot be read. None may be
+        started by a re-delivery, even where the finding keeps no lock of its own — there is no task
+        record to keep one for, or the live attempt already does (#2226 F2, F5, F7). Recovery
+        exempts the one absence that is expected rather than a disagreement: a dispatch record the
+        task's own undelivered intent has not created yet (``_withheld_starts``).
         """
-        return self.holds or self.code == "attempt_task_missing"
+        return self.holds or self.code in _WITHHOLDS_START
 
 
 def diagnose(
@@ -137,22 +148,28 @@ def may_still_run(task: MissionTask | None, attempts: Iterable[MissionAttempt] =
     or unreadable, and absence is not evidence of a stop — nor is a binding whose attempt record
     was not handed in. A revoked task keeps the documented §11 exemption only while nothing says a
     process runs: revocation ends authorization, not execution, so a start/running/waiting
-    execution or attempt still keeps the task's locks and the Worker's review (#2226 F4). A fenced
-    attempt is retained evidence of an older epoch (ADR-0044), not a process that may still run.
+    execution or attempt still keeps the task's locks and the Worker's review (#2226 F4). The
+    binding is read before that exemption too, whether it names a running condition or an attempt
+    record that was not handed in (#2226 F6). A fenced attempt is retained evidence of an older
+    epoch (ADR-0044), not a process that may still run.
     """
     if task is None:
         return True
     live = [attempt for attempt in attempts if attempt.live and not attempt.fenced]
     if task.execution in _RUNNING or any(attempt.condition in _RUNNING for attempt in live):
         return True
-    if task.lifecycle is TaskLifecycle.REVOKED:
-        # Revoked with an unconfirmed stop is the documented legal pair (§11): only inspection is
-        # left, so recovery may settle the review once nothing above names a running process.
-        return False
     if task.binding is not None and not any(
         attempt.attempt_id == task.binding.attempt_id for attempt in attempts
     ):
+        # The bound attempt's record was not handed in: absence is not a stop (#2226 F1, F6), and
+        # revocation does not make it one — a revoked task whose evidence is unreadable cannot be
+        # exempted from inspection.
         return True
+    if task.lifecycle is TaskLifecycle.REVOKED:
+        # Revoked with an unconfirmed stop is the documented legal pair (§11). The task row may say
+        # ``unknown``/``stopped``, but a binding that still names a running condition is recorded
+        # evidence of a process, so only binding evidence is left to consult (#2226 F4, F6).
+        return task.binding is not None and task.binding.status in _RUNNING
     if task.execution in _LIVE or (task.binding is not None and task.binding.status in _LIVE):
         return True
     return bool(live)
@@ -259,6 +276,7 @@ def _check_attempt(
                     "releasing its locks"
                 ),
                 holds=False,
+                dispatch_id=attempt.dispatch_id,
             )
         )
     elif status in _FINAL:
@@ -323,6 +341,8 @@ def _check_workers(
             task = tasks.get(task_id)
             live = [attempt for attempt in related[task_id] if _attempt_may_run(task, attempt)]
             running = task is not None and task.execution in _RUNNING
+            binding = task.binding if task is not None else None
+            claims_run = binding is not None and binding.status in _RUNNING
             if live:
                 consequence = (
                     f"attempt {live[0].attempt_id} may still be live; inspect the attempt before "
@@ -332,6 +352,12 @@ def _check_workers(
                 consequence = (
                     f"the task's execution is {task.execution.value}; inspect it before settling "
                     "the Worker"
+                )
+            elif claims_run and binding is not None:
+                consequence = (
+                    f"the task's binding says {binding.status.value} while its execution is "
+                    f"{task.execution.value if task is not None else 'unknown'}; inspect the "
+                    "execution before settling the Worker"
                 )
             else:
                 consequence = "every recorded attempt already ended; its review is owed"
@@ -343,7 +369,7 @@ def _check_workers(
                         f"task {task_id}: worker {worker.key} is still running dispatch "
                         f"{worker.running}, which is {closing}; {consequence}"
                     ),
-                    holds=(bool(live) or running) and task is not None,
+                    holds=(bool(live) or running or claims_run) and task is not None,
                 )
             )
 

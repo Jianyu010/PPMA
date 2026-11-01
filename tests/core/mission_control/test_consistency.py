@@ -343,7 +343,14 @@ def test_may_still_run_keeps_a_revoked_task_whose_execution_has_not_stopped() ->
 
     assert may_still_run(revoked) is True
     assert (
-        may_still_run(_task(lifecycle=TaskLifecycle.REVOKED, execution=ExecutionCondition.UNKNOWN))
+        may_still_run(
+            _task(
+                lifecycle=TaskLifecycle.REVOKED,
+                execution=ExecutionCondition.UNKNOWN,
+                binding=_binding(status=ExecutionCondition.UNKNOWN),
+            ),
+            [_attempt(condition=ExecutionCondition.UNKNOWN)],
+        )
         is False
     ), "§11: revoked with an unconfirmed stop is the documented legal pair"
     assert (
@@ -368,6 +375,50 @@ def test_may_still_run_does_not_read_a_missing_bound_attempt_as_a_stop() -> None
     )
 
     assert may_still_run(settled) is True
+
+
+def test_may_still_run_keeps_a_revoked_task_whose_binding_names_a_missing_attempt() -> None:
+    """#2226 F6: revocation does not turn the F1 evidence — an unreadable attempt — into a stop."""
+    revoked = _task(
+        lifecycle=TaskLifecycle.REVOKED,
+        execution=ExecutionCondition.UNKNOWN,
+        binding=_binding(status=ExecutionCondition.UNKNOWN),
+    )
+
+    assert may_still_run(revoked) is True
+
+
+def test_may_still_run_keeps_a_revoked_task_whose_binding_says_running() -> None:
+    """#2226 F6: the binding is liveness evidence even when the task row says ``unknown``."""
+    revoked = _task(
+        lifecycle=TaskLifecycle.REVOKED,
+        execution=ExecutionCondition.UNKNOWN,
+        binding=_binding(status=ExecutionCondition.RUNNING),
+    )
+
+    assert may_still_run(revoked, [_attempt(condition=ExecutionCondition.UNKNOWN)]) is True
+
+
+def test_a_live_attempt_whose_dispatch_record_is_missing_withholds_its_start() -> None:
+    """#2226 F7: a record set that disagrees does not re-deliver an owed START either.
+
+    The finding keeps no lock — the live attempt already does — but the start it would hand over
+    names a task whose physical stop is unproven, which is what F5 established for orphans.
+    """
+    findings = diagnose(
+        tasks={
+            TASK: _task(
+                execution=ExecutionCondition.UNKNOWN,
+                binding=_binding(status=ExecutionCondition.UNKNOWN),
+            )
+        },
+        attempts={ATTEMPT: _attempt(condition=ExecutionCondition.UNKNOWN)},
+        dispatches={DISPATCH: None},
+    )
+
+    assert _codes(findings) == ("dispatch_missing_attempt_live",)
+    assert findings[0].holds is False, "the live attempt already keeps the task's locks"
+    assert findings[0].withholds_start is True
 
 
 def test_the_same_records_always_produce_the_same_findings() -> None:

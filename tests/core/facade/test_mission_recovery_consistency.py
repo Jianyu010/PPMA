@@ -595,6 +595,160 @@ async def test_an_orphan_live_attempt_withholds_its_owed_start(tmp_path: Path) -
 
 
 @pytest.mark.anyio
+async def test_a_revoked_task_whose_bound_attempt_is_gone_keeps_its_worker_review(
+    tmp_path: Path,
+) -> None:
+    """#2226 F6: revocation is exempt only for a *confirmed* stop, never for an unread record."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-restart-revoked-bound-missing")
+    dispatch_id = _uid("dispatch-attempt-restart-revoked-bound-missing")
+    worker = _worker(dispatch_id)
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.REVOKED,
+                execution=ExecutionCondition.UNKNOWN,
+                binding=_binding(
+                    "attempt-restart-revoked-bound-missing",
+                    status=ExecutionCondition.UNKNOWN,
+                ),
+            ).model_copy(update={"worker_key": WORK}),
+        ],
+        {
+            "dispatches/" + dispatch_id: {
+                "status": DispatchStatus.COMPLETED.value,
+                "mission_task_id": task_id,
+            },
+            worker_record_key(worker.key): worker.model_dump(mode="json"),
+        },
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "binding_attempt_missing")
+
+        owed = await Recovery(
+            Committer(ledger, state, clock=lambda: NOW), state, ledger
+        ).owed_worker_reviews(SPACE)
+        assert owed == [], "a revoked task's unreadable attempt keeps the review for inspection"
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_a_task_whose_dispatch_record_is_gone_withholds_its_owed_start(
+    tmp_path: Path,
+) -> None:
+    """#2226 F7: a start is not re-delivered while the attempt's dispatch cannot be read.
+
+    The owed intent names another dispatch, so nothing explains the absence: the attempt may be
+    running and the start that would run beside it is blocked with the reason instead.
+    """
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-dispatch-gone-start")
+    attempt = _attempt("attempt-dispatch-gone-start", task_id, ExecutionCondition.UNKNOWN)
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.UNKNOWN,
+                binding=_binding("attempt-dispatch-gone-start", status=ExecutionCondition.UNKNOWN),
+            ),
+            attempt,
+            _control("control-dispatch-gone-start", "message-dispatch-gone-start", task_id=task_id),
+            _outbox(
+                "message-dispatch-gone-start",
+                task_id=task_id,
+                control_id="control-dispatch-gone-start",
+                dispatch_id=_uid("dispatch-attempt-older"),
+                attempt_id=_uid("attempt-older"),
+                state=OutboxState.SENT,
+                sent_at=NOW - timedelta(seconds=5),
+            ),
+        ],
+        {},
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "dispatch_missing_attempt_live")
+        assert survey.owed == (), "no start is delivered while the attempt's dispatch is unreadable"
+
+        await recovery.resume(SPACE)
+
+        stored = await state.get(SPACE, keys.outbox_key("message-dispatch-gone-start"))
+        assert stored is not None
+        assert stored.value["state"] == OutboxState.BLOCKED.value
+        assert stored.value["blocked_cause"] == mission_recovery.DISAGREEMENT_REASON
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_a_start_whose_dispatch_record_does_not_exist_yet_is_still_delivered(
+    tmp_path: Path,
+) -> None:
+    """#2226 F7: a start is only missing its dispatch record until its own intent goes out."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-starting-undelivered")
+    attempt = _attempt("attempt-starting-undelivered", task_id, ExecutionCondition.STARTING)
+    message_id = "message-starting-undelivered"
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.STARTING,
+                binding=_binding(
+                    "attempt-starting-undelivered", status=ExecutionCondition.STARTING
+                ),
+            ),
+            attempt,
+            _control("control-starting-undelivered", message_id, task_id=task_id),
+            _outbox(
+                message_id,
+                task_id=task_id,
+                control_id="control-starting-undelivered",
+                dispatch_id=attempt.dispatch_id,
+                attempt_id=attempt.attempt_id,
+            ),
+        ],
+        {},
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "dispatch_missing_attempt_live")
+        assert survey.owed == (message_id,), "the start that creates the dispatch record still goes"
+
+        await recovery.resume(SPACE)
+
+        stored = await state.get(SPACE, keys.outbox_key(message_id))
+        assert stored is not None
+        assert stored.value["state"] == OutboxState.PENDING.value
+        assert stored.value["blocked_cause"] is None
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
 async def test_a_settled_dispatch_still_hands_its_worker_review_over(tmp_path: Path) -> None:
     """The guard is the attempt's liveness, not its dispatch: an ended attempt still settles."""
     path = tmp_path / "ppma.sqlite"

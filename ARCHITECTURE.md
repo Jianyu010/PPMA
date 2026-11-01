@@ -865,8 +865,10 @@ enforces are:
   the attempt is inspected first. `Recovery.owed_worker_reviews` asks the same predicate the check
   uses (`consistency.may_still_run`), over the task row, its binding (including a bound attempt
   whose record is gone) and every attempt the task records. Revocation ends authorization, not
-  execution: a revoked task keeps its Worker's review while its execution or an unfenced attempt
-  names `starting`/`running`/`waiting`, and is exempt only once nothing says a process runs (§11).
+  execution: a revoked task keeps its Worker's review while its execution, an unfenced attempt or
+  its own binding names `starting`/`running`/`waiting`, and is exempt only once nothing says a
+  process runs (§11). A binding whose attempt record was not read is not a stop either, for a
+  revoked task as much as for a settled one.
 - **A Worker's `running` is a review claim.** It names the dispatch under review, not a live
   process. A Worker still running a dispatch its mission closed has a review owed; while the
   linked attempt may be live, `Recovery.owed_worker_reviews` leaves it to mission recovery instead
@@ -879,9 +881,10 @@ enforces are:
 A disagreement that may hide a live attempt (`holds`) keeps the task, its locks, its budget and its
 routes where they are: recovery refuses to resume or end it, states the reason in
 `MissionSurvey.held`, and names what to inspect in `MissionSurvey.inconsistent`. Any disagreement
-that could hide a live attempt — a holding one, or an attempt whose task record is missing — also
-withholds that task's owed START/RESUME, so a re-delivery cannot start it. Recovery never invents a
-stop, a liveness time or a reconcile result from a record set that contradicts itself.
+that could hide a live attempt — a holding one, an attempt whose task record is missing, or a live
+attempt whose dispatch record cannot be read — also withholds that task's owed START/RESUME, so a
+re-delivery cannot start it. Recovery never invents a stop, a liveness time or a reconcile result
+from a record set that contradicts itself.
 
 ### Storage — `src/ppma/storage/` (Built)
 

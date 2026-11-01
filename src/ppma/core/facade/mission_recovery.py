@@ -488,9 +488,7 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     # (#2226 F2). The deadline reason wins where both apply, so the recorded cause stays specific.
     late = _late_starts(records, ended | set(blocked), cause=DEADLINE_REASON)
     for message_id, cause in _late_starts(
-        records,
-        {finding.task_id for finding in findings if finding.withholds_start} - ended,
-        cause=DISAGREEMENT_REASON,
+        records, _withheld_starts(findings, records, ended), cause=DISAGREEMENT_REASON
     ).items():
         late.setdefault(message_id, cause)
     return _Plan(
@@ -507,6 +505,29 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
         inconsistent=findings,
         late_starts=late,
     )
+
+
+def _withheld_starts(
+    findings: Sequence[Inconsistency], records: _Records, ended: Collection[str]
+) -> set[str]:
+    """The tasks whose owed START/RESUME this survey must not deliver (#2226 F2, F5, F7).
+
+    A disagreement withholds the start it names, with one exception that is not a disagreement at
+    all: a live attempt whose dispatch record is not there *because the intent that will create it
+    is still owed*. Withholding that one would block the very delivery that repairs the record set,
+    so no restart could ever start the mission — the check reports the absence and the intent goes
+    out as usual (#2226 F7).
+    """
+    awaiting = {
+        (record.task_id, record.dispatch_id)
+        for record in records.outbox
+        if record.state is not OutboxState.DONE and record.dispatch_id is not None
+    }
+    return {
+        finding.task_id
+        for finding in findings
+        if finding.withholds_start and (finding.task_id, finding.dispatch_id) not in awaiting
+    } - set(ended)
 
 
 def _diagnosed(records: _Records, tasks: Mapping[str, MissionTask]) -> tuple[Inconsistency, ...]:
