@@ -43,12 +43,15 @@ def _same_total(name: str, declared: Any, observed: Any) -> bool:
     """Reconcile integer usage exactly; allow only USD addition roundoff.
 
     Relative tolerance on large token/call totals can silently forgive a
-    missing physical retry. USD is a float in the current report contract,
-    so it gets a fixed, sub-microcent absolute allowance instead.
+    missing physical retry. USD is a float in the current report contract:
+    allow only a few float64 ULPs of summation roundoff, never a percentage
+    of the declared spend.
     """
     if name != "cost_usd":
         return type(declared) is int and type(observed) is int and declared == observed
-    return math.isclose(_number(declared), _number(observed), rel_tol=0.0, abs_tol=1e-12)
+    actual, expected = _number(declared), _number(observed)
+    roundoff = max(1e-12, 4 * math.ulp(max(actual, expected)))
+    return math.isclose(actual, expected, rel_tol=0.0, abs_tol=roundoff)
 
 
 def _source(source: Any) -> bool:
@@ -235,9 +238,13 @@ def assess_complete_cadence(
             baselines = cast(Mapping[str, Any], baselines)
             required_metrics = cast(Mapping[str, Any], required_metrics)
             for name in _COUNTERS:
-                if name in metrics and not _same_total(
-                    name, metrics[name], observed["totals"][name]
+                if name not in metrics:
+                    continue
+                if name != "cost_usd" and (
+                    type(metrics[name]) is not int or metrics[name] < 0
                 ):
+                    raise ValueError("invalid_measurement")
+                if not _same_total(name, metrics[name], observed["totals"][name]):
                     raise ValueError("retry_cost_omitted")
             # A sudden token decrease may mean truncation, even when a
             # lower-is-better cost/latency bar appears healthy. A complete
