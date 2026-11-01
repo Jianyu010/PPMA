@@ -401,6 +401,51 @@ def test_dispatch_budget_is_capped_by_mission_seconds() -> None:
     asyncio.run(scenario())
 
 
+def test_a_hard_dispatch_gets_twice_the_mission_budget() -> None:
+    """#2239: difficulty sizes the budget; ``hard`` doubles the configured base."""
+
+    async def scenario() -> None:
+        for difficulty, expected in (("easy", 600), ("medium", 600), ("hard", 1200)):
+            answer = decide(dispatch={"goal": "Look", "difficulty": difficulty})
+            proposal, _ = await _wake(answer)
+            assert proposal.dispatch is not None
+            assert proposal.dispatch.budget.max_wall_seconds == expected, difficulty
+        # The base is the setting, so a configured 120 s doubles to 240 s for hard work.
+        for difficulty, expected in (("easy", 120), ("medium", 120), ("hard", 240)):
+            state = InMemoryStateStore(clock=clock)
+            await seed_system(state, (health_manifest(),))
+            answer = decide(dispatch={"goal": "Look", "difficulty": difficulty})
+            agent = FakeAgent({"command.decide": answer}, clock=clock)
+            proposal = await commander(state, agent, mission_seconds=120).wake(SPACE, woke())
+            assert proposal.dispatch is not None
+            assert proposal.dispatch.budget.max_wall_seconds == expected, difficulty
+
+    asyncio.run(scenario())
+
+
+def test_a_near_deadline_bounds_a_hard_dispatch_too() -> None:
+    """The doubled budget is still the smaller of it and the deadline's own window."""
+
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),))
+        await seed(state, SPACE, [entry_delta(entry("s1"))])
+        answer = decide(
+            dispatch={
+                "goal": "Look",
+                "difficulty": "hard",
+                "deadline": at(5 / 60).isoformat(),
+                "about": ["s1"],
+            }
+        )
+        agent = FakeAgent({"command.decide": answer}, clock=clock)
+        proposal = await commander(state, agent, mission_seconds=600).wake(SPACE, woke())
+        assert proposal.dispatch is not None
+        assert proposal.dispatch.budget.max_wall_seconds == 300
+
+    asyncio.run(scenario())
+
+
 def test_dispatch_past_its_deadline_is_unmet() -> None:
     answer = decide(dispatch={"goal": "Too late", "deadline": at(-1).isoformat()})
     proposal, _ = asyncio.run(_wake(answer))

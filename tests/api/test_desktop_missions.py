@@ -51,6 +51,17 @@ def test_defaults_approve_nothing_and_do_not_change_isolation() -> None:
     }
 
 
+def test_a_saved_mission_budget_reaches_the_backend() -> None:
+    """#2239: the wall clock is a desktop setting, and an explicit variable still outranks it."""
+    assert _node("console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, {})));") == {
+        "PPMA_MISSION_SECONDS": "1200"
+    }
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, "
+        "{PPMA_MISSION_SECONDS: '900'})));"
+    ) == {"PPMA_MISSION_SECONDS": "900"}
+
+
 @pytest.mark.parametrize(
     "config",
     [
@@ -61,6 +72,11 @@ def test_defaults_approve_nothing_and_do_not_change_isolation() -> None:
         {"mission_repos": {"not-a-repo": "/absolute"}},
         {"mission_repos": {"owner/repo": "relative"}},
         {"mission_repos": {"owner/repo": 42}},
+        {"mission_seconds": 0},
+        {"mission_seconds": -5},
+        {"mission_seconds": "1200"},
+        {"mission_seconds": 1.5},
+        {"mission_seconds": None},
     ],
 )
 def test_invalid_approval_is_an_error_not_silent_fallback(config: object) -> None:

@@ -808,6 +808,19 @@ def test_the_rotation_grace_comes_from_the_environment() -> None:
 
 
 @pytest.mark.anyio
+async def test_the_mission_budget_comes_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2239: an owner changes a mission's wall clock without editing source."""
+    from ppma.bootstrap.missions import MISSION_SECONDS_ENV
+
+    monkeypatch.setenv(MISSION_SECONDS_ENV, "1200")
+    app = build("default", data_dir=tmp_path / "data")
+    async with app.router.lifespan_context(app):
+        assert app.state.core._wake._commander._mission_seconds == 1200
+
+
+@pytest.mark.anyio
 async def test_a_short_rotation_grace_reaches_the_core(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

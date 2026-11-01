@@ -52,7 +52,7 @@ from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.engine_runtime import DEFAULT_PATH, EngineManager, SecretStore
 from ppma.bootstrap.missions import mission_code as mission_code_enabled
 from ppma.bootstrap.missions import mission_repos as approved_repositories
-from ppma.bootstrap.missions import missions_enabled
+from ppma.bootstrap.missions import mission_seconds, missions_enabled
 from ppma.bootstrap.money import LedgerMonetary, money_policy
 from ppma.bootstrap.profiling import ProfilingController, provider_observer
 from ppma.bootstrap.shadow import with_shadow
@@ -391,6 +391,8 @@ def _wire(
         default_zone=default_zone,
         cache_price_ratio=cache_price_ratio(os.environ),
         rotation_grace=rotation_grace(os.environ),
+        # #2239: the mission wall clock is a setting, and difficulty sizes it.
+        mission_seconds=mission_seconds(os.environ),
         missions_enabled=managed_missions,
         # #1767: off unless the owner opted in; off is today's decide ask, slice included.
         menu_reading=menu_reading,

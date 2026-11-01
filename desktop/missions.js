@@ -19,6 +19,16 @@ function missionEnv(config, env) {
     }
     result.PPMA_MISSION_CODE = config.mission_code ? "on" : "off";
   }
+  if (!inherited("PPMA_MISSION_SECONDS") && Object.hasOwn(config, "mission_seconds")) {
+    // #2239: the mission wall clock, in seconds; the backend validates it again.
+    const seconds = config.mission_seconds;
+    if (!Number.isInteger(seconds) || seconds <= 0) {
+      throw new Error(
+        "desktop.json mission_seconds must be a positive whole number of seconds"
+      );
+    }
+    result.PPMA_MISSION_SECONDS = String(seconds);
+  }
   if (!inherited("PPMA_MISSION_REPOS") && Object.hasOwn(config, "mission_repos")) {
     const repos = config.mission_repos;
     if (repos === null || typeof repos !== "object" || Array.isArray(repos)) {

@@ -10,6 +10,32 @@ MISSION_REPOS = "PPMA_MISSION_REPOS"
 """The repositories a mission may check out, as a JSON ``{"owner/name": "/absolute/path"}``."""
 MISSION_CODE = "PPMA_MISSION_CODE"
 """Opt in with ``on`` to stage Git history and collect code changes in an approved checkout."""
+MISSION_SECONDS_ENV = "PPMA_MISSION_SECONDS"
+"""A mission's wall clock, in seconds (#2239): the ``medium`` budget and the base ``easy`` keeps
+and ``hard`` doubles. Unset keeps :data:`MISSION_SECONDS`."""
+MISSION_SECONDS = 600
+"""The budget PPMA had before it was a setting: a mission that needs longer could never finish."""
+
+
+def mission_seconds(environ: Mapping[str, str]) -> int:
+    """The mission wall clock the environment asks for; the default when unset or blank.
+
+    These are the seconds a ``medium`` dispatch gets, not a cap on every dispatch: the Core's
+    difficulty reading sizes the budget from it (#2239). A setting that is not a positive whole
+    number of seconds fails before serving starts, rather than silently keeping 600.
+    """
+    raw = environ.get(MISSION_SECONDS_ENV, "").strip()
+    if not raw:
+        return MISSION_SECONDS
+    try:
+        seconds = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"{MISSION_SECONDS_ENV} must be a whole number of seconds, got {raw!r}"
+        ) from exc
+    if seconds <= 0:
+        raise ValueError(f"{MISSION_SECONDS_ENV} must be a positive number of seconds, got {raw!r}")
+    return seconds
 
 
 def mission_code(environ: Mapping[str, str]) -> bool:

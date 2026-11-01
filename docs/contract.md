@@ -770,6 +770,12 @@ to the existing bootstrap settings when it starts a sidecar; explicit environmen
 These fields do not disable isolation, enable managed Missions or authorize publishing.
 The backend still validates the Git worktrees; restart it after editing desktop settings.
 
+`PPMA_MISSION_SECONDS` (default 600) is a mission's wall clock, in seconds (#2239). It is the
+budget a `medium` dispatch gets — also the difficulty a missing or unreadable value falls back to
+— and `hard` work gets twice it; a nearer deadline still bounds either. The desktop persists the
+same setting as `mission_seconds` (a positive whole number) in `desktop.json`, an explicit
+environment value wins, and a setting that is not a positive whole number refuses to start.
+
 Claude Code missions use the CLI default native tools, including shell execution and supported
 web tools, in every workspace (#1466, ADR-0047 Amendment 1). No Git checkout or per-task switch
 is required: the mission's own framing authorizes commands in the workspace as a whole, and only
