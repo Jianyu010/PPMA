@@ -17,7 +17,7 @@ from ppma.common.mission_protocol import (
     ExecutionCondition,
     TaskLifecycle,
 )
-from ppma.core.mission_control.consistency import Inconsistency, diagnose
+from ppma.core.mission_control.consistency import Inconsistency, diagnose, may_still_run
 from ppma.core.mission_control.models import MissionAttempt, MissionTask
 from ppma.core.workers.model import Partition, WorkerRecord, WorkerStatus
 from ppma_contracts.dispatches import DispatchStatus
@@ -315,6 +315,59 @@ def test_a_worker_closed_dispatch_with_an_orphan_live_attempt_names_the_attempt(
     assert len(stale) == 1
     assert ATTEMPT in stale[0].reason
     assert stale[0].holds is False, "no task record is left to keep a lock for"
+
+
+def test_a_revoked_task_whose_execution_may_still_run_holds_its_worker_review() -> None:
+    """#2226 F4: revocation ends authorization, not execution; the review waits for the stop."""
+    findings = diagnose(
+        tasks={
+            TASK: _task(
+                lifecycle=TaskLifecycle.REVOKED,
+                execution=ExecutionCondition.RUNNING,
+                binding=_binding(),
+            )
+        },
+        attempts={ATTEMPT: _attempt(condition=ExecutionCondition.RUNNING)},
+        dispatches={DISPATCH: DispatchStatus.COMPLETED},
+        workers={WORKER: _worker()},
+    )
+
+    stale = [finding for finding in findings if finding.code == "stale_worker"]
+    assert len(stale) == 1
+    assert "may still be live" in stale[0].reason
+    assert stale[0].holds is True
+
+
+def test_may_still_run_keeps_a_revoked_task_whose_execution_has_not_stopped() -> None:
+    revoked = _task(lifecycle=TaskLifecycle.REVOKED, execution=ExecutionCondition.RUNNING)
+
+    assert may_still_run(revoked) is True
+    assert (
+        may_still_run(_task(lifecycle=TaskLifecycle.REVOKED, execution=ExecutionCondition.UNKNOWN))
+        is False
+    ), "§11: revoked with an unconfirmed stop is the documented legal pair"
+    assert (
+        may_still_run(
+            _task(
+                lifecycle=TaskLifecycle.REVOKED,
+                execution=ExecutionCondition.STOPPED,
+                binding=_binding(status=ExecutionCondition.STOPPED),
+            ),
+            [_attempt(condition=ExecutionCondition.STOPPED)],
+        )
+        is False
+    )
+
+
+def test_may_still_run_does_not_read_a_missing_bound_attempt_as_a_stop() -> None:
+    """#2226 F1: the binding names an attempt whose record is gone; absence proves nothing."""
+    settled = _task(
+        lifecycle=TaskLifecycle.PAUSED,
+        execution=ExecutionCondition.STOPPED,
+        binding=_binding(status=ExecutionCondition.STOPPED),
+    )
+
+    assert may_still_run(settled) is True
 
 
 def test_the_same_records_always_produce_the_same_findings() -> None:

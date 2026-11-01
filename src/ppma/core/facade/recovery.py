@@ -173,8 +173,8 @@ class Recovery:
         flight keeps running, its dispatch re-queued by ``resume_dispatches``.
 
         A final dispatch is not a stop (#1518): when the dispatch names a managed task whose
-        records still allow a running process — its task row, its binding, or an attempt for this
-        dispatch — the Worker is left ``running`` so mission recovery can report the disagreement
+        records still allow a running process — its task row, its binding, or any attempt the task
+        records — the Worker is left ``running`` so mission recovery can report the disagreement
         and inspect the attempt first (#2226 F1)."""
         found: list[tuple[str, str]] = []
         attempts: dict[str, list[MissionAttempt]] | None = None
@@ -192,10 +192,10 @@ class Recovery:
             dispatch = await self._state.get(space, records.dispatch_key(worker.running))
             if dispatch is not None and dispatch.value.get("status") in FINAL:
                 if attempts is None:
-                    attempts = await self._attempts_by_dispatch(space)
-                if await self._mission_may_still_run(
-                    space, dispatch.value, attempts.get(worker.running, ())
-                ):
+                    attempts = await self._attempts_by_task(space)
+                task_id = dispatch.value.get("mission_task_id")
+                by_task = attempts.get(task_id, ()) if isinstance(task_id, str) else ()
+                if await self._mission_may_still_run(space, dispatch.value, by_task):
                     logger.warning(
                         "recovery: dispatch %s is %s but its mission still records a possibly "
                         "live execution; leaving Worker %s's review to mission recovery (#1518)",
@@ -207,17 +207,21 @@ class Recovery:
                 found.append((key, worker.running))
         return found
 
-    async def _attempts_by_dispatch(self, space: str) -> dict[str, list[MissionAttempt]]:
-        """Every committed attempt, grouped by dispatch: read once per review scan (#2226 F1)."""
-        by_dispatch: dict[str, list[MissionAttempt]] = {}
+    async def _attempts_by_task(self, space: str) -> dict[str, list[MissionAttempt]]:
+        """Every committed attempt, grouped by task: read once per review scan (#2226 F1).
+
+        Grouped by task, not by dispatch, so a live attempt that names another dispatch — an
+        unbound one the check reports as a holding disagreement — still keeps its Worker's review.
+        """
+        by_task: dict[str, list[MissionAttempt]] = {}
         for record in await self._state.list(space, prefix=mission_keys.ATTEMPTS_PREFIX):
             try:
                 parsed = parse_mission_record(record.key, record.value)
             except ValueError:
                 continue
             if isinstance(parsed, MissionAttempt):
-                by_dispatch.setdefault(parsed.dispatch_id, []).append(parsed)
-        return by_dispatch
+                by_task.setdefault(parsed.task_id, []).append(parsed)
+        return by_task
 
     async def _mission_may_still_run(
         self, space: str, dispatch: Mapping[str, Any], attempts: Sequence[MissionAttempt]
@@ -226,12 +230,12 @@ class Recovery:
 
         A dispatch's final status is scheduling and review evidence, never a physical stop: a
         managed dispatch (one carrying ``mission_task_id``) is settled only when nothing the
-        mission recorded still allows a running process — the task row, its binding, or an
-        attempt for this dispatch (``consistency.may_still_run``). A task record that is missing
-        or unreadable is not read as absence — it keeps the Worker's review for mission recovery
-        to report and inspect (#1518, #2226 F1). A revoked task is the documented exception:
-        ``revoked`` with an unconfirmed stop is a legal pair (§11), and its retained attempts are
-        already the mission recovery path's business.
+        mission recorded still allows a running process — the task row, its binding (including a
+        bound attempt whose record is gone), or any attempt the task records
+        (``consistency.may_still_run``). A task record that is missing or unreadable is not read as
+        absence — it keeps the Worker's review for mission recovery to report and inspect (#1518,
+        #2226 F1). A revoked task is exempt only once nothing says a process runs: revocation ends
+        authorization, not execution (§11, #2226 F4).
         """
         task_id = dispatch.get("mission_task_id")
         if not isinstance(task_id, str) or not task_id:

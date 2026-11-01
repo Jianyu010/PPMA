@@ -488,7 +488,9 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     # (#2226 F2). The deadline reason wins where both apply, so the recorded cause stays specific.
     late = _late_starts(records, ended | set(blocked), cause=DEADLINE_REASON)
     for message_id, cause in _late_starts(
-        records, set(holds) - ended, cause=DISAGREEMENT_REASON
+        records,
+        {finding.task_id for finding in findings if finding.withholds_start} - ended,
+        cause=DISAGREEMENT_REASON,
     ).items():
         late.setdefault(message_id, cause)
     return _Plan(

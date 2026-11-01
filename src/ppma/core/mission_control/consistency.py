@@ -30,15 +30,16 @@ from ppma_contracts.dispatches import DispatchStatus
 
 __all__ = ["Inconsistency", "diagnose", "may_still_run"]
 
-_LIVE: Final[frozenset[ExecutionCondition]] = frozenset(
+_RUNNING: Final[frozenset[ExecutionCondition]] = frozenset(
     {
         ExecutionCondition.STARTING,
         ExecutionCondition.RUNNING,
         ExecutionCondition.WAITING,
-        ExecutionCondition.UNKNOWN,
     }
 )
-"""Conditions that may still name a running process; ``unknown`` counts as possibly live."""
+"""Conditions that name a process the records have not seen stop; ``unknown`` is not one."""
+
+_LIVE: Final[frozenset[ExecutionCondition]] = _RUNNING | {ExecutionCondition.UNKNOWN}
 
 _FINAL: Final[frozenset[DispatchStatus]] = frozenset(
     {DispatchStatus.COMPLETED, DispatchStatus.FAILED, DispatchStatus.CANCELLED}
@@ -60,6 +61,16 @@ class Inconsistency:
     holds: bool
     """Whether the disagreement may hide a live attempt: recovery keeps the task's locks and
     refuses to resume, end or settle it from the disagreement's own records."""
+
+    @property
+    def withholds_start(self) -> bool:
+        """Whether recovery also withholds an owed START/RESUME that names this task.
+
+        A holding disagreement and an attempt whose task record is missing both may hide a live
+        attempt, and neither may be started by a re-delivery — even though the orphan finding keeps
+        no lock, because there is no task record left to keep one for (#2226 F2, F5).
+        """
+        return self.holds or self.code == "attempt_task_missing"
 
 
 def diagnose(
@@ -123,20 +134,28 @@ def may_still_run(task: MissionTask | None, attempts: Iterable[MissionAttempt] =
 
     The one predicate recovery and the check share, so a Worker review and a consistency finding
     cannot disagree about liveness (#2226 F1). ``None`` for ``task`` means its record is missing
-    or unreadable, and absence is not evidence of a stop. A revoked task is the documented
-    exception (§11): its unconfirmed stop is a legal pair, and its retained attempts belong to the
-    inspection path. A fenced attempt is retained evidence of an older epoch (ADR-0044), not a
-    process that may still run.
+    or unreadable, and absence is not evidence of a stop — nor is a binding whose attempt record
+    was not handed in. A revoked task keeps the documented §11 exemption only while nothing says a
+    process runs: revocation ends authorization, not execution, so a start/running/waiting
+    execution or attempt still keeps the task's locks and the Worker's review (#2226 F4). A fenced
+    attempt is retained evidence of an older epoch (ADR-0044), not a process that may still run.
     """
     if task is None:
         return True
+    live = [attempt for attempt in attempts if attempt.live and not attempt.fenced]
+    if task.execution in _RUNNING or any(attempt.condition in _RUNNING for attempt in live):
+        return True
     if task.lifecycle is TaskLifecycle.REVOKED:
+        # Revoked with an unconfirmed stop is the documented legal pair (§11): only inspection is
+        # left, so recovery may settle the review once nothing above names a running process.
         return False
-    if task.execution in _LIVE:
+    if task.binding is not None and not any(
+        attempt.attempt_id == task.binding.attempt_id for attempt in attempts
+    ):
         return True
-    if task.binding is not None and task.binding.status in _LIVE:
+    if task.execution in _LIVE or (task.binding is not None and task.binding.status in _LIVE):
         return True
-    return any(attempt.live and not attempt.fenced for attempt in attempts)
+    return bool(live)
 
 
 def _live_task(task: MissionTask) -> bool:
@@ -302,17 +321,17 @@ def _check_workers(
             related[attempt.task_id].append(attempt)
         for task_id in sorted(related):
             task = tasks.get(task_id)
-            live = [
-                attempt
-                for attempt in related[task_id]
-                if attempt.live
-                and not attempt.fenced
-                and (task is None or task.lifecycle is not TaskLifecycle.REVOKED)
-            ]
+            live = [attempt for attempt in related[task_id] if _attempt_may_run(task, attempt)]
+            running = task is not None and task.execution in _RUNNING
             if live:
                 consequence = (
                     f"attempt {live[0].attempt_id} may still be live; inspect the attempt before "
                     "settling the Worker"
+                )
+            elif running and task is not None:
+                consequence = (
+                    f"the task's execution is {task.execution.value}; inspect it before settling "
+                    "the Worker"
                 )
             else:
                 consequence = "every recorded attempt already ended; its review is owed"
@@ -324,6 +343,19 @@ def _check_workers(
                         f"task {task_id}: worker {worker.key} is still running dispatch "
                         f"{worker.running}, which is {closing}; {consequence}"
                     ),
-                    holds=bool(live) and task is not None,
+                    holds=(bool(live) or running) and task is not None,
                 )
             )
+
+
+def _attempt_may_run(task: MissionTask | None, attempt: MissionAttempt) -> bool:
+    """Whether one attempt may still be a running process for its (possibly absent) task.
+
+    A revoked task's attempt is evidence only while it names a start/running/waiting condition;
+    its retained ``unknown`` end is the §11 exemption, not a process to wait for (#2226 F4).
+    """
+    if not attempt.live or attempt.fenced:
+        return False
+    if task is None or task.lifecycle is not TaskLifecycle.REVOKED:
+        return True
+    return attempt.condition in _RUNNING

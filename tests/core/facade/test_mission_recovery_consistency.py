@@ -458,6 +458,143 @@ async def test_a_restart_reports_an_attempt_whose_task_record_is_gone(tmp_path: 
 
 
 @pytest.mark.anyio
+async def test_a_settled_task_whose_bound_attempt_is_gone_keeps_its_worker_review(
+    tmp_path: Path,
+) -> None:
+    """#2226 F1: the binding names an attempt nothing records; absence is not a stop."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-restart-bound-missing")
+    dispatch_id = _uid("dispatch-attempt-restart-bound-missing")
+    worker = _worker(dispatch_id)
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.PAUSED,
+                execution=ExecutionCondition.STOPPED,
+                binding=_binding(
+                    "attempt-restart-bound-missing", status=ExecutionCondition.STOPPED
+                ),
+            ).model_copy(update={"worker_key": WORK}),
+        ],
+        {
+            "dispatches/" + dispatch_id: {
+                "status": DispatchStatus.COMPLETED.value,
+                "mission_task_id": task_id,
+            },
+            worker_record_key(worker.key): worker.model_dump(mode="json"),
+        },
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "binding_attempt_missing")
+
+        owed = await Recovery(
+            Committer(ledger, state, clock=lambda: NOW), state, ledger
+        ).owed_worker_reviews(SPACE)
+        assert owed == [], "the missing attempt keeps the Worker's review for inspection"
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_a_revoked_task_whose_execution_may_still_run_keeps_its_worker_review(
+    tmp_path: Path,
+) -> None:
+    """#2226 F4: revocation ends authorization, not execution; the review waits for the stop."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-restart-revoked-running")
+    attempt = _attempt("attempt-restart-revoked-running", task_id, ExecutionCondition.RUNNING)
+    worker = _worker(attempt.dispatch_id)
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                task_id,
+                lifecycle=TaskLifecycle.REVOKED,
+                execution=ExecutionCondition.RUNNING,
+                binding=_binding("attempt-restart-revoked-running"),
+            ).model_copy(update={"worker_key": WORK}),
+            attempt,
+        ],
+        {
+            "dispatches/" + attempt.dispatch_id: {
+                "status": DispatchStatus.COMPLETED.value,
+                "mission_task_id": task_id,
+            },
+            worker_record_key(worker.key): worker.model_dump(mode="json"),
+        },
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "stale_worker"), "the survey reports the disagreement"
+
+        owed = await Recovery(
+            Committer(ledger, state, clock=lambda: NOW), state, ledger
+        ).owed_worker_reviews(SPACE)
+        assert owed == [], "a revoked task whose execution still runs keeps its Worker review"
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_an_orphan_live_attempt_withholds_its_owed_start(tmp_path: Path) -> None:
+    """#2226 F5: a start is never delivered for a task whose readable record is gone."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-orphan-start")
+    orphan = _attempt("attempt-orphan-start", task_id, ExecutionCondition.RUNNING)
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            orphan,
+            _control("control-orphan-start", "message-orphan-start", task_id=task_id),
+            _outbox(
+                "message-orphan-start",
+                task_id=task_id,
+                control_id="control-orphan-start",
+                state=OutboxState.SENT,
+                sent_at=NOW - timedelta(seconds=5),
+            ),
+        ],
+        {
+            "dispatches/" + orphan.dispatch_id: {
+                "status": DispatchStatus.COMPLETED.value,
+                "mission_task_id": task_id,
+            }
+        },
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        assert _inconsistent(survey, "attempt_task_missing")
+        assert survey.owed == (), "no start is delivered for a task only an orphan attempt names"
+
+        await recovery.resume(SPACE)
+
+        stored = await state.get(SPACE, keys.outbox_key("message-orphan-start"))
+        assert stored is not None
+        assert stored.value["state"] == OutboxState.BLOCKED.value
+        assert stored.value["blocked_cause"] == mission_recovery.DISAGREEMENT_REASON
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
 async def test_a_settled_dispatch_still_hands_its_worker_review_over(tmp_path: Path) -> None:
     """The guard is the attempt's liveness, not its dispatch: an ended attempt still settles."""
     path = tmp_path / "ppma.sqlite"

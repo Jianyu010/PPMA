@@ -863,7 +863,10 @@ enforces are:
   `cancelled`) beside a possibly live attempt is reported as a disagreement. Recovery does not end
   the task, does not release its locks and does not settle its Worker from that dispatch status;
   the attempt is inspected first. `Recovery.owed_worker_reviews` asks the same predicate the check
-  uses, over the task row, its binding and the attempts that name the dispatch.
+  uses (`consistency.may_still_run`), over the task row, its binding (including a bound attempt
+  whose record is gone) and every attempt the task records. Revocation ends authorization, not
+  execution: a revoked task keeps its Worker's review while its execution or an unfenced attempt
+  names `starting`/`running`/`waiting`, and is exempt only once nothing says a process runs (§11).
 - **A Worker's `running` is a review claim.** It names the dispatch under review, not a live
   process. A Worker still running a dispatch its mission closed has a review owed; while the
   linked attempt may be live, `Recovery.owed_worker_reviews` leaves it to mission recovery instead
@@ -874,10 +877,11 @@ enforces are:
   record is missing or unreadable is reported (`attempt_task_missing`) instead of being dropped.
 
 A disagreement that may hide a live attempt (`holds`) keeps the task, its locks, its budget and its
-routes where they are: recovery refuses to resume or end it, withholds any owed START/RESUME for
-it, states the reason in `MissionSurvey.held`, and names what to inspect in
-`MissionSurvey.inconsistent`. Recovery never invents a stop, a liveness time or a reconcile result
-from a record set that contradicts itself.
+routes where they are: recovery refuses to resume or end it, states the reason in
+`MissionSurvey.held`, and names what to inspect in `MissionSurvey.inconsistent`. Any disagreement
+that could hide a live attempt — a holding one, or an attempt whose task record is missing — also
+withholds that task's owed START/RESUME, so a re-delivery cannot start it. Recovery never invents a
+stop, a liveness time or a reconcile result from a record set that contradicts itself.
 
 ### Storage — `src/ppma/storage/` (Built)
 
