@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
@@ -306,3 +307,40 @@ def test_previous_tuesday_candidate_is_stale_even_with_green_matrix() -> None:
     )
     assert decision["state"] == "BLOCKED"
     assert decision["ref"] is None
+
+
+def test_checkpoint_obligation_never_uses_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbid_network(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("network access forbidden in checkpoint tests")
+
+    monkeypatch.setattr(socket.socket, "connect", forbid_network)
+    report = matrix.Report(
+        SHA,
+        "r1",
+        "b" * 64,
+        "PASS",
+        "complete",
+        rows=(matrix.RowResult("windows-desktop", True, "PASS", "verified"),),
+    )
+    assert ci_release_report.checkpoint_obligation(
+        BIWEEKLY, "PASS", report, observed_on=date(2026, 11, 5)
+    )["state"] == "AWAITING_TRUSTED_OBSERVER"
+    assert ci_release_report.checkpoint_obligation(None, "BLOCKED", None)["state"] == "BLOCKED"
+
+
+def test_unexpected_release_api_failure_cannot_claim_not_due(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "Jianyu010/PPMA")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-offline-token")
+    monkeypatch.setattr(
+        ci_release_report,
+        "GitHub",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("offline simulated failure")),
+    )
+    out = tmp_path / "release-report.json"
+    assert ci_release_report.main(["--out", str(out)]) == 0
+    document = json.loads(out.read_text(encoding="utf-8"))
+    assert document["verdict"]["state"] == "BLOCKED"
+    assert document["biweekly_weekly_checkpoint"]["state"] == "BLOCKED"
+    assert document["release_allowed"] is False
