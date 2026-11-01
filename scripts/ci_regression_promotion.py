@@ -240,9 +240,7 @@ def assess_complete_cadence(
             for name in _COUNTERS:
                 if name not in metrics:
                     continue
-                if name != "cost_usd" and (
-                    type(metrics[name]) is not int or metrics[name] < 0
-                ):
+                if name != "cost_usd" and (type(metrics[name]) is not int or metrics[name] < 0):
                     raise ValueError("invalid_measurement")
                 if not _same_total(name, metrics[name], observed["totals"][name]):
                     raise ValueError("retry_cost_omitted")
