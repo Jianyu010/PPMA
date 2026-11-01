@@ -572,6 +572,18 @@ class OutboundDelivery:
             self._recent[space] = (time.monotonic() + 30, epoch, tuple(records))
         return records
 
+    async def committed(self, space: str, delivery_id: str) -> DeliveryRecord | None:
+        """The record as stored now, deliberately bypassing the Feed's cache (#2232 review F5).
+
+        A caller that acts on a delivery — offering it to the owner, deciding whether it still
+        waits — cannot use ``recent()``, because a snapshot can be read before a promotion
+        commits and still be held when the promotion is done and its lock released.
+        """
+        stored = await self._state.get(space, delivery_key(delivery_id))
+        if stored is None:
+            return None
+        return parse_delivery_record(stored.key, stored.value)
+
     def activating(self, record: DeliveryRecord) -> bool:
         """Whether this process is activating ``record`` right now (#2232 review F3).
 

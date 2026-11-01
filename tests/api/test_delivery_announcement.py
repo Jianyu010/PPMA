@@ -263,6 +263,31 @@ async def test_a_publication_being_activated_is_not_announced(tmp_path: Path) ->
 
 
 @pytest.mark.anyio
+async def test_a_snapshot_read_before_the_activation_is_rechecked(tmp_path: Path) -> None:
+    # Review F5: `recent()` hands back a snapshot taken before a promotion committed — its cache
+    # is popped only by the service's own commits — so `waiting()` confirms each candidate
+    # against the stored record before calling it a request for the owner.
+    built = build_runtime(tmp_path, clock=Clock())
+    outbound = OutboundDelivery(
+        built.state,
+        InMemoryFileStore(),
+        Committer(built.state),
+        {"github": DraftTarget()},
+        clock=Clock(),
+    )
+    built.runtime.outbound = outbound
+    delivery = "01K8Z3Q4R5S6T7V8W9X0Y1Z2A4"
+    await seed(built.state, delivered(delivery, promotion=PromotionState.PENDING))
+    waiting = Inbox(built.core, built.runtime, built.views).deliveries.waiting
+
+    (original,) = await outbound.recent(LOCAL_SPACE)
+    assert original.promotion is PromotionState.PENDING, "the snapshot a poll would still hold"
+    await seed(built.state, delivered(delivery, promotion=PromotionState.PROMOTED))
+
+    assert await waiting(LOCAL_SPACE) == [], "settled between the snapshot and the answer"
+
+
+@pytest.mark.anyio
 async def test_the_poll_announces_it_until_the_owner_acts(tmp_path: Path) -> None:
     # End to end through the route with a real delivery record: the surface that holds deliveries
     # reports the one that waits, and the Core's own budget decides whether it is announced.
