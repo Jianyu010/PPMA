@@ -31,17 +31,24 @@ def _digest(refs: Mapping[str, str]) -> str:
 # GitHub's matching-refs endpoint does not expose a reliable pagination contract.
 # The REST tags listing does; a full final page is NOT proof of completeness.
 _PAGE_SIZE = 100
-_MAX_PAGES = 100  # explicit fail-closed bound, not a silently truncated snapshot
+_MAX_PAGES = 100  # at most 100 data pages; page 101 must be empty
 
 
 def _scan_tags(gh: Any) -> tuple[dict[str, str], dict[str, str]]:
     """Read every page, refusing duplicates, malformed entries or a hard page cap."""
     all_tags: dict[str, str] = {}
+    ppma_tags: dict[str, str] = {}
     stable: dict[str, str] = {}
-    for page in range(1, _MAX_PAGES + 1):
+    # A short page may be caused by a server-side per_page clamp. Require an
+    # explicit empty page, including page MAX_PAGES + 1 at the exact boundary.
+    for page in range(1, _MAX_PAGES + 2):
         items = gh.call("GET", f"/tags?per_page={_PAGE_SIZE}&page={page}")
         if not isinstance(items, list) or len(items) > _PAGE_SIZE:
             raise ValueError("invalid tag page")
+        if not items:
+            return stable, ppma_tags
+        if page > _MAX_PAGES:
+            raise ValueError("tag listing exceeded explicit page cap")
         for item in items:
             if not isinstance(item, Mapping):
                 raise ValueError("invalid tag")
@@ -58,13 +65,12 @@ def _scan_tags(gh: Any) -> tuple[dict[str, str], dict[str, str]]:
                 raise ValueError("invalid or duplicate tag")
             all_tags[name] = commit
             if name.startswith("ppma-v"):
+                ppma_tags[name] = commit
                 match = _TAG.fullmatch(name)
                 if match is None:
                     raise ValueError("invalid PPMA version tag")
                 if match.group(3) == "0":
                     stable[f"refs/tags/{name}"] = commit
-        if len(items) < _PAGE_SIZE:
-            return stable, all_tags
     raise ValueError("tag listing exceeded explicit page cap")
 
 
@@ -94,9 +100,9 @@ def inventory(gh: Any, *, run_id: int, attempt: int, sha: str) -> dict[str, Any]
     try:
         # Two complete scans detect page shifts and ref drift during collection.
         # They do not turn the REST listing into an atomic snapshot.
-        stable, all_tags = _scan_tags(gh)
-        stable_again, all_tags_again = _scan_tags(gh)
-        if stable != stable_again or all_tags != all_tags_again:
+        stable, ppma_tags = _scan_tags(gh)
+        stable_again, ppma_tags_again = _scan_tags(gh)
+        if stable != stable_again or ppma_tags != ppma_tags_again:
             raise ValueError("tag namespace changed during observation")
         result.update(
             state="OBSERVED", reason="read-only namespace observation", stable_refs=stable
