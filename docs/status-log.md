@@ -4346,6 +4346,17 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   codes and reject non-integer `Last-Event-ID` on `/v0/spaces/{space}/stream` as 422
   `validation_error`. #807 hardens JiuwenSwarm streamed replies/tool-denial evidence; #1521 makes
   Obsidian writes opt-in.
+- 2026-10-26 — **Since the last nightly** (40 changes, in `docs/status-log.md`): Missions now uses
+  the real #1030 Core/Host peer and default execution reaches Core review, with fenced-epoch revoke
+  reconciliation (#1152) and executable cadence cases (#1477); PPMA_MISSIONS stays off. Weekly
+  advances: #1291 adds `tests/scenarios distill|check|index` and manual `case.md`; #1508 makes D9
+  invariants fail closed; #1284 adds `weekly-proof.yml` and independent fake observations. Scenario
+  docs and schema are aligned and reject malformed predicates/keys (#1487, #1506, #1543). Obsidian
+  writes require restarting `ppma-obsidian --vault PATH --allow-writes` and return
+  `verified_on_disk` receipts (#1541). GitHub source browsing (#1536), the OpenCode review preflight
+  (#805/#1529), nightly watchdog single-write/duplicate alarms (#1312), tag-only re-runs (#1316),
+  execution-policy effect thresholds (#1102), and Windows `install.ps1` build version (#1315) also
+  landed. Read-only workflow runners are restored (#689/#1299/#988).
 - 2026-10-27 — **What is now true (#1287)**: portable regression-metric readers and writers reject symlinked `records/` and `resets/` directories as well as linked history roots; deterministic zero-network tests exercise case/scenario comparison, history loading, ingestion and audited reset. This closes the path-consistency gap reported as OpenCode F1 on #1656, subject to remote CI and review; it does not supply real cross-run baselines or authorize performance release gates.
 - 2026-10-27 — **Removal-marker accounting counts each dead line once (#1393)**: a departed
   entry's line that lives in the changes log is no longer counted again as dead (only its old base
@@ -7392,6 +7403,7 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   no merge and spends no model call; an API failure reports `BLOCKED` rather than an empty week.
   The nightly lane stays unwired until the #1286 migration lands, so this PR activates no cadence
   gate and no paid run.
+- 2026-10-30 — **Missions execution smoke test**: PPMA produced this note through a mission.
 - 2026-10-31 — **The live moved-reminder Friday assertion is anchored before the second request and accepts both Friday readings (#2154)**: `test_a_moved_reminder_follows_the_commitment` formerly computed the expected date after inference and settle loops, which could cross local midnight. It now reads PPMA's timezone before the conversation, captures the speaking day immediately before the move request, and accepts today or next Friday only when that request is made on a Friday. The original Saturday reminder is not accepted as a move. The previous 2026-10-30 Weekly run (41021263989) failed on the old Friday assertion. This change has not yet been validated by a fresh physical `make live` run; remote PR CI and latest-HEAD OpenCode must re-evaluate it before normal Gate Queue merge.
 - 2026-10-31 — **What is now true (#2155)**: The read-only Weekly proof observer no longer fails red when it validly observes a FAIL/BLOCKED source lane: `ci_weekly_proof.main()` returns zero after publishing a valid FAIL/BLOCKED observation, so the verdict lives in `proof.json` rather than duplicating the source failure into a `Workflow failed outside a PR` issue. The verify step has no `continue-on-error`: unexpected verifier crashes and caught API, listing or ZIP-parse failures still fail the job, while the fallback replaces any untrusted receipt with BLOCKED for audit without masking the red verifier job. The private observer-error marker is removed before publishing the receipt; a valid negative source verdict remains a completed observation.
 - 2026-10-31 — **A mission artifact is found by its file name, not only its workspace path
@@ -7726,3 +7738,151 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   even when a case passes 2/3 repeats, without changing its BLOCKED verdict;
   the Weekly summary reports bounded wall/CPU seconds for each failed scenario, not raw installer logs.
   Environmental timeout classification remains an owner decision; no checkpoint or release gate changed.
+- 2026-11-01 — **#2054 ledger and token completeness follow-up**: the read-only complete-cadence consumer now requires a separate independently authenticated physical-attempt ledger verifier, refuses self-asserted retry completeness, and BLOCKs sharp (>20%) input/output token drops with explicit redacted completeness warnings; synthetic offline negatives cover omitted retries, token boundaries and verifier failures; verifier exceptions now report the fixed `unverified_physical_ledger` reason without leaking exception details. No production verifier, policy activation, release authorization or physical E2E is claimed.
+
+- 2026-11-01 — **OpenCode F2/F3 follow-up (candidate, pending remote CI)**: provenance authenticator exceptions now return the redacted `unverified_provenance` reason, and previously detected token completeness warnings survive a later required-case refusal. Added synthetic tests for candidate/reference authenticator outages and a multi-case warning-then-error path. Neither result authorizes promotion or proves cross-runner physical evidence.
+- 2026-11-01 — **#2054 report-only performance consumer now accepts optional measured cases without hiding missing required cases, and stabilizes 5%/20% threshold boundaries**: PR #2221 adds nine zero-network test cases for subset selection and lower/higher metric boundaries. This is candidate code pending remote `make check` and OpenCode review, not authenticated physical evidence or release authorization; `promotion_authorized` remains false (#1287).
+- 2026-11-01 — **#2054 has a read-only complete-cadence performance decision**: synthetic offline
+  tests cover authenticated-source requirements, exact candidate identity, three-repeat physical
+  cost accounting (including integer counters and pinned measurement sources), pinned best-verified limits and fail-closed refusals. It never authorizes a
+  tag/checkpoint/release; trusted #2052/#2053 inputs and #2061 physical E2E remain missing.
+
+- 2026-11-01 — OpenCode F1 HIGH follow-up: mandatory eight-key pin validation now rejects
+  a manifest and evidence that omit the same model/source/fixture field; independently
+  confirmed references cannot reuse the candidate run or artifact. Added 11 offline
+  refusal cases. OpenCode F2–F5 remain explicitly pending, not accepted fixes;
+  trusted physical-ledger authentication and genuine cross-runner proof are absent.
+- 2026-11-01 — **Biweekly rollback obligation is visible, not authorized (#1284)**: The report-only release-matrix artifact now distinguishes a missing/failed same-SHA physical/manual verdict from a fully evidenced candidate still awaiting a separate trusted post-signoff observer to create `weekly-YYYY-MM-DD`. No release gate, tag, ref or checkpoint writer is enabled by this report.
+- 2026-11-01 — **Complete-cadence token pairs fail closed (#1287, #2054)**: the report-only performance consumer refuses missing candidate or best-reference input/output token metrics (including both omitted), so token-truncation checks cannot be bypassed by dropping the pair; six synthetic refusal cases and the evidence contract document this, without changing release authorization or physical acceptance.
+- 2026-11-01 — **The Feed shows a withheld publication and activates it in one click (#2223)**:
+  a delivery record in `promotion: pending` is listed as a card that waits for the owner — in the
+  "Needs you" section, with its target and an **Activate** button — instead of a delivered notice
+  reading "Publishing…" (ADR-0053). The item carries its own `delivery_id`, `target`, `promotion`
+  and `promotion_kind`, so the page activates exactly the record it names through the owner route
+  `POST /_local/deliveries/{id}/promote`, never a second door, and one click sends one request.
+  A refusal says why (`Not activated: …`) and stays retryable; a settled record returns to an
+  ordinary delivered card with the pull-request link, and a failed activation shows its reason
+  instead of hiding behind the URL. A waiting activation cannot be dismissed before it is decided,
+  because the inbox only clears `delivered` notices (`_shown_dismissed`).
+- 2026-11-01 — **A withheld publication is activated from the command line (#2229)**: `ppma
+  deliveries` lists this install's deliveries newest first — id, standing (`pending`, `promoted`,
+  `failed`, `skipped`, or the delivery's own state when nothing was withheld), target and title —
+  and closes with how many wait and the command that activates one; `ppma promote <delivery>`
+  sends the owner route `POST /_local/deliveries/{id}/promote` once and prints the URL that is
+  now active, reporting a target's refusal with its reason and exiting 1. Both go through
+  `api/owner_client.OwnerClient`, a client of the running server's owner routes that never routes
+  a loopback request through an environment proxy, refuses to send the owner token in the clear
+  to anything but this machine's loopback (a remote `--server` must be `https`), tells a slow
+  server apart from an absent one, folds control characters out of every title and target it
+  prints, and parses every answer into `core.delivery.DeliveryRecord`, so version skew is
+  reported rather than half-shown; the owner token comes from `PPMA_OWNER_TOKEN` or
+  `~/.config/ppma/setup-token`, never an argument, and `--server`, `--space`, `--timeout` and
+  `--json` cover scripting. Activation stays the server's job — it owns the data directory and
+  the wired target adapters (ADR-0053).
+- 2026-11-01 — **Physical metric reconciliation rejects hidden retry usage (#1287, #2054)**:
+  the report-only consumer compares integer calls and tokens exactly, and USD totals with only
+  an attempt-count-bounded (minimum 1e-12) absolute float64 roundoff allowance,
+  using `math.fsum` over at most 200 paid attempts. Offline cases reject one-unit
+  and micro-USD omissions while accepting legitimate 100-attempt float summation;
+  malformed projected or declared counters report `invalid_measurement`. Independent provenance, real run.json cohorts and
+  release activation remain unverified and BLOCKED.
+- 2026-11-01 — **A live, SHA-bound trace of the reviewed mission publication path (#2003)**: the
+  owner's issue #2106 (claimed by PPMA, `status/claimed`) asked for a missions-execution smoke
+  test; the Commander dispatched mission `01M68EXB4ESBMQTM4387J0QNXF` (claude-code, GLM-5.3),
+  which finished on 2026-10-31 at 07:57:24Z with one retained commit on branch
+  `docs/missions-execution-smoke-2106`. The Commander then proposed publication as
+  `inbox.deliver_mission` command `01M68FF4KC7C7EHSMQV5KAX5Q9` under decision
+  `01M68FF4KCY5J4GT0EDYP6XAJ7`; the owner confirmed the Feed card, and delivery
+  `01M68EXB4EKJG30CXXJW60Y4NR` recorded `requested_via: feed_confirmation` with that command and
+  decision, publishing PR #2188 at commit `844c2a8ba06db9b06da3d23521f365874fa1e2ed` from the
+  mission patch digest `108d6404…` (one file, one insertion). The Commander's
+  `code.ready_for_review` command `01M68FK7F57TA4MEEDXDYSR7X2` bound `expected_head` to that SHA
+  and ran only through the owner's in-app confirmation: its `command.outcome`
+  `01M68FKPD7ATAD12G0000001NK`, recorded by the `code` app 15 s later at 08:00:55Z, carries
+  `path: "asked"`, and the command's calibration label says `path: "asked"` too. No separate
+  confirmation command id exists: the answer is recorded on that outcome. It read GitHub back as
+  non-draft; `check` passed on that head, and `hygiene` passed once the owner added the missing
+  `Part of #2106` link, which no connector tool can edit. The gate then went green on that head
+  and the Tier 4 merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`) merged the PR at
+  11:18:43Z (`5b907229`) as repository actor `Jianyu010`, outside PPMA's own runtime, putting the
+  mission's note on main. This is the live trace ADR-0051's verification boundary asked for;
+  the PR-metadata gap it exposed stays open as #2237.
+- 2026-11-01 — **A mission's wall clock is a setting, and difficulty sizes it (#2239)**: every
+  mission used to get 600 s from a constructor default the bootstrap never passed, so nothing —
+  environment, `desktop.json`, CLI — could change it, and two consecutive dispatches died on that
+  exact bound mid-work. `PPMA_MISSION_SECONDS` (and `desktop.json`'s `mission_seconds`, passed as
+  the same variable) now reaches `Budget.max_wall_seconds` through `wire_core`, and the Core's
+  difficulty reading sizes it: `easy` and `medium` keep the configured budget, `hard` gets twice
+  it, and a nearer deadline still bounds either. The missing-difficulty fallback stays `medium`,
+  so the unchanged default path is still 600 s for anything the Core does not judge hard. The
+  desktop reads a blank `PPMA_MISSION_CODE`, `PPMA_MISSION_SECONDS` or `PPMA_MISSION_REPOS` as
+  unset in every spelling it copies to the sidecar, so a saved setting applies instead of a blank
+  the backend would refuse. What a
+  timed-out attempt completed is still reported only as a content-free diagnostic; that stays
+  open in #2240.
+- 2026-11-01 — **Recovery refuses to end, resume or settle a mission whose linked records
+  disagree (#1518)**: `core.mission_control.consistency.diagnose` is a model-free check over the
+  exact mission records `MissionRecovery` reads — tasks, attempts, and the dispatch statuses and
+  live Worker records those name. It enforces the linking invariants now documented in
+  ARCHITECTURE.md's managed-work authority section: a binding must name an attempt that exists,
+  belongs to the same task, names the binding's dispatch and agrees with the attempt condition and
+  the task execution; a possibly live execution or unfenced attempt must be the current binding; a
+  final dispatch beside a possibly live attempt is a disagreement, never a stop; and a Worker still
+  `running` a closed dispatch has an owed review. Findings that may hide a live attempt keep the
+  task, its locks, its budget and its routes in place, appear in `MissionSurvey.held`, and are
+  reported for inspection in the new `MissionSurvey.inconsistent`; `Recovery.owed_worker_reviews`
+  no longer settles such a Worker. ADR-0054 records the companion decision that `MissionTask` owns
+  mission status while `DispatchStatus` stays the dispatch's own, with no record migration. Offline
+  SQLite restart regressions cover a missing and a mismatched binding, a stale `Worker.running`, and
+  a terminal dispatch with a possibly live attempt. The review rounds (#2226 F1–F10) then made the
+  Worker guard read every attempt the task records through one predicate shared with the check
+  (including a bound attempt whose record is gone, a revoked task whose execution, binding or attempt
+  has not stopped, a task whose own dispatch record cannot be read, and a one-shot iterable read
+  once), withheld a held, orphaned or unreadably-dispatched task's owed START/RESUME with its own
+  recorded cause — exempting only the intent whose own delivery explains the missing record — and
+  reported attempts whose task record is missing or unreadable as `attempt_task_missing`. A
+  `stale_worker` finding now asks that same predicate over everything the task records, so it never
+  calls a Worker's review merely owed while recovery keeps it running. The fifth round (#2226
+  F11–F14) then kept the missing-dispatch exemption away from a task that still holds, re-armed a
+  start a previous restart blocked for disagreeing records once nothing withholds it any more
+  (a deadline refusal stays), reported a final dispatch beside a revoked task's own live attempt —
+  §11 exempts the binding rule, not a dispatch record that denies the liveness — and found a
+  Worker's owed review through the dispatch record's own `mission_task_id` when no attempt read
+  still names that dispatch. The sixth round (#2226 F15, F16) then stopped reading the dispatch
+  records no finding can consult — a fenced attempt's and a binding-only one — so recovery's cost
+  no longer grows with retained history, and read live Workers by their own records, so a Worker
+  still `running` a closed dispatch whose task record is missing or unreadable is reported in
+  `MissionSurvey.inconsistent` instead of only logged.
+- 2026-11-01 — **The activation policy is a saved setting and can name one target (#2227)**:
+  `PPMA_DELIVERY_PROMOTION` alone no longer decides what PPMA activates by itself. The owner can
+  save `~/.config/ppma/promotion.json` — beside `engines.json`,
+  `{"schema_version": 1, "promotion": {"github": "ask", "github://owner/repo": "auto"}}` — so the
+  policy survives a different shell, a desktop launch or a service, and one repository can
+  activate on its own while the rest of its scheme keeps asking (ADR-0053 §2). A selector is a
+  scheme or a whole target; `common/delivery.PromotionRules` folds it exactly like the record's
+  target (`github://Owner/Repo` is `github://owner/repo`, a mail path keeps its case and a base
+  query its query), lets the target's rule win over its scheme's, and asks when nothing names the
+  target. The environment still overrides the file for the same selector, so an operator's act
+  for one run is not silently defeated by a saved setting, while a per-target rule still beats it.
+  A malformed file, an unknown policy, a selector that is neither a scheme nor a target, another
+  schema version and two rules that fold into one each fail before the server serves, naming the
+  file; a missing file means nothing is configured and every target asks, exactly as before.
+- 2026-11-01 — **An app:* intake filter is refused when the app's manifest declares only standard or user.* event types (#1157)**: previously holds_nothing returned False when declared types contained only standard or user.* types (such as user.request) because no filterable types were identified, causing app:* to install despite holding nothing. holds_nothing now treats a non-empty manifest with no filterable event types as holding nothing and refuses installation with a specific reason, while an app without a manifest continues to install.
+- 2026-11-01 — **Release stable-ref audit is now report-only and run-bound (#1284)**: `release-ppma.yml` snapshots canonical stable `ppma-vX.Y.0` refs before publish and compares them after publish, retaining a redacted SHA-256 inventory, exact run/attempt/SHA and added/moved refs as an Artifact. Missing/malformed inventories block the observation, and a failed publish with zero observed additions never claims a verified failing candidate or release authorization; existing #527 gates and tags are unchanged.
+- 2026-11-01 — **Stable release-ref audits handle growing Nightly history (#1284)**: read-only release evidence now enumerates all GitHub tag pages, double-scans for drift, and refuses duplicate/malformed/capped inventories instead of permanently blocking at 1000 Nightly tags. This does not authorize a release or prove a failing candidate; physical #527 evidence remains required.
+- 2026-11-01 — **A publication that waits for the owner is announced (#2232)**: the desktop's
+  release timer used to read stored commands only, so a card the Feed already showed — a
+  publication the target withheld, or one PPMA could not activate — could sit there forever
+  without ever becoming a banner. `Core.release_interruptions` now takes an optional `needs`
+  source: a callable from a space to the items that ask the owner for something and are not
+  commands. The composition point supplies it (`api/inbox_delivery.InboxDelivery.waiting` reports
+  deliveries whose promotion is `pending` or `failed`), so the Core still knows nothing about a
+  delivery store, and the Core keeps the budget: quiet hours, the daily cap per proactivity level
+  and one durable reservation per id apply to these items exactly as they do to questions. A
+  source that raises, or one this install does not have, releases exactly what it released before.
+  A waiting item is a candidate only while it asks — activation makes it `promoted` and it stops
+  arriving — and it carries its own `expires_at` when it has one, because a publication waiting on
+  a person does not expire the way a question does. On the desktop side `announceable()` no longer
+  drops a `pending` notification outright: a card carrying `promotion: "pending"` is announced,
+  because the next move is the owner's activation and a banner is how they learn that (ADR-0053).
+- 2026-11-01 — **Weekly Electron checksum prefetch can retry through the official GitHub API (#1284, #1922)**: when the direct upstream release-asset host times out, the Cadence lane uses a bounded `gh release download` for the same upstream `SHASUMS256.txt`; the Electron binary mirror is never a checksum trust source. Offline shell tests cover primary success, fallback, both-source failure and malformed checksum. This changes no promotion, tag, release or gate decision; a real Weekly PASS is still required.

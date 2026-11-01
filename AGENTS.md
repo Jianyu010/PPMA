@@ -30,6 +30,20 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-11-01 — **Since the last nightly** (18 changes, in `docs/status-log.md`): #2054's report-only
+  complete-cadence consumer fails closed on missing candidate/best-reference token pairs,
+  self-asserted retries, hidden retry usage and sharp token drops, requiring an independently
+  authenticated physical-attempt ledger; synthetic tests cover boundaries, though no production
+  verifier or release authorization exists. #2223/#2229 let the Feed and `ppma deliveries`/`ppma
+  promote <delivery>` activate withheld publications through `POST /_local/deliveries/{id}/promote`.
+  #2227 saves per-target promotion policy in `~/.config/ppma/promotion.json`. #2239 makes mission
+  wall time configurable via `PPMA_MISSION_SECONDS`/`mission_seconds`, with `hard` doubled. #1518
+  adds `core.mission_control.consistency.diagnose` and refuses recovery on inconsistent records.
+  #1284 makes stable-ref audits report-only and run-bound; #1157 refuses `app:*` intake when a
+  manifest has no filterable event types. SHA-bound mission trace merged PR #2188, exposing #2237.
+  OpenCode F1 pin validation rejects manifest/evidence omitting the same model/source/fixture field;
+  F2–F5 pending.
+
 - 2026-10-31 — **Since the last nightly** (12 changes, in `docs/status-log.md`): Delivery targets
   can now withhold activation and promote via PromotableDelivery.promote, PPMA_DELIVERY_PROMOTION,
   or POST /_local/deliveries/{id}/promote; promotion is idempotent and failures leave delivery
@@ -140,18 +154,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   confirmations (#1607); `/v0/spaces/{space}/stream` returns 422 for over-long `Last-Event-ID` and
   preserves error headers (#1500, #1501). Internal profiling writes bounded
   `<data_dir>/logs/profile.jsonl` behind owner-only `/_local/profiling` (#1530).
-
-- 2026-10-26 — **Since the last nightly** (40 changes, in `docs/status-log.md`): Missions now uses
-  the real #1030 Core/Host peer and default execution reaches Core review, with fenced-epoch revoke
-  reconciliation (#1152) and executable cadence cases (#1477); PPMA_MISSIONS stays off. Weekly
-  advances: #1291 adds `tests/scenarios distill|check|index` and manual `case.md`; #1508 makes D9
-  invariants fail closed; #1284 adds `weekly-proof.yml` and independent fake observations. Scenario
-  docs and schema are aligned and reject malformed predicates/keys (#1487, #1506, #1543). Obsidian
-  writes require restarting `ppma-obsidian --vault PATH --allow-writes` and return
-  `verified_on_disk` receipts (#1541). GitHub source browsing (#1536), the OpenCode review preflight
-  (#805/#1529), nightly watchdog single-write/duplicate alarms (#1312), tag-only re-runs (#1316),
-  execution-policy effect thresholds (#1102), and Windows `install.ps1` build version (#1315) also
-  landed. Read-only workflow runners are restored (#689/#1299/#988).
 
 ## 3. Read before working
 

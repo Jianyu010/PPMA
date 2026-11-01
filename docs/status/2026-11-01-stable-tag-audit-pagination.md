@@ -1,1 +1,0 @@
-- 2026-11-01 — **Stable release-ref audits handle growing Nightly history (#1284)**: read-only release evidence now enumerates all GitHub tag pages, double-scans for drift, and refuses duplicate/malformed/capped inventories instead of permanently blocking at 1000 Nightly tags. This does not authorize a release or prove a failing candidate; physical #527 evidence remains required.
