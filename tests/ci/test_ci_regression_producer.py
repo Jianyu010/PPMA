@@ -191,7 +191,12 @@ def test_physical_retry_cannot_be_silently_dropped_from_green_baseline(
     # A fourth physical attempt spends usage even when its repeat is not a
     # fourth statistical sample. The current envelope has no authenticated
     # retry-inclusive ledger, so publishing the three planned rows is unsafe.
-    attempts = [attempt(1), attempt(2), attempt(3), attempt(3, retry=1, verdict=retry_verdict)]
+    attempts = [
+        attempt(1),
+        attempt(2),
+        attempt(3),
+        attempt(3, retry=1, verdict=retry_verdict),
+    ]
     with pytest.raises(MetricsError, match="physical retry requires authenticated"):
         build([("core-confidence", report(cases=[case(attempts=attempts)]))])
 
