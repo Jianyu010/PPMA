@@ -223,10 +223,7 @@ def test_drift_between_scans_blocks_even_when_stable_tags_are_unchanged() -> Non
 
 
 def test_changed_stable_tag_between_scans_blocks() -> None:
-    assert (
-        sample(FakeGH(rounds=[[FakeGH.tag(REF, A)], [FakeGH.tag(REF, B)]]))["state"]
-        == "BLOCKED"
-    )
+    assert sample(FakeGH(rounds=[[FakeGH.tag(REF, A)], [FakeGH.tag(REF, B)]]))["state"] == "BLOCKED"
 
 
 def test_duplicate_across_page_boundary_blocks() -> None:
