@@ -109,9 +109,7 @@ def test_skipped_or_unknown_publish_does_not_claim_no_new_tags() -> None:
 def test_failed_prepare_cannot_make_unknown_publish_a_no_new_observation() -> None:
     before, after = sample(), sample()
     for outcome in ("skipped", "unknown", "cancelled"):
-        result = compare(
-            before, after, publish_outcome=outcome, prepare_outcome="failure"
-        )
+        result = compare(before, after, publish_outcome=outcome, prepare_outcome="failure")
         assert result["state"] == "BLOCKED"
         assert result["reason"] == "publish outcome unavailable"
         assert result["new_stable_tags"] == []
