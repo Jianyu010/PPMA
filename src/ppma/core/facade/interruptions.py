@@ -94,15 +94,16 @@ class Interruptions:
         if current is None or current.value.get("detected_seq", -1) < seq:
             await self._commit.apply(space, build, trigger=f"interruptions:detect:{event_id}")
 
-    async def release(self, space: str) -> dict[str, Any]:
+    async def release(self, space: str, *, needs: policy.Needs | None = None) -> dict[str, Any]:
         """Reserve ready items in feed order, atomically with the local day's count.
 
-        Only stored commands are considered. No caller-supplied text, time, id or severity
-        can bypass the policy. User-request answers are separate feed items, never candidates.
-        Candidates are the ordinary feed window plus items already held or reserved, so an
-        install's older history takes no slot and is never announced again. ``items`` are the
-        display candidates; ``waiting`` the still-open questions the desktop must keep in view
-        even while they are held (quiet hours, or a reservation from an earlier local day).
+        Only stored commands are considered, plus whatever ``needs`` reports (#2232). No
+        caller-supplied text, time, id or severity can bypass the policy. User-request answers
+        are separate feed items, never candidates. Candidates are the ordinary feed window plus
+        items already held or reserved, so an install's older history takes no slot and is never
+        announced again. ``items`` are the display candidates; ``waiting`` the still-open
+        questions the desktop must keep in view even while they are held (quiet hours, or a
+        reservation from an earlier local day).
         """
         result: dict[str, Any] = {}
 
@@ -121,6 +122,7 @@ class Interruptions:
                 for row in await self._commit.state.list(space, prefix="calibration/labels/")
             }
             items = feed_items([(row.value, row.updated_at) for row in commands], labels, {}, now)
+            items.extend(await _asked(needs, space))
             listed = {str(item["id"]) for item in items}
             reserved = {
                 row.key.removeprefix(policy.RECEIPTS): row.value
@@ -161,8 +163,12 @@ class Interruptions:
             due_at: dict[bool, datetime] = {}
             for item in items:
                 id_ = str(item["id"])
-                raw = by_id[id_][0]
-                expires = instant(raw.get("expires_at"))
+                command = by_id.get(id_)
+                # A command carries its deadline in its record; a foreign item carries its own,
+                # if it has one at all (a publication waiting for the owner does not expire).
+                expires = instant(
+                    command[0].get("expires_at") if command is not None else item.get("expires_at")
+                )
                 expired = expires is not None and expires <= now
                 if expired or (item["kind"] == "question" and item["status"] != "pending"):
                     continue
@@ -239,6 +245,20 @@ class Interruptions:
                     space, build, trigger="interruptions:release", initial=initial
                 )
         return result
+
+
+async def _asked(needs: policy.Needs | None, space: str) -> list[dict[str, Any]]:
+    """The items a source reports as asking the owner for something (#2232).
+
+    A source is a convenience, never a dependency of the release timer: an install with none, or
+    a source that cannot answer, releases exactly the commands it released before.
+    """
+    if needs is None:
+        return []
+    try:
+        return [item for item in await needs(space) if item.get("id")]
+    except Exception:  # an announcement must never stop the budget
+        return []
 
 
 def _reserved_on(value: Any, zone: tzinfo, day: str) -> bool:

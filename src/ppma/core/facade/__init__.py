@@ -71,7 +71,7 @@ from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.surfaces import load_entries
-from ppma.core.interruptions import OwnerSetting, QuietHours
+from ppma.core.interruptions import Needs, OwnerSetting, QuietHours
 from ppma.core.mission_control.evidence import MissionEvidence
 from ppma.core.mission_control.operations import MissionOperation, MissionOperations
 from ppma.core.mission_control.survey import MissionResumption
@@ -518,9 +518,11 @@ class EpistemicCore:
         """Pin or unpin fields only on an owner action."""
         return await self._interruptions.pin(space, setting)
 
-    async def release_interruptions(self, space: str) -> dict[str, Any]:
+    async def release_interruptions(
+        self, space: str, *, needs: Needs | None = None
+    ) -> dict[str, Any]:
         """The durable, budgeted allowances for the desktop's release timer."""
-        return await self._interruptions.release(space)
+        return await self._interruptions.release(space, needs=needs)
 
     async def proactivity(self, space: str) -> dict[str, Any]:
         """How readily PPMA acts on its own in ``space``, and the last week's counts (#820)."""

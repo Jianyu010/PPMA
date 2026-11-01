@@ -122,6 +122,26 @@ def test_a_notice_listed_after_a_newer_item_is_still_news(tmp_path: Path) -> Non
     ]
 
 
+def test_a_publication_waiting_for_the_owner_is_announced(tmp_path: Path) -> None:
+    # #2232: the target withheld it, so the card reads `pending`, not `delivered` — but the next
+    # move is the owner's activation, which is exactly what a banner is for (ADR-0053).
+    seen = tmp_path / "inbox-seen.json"
+    waiting = _item(1, status="pending", promotion="pending", title="Publication waiting for you")
+    shown = _watch(seen, [[], [waiting]])
+    assert [n if isinstance(n, str) else n["title"] for n in shown] == [
+        "tick 0",
+        "tick 1",
+        "Publication waiting for you",
+    ]
+
+
+def test_a_pending_item_that_asks_for_nothing_is_not_announced(tmp_path: Path) -> None:
+    # A notification still being prepared is not a request: only a withheld publication is.
+    seen = tmp_path / "inbox-seen.json"
+    shown = _watch(seen, [[], [_item(1, status="pending")]])
+    assert [n if isinstance(n, str) else n["title"] for n in shown] == ["tick 0", "tick 1"]
+
+
 def test_an_item_that_leaves_and_comes_back_is_not_news_again(tmp_path: Path) -> None:
     # OpenCode F1 on #664: an empty read (PPMA starting) must not wipe what was seen.
     seen = tmp_path / "inbox-seen.json"

@@ -119,6 +119,11 @@ policy and record).
   the owner route; it implements one method and reports its own `kind`.
 - The Feed can show a publication that is waiting for the owner (`pending`) or one PPMA could
   not activate (`failed`) without a second record type.
+- Such a card is not only visible but *announced* where the owner asked for announcements
+  (#2232): the release timer takes a source of items that ask the owner for something, supplied
+  at the composition point, so a delivery waiting on a person obeys the same quiet hours, the
+  same daily cap and the same one-reservation-per-id rule as a question. The Core still sees no
+  delivery store; the surface that holds the records reports them.
 - Promotion adds at most one committed record update and one target call per delivery; `ask`
   and `never` add none.
 - Not covered here: the deterministic CI observer, per-repository `required_checks`, automatic

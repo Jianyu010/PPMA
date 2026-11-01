@@ -20,6 +20,9 @@ from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeS
 LIST = "inbox.list_deliverable_missions"
 DELIVER = "inbox.deliver_mission"
 
+NEEDS_OWNER = (PromotionState.PENDING, PromotionState.FAILED)
+"""A promotion the owner still decides or retries: what a delivery waits on a person for."""
+
 
 class DeliveryArgs(BaseModel):
     """Exactly the publication proposed by the Commander; credentials are never arguments."""
@@ -144,6 +147,20 @@ class InboxDelivery:
             for record in await self.outbound.recent(self.space):
                 items.append(_record_card(record))
         return items
+
+    async def waiting(self, space: str | None = None) -> list[dict[str, Any]]:
+        """The deliveries that ask the owner for something, for the release timer (#2232).
+
+        A publication the owner's policy withheld, or one PPMA could not activate, is the one
+        thing a delivery waits on a person for; everything else it records is already settled.
+        """
+        if self.outbound is None:
+            return []
+        return [
+            _record_card(record)
+            for record in await self.outbound.recent(space or self.space)
+            if record.promotion in NEEDS_OWNER
+        ]
 
     async def expire(self, command_id: str) -> None:
         """Settle an expired proposal even when no owner is watching the Feed."""

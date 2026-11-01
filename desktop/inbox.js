@@ -11,6 +11,8 @@
 // legacy, unbudgeted snapshots still use the first look as their silent baseline.
 // Ids, not the newest item: a notice is listed only once its app reported it delivered, so it can
 // join the feed after a newer item and still be news.
+// A publication the target withheld is listed `pending` and carries its `promotion`: it is news
+// once, because activating it is the owner's next move (#2232, ADR-0053).
 //
 // A notification never answers a question. The feed owns the answer (one answer per command), so
 // a question's notification only says there is one and opens the feed at it.
@@ -72,6 +74,10 @@ const byFeedOrder = (a, b) => {
 function announceable(item) {
   if (item.interruption === "held") return false;
   if (item.kind === "question") return item.status === "pending";
+  // A publication the target withheld reads `pending`, not `delivered`: the next move is the
+  // owner's activation, which is exactly what a banner is for (#2232, ADR-0053).
+  if (item.kind === "notification" && item.status === "pending" && item.promotion === "pending")
+    return true;
   return (item.kind === "notification" || item.kind === "brief" || item.kind === "answer") && item.status === "delivered";
 }
 

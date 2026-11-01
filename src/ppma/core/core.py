@@ -14,7 +14,7 @@ from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
 from ppma.core.decisions import ActivationDecision, DispatchRequest, Refusal
 from ppma.core.filters import HoldResult, IntakeFilter
-from ppma.core.interruptions import OwnerSetting
+from ppma.core.interruptions import Needs, OwnerSetting
 from ppma.core.mission_control.survey import MissionResumption
 from ppma.core.triggers import ContinuationTrigger, EventTrigger, Profile, Trigger
 from ppma.core.user_zone import UserZone
@@ -152,7 +152,9 @@ class Core(Protocol):
 
     async def pin_interruptions(self, space: str, setting: OwnerSetting) -> dict[str, Any]: ...
 
-    async def release_interruptions(self, space: str) -> dict[str, Any]: ...
+    async def release_interruptions(
+        self, space: str, *, needs: Needs | None = None
+    ) -> dict[str, Any]: ...
 
     async def proactivity(self, space: str) -> dict[str, Any]: ...
 

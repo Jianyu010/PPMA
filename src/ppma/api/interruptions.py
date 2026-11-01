@@ -26,7 +26,13 @@ def interruptions_router(dependencies: Sequence[Depends], inbox: Inbox | None = 
 
     @router.post("/_local/interruptions/poll")
     async def poll(request: Request) -> list[dict[str, Any]]:
-        released = await cast(Core, request.app.state.core).release_interruptions(LOCAL_SPACE)
+        # Deliveries are not commands, so the release timer sees one only when the surface that
+        # holds them reports it as asking the owner for something (#2232). The budget stays in
+        # the Core: quiet hours, the daily cap and one reservation per id all still apply.
+        needs = inbox.deliveries.waiting if inbox is not None else None
+        released = await cast(Core, request.app.state.core).release_interruptions(
+            LOCAL_SPACE, needs=needs
+        )
         # The release already built these items, including ready ones whose command is older
         # than the ordinary 200-item feed window. Ready items may be announced now; held ones
         # are the still-open questions the desktop must keep in view without announcing again.
