@@ -191,10 +191,15 @@ def assess_complete_cadence(
             if not isinstance(price_revision, str) or not price_revision:
                 raise ValueError("missing_price_provenance")
             _physical_attempts(observed, pins)
-            if (
-                authenticate_ledger is None
-                or authenticate_ledger(case_id, observed, measurement) is not True
-            ):
+            if authenticate_ledger is None:
+                raise ValueError("unverified_physical_ledger")
+            try:
+                ledger_verified = authenticate_ledger(case_id, observed, measurement)
+            except Exception:
+                # A verifier outage is not malformed candidate evidence.
+                # Never surface exception text or credentials in the report.
+                raise ValueError("unverified_physical_ledger") from None
+            if ledger_verified is not True:
                 raise ValueError("unverified_physical_ledger")
             metrics, baselines, required_metrics = (
                 observed.get("metrics"),
