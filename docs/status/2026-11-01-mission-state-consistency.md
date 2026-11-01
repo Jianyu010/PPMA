@@ -26,4 +26,8 @@
   (a deadline refusal stays), reported a final dispatch beside a revoked task's own live attempt —
   §11 exempts the binding rule, not a dispatch record that denies the liveness — and found a
   Worker's owed review through the dispatch record's own `mission_task_id` when no attempt read
-  still names that dispatch.
+  still names that dispatch. The sixth round (#2226 F15, F16) then stopped reading the dispatch
+  records no finding can consult — a fenced attempt's and a binding-only one — so recovery's cost
+  no longer grows with retained history, and read live Workers by their own records, so a Worker
+  still `running` a closed dispatch whose task record is missing or unreadable is reported in
+  `MissionSurvey.inconsistent` instead of only logged.

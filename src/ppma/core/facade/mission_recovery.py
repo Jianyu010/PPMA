@@ -68,8 +68,8 @@ from ppma.core.mission_control.models import (
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.core.mission_control.survey import MissionResumption, MissionSurvey
 from ppma.core.records import dispatch_key
-from ppma.core.workers.keys import parse_worker, worker_record_key
-from ppma.core.workers.model import WorkerRecord
+from ppma.core.workers.keys import LIVE_PREFIX, parse_worker, worker_of
+from ppma.core.workers.model import WorkerRecord, WorkerStatus
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.dispatches import DispatchStatus
 
@@ -101,9 +101,6 @@ _ACTIVE = frozenset(
 
 _SETTLED = frozenset({ExecutionCondition.STOPPED, ExecutionCondition.FAILED})
 """Conditions that say the execution is provably over; nothing is inspected for them."""
-
-_POSSIBLY_LIVE = _ACTIVE | {ExecutionCondition.UNKNOWN}
-"""Conditions that may still name a running process (``unknown`` is not a stop, §18)."""
 
 _DELIVERING = frozenset({RouteState.COMMITTED, RouteState.INSTALLED, RouteState.ACTIVE})
 """Route states whose durable scan must still be re-armed after a restart (§17 step 4)."""
@@ -343,8 +340,9 @@ class MissionRecovery:
                 unreadable.append((record.key, _raw_task_id(record.value)))
                 continue
             _bucket(parsed, tasks, scopes, routes, attempts, controls, outbox, scans, locks)
-        workers = await self._worker_records(space, tasks)
-        dispatches, dispatch_tasks = await self._dispatch_statuses(space, tasks, attempts, workers)
+        live = await self._live_workers(space)
+        dispatches, dispatch_tasks = await self._dispatch_statuses(space, attempts, live)
+        workers = _mission_workers(tasks, live, dispatch_tasks)
         return _Records(
             tasks=tuple(tasks),
             scopes=tuple(scopes),
@@ -363,26 +361,22 @@ class MissionRecovery:
     async def _dispatch_statuses(
         self,
         space: str,
-        tasks: Sequence[MissionTask],
         attempts: Sequence[MissionAttempt],
         workers: Sequence[tuple[str, WorkerRecord]],
     ) -> tuple[tuple[tuple[str, DispatchStatus | None], ...], tuple[tuple[str, str], ...]]:
         """The status of every dispatch the live work links to, and ``None`` if unreadable.
 
-        Only dispatches a possibly live attempt, a current binding or a live Worker names are read:
-        those are the only ones the check asks about, and reading every dispatch of a long-lived
-        space on each restart would turn recovery into a full scan of historical work (#1518).
+        Only dispatches a non-retained live attempt or a live Worker names are read: those are the
+        only ones the check consults, and reading every dispatch of a long-lived space on each
+        restart would turn recovery into a full scan of historical work (#1518). A fenced attempt
+        is retained evidence of an older epoch whose dispatch status changes no finding, and a
+        binding's dispatch is read through the attempt it must name, if that attempt exists at all
+        (#2226 F15).
 
         Each readable record also names its mission task, which the check uses to find the review a
         Worker still owes when no attempt it read names that dispatch any more (#2226 F14).
         """
-        named = {attempt.dispatch_id for attempt in attempts if attempt.live}
-        named.update(
-            task.binding.dispatch_id
-            for task in tasks
-            if task.binding is not None
-            and (task.execution in _POSSIBLY_LIVE or task.binding.status in _POSSIBLY_LIVE)
-        )
+        named = {attempt.dispatch_id for attempt in attempts if attempt.live and not attempt.fenced}
         named.update(worker.running for _, worker in workers if worker.running is not None)
         found: list[tuple[str, DispatchStatus | None]] = []
         owners: list[tuple[str, str]] = []
@@ -394,26 +388,46 @@ class MissionRecovery:
                 owners.append((dispatch_id, task_id))
         return tuple(found), tuple(owners)
 
-    async def _worker_records(
-        self, space: str, tasks: Sequence[MissionTask]
-    ) -> tuple[tuple[str, WorkerRecord], ...]:
-        """The live Worker record of every task that names one, for the stale-``running`` check."""
+    async def _live_workers(self, space: str) -> tuple[tuple[str, WorkerRecord], ...]:
+        """Every live Worker record that is not idle, in key order, for the stale-``running`` check.
+
+        The check asks a Worker through its own record, never through a task: a Worker still
+        ``running`` a dispatch its mission closed is exactly the review whose task record may be
+        the missing or unreadable one (#2226 F16). An unreadable Worker record is the Worker path's
+        business, not recovery's: the mission check only needs to know whether a settled dispatch
+        is still claimed.
+        """
         found: list[tuple[str, WorkerRecord]] = []
-        for key in sorted({task.worker_key for task in tasks}):
-            try:
-                record = await self._state.get(space, worker_record_key(key))
-            except ValueError:
-                # A task whose worker_key is not a Worker key can never have a live record.
-                continue
-            if record is None:
+        for record in await self._state.list(space, prefix=LIVE_PREFIX):
+            key = worker_of(record.key)
+            if key is None:
                 continue
             try:
-                found.append((key, parse_worker(record.value)))
+                worker = parse_worker(record.value)
             except ValueError:
-                # An unreadable Worker record is the Worker path's business, not recovery's: the
-                # mission check only needs to know whether a settled dispatch is still claimed.
                 continue
+            if worker.status is WorkerStatus.IDLE or worker.running is None:
+                continue
+            found.append((key, worker))
+        found.sort(key=lambda item: item[0])
         return tuple(found)
+
+
+def _mission_workers(
+    tasks: Sequence[MissionTask],
+    live: Sequence[tuple[str, WorkerRecord]],
+    dispatch_tasks: Sequence[tuple[str, str]],
+) -> tuple[tuple[str, WorkerRecord], ...]:
+    """The live Workers the mission check asks about (#1518, #2226 F16).
+
+    A readable task names its Worker through ``worker_key``, and a Worker whose dispatch record
+    names a mission task is asked about through that record instead — including the one whose task
+    record is missing or unreadable, whose stalled review nothing else would surface. Every other
+    live Worker is the legacy dispatch path's business, not the mission check's.
+    """
+    named = {task.worker_key for task in tasks}
+    claimed = dict(dispatch_tasks)
+    return tuple((key, worker) for key, worker in live if key in named or worker.running in claimed)
 
 
 def _seam(first: MissionCommitSeam | None, second: MissionCommitSeam) -> MissionCommitSeam:

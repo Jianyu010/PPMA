@@ -31,7 +31,7 @@ from ppma.core.mission_control.models import MissionRecord, OutboxState, key_of
 from ppma.core.workers.keys import worker_record_key
 from ppma.core.workers.model import Partition, WorkerRecord, WorkerStatus
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
-from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.read import CommitProvenance, StateRecord
 from ppma.storage.ports.write import StateChange
 from ppma_contracts.dispatches import DispatchStatus
 from tests.core.facade.test_mission_recovery import (
@@ -941,6 +941,105 @@ async def test_a_disagreement_blocked_start_is_re_armed_once_its_records_agree(
             "a deadline refusal is not retried"
         )
         assert still.value["blocked_cause"] == mission_recovery.DEADLINE_REASON
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_retained_evidence_costs_no_dispatch_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2226 F15: a fenced attempt and a binding-only dispatch are never consulted, so never read.
+
+    Recovery's cost must not grow with retained history: a revoked task's fenced attempt keeps its
+    old evidence for reconciliation (ADR-0044), and a binding whose attempt record is gone is
+    reported by the binding rule alone. Neither dispatch status can change a finding.
+    """
+    path = tmp_path / "ppma.sqlite"
+    revoked = _uid("task-retained-read")
+    binding_only = _uid("task-binding-only-read")
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [
+            _task(
+                revoked,
+                lifecycle=TaskLifecycle.REVOKED,
+                execution=ExecutionCondition.UNKNOWN,
+                binding=_binding("attempt-retained-read", status=ExecutionCondition.UNKNOWN),
+            ),
+            _attempt(
+                "attempt-retained-read",
+                revoked,
+                ExecutionCondition.UNKNOWN,
+                fenced=True,
+            ),
+            _task(
+                binding_only,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.RUNNING,
+                binding=_binding("attempt-binding-only-read"),
+            ),
+        ],
+    )
+    await writer.close()
+
+    reads: list[str] = []
+    original = SqliteStateStore.get
+
+    async def counting(self: SqliteStateStore, space: str, key: str) -> StateRecord | None:
+        reads.append(key)
+        return await original(self, space, key)
+
+    monkeypatch.setattr(SqliteStateStore, "get", counting)
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        await recovery.survey(SPACE)
+        assert [key for key in reads if key.startswith("dispatches/")] == [], (
+            "no dispatch the check cannot consult is read"
+        )
+    finally:
+        await state.close()
+        await ledger.close()
+
+
+@pytest.mark.anyio
+async def test_a_worker_running_a_final_dispatch_for_a_missing_task_is_reported(
+    tmp_path: Path,
+) -> None:
+    """#2226 F16: no task record is left to keep a lock for, but the stalled review is surfaced."""
+    path = tmp_path / "ppma.sqlite"
+    task_id = _uid("task-worker-orphan-read")
+    dispatch_id = _uid("dispatch-worker-orphan-read")
+    worker = _worker(dispatch_id)
+    writer = SqliteStateStore(path, clock=lambda: NOW)
+    await _seed(
+        writer,
+        [],
+        {
+            "dispatches/" + dispatch_id: {
+                "status": DispatchStatus.COMPLETED.value,
+                "mission_task_id": task_id,
+            },
+            worker_record_key(worker.key): worker.model_dump(mode="json"),
+        },
+    )
+    await writer.close()
+
+    recovery, state, ledger, _seam = await _restart(path)
+    try:
+        survey = await recovery.survey(SPACE)
+        stale = _inconsistent(survey, "stale_worker")
+        assert len(stale) == 1, "the review is reported even though its task record is gone"
+        assert worker.key in stale[0]
+        assert survey.held == (), "a missing task record already holds everything that names it"
+
+        owed = await Recovery(
+            Committer(ledger, state, clock=lambda: NOW), state, ledger
+        ).owed_worker_reviews(SPACE)
+        assert owed == [], "and recovery still refuses to settle that Worker"
     finally:
         await state.close()
         await ledger.close()
