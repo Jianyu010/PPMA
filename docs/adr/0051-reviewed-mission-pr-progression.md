@@ -56,8 +56,11 @@ A local bare Git remote proves checkout and fast-forward repair mechanics. Neith
 real Commander/model autonomously selects all these actions. Real user request → issue/claim →
 mission → publication → required CI is now recorded as a live, SHA-bound trace: issue #2106 →
 mission `01M68EXB4ESBMQTM4387J0QNXF` → the owner's Feed confirmation → delivery
-`01M68EXB4EKJG30CXXJW60Y4NR` publishing PR #2188 at `844c2a8b` → `code.ready_for_review` bound to
-that head → `check`/`hygiene` on it (`docs/status/2026-11-01-live-mission-publication-trace.md`).
+`01M68EXB4EKJG30CXXJW60Y4NR` publishing PR #2188 at `844c2a8b` → the owner-confirmed
+`code.ready_for_review` (`path: "asked"`) bound to that head → `check`/`hygiene` on it
+(`docs/status/2026-11-01-live-mission-publication-trace.md`). The PR was merged by the Tier 4
+merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`) as repository actor `Jianyu010`, outside
+PPMA's own runtime.
 The trace exposed one gap that stays open (#2237): the mission wrote a PR body with no issue
 link, so `hygiene` failed until the owner edited the body, because no connector tool edits a PR's
 title or body. That correction is outside the reviewed repair loop. An external agent calling the
