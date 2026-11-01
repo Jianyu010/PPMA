@@ -931,7 +931,7 @@ def build(
     monetary: MonetaryLedger | None = LedgerMonetary(budget) if budget is not None else None
     admission: MoneyPolicy | None = money if monetary is not None else None
 
-    def reserved(agent: Agent) -> Agent:
+    def reserved(agent: Agent, max_calls_per_attempt: int | None = None) -> Agent:
         # Under the call policy, so a retry is another physical attempt and reserves again.
         if admission is None or monetary is None:
             return agent
@@ -940,6 +940,7 @@ def build(
             monetary,
             attempt_ceiling_micro_usd=admission.attempt_ceiling_micro_usd,
             clock=_utcnow,
+            max_calls_per_attempt=max_calls_per_attempt,
         )
 
     def retry(engine: Agent) -> Agent:

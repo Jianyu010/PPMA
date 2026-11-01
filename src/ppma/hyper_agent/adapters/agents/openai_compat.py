@@ -126,6 +126,8 @@ def _user_content(request: AskRequest) -> str | list[dict[str, Any]]:
 class OpenAIAgent:
     """An OpenAI-compatible chat model as an ``Agent``; see the module docstring."""
 
+    max_calls_per_attempt: int = 2
+
     def __init__(
         self,
         client: LLMClient,
