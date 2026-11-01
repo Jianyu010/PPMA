@@ -270,3 +270,15 @@ def test_exactly_ten_thousand_tags_allow_empty_confirmation_page() -> None:
     assert result["state"] == "OBSERVED"
     assert result["stable_refs"] == {}
     assert gh.calls == 202  # 100 full pages + empty page, twice
+
+
+def test_clamped_pages_above_one_hundred_still_reach_complete_inventory() -> None:
+    # A 30-item server clamp needs 101 data pages for only 3,001 tags.
+    # The cap must count tags, not pages, and still require an empty page.
+    refs = [FakeGH.tag(REF, A)]
+    refs.extend(FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 3001))
+    gh = FakeGH(refs, page_size=30)
+    result = sample(gh)
+    assert result["state"] == "OBSERVED"
+    assert result["stable_refs"] == {REF: A}
+    assert gh.calls == 204  # 101 data pages + explicit empty page, twice
