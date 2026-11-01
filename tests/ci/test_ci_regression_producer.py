@@ -184,11 +184,24 @@ def test_a_green_active_case_needs_three_contiguous_repeats() -> None:
         build([("core-confidence", report(cases=[case(attempts=gap)]))])
 
 
-def test_a_nightly_retry_row_never_becomes_a_fourth_sample() -> None:
-    attempts = [attempt(1), attempt(2), attempt(3), attempt(3, retry=1)]
-    run, records = build([("core-confidence", report(cases=[case(attempts=attempts)]))])
-    assert records == 1
-    assert len(run["scenarios"][0]["cases"][0]["attempts"]) == 3
+@pytest.mark.parametrize("retry_verdict", ["PASS", "FAIL"])
+def test_physical_retry_cannot_be_silently_dropped_from_green_baseline(
+    retry_verdict: str,
+) -> None:
+    # A fourth physical attempt spends usage even when its repeat is not a
+    # fourth statistical sample. The current envelope has no authenticated
+    # retry-inclusive ledger, so publishing the three planned rows is unsafe.
+    attempts = [attempt(1), attempt(2), attempt(3), attempt(3, retry=1, verdict=retry_verdict)]
+    with pytest.raises(MetricsError, match="physical retry requires authenticated"):
+        build([("core-confidence", report(cases=[case(attempts=attempts)]))])
+
+
+@pytest.mark.parametrize("marker", [None, False, True, 0.0, 1.0, "0"])
+def test_retry_marker_requires_exact_integer_type(marker: Any) -> None:
+    attempts = [attempt(1), attempt(2), attempt(3)]
+    attempts[0]["retry"] = marker
+    with pytest.raises(MetricsError, match="invalid retry marker"):
+        build([("core-confidence", report(cases=[case(attempts=attempts)]))])
 
 
 def test_an_unobserved_token_count_is_refused_not_zeroed() -> None:
