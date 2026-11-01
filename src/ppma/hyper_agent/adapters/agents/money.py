@@ -100,16 +100,14 @@ class MoneyAgent:
             raise ValueError("MoneyAgent.attempt_ceiling_micro_usd must be positive")
         if max_calls_per_attempt is None:
             max_calls_per_attempt = _detect_max_calls_per_attempt(inner)
-        if max_calls_per_attempt < 1:
-            raise ValueError(
-                f"MoneyAgent.max_calls_per_attempt must be >= 1, got {max_calls_per_attempt}"
-            )
+        max_calls_per_attempt = min(max_calls_per_attempt, REASK_RESERVE)
         if cap is None:
             cap = _find_cap(inner)
         if cap is not None and max_calls_per_attempt > cap.max_calls:
+            max_calls_per_attempt = cap.max_calls
+        if max_calls_per_attempt < 1:
             raise ValueError(
-                f"MoneyAgent.max_calls_per_attempt ({max_calls_per_attempt}) "
-                f"exceeds CallCap ({cap.max_calls})"
+                f"MoneyAgent.max_calls_per_attempt must be >= 1, got {max_calls_per_attempt}"
             )
         self._inner = inner
         self._ledger = ledger
