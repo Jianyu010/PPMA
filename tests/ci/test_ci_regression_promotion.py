@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from typing import Any
@@ -550,3 +551,38 @@ def test_large_cost_cannot_hide_a_micro_usd_discrepancy(discrepancy: str) -> Non
     result = evaluate(required, measurement, reference, authenticate=lambda _: True)
     assert result["complete_cadence"] == "BLOCKED"
     assert result["reason"] == "retry_cost_omitted"
+
+
+@pytest.mark.parametrize("where", ["physical_totals", "metric_projection"])
+def test_large_cost_accepts_only_bounded_float_roundoff(where: str) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    for attempt, amount in zip(row["physical_attempts"], (2000.0, 2000.0, 1000.0)):
+        attempt["cost_usd"] = amount
+    row["totals"]["cost_usd"] = 5000.0
+    row["metrics"]["cost_usd"] = 5000.0
+    # Three float64 ULPs exceed the former fixed 1e-12 tolerance.
+    if where == "physical_totals":
+        row["totals"]["cost_usd"] += 3 * math.ulp(5000.0)
+        row["metrics"]["cost_usd"] = row["totals"]["cost_usd"]
+    else:
+        row["metrics"]["cost_usd"] += 3 * math.ulp(5000.0)
+    reference["cases"][CASE]["metrics"]["cost_usd"] = 5000.0
+    required[CASE]["metrics"]["cost_usd"]["absolute_limit"] = 6000.0
+
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+    assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize("name", ["model_calls", "input_tokens", "output_tokens"])
+@pytest.mark.parametrize("bad", [300.0, 300.5, float("nan"), "300", True, -1])
+def test_malformed_projected_counter_is_invalid_measurement(name: str, bad: Any) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    row["metrics"][name] = bad
+
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "invalid_measurement"
+    assert result["promotion_authorized"] is False
