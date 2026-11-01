@@ -322,9 +322,12 @@ def test_checkpoint_obligation_never_uses_network(monkeypatch: pytest.MonkeyPatc
         "complete",
         rows=(matrix.RowResult("windows-desktop", True, "PASS", "verified"),),
     )
-    assert ci_release_report.checkpoint_obligation(
-        BIWEEKLY, "PASS", report, observed_on=date(2026, 11, 5)
-    )["state"] == "AWAITING_TRUSTED_OBSERVER"
+    assert (
+        ci_release_report.checkpoint_obligation(
+            BIWEEKLY, "PASS", report, observed_on=date(2026, 11, 5)
+        )["state"]
+        == "AWAITING_TRUSTED_OBSERVER"
+    )
     assert ci_release_report.checkpoint_obligation(None, "BLOCKED", None)["state"] == "BLOCKED"
 
 
