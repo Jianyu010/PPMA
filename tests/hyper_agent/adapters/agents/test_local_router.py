@@ -45,8 +45,12 @@ from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.latency import MIN_SPANS, SPAN_MAX_AGE_SECONDS, LocalSpans
 from ppma.hyper_agent.adapters.agents.local_router import (
     BACKGROUND_LOCAL_SECONDS,
+    ESTIMATE_CEILING,
+    ESTIMATE_WINDOW,
     FINALIZE_RESERVE_SECONDS,
+    MIN_ESTIMATE_SAMPLES,
     MIN_SLICE_SECONDS,
+    EstimateRatio,
     LocalRouterAgent,
     LocalSends,
     _ask_tokens,
@@ -2346,3 +2350,243 @@ def test_a_failure_after_the_drop_does_not_put_the_local_engine_back() -> None:
     with pytest.raises(TransientInferenceError):
         _run(router, _with_text(4 * 262_144))
     assert local.seen == []
+
+
+# ---------------------------------------------------------------------------
+# Token estimate runtime correction (#2121)
+# ---------------------------------------------------------------------------
+
+
+def test_estimate_ratio_table_of_multipliers() -> None:
+    """Table of (estimates, actuals, expected_multiplier) for floor, ceiling, and median (#2121)."""
+    # 1. Fewer than MIN_ESTIMATE_SAMPLES observations yields exactly 1.0
+    ratio = EstimateRatio()
+    for _ in range(MIN_ESTIMATE_SAMPLES - 1):
+        ratio.record(estimate=1000, actual=1600)
+    assert ratio.ratio() == 1.0, "fewer than MIN_ESTIMATE_SAMPLES observations makes no adjustment"
+
+    # 2. Reaching MIN_ESTIMATE_SAMPLES with 1.6x yields 1.6
+    ratio.record(estimate=1000, actual=1600)
+    assert len(ratio) == MIN_ESTIMATE_SAMPLES
+    assert math.isclose(ratio.ratio(), 1.6)
+
+    # 3. Observed ratio below 1.0 leaves the multiplier at 1.0 (never lower than 1.0)
+    below_ratio = EstimateRatio()
+    for _ in range(MIN_ESTIMATE_SAMPLES):
+        below_ratio.record(estimate=1000, actual=700)
+    assert below_ratio.ratio() == 1.0, "an observed ratio below 1.0 leaves the estimate unchanged"
+
+    # 4. Observed ratio above ESTIMATE_CEILING (3.0) is clamped to the ceiling
+    above_ratio = EstimateRatio()
+    for _ in range(MIN_ESTIMATE_SAMPLES):
+        above_ratio.record(estimate=1000, actual=4500)
+    assert math.isclose(above_ratio.ratio(), ESTIMATE_CEILING)
+
+    # 5. Median calculation over varying ratios
+    # Ratios: [1.1, 1.3, 1.7, 2.1, 2.5] -> median is 1.7
+    med_ratio = EstimateRatio()
+    for actual in (1100, 1300, 1700, 2100, 2500):
+        med_ratio.record(estimate=1000, actual=actual)
+    assert math.isclose(med_ratio.ratio(), 1.7)
+
+    # 6. Sliding window bounds at ESTIMATE_WINDOW (32)
+    window_ratio = EstimateRatio(window=ESTIMATE_WINDOW)
+    for _ in range(ESTIMATE_WINDOW):
+        window_ratio.record(estimate=1000, actual=1500)
+    assert math.isclose(window_ratio.ratio(), 1.5)
+    # Adding 32 new samples at 2.2x displaces the old ones
+    for _ in range(ESTIMATE_WINDOW):
+        window_ratio.record(estimate=1000, actual=2200)
+    assert len(window_ratio) == ESTIMATE_WINDOW
+    assert math.isclose(window_ratio.ratio(), 2.2)
+
+
+def test_estimate_ratio_drops_non_positive_and_garbage() -> None:
+    """Non-positive actuals (e.g. 0) and non-positive estimates are dropped (#2121)."""
+    ratio = EstimateRatio()
+    # None actual
+    ratio.record(estimate=1000, actual=None)
+    assert len(ratio) == 0
+
+    # 0 actual (e.g. cached answer reporting 0 prompt eval count)
+    ratio.record(estimate=1000, actual=0)
+    assert len(ratio) == 0
+
+    # Negative actual
+    ratio.record(estimate=1000, actual=-50)
+    assert len(ratio) == 0
+
+    # Non-positive estimate
+    ratio.record(estimate=0, actual=1000)
+    ratio.record(estimate=-10, actual=1000)
+    assert len(ratio) == 0
+
+
+def test_estimate_ratio_retarget_on_identity_or_build_change() -> None:
+    """§20 E04: measurements about one engine/build are not inherited by another (#2121)."""
+    id1 = EngineIdentity(provider="ollama", model="llama3.2:3b", digest="sha256:111")
+    id2 = EngineIdentity(provider="ollama", model="qwen3:4b", digest="sha256:222")
+
+    ratio = EstimateRatio(identity=id1, build="0.32.4")
+    for _ in range(5):
+        ratio.record(estimate=1000, actual=1600)
+    assert math.isclose(ratio.ratio(), 1.6)
+
+    # Retarget with identical identity and build does not empty the window
+    assert not ratio.retarget(id1, "0.32.4")
+    assert math.isclose(ratio.ratio(), 1.6)
+
+    # Retarget with a different model empties the window and resets ratio to 1.0
+    assert ratio.retarget(id2, "0.32.4")
+    assert len(ratio) == 0
+    assert ratio.ratio() == 1.0
+    assert ratio.identity == id2
+
+    # Record on new engine
+    for _ in range(5):
+        ratio.record(estimate=1000, actual=1800)
+    assert math.isclose(ratio.ratio(), 1.8)
+
+    # Retarget with a different runtime build empties the window too
+    assert ratio.retarget(id2, "0.33.0")
+    assert len(ratio) == 0
+    assert ratio.ratio() == 1.0
+    assert ratio.build == "0.33.0"
+
+
+def test_over_window_with_estimate_multiplier() -> None:
+    """_over_window applies ratio() to the static estimate before comparing with room (#2121)."""
+    api, local = ApiLeg("api"), Leg("local")
+    view = _view(room=8000)
+    router = _router(api, local, view)
+
+    # Long ask with 7500 static tokens
+    request = _long_ask(7500)
+    static_tokens = request_tokens(request)
+    assert static_tokens >= 7500
+
+    # With no ratio observations (ratio=1.0), 7500 fits an 8000 room
+    assert not router._over_window(request, view)
+
+    # Record 5 observations of 1.6x multiplier
+    for _ in range(5):
+        router.ratio.record(estimate=1000, actual=1600)
+    assert math.isclose(router.ratio.ratio(), 1.6)
+
+    # Now ceil(7500 * 1.6) = 12000 > 8000 -> router._over_window is True!
+    assert router._over_window(request, view)
+
+
+def test_an_ask_admitted_statically_is_filtered_as_too_large_after_engine_reports_larger() -> None:
+    """An ask admitted by static estimate is filtered once the engine reports actuals (#2121)."""
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    view = _view(room=2000)
+    router = _router(api, local, view, stats=stats)
+
+    # Request with static estimate ~1500 tokens
+    request = _long_ask(1500)
+    est = _ask_tokens(request)
+    assert est >= 1500
+
+    # The engine charges 1.6x (2400 tokens), which exceeds the 2000 token room
+    local.usage = Usage(input_tokens=int(est * 1.6), output_tokens=50)
+
+    # First 4 asks: multiplier is still 1.0 (< MIN_ESTIMATE_SAMPLES), so local answers
+    for _ in range(4):
+        ans = _run(router, request)
+        assert ans.provenance.adapter == "local"
+
+    # 5th ask: local answers and records the 5th sample, so ratio reaches 1.6
+    ans = _run(router, request)
+    assert ans.provenance.adapter == "local"
+    assert math.isclose(router.ratio.ratio(), 1.6, abs_tol=1e-2)
+
+    # 6th identical ask: ceil(est * 1.6) > 2000 (room) -> filtered as too-large, API answers whole!
+    ans = _run(router, request)
+    assert (ans.provenance.adapter, ans.text) == ("api", "from api")
+    assert stats.snapshot().last_reason == "too-large"
+
+    # Verify that a runtime upgrade or model swap resets the ratio and allows local to try again
+    upgraded_view = _view(room=2000, runtime="0.33.0")
+    router_state = [upgraded_view]
+    router._state = lambda: router_state[0]
+
+    # Next ask on the new build: ratio is reset to 1.0, so the 1500 token prompt fits again!
+    ans_new = _run(router, request)
+    assert (ans_new.provenance.adapter, ans_new.text) == ("local", "from local")
+
+
+def test_estimate_ratio_constructor_validation() -> None:
+    """EstimateRatio validates window, min_samples, ceiling, and min_estimate (F3)."""
+    with pytest.raises(ValueError, match="at least one observation"):
+        EstimateRatio(window=0)
+    with pytest.raises(ValueError, match="min_samples"):
+        EstimateRatio(min_samples=0)
+    with pytest.raises(ValueError, match="min_samples"):
+        EstimateRatio(window=10, min_samples=11)
+    with pytest.raises(ValueError, match="ceiling"):
+        EstimateRatio(ceiling=0.9)
+    with pytest.raises(ValueError, match="min_estimate"):
+        EstimateRatio(min_estimate=0)
+
+
+def test_estimate_ratio_drops_trivial_small_estimates() -> None:
+    """Trivial estimates (< min_estimate) dropped so template overhead is not amplified (F1)."""
+    ratio = EstimateRatio(min_estimate=64)
+    # A tiny ask (e.g. 10 prompt tokens with 40 template tokens = actual 50) is dropped
+    ratio.record(estimate=10, actual=50)
+    assert len(ratio) == 0
+
+    # Adequate ask is recorded
+    ratio.record(estimate=100, actual=150)
+    assert len(ratio) == 1
+
+
+def test_estimate_ratio_ignores_in_flight_send_after_retarget() -> None:
+    """An in-flight answer completing after retarget is ignored and does not pollute window (F2)."""
+    id1 = EngineIdentity(provider="ollama", model="llama3.2:3b")
+    id2 = EngineIdentity(provider="ollama", model="qwen3:4b")
+
+    ratio = EstimateRatio(identity=id1, build="1.0.0")
+    ratio.record(estimate=500, actual=800, identity=id1, build="1.0.0")
+    assert len(ratio) == 1
+
+    # Retarget to new engine clears the window
+    assert ratio.retarget(id2, "1.0.0")
+    assert len(ratio) == 0
+
+    # In-flight send from old engine completes now
+    ratio.record(estimate=500, actual=800, identity=id1, build="1.0.0")
+    assert len(ratio) == 0, "late-arriving sample from old engine was safely ignored"
+
+    # Send from new engine is accepted
+    ratio.record(estimate=500, actual=800, identity=id2, build="1.0.0")
+    assert len(ratio) == 1
+
+
+def test_estimate_ratio_logs_once_per_identity_when_ratio_exceeds_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Router logs INFO 'charges X.XXx the token estimate' once when ratio > 1.0 (F4)."""
+    import logging
+
+    api, local = ApiLeg("api"), Leg("local")
+    view = _view(room=8000)
+    router = _router(api, local, view)
+
+    request = _long_ask(500)
+    local.usage = Usage(input_tokens=800, output_tokens=20)
+
+    with caplog.at_level(logging.INFO):
+        # 5 asks to reach MIN_ESTIMATE_SAMPLES
+        for _ in range(5):
+            _run(router, request)
+
+        matches = [r for r in caplog.records if "the token estimate" in r.message]
+        assert len(matches) == 1, "logged exactly once when multiplier adjusted above 1.0"
+        assert "charges " in matches[0].message
+
+        # Subsequent ask does not log again
+        _run(router, request)
+        matches2 = [r for r in caplog.records if "the token estimate" in r.message]
+        assert len(matches2) == 1
