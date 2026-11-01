@@ -209,6 +209,42 @@ def test_retry_marker_requires_exact_integer_type(marker: Any) -> None:
         build([("core-confidence", report(cases=[case(attempts=attempts)]))])
 
 
+@pytest.mark.parametrize("status", ["probation", "quarantined", "retired"])
+@pytest.mark.parametrize("retry_verdict", ["PASS", "FAIL"])
+def test_non_active_case_retry_blocks_the_entire_run(
+    status: str, retry_verdict: str
+) -> None:
+    # Non-active cases are omitted from the baseline, but their physical
+    # attempts still consume resources and cannot be silently discarded.
+    excluded = case(
+        "shadow-case",
+        status=status,
+        attempts=[attempt(1, verdict="FAIL"), attempt(1, retry=1, verdict=retry_verdict)],
+    )
+    with pytest.raises(MetricsError, match="physical retry requires authenticated"):
+        build([("core-confidence", report(cases=[case(), excluded]))])
+
+
+@pytest.mark.parametrize("status", ["probation", "quarantined", "retired"])
+@pytest.mark.parametrize("marker", [None, False, True, 0.0, 1.0, "0"])
+def test_non_active_case_malformed_retry_marker_blocks_run(
+    status: str, marker: Any
+) -> None:
+    attempts = [attempt(1, verdict="FAIL")]
+    attempts[0]["retry"] = marker
+    excluded = case("shadow-case", status=status, attempts=attempts)
+    with pytest.raises(MetricsError, match="invalid retry marker"):
+        build([("core-confidence", report(cases=[case(), excluded]))])
+
+
+@pytest.mark.parametrize("status", ["probation", "quarantined", "retired"])
+def test_non_active_case_with_no_attempts_is_still_excluded(status: str) -> None:
+    excluded = case("shadow-case", status=status, attempts=[])
+    run, records = build([("core-confidence", report(cases=[case(), excluded]))])
+    assert records == 1
+    assert [item["id"] for item in run["scenarios"][0]["cases"]] == ["weekly-trace"]
+
+
 def test_an_unobserved_token_count_is_refused_not_zeroed() -> None:
     metrics = {
         "model_calls": 2,
