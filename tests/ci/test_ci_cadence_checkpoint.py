@@ -335,6 +335,27 @@ class WeeklyCheckpointTests(unittest.TestCase):
         assert self.gh.tags == {}
         assert self.gh.downloads == []
 
+    def test_release_week_outside_anchor_is_blocked_not_unverified_skip(self) -> None:
+        # #1284 review F1: the release-week skip is proven only while the
+        # scheduled Tuesday can be authenticated. At exactly 36h it is known;
+        # after that, claiming SKIPPED would conceal an unknown run identity.
+        self.gh.run["created_at"] = "2026-11-05T03:00:00Z"
+        self.gh.run["updated_at"] = "2026-11-05T04:00:00Z"
+        within = self.assess()
+        assert within["checkpoint"]["state"] == "SKIPPED", within
+        assert self.gh.posts == []
+        assert self.gh.downloads == []
+
+        self.setUp()
+        self.gh.run["created_at"] = "2026-11-05T04:00:01Z"
+        self.gh.run["updated_at"] = "2026-11-05T05:00:00Z"
+        beyond = self.assess()
+        assert beyond["checkpoint"]["state"] == "BLOCKED", beyond
+        assert "Tuesday window" in beyond["checkpoint"]["reason"]
+        assert self.gh.posts == []
+        assert self.gh.tags == {}
+        assert self.gh.downloads == []
+
     def test_manual_dispatch_keeps_its_existing_utc_day_tag(self) -> None:
         self.gh.run["event"] = "workflow_dispatch"
         self.gh.run["created_at"] = "2026-10-28T00:30:00Z"
