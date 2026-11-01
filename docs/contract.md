@@ -766,7 +766,8 @@ on both the managed and the legacy path; an unusable setting refuses to start.
 
 The desktop can persist the same owner approvals as `mission_repos` (repository-to-absolute-path
 object) and `mission_code` (boolean) in `~/.config/ppma/desktop.json` (#1878). It passes them
-to the existing bootstrap settings when it starts a sidecar; explicit environment values win.
+to the existing bootstrap settings when it starts a sidecar; an explicit, non-blank environment
+value wins, and a blank one counts as unset (#2239).
 These fields do not disable isolation, enable managed Missions or authorize publishing.
 The backend still validates the Git worktrees; restart it after editing desktop settings.
 

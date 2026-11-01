@@ -80,6 +80,32 @@ def test_a_blank_environment_value_falls_through_to_the_saved_budget() -> None:
     assert seen == {"PPMA_MISSION_SECONDS": "1200"}
 
 
+def test_a_blank_code_override_falls_through_to_the_saved_setting() -> None:
+    """Review F3: the blank rule is not the wall clock's own — every mission setting reads it."""
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({mission_code: true}, {PPMA_MISSION_CODE: ''})));"
+    ) == {"PPMA_MISSION_CODE": "on"}
+    assert _node(
+        "Object.defineProperty(process, 'platform', {value:'win32'}); "
+        "console.log(JSON.stringify(missionEnv({mission_code: false}, "
+        "{ppma_mission_code:'  '})));"
+    ) == {"PPMA_MISSION_CODE": "off"}
+
+
+def test_a_blank_repository_override_falls_through_to_the_saved_approvals(
+    tmp_path: Path,
+) -> None:
+    """Review F3: a blank `PPMA_MISSION_REPOS` is no approval, so the saved one must apply."""
+    config = json.dumps({"mission_repos": {"owner/repo": str(tmp_path)}})
+    assert _node(
+        f"console.log(JSON.stringify(missionEnv({config}, {{PPMA_MISSION_REPOS: ' '}})));"
+    ) == {
+        "PPMA_MISSION_REPOS": json.dumps(
+            {"owner/repo": str(tmp_path)}, separators=(",", ":"), ensure_ascii=False
+        )
+    }
+
+
 @pytest.mark.parametrize(
     "config",
     [

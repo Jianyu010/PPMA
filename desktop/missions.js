@@ -8,11 +8,6 @@ const REPOSITORY = new RegExp(`^${PART}/${PART}$`);
 function missionEnv(config, env) {
   const result = { ...env };
   // Copying process.env drops Windows' case-insensitive property lookup.
-  const inherited = (key) => env[key] !== undefined || (
-    process.platform === "win32" && Object.keys(env).some(
-      (name) => name.toUpperCase() === key && env[name] !== undefined
-    )
-  );
   const inheritedName = (key) => {
     if (env[key] !== undefined) return key;
     if (process.platform !== "win32") return undefined;
@@ -20,24 +15,33 @@ function missionEnv(config, env) {
       (name) => name.toUpperCase() === key && env[name] !== undefined
     );
   };
+  // #2239: a blank variable is unset, the way the backend reads these settings.
+  const inherited = (key) => {
+    const name = inheritedName(key);
+    return name !== undefined && String(env[name]).trim() !== "";
+  };
+  // The blank variable the saved setting replaces must go: `result` keeps both spellings apart.
+  const unset = (key) => {
+    const name = inheritedName(key);
+    if (name !== undefined) delete result[name];
+  };
   if (!inherited("PPMA_MISSION_CODE") && Object.hasOwn(config, "mission_code")) {
     if (typeof config.mission_code !== "boolean") {
       throw new Error("desktop.json mission_code must be a boolean");
     }
+    unset("PPMA_MISSION_CODE");
     result.PPMA_MISSION_CODE = config.mission_code ? "on" : "off";
   }
   if (Object.hasOwn(config, "mission_seconds")) {
-    // #2239: the mission wall clock, in seconds; the backend validates it again. A blank
-    // inherited value is unset, which is how the backend reads it (review F1).
-    const name = inheritedName("PPMA_MISSION_SECONDS");
-    if (name === undefined || String(env[name]).trim() === "") {
+    // #2239: the mission wall clock, in seconds; the backend validates it again.
+    if (!inherited("PPMA_MISSION_SECONDS")) {
       const seconds = config.mission_seconds;
       if (!Number.isInteger(seconds) || seconds <= 0) {
         throw new Error(
           "desktop.json mission_seconds must be a positive whole number of seconds"
         );
       }
-      if (name !== undefined) delete result[name];
+      unset("PPMA_MISSION_SECONDS");
       result.PPMA_MISSION_SECONDS = String(seconds);
     }
   }
@@ -51,6 +55,7 @@ function missionEnv(config, env) {
         throw new Error("desktop.json mission_repos requires owner/repo names and absolute paths");
       }
     }
+    unset("PPMA_MISSION_REPOS");
     result.PPMA_MISSION_REPOS = JSON.stringify(repos);
   }
   return result;
