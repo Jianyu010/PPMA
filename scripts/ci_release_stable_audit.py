@@ -58,11 +58,7 @@ def _scan_tags(gh: Any) -> tuple[dict[str, str], dict[str, str]]:
             if not isinstance(name, str) or not name or not isinstance(obj, Mapping):
                 raise ValueError("invalid tag entry")
             commit = obj.get("sha")
-            if (
-                not isinstance(commit, str)
-                or _SHA.fullmatch(commit) is None
-                or name in all_tags
-            ):
+            if not isinstance(commit, str) or _SHA.fullmatch(commit) is None or name in all_tags:
                 raise ValueError("invalid or duplicate tag")
             all_tags[name] = commit
             if name.startswith("ppma-v"):
