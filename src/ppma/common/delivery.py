@@ -199,9 +199,17 @@ class PromotionRules:
         return cls(schemes=schemes, targets=targets)
 
     def for_target(self, target: str) -> PromotionPolicy:
-        """The policy for one whole target: its own rule, else its scheme's, else ``ask``."""
+        """The policy for one whole target: its own rule, else its scheme's, else ``ask``.
+
+        A rule that names a GitHub repository also decides that repository's deliveries whatever
+        base they name: a base query refines the revision, not the destination, exactly as the
+        Runtime locks and adopts the two spellings as one publication. A rule that names the base
+        itself is more specific, so it wins over the repository's.
+        """
         canonical = canonical_target(target)
         own = self.targets.get(canonical)
+        if own is None and canonical.startswith("github://"):
+            own = self.targets.get(canonical.partition("?")[0])
         if own is not None:
             return own
         return self.schemes.get(canonical.partition("://")[0].casefold(), PromotionPolicy.ASK)

@@ -23,8 +23,25 @@ def test_a_whole_target_rule_wins_over_its_scheme_rule() -> None:
     assert rules.for_target("github://owner/repo") is PromotionPolicy.AUTO
     assert rules.for_target("GitHub://Owner/Repo") is PromotionPolicy.AUTO, "one canonical rule"
     assert rules.for_target("github://owner/other") is PromotionPolicy.ASK
-    assert rules.for_target("github://owner/repo?base=release") is PromotionPolicy.ASK
     assert rules.for_target("mail://owner/inbox") is PromotionPolicy.NEVER
+
+
+def test_a_repository_rule_decides_any_base_of_it_and_a_base_rule_more() -> None:
+    """A base refines the revision, not the destination, so a repair delivery is the same repo."""
+    rules = PromotionRules.of(
+        {
+            "github://owner/repo": "auto",
+            "github://owner/repo?base=release": "never",
+            "mail://owner/inbox?thread=1": "never",
+        }
+    )
+
+    assert rules.for_target("github://owner/repo?base=release") is PromotionPolicy.NEVER
+    assert rules.for_target("github://owner/repo?base=main") is PromotionPolicy.AUTO
+    assert rules.for_target("github://Owner/Repo?base=main") is PromotionPolicy.AUTO
+    assert rules.for_target("mail://owner/inbox?thread=2") is PromotionPolicy.ASK, (
+        "only GitHub folds a base away, as the Runtime's own identity does"
+    )
 
 
 def test_an_unnamed_target_asks() -> None:

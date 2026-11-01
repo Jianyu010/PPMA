@@ -42,10 +42,13 @@ policy and record).
    `{"schema_version": 1, "promotion": {"<selector>": "<policy>"}}` — and from
    `PPMA_DELIVERY_PROMOTION` (`<selector>=<policy>` pairs, e.g. `github=auto`), both read in
    `bootstrap`. A selector is a scheme (`github`) or a whole target (`github://owner/repo`), so
-   one repository can be activated while the rest of its scheme keeps asking. The environment
-   overrides the file for the same selector — an operator's act for one run must not be silently
-   defeated by a saved setting — while a more specific selector still beats a broader one. A
-   selector folds exactly like the record's target, so `GitHub://Owner/Repo` and
+   one repository can be activated while the rest of its scheme keeps asking. A rule that names a
+   GitHub repository decides that repository's deliveries whatever base they name — a base query
+   refines the revision, not the destination, exactly as the Runtime locks and adopts the two
+   spellings as one publication — and a rule that names the base itself is more specific, so it
+   wins. The environment overrides the file for the same selector — an operator's act for one run
+   must not be silently defeated by a saved setting — while a more specific selector still beats a
+   broader one. A selector folds exactly like the record's target, so `GitHub://Owner/Repo` and
    `github://owner/repo` are one rule and a rule can never name a publication the record does not
    have. A mistyped entry, a selector that names nothing, a file of another schema version and
    two rules that fold into one each fail before serving starts; a missing file means nothing is

@@ -982,6 +982,8 @@ def test_a_promotion_file_that_is_not_utf8_names_the_file(tmp_path: Path) -> Non
         ('{"schema_version": 1, "promotion": ', "is not a readable promotion file"),
         ('["github"]', "must hold a JSON object"),
         ('{"schema_version": 2, "promotion": {}}', "schema_version must be 1"),
+        ('{"schema_version": true, "promotion": {}}', "schema_version must be 1"),
+        ('{"schema_version": 1.0, "promotion": {}}', "schema_version must be 1"),
         ('{"promotions": {"github": "auto"}}', "does not know promotions"),
         ('{"schema_version": 1, "promotion": {"github": "alway"}}', "auto, ask or never"),
         ('{"schema_version": 1, "promotion": {"github": true}}', "auto, ask or never"),

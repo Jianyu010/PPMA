@@ -532,6 +532,17 @@ async def test_a_per_target_rule_decides_which_publication_activates_itself() ->
 
 
 @pytest.mark.anyio
+async def test_a_repository_rule_activates_a_delivery_that_names_a_base() -> None:
+    """A base refines the revision, so the repository's own rule still decides it (#2227 F5)."""
+    target = _Target(withheld=_WITHHELD)
+    wired = _Wired(target=target, promotions={"github://owner/repo": PromotionPolicy.AUTO})
+    record = await wired.request(target="github://owner/repo?base=release")
+
+    assert record.promotion is PromotionState.PROMOTED
+    assert len(target.promotions) == 1
+
+
+@pytest.mark.anyio
 async def test_never_records_skipped_and_refuses_promotion() -> None:
     target = _Target(withheld=_WITHHELD)
     wired = _Wired(target=target, promotions={"github": PromotionPolicy.NEVER})

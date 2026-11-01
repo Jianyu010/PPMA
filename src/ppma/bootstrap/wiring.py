@@ -715,7 +715,9 @@ def _promotion_file(path: Path) -> PromotionRules:
     if unknown:
         raise ValueError(f"{path} does not know {', '.join(unknown)}")
     version = settings.get("schema_version")
-    if version != PROMOTION_SCHEMA_VERSION:
+    # A JSON true or 1.0 compares equal to 1; only the layout's own integer names it.
+    exact = isinstance(version, int) and not isinstance(version, bool)
+    if not exact or version != PROMOTION_SCHEMA_VERSION:
         raise ValueError(
             f"{path} schema_version must be {PROMOTION_SCHEMA_VERSION}, not {version!r}"
         )
